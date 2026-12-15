@@ -14,8 +14,8 @@ pub const CORNICE_H: f32 = 0.35;
 pub const ATLAS_COLS: u32 = 4;
 /// Côté de l'atlas (pixels).
 pub const ATLAS_SIZE: u32 = 512;
-/// v constant du bandeau de corniche : pierre unie en haut d'une cellule d'étage.
-const CORNICE_V: f32 = 0.51;
+/// v constant du bandeau de corniche : bandeau d'étage uni, au bas de l'atlas (v bloqué au bord).
+const CORNICE_V: f32 = 0.99;
 
 /// Morceau horizontal d'un mur, de `y0` à `y1`, avec le v de la texture à ces deux hauteurs.
 #[derive(Debug, Clone, Copy, PartialEq)]

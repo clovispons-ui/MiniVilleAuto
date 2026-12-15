@@ -47,7 +47,7 @@ Prompts mergés sur `main` : 17/25 (Avancement — projet : 68 %).
 - `map/facade.rs` (sans Bevy) : atlas 512 × 512 généré au démarrage, 4 travées × 2 rangées. Rangée 1 (rez-de-chaussée) : porte en bois à imposte, vitrine à enseigne rouge, porte cochère à arc, boutique à porte vitrée (enseigne bleue). Rangée 2 (étages) : fenêtre haute à petits bois, appui et linteau clairs, persiennes ouvertes (fermées dans la 3e travée), bandeau d'étage. Pierre presque blanche avec assises, joints et grain léger. Mipmaps calculés sur CPU (moyenne 2 × 2, 10 niveaux).
 - `facade_bands(h)` découpe le mur en étages de 3 m (premier sur la rangée 1, les autres sur la rangée 2, dernier étage partiel montrant le bas de sa cellule) et un bandeau de corniche de 0,35 m en haut. `facade_u` : u = distance cumulée le long du contour / 4 m, en cellules d'atlas. Testés (pas d'étirement en u ni en v, couverture de toute la hauteur, rangées).
 - `geometry.rs` : `MeshData` gagne `uvs` et `colors` ; `add_facade` pose un quad indexé (4 sommets) par arête et par bande. Test sur un triangle en biais avec un côté court.
-- `mod.rs` : matériau des murs = atlas (sampler `Repeat` en u, linéaire, anisotrope × 4) × couleur de sommet. Teinte = hash FNV-1a de l'id du bâtiment → 5 nuances ; décalage des travées (0 à 3) tiré du même hash, pour que les rez-de-chaussée voisins diffèrent. Corniche = teinte mélangée à 45 % de blanc. Les colliders restent construits sur les murs simples (un quad par arête), pas sur les façades découpées.
+- `mod.rs` : matériau des murs = atlas (sampler `Repeat` en u, linéaire, anisotrope × 4) × couleur de sommet. Teinte = hash FNV-1a de l'id du bâtiment → 5 nuances ; décalage des travées (0 à 3) tiré du même hash, pour que les rez-de-chaussée voisins diffèrent. Corniche = teinte mélangée à 45 % de blanc, sur le bandeau uni du bas de l'atlas (v = 0,99, bloqué au bord : pas de fuite de la rangée voisine). Les colliders restent construits sur les murs simples (un quad par arête), pas sur les façades découpées.
 
 ### Réglages choisis
 
@@ -55,7 +55,18 @@ Travée 4 m, étage 3 m, corniche 0,35 m, anisotropie 4, teintes sRGB (0,93 ; 0,
 
 ### Mesuré
 
-`--release --bench --no-vsync`, Medium : place Abel-Surchamp 81,4 fps moyen (min 57,0), quais 82,0 (57,9), bord est 82,4 (61,6). Meshes visibles 255 / 395 / 387 (inchangés : un seul matériau de murs par chunk).
+Méthode de P08 : `--release --bench --no-vsync`, une passe par qualité, binaire final.
+
+| Qualité | Lieu | fps moyen | fps min | meshes visibles |
+|---|---|---|---|---|
+| Medium | Place Abel-Surchamp | 80,2 | 54,6 | 255 |
+| Medium | Quais | 79,0 | 56,7 | 395 |
+| Medium | Bord est | 84,3 | 52,5 | 387 |
+| Low | Place Abel-Surchamp | 87,5 | 45,1 | 251 |
+| Low | Quais | 86,5 | 50,6 | 387 |
+| Low | Bord est | 83,9 | 61,2 | 381 |
+
+Acceptation fps atteinte (≥ 45 en Medium). Meshes visibles inchangés par rapport à P14 : un seul matériau de murs par chunk. Pas de capture d'écran possible depuis la session (Wayland) : le rendu des façades n'a été vu que sous forme d'atlas exporté.
 
 ### À valider par l'humain
 
