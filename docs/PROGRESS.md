@@ -6,7 +6,7 @@ Dernière mise à jour : 15/12/2026 (P01).
 
 | Prompt | Sujet | Statut |
 |---|---|---|
-| P01 | Toolchain, workspace, CI | en cours (en attente du « OK merge ») |
+| P01 | Toolchain, workspace, CI | mergé (15/12/2026) |
 | P02 | Récupération des données brutes | à faire |
 | P03 | mapgen : bâtiments | à faire |
 | P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | à faire |
@@ -32,7 +32,7 @@ Dernière mise à jour : 15/12/2026 (P01).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 0/25.
+Prompts mergés sur `main` : 1/25.
 
 ## P01 — Toolchain, workspace, CI
 
@@ -64,7 +64,7 @@ Adaptateur vu au lancement : `AdapterInfo { name: "Intel(R) Iris(R) Xe Graphics 
 
 ### Reste
 
-- Après le « OK merge » : `git push`, puis vérifier que la CI est verte.
+- Vérifier que la première exécution de la CI est verte (critère d'acceptation de P01).
 
 ### Problèmes connus
 
