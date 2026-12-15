@@ -57,7 +57,7 @@ Session 720 s. Garage : rayon 6 m, vitesse < 4 m/s, cylindre de 4 m de haut, ver
 
 ### Problèmes connus / à valider par l'humain
 
-- Partie complète de 12 min (vols, poursuite, arrestation, livraison refusée puis acceptée, écran de fin, relance) : à valider par l'humain. Vérifié automatiquement : fmt, clippy, tests, lancement de 40 s sans erreur. La relance n'a tourné ni en test ECS ni en jeu.
+- Partie complète de 12 min (vols, poursuite, arrestation, livraison refusée puis acceptée, écran de fin, relance) : à valider par l'humain. Vérifié automatiquement : fmt, clippy, tests, et un lancement de 40 s avec une version temporaire (session de 5 s, relance sans touche) : 8 sessions enchaînées, map créée une seule fois, aucun avertissement ni panique. Livraison, refus et écran de fin non vus à l'écran.
 - Police par défaut ASCII : « EUR » au lieu de « € », pas d'accents (« seme », « Evasions », « Entree »).
 - Le chrono continue pendant le fondu d'arrestation.
 - Pour tester vite, il n'y a pas d'option « session courte » : modifier `SESSION_SECS` en local.
