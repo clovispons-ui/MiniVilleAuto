@@ -7,7 +7,7 @@ use std::path::Path;
 
 use mapgen::projection::{ORIGIN_LAT, ORIGIN_LON, project};
 use mapgen::types::{Landmark, MAP_VERSION, MapFile, Rect};
-use mapgen::{buildings, osm, water};
+use mapgen::{buildings, osm, svg, water};
 
 /// Zone jouable `[ouest, sud, est, nord]` en degrés (lon, lat), centrée sur l'origine.
 const PLAY_BBOX: [f64; 4] = [-0.2500, 44.9100, -0.2360, 44.9200];
@@ -159,4 +159,11 @@ fn main() {
     println!("Spawn : {spawn_label}");
     println!("Police : {police_label}");
     println!("Garage : {:?}", map.garage);
+
+    let svg = svg::render(&map);
+    fs::write(root.join("target/map_debug.svg"), &svg).expect("écriture de target/map_debug.svg");
+    println!(
+        "Aperçu : target/map_debug.svg, {:.2} Mo",
+        svg.len() as f64 / 1e6
+    );
 }

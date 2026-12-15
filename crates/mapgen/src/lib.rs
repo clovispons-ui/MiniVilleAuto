@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 pub mod buildings;
 pub mod osm;
 pub mod projection;
+pub mod svg;
 pub mod types;
 pub mod water;
 

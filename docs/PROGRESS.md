@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P03).
+Dernière mise à jour : 15/12/2026 (P04).
 
 ## Prompts
 
@@ -9,7 +9,7 @@ Dernière mise à jour : 15/12/2026 (P03).
 | P01 | Toolchain, workspace, CI | mergé (15/12/2026) |
 | P02 | Récupération des données brutes | mergé (15/12/2026) |
 | P03 | mapgen : bâtiments | mergé (15/12/2026) |
-| P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | à faire |
+| P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | fait (branche `p04-routes-eau`), en attente du « OK merge » |
 | P05 | Contrat partagé et rendu de la map | à faire |
 | P06 | Colliders et voiture arcade | à faire |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | à faire |
@@ -33,6 +33,68 @@ Dernière mise à jour : 15/12/2026 (P03).
 | P25 | Livraison | à faire |
 
 Prompts mergés sur `main` : 3/25.
+
+## P04 — mapgen : routes, eau, sol, points de jeu, aperçu SVG
+
+### Fait
+
+- `crates/mapgen/src/lib.rs` : `read_pages`, lecture commune des pages `prefixe_000.json`, `_001`… (bâtiments, eau, OSM). `buildings.rs` l'utilise et partage `project_ring`, `open_ring`, `orient` et le type GeoJSON avec `water.rs`.
+- `crates/mapgen/src/osm.rs` : lecture de tous les `osm_*.json`, fusion et dédoublonnage par (type, id) dans un `BTreeMap` (ordre stable).
+  - Routes : `highway` dans `DRIVABLE` (trunk → tertiary, leurs `_link`, unclassified, residential, living_street, service). Les ways `area=yes` sont exclus (un seul : le contour d'une surface, way 102997353).
+  - `oneway` : `yes`/`true`/`1` → sens unique ; `-1`/`reverse` → sens unique, nœuds et points retournés ; rond-point (`junction=roundabout`) sans `oneway` → sens unique, comme le veut OSM (24 ways).
+  - Chaque way est coupé sur `data_bbox` : un morceau par suite d'au moins deux nœuds consécutifs dans la zone. Les nœuds OSM restent alignés sur les points (utile pour le graphe en P10).
+  - Repères : `amenity=police|townhall|place_of_worship`, `railway=station`, `place=square`, plus les zones piétonnes nommées (`highway=pedestrian` + `area=yes`), comptées comme places. Way → centroïde de ses nœuds, sans compter deux fois le nœud de fermeture.
+  - `find_spawn`, `nearest` : choix du point d'apparition et du commissariat.
+- `crates/mapgen/src/water.rs` : eau découpée sur `data_bbox` (`geo::BooleanOps`), surfaces unies une à une (deux surfaces qui se chevauchent ne s'annulent pas), puis sol = zone moins eau. Anneaux remis au format du fichier.
+- `crates/mapgen/src/svg.rs` : aperçu `target/map_debug.svg` écrit à la main, sans dépendance (non commité, `target/` est ignoré).
+- `types.rs` : `MAP_VERSION` = 2. `MapFile` gagne `roads`, `water`, `ground`, `landmarks`, `spawn`, `police_station`, `garage`. Nouveaux types `Road`, `Area`, `Landmark`.
+- 7 tests de plus (15 au total) : filtre des classes, largeurs, `oneway` (`-1`, rond-point, `no`) et découpe, centroïde d'un way fermé, détection du spawn (tiret ou espace, casse, repli sur l'hôtel de ville), zone piétonne = place, découpe de l'eau (débordement, chevauchement, étang = trou du sol).
+
+### Format de `libourne.json` (version 2)
+
+- `roads[]` : `id` (way OSM, `u64`), `nodes` (un id OSM par point), `points` `[x, z]`, `class` (valeur de `highway`), `name`, `oneway` (dans l'ordre des points), `width` (m).
+- `water[]`, `ground[]` : `{ outer, holes }`, mêmes conventions que les bâtiments (anneaux ouverts, extérieur anti-horaire vu de dessus, trous horaires).
+- `landmarks[]` : `kind` (`police`, `townhall`, `place_of_worship`, `station`, `square`), `name`, `pos`.
+- `spawn`, `police_station`, `garage` : `[x, z]`.
+
+### Résultat de `cargo run -p mapgen --release` (4 s)
+
+| Mesure | Valeur |
+|---|---|
+| Routes | 499 morceaux (498 ways), dont **387 ways** dans la zone jouable (au moins un point dedans) : le chiffre attendu |
+| Sens unique | 296 morceaux |
+| Largeurs | 6 m : 218 ; 4 m : 125 ; 8 m : 120 ; 3 m (`lanes=1`) : 35 ; 12 m (`lanes=4`) : 1 |
+| Eau | 3 polygones, 228 851 m² |
+| Sol | 4 polygones (2 trous : les bassins), 1 756 976 m² ; eau + sol = aire de la zone (rapport 1,00000) |
+| Repères | 10 places, 5 lieux de culte, 3 police, 1 hôtel de ville, 1 gare |
+| Spawn | Place Abel Surchamp, (-138,1 ; 12,5) |
+| Police | Police Municipale, (141,0 ; -212,1) |
+| Garage | (-412,2 ; 150,7) |
+| Fichier | 1,34 Mo (aperçu SVG : 0,52 Mo) |
+
+Deux lancements donnent un fichier identique (même SHA-1).
+
+### Réglages choisis
+
+- Largeurs : `LANE_WIDTH` 3 m, `MAIN_WIDTH` 8 m (trunk → tertiary et leurs `_link`, absents des données sauf tertiary), `RESIDENTIAL_WIDTH` 6 m, `MINOR_WIDTH` 4 m. Un `lanes` illisible (« 2;3 ») retombe sur la largeur de la classe.
+- Spawn : la place OSM « Place Abel Surchamp » n'est pas une `place=square` mais une zone piétonne (way 219691070). Le nom est cherché sans casse, tiret = espace (`SPAWN_SQUARE`). Le repli prévu, le nœud de l'hôtel de ville, est **à l'intérieur** d'un bâtiment : le joueur y serait coincé.
+- Police : les données ont 3 nœuds `amenity=police`. Règle : celui qui est le plus proche du spawn (nœud 2485586866).
+- Garage : `GARAGE_LATLON` = nœud OSM 2504109387 du quai du Général d'Amade (lat 44.9136447, lon -0.2482342). Route au bord de la Dordogne, dans la zone jouable, hors bâtiment, à 310 m du spawn et 660 m du commissariat : il faut traverser la ville.
+
+### À savoir pour P05
+
+- Les routes sont déjà coupées sur `data_bbox`. Le sol couvre toute `data_bbox` sauf l'eau : rien ne dépasse.
+- Le sol est en 4 morceaux : les trois rives (la Dordogne et l'Isle coupent la zone) et une île. Deux ont un trou : les deux bassins « Retenue ».
+- La Dordogne et l'Isle forment un seul polygone d'eau après l'union (elles se rejoignent dans la zone), avec un trou : l'île.
+- `toponyme` est vide dans la BD TOPO de l'eau : la Dordogne est le grand polygone à l'ouest, l'Isle celui qui descend du nord.
+
+### Problèmes connus
+
+- **Diff de 700 lignes** hors données générées (code ~450, tests ~150, docs ~100), bien au-dessus de la limite de 400. Livré en 4 commits relisibles un par un (voir le résumé de session).
+- 35 routes font 3 m (`lanes=1`) : étroit pour une voiture. À revoir en P06 si la conduite coince (largeur minimale).
+- « Kfé des Arts » (zone piétonne d'une terrasse) compte comme une place : sans effet sur le jeu, à filtrer en P21 si besoin.
+- Les routes qui sortent puis rentrent dans la zone donnent plusieurs morceaux de même `id` (un seul cas).
+- Les nœuds `police` et `townhall` peuvent être dans un bâtiment : P13 devra faire apparaître la police sur la route la plus proche du commissariat.
 
 ## P03 — mapgen : bâtiments
 
