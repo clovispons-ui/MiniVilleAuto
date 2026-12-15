@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P07).
+Dernière mise à jour : 15/12/2026 (P08, non mergé).
 
 ## Prompts
 
@@ -13,7 +13,7 @@ Dernière mise à jour : 15/12/2026 (P07).
 | P05 | Contrat partagé et rendu de la map | mergé (15/12/2026) |
 | P06 | Colliders et voiture arcade | mergé (15/12/2026) |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | mergé (15/12/2026) |
-| P08 | Performance, éclairage, qualité | à faire |
+| P08 | Performance, éclairage, qualité | bloqué : diff de 473 lignes ajoutées (> 400), à découper avant merge (voir § P08) |
 | P09 | Caméra anti-murs, bords de la map, déblocage | à faire |
 | P10 | Graphe routier | à faire |
 | P11 | Voitures garées et vol | à faire |
@@ -35,6 +35,53 @@ Dernière mise à jour : 15/12/2026 (P07).
 Prompts mergés sur `main` : 7/25 (Avancement — projet : 28 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P08 — Performance, éclairage, qualité
+
+**Statut : bloqué, non mergé.** Le diff de la branche `p08-perf-eclairage` fait 473 lignes ajoutées et 36 supprimées (> 400 lignes ajoutées de CLAUDE.md §11.4). Découpage proposé : (a) `map/quality.rs` + `map/mod.rs` + `--low` (≈ 200 lignes) ; (b) `hud/mod.rs` + `hud/fps.rs` (≈ 185) ; (c) `hud/bench.rs` + `--bench` / `--no-vsync` (≈ 130, mesures incluses).
+
+### Fait
+
+- `map/quality.rs` : ressource `Quality { Low, Medium }` (défaut Medium, réflexion pour l'inspecteur). Système `apply_quality` : au changement de qualité ou à l'apparition d'une caméra, il pose le `DistanceFog` (linéaire, de `fin/2` à `fin`), règle le plan lointain (`fin + 10 m`) et l'ombre du soleil. Pas de `Msaa`, pas de SSAO, pas de bloom.
+- Ombres : Medium = une lumière directionnelle avec ombres, une cascade (`CascadeShadowConfigBuilder { num_cascades: 1, maximum_distance: 80 }`). Low = aucune ombre. Sol, eau et routes : `NotShadowCaster` (rien à ombrer dessous, moins de draw calls dans la passe d'ombre). Murs et toits projettent toujours.
+- Ciel uni couleur brouillard (`ClearColor`), lumière chaude (`SUN_COLOR`, 7 000 lux), ambiante bleutée (250).
+- `hud/fps.rs` : fenêtre d'une seconde (`FpsWindow::push`), renvoie (moyenne, pire seconde). Testé.
+- `hud/mod.rs` : overlay fps en haut à gauche (F3 : afficher / cacher), attribution permanente en bas à gauche, F1 bascule l'inspecteur (feature `dev`, affiché par défaut).
+- `hud/bench.rs` : `--bench` place la caméra à 3 endroits (1,8 m de haut, vers le centre), 4 s de chauffe puis 8 s de mesure ; écrit `BENCH ...` dans le log puis quitte. Les frames de plus de 0,5 s (compilation de shaders) sont ignorées.
+- `main.rs` : options `--low`, `--no-vsync` (PresentMode `AutoNoVsync`), `--bench`.
+
+### Réglages choisis
+
+Fog Low 150 m / Medium 220 m (linéaire, début à la moitié) ; plan lointain = fin + 10 m ; distance d'ombre 80 m ; soleil 7 000 lux, couleur (1,0 ; 0,78 ; 0,52) ; ambiante 250, couleur (0,55 ; 0,65 ; 0,95) ; ciel (0,16 ; 0,18 ; 0,27). Taille de la carte d'ombre : défaut Bevy (2048), inchangée.
+
+### Mesuré
+
+`--release`, `--bench --no-vsync`, une passe par qualité (carte Intel Iris Xe, Mesa ANV, Wayland). Fps moyen sur 8 s ; « min » = pire fenêtre d'une seconde ; « meshes » = entités `Mesh3d` visibles (estimation des draw calls de la passe principale).
+
+| Qualité | Lieu | fps moyen | fps min | meshes visibles |
+|---|---|---|---|---|
+| Medium | Place Abel-Surchamp | 60,4 | 27,4 | 237 |
+| Medium | Quais (garage, -412 ; 151) | 72,2 | 37,0 | 352 |
+| Medium | Bord est (540 ; 0) | 60,2 | 43,7 | 331 |
+| Low | Place Abel-Surchamp | 60,2 | 34,3 | 232 |
+| Low | Quais | 60,3 | 35,3 | 346 |
+| Low | Bord est | 60,2 | 39,2 | 325 |
+
+Medium aux 3 endroits : moyenne ≥ 45 fps (acceptation atteinte), donc **aucune réduction appliquée** (étape 5 non déclenchée). Vérification sous backend X11 (`WINIT_UNIX_BACKEND=x11`) : moyennes 60,6 / 76,2 / 60,1, pires secondes 22,5 / 25,6 / 42,7, pics à 96 fps.
+
+### À valider par l'humain
+
+1. `cargo run -p game --release` puis F3 : l'overlay se cache et revient ; en haut à gauche, « fps : moy … · min … » se met à jour chaque seconde.
+2. Attribution visible en bas à gauche, lisible mais discrète.
+3. Ambiance : ciel bleu-gris uni, lumière chaude, brouillard qui efface la ville vers 150–220 m, ombres nettes et courtes sous les murs (Medium). Comparer avec `--low` (pas d'ombres).
+4. `cargo run -p game --features dev` : F1 cache et affiche l'inspecteur.
+
+### Limites
+
+- **Plafond d'affichage** : sur ce bureau, les moyennes tournent autour de 60 fps (Wayland : seul FIFO est disponible, le mode « sans vsync » retombe sur FIFO). Le vrai gain possible au-dessus de 60 fps n'est pas mesuré ; les pires secondes (22 à 44 fps) montrent des à-coups qu'il faudra regarder sur le vrai matériel.
+- « meshes visibles » n'est pas le nombre exact de draw calls (Bevy 0.20 n'expose pas ce compteur dans ses diagnostics) ; la passe d'ombre en ajoute.
+- F1 et F3 vérifiés à la compilation seulement (pas de frappe de touches en test).
+- Le bench ne passe pas par la caméra du joueur (la position est imposée en `PostUpdate`).
 
 ## P07 — Joueur à pied, monter/descendre, caméra 3e personne
 
