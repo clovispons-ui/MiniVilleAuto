@@ -55,7 +55,7 @@ Prompts mergés sur `main` : 9/25 (Avancement — projet : 36 %).
 
 ### Mesuré
 
-Graphe : 466 nœuds, 624 arêtes (457 à sens unique), 28,6 km. Plus grande composante : **94,6 %** des nœuds (test `real_map_is_connected`). Fichier de map : 1,48 Mo.
+Graphe : 466 nœuds, 624 arêtes (457 à sens unique), 28,6 km. Plus grande composante : **94,6 %** des nœuds (test `real_map_is_connected`). Chemin apparition → commissariat : 485 m, 1,35 × la ligne droite (vérifié par le même test). Fichier de map : 1,48 Mo.
 
 ### À valider par l'humain
 

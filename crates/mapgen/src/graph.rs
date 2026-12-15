@@ -326,5 +326,17 @@ mod tests {
             g.nodes.len()
         );
         assert!(share >= 0.9, "seulement {:.1} %", share * 100.0);
+
+        // Le chemin de F2 (apparition → commissariat) existe et suit à peu près la ligne droite.
+        let (from, to) = (
+            g.nearest_node(map.spawn),
+            g.nearest_node(map.police_station),
+        );
+        let path = g.astar(from.expect("graphe vide"), to.expect("graphe vide"));
+        let line = g.path_polyline(&path.expect("commissariat injoignable"));
+        let length: f32 = line.windows(2).map(|w| dist(w[0], w[1])).sum();
+        let ratio = length / dist(map.spawn, map.police_station);
+        println!("Apparition → commissariat : {length:.0} m, {ratio:.2} × la ligne droite");
+        assert!(ratio < 2.5, "chemin trop long : {ratio:.2}");
     }
 }
