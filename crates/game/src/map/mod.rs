@@ -4,6 +4,7 @@
 mod bounds;
 #[cfg(feature = "dev")]
 mod debug;
+mod facade;
 mod geometry;
 mod quality;
 
@@ -14,9 +15,11 @@ use std::collections::HashMap;
 
 use avian3d::prelude::{Collider, CollisionLayers, RigidBody};
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use geometry::{MeshData, chunk_of, ring_centroid};
 use mapgen::types::MapFile;
 
@@ -47,7 +50,18 @@ const DISC_SIDES: u32 = 10;
 const GROUND_COLOR: Color = Color::srgb(0.76, 0.70, 0.58);
 const ROAD_COLOR: Color = Color::srgb(0.18, 0.18, 0.20);
 const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
-const WALL_COLOR: Color = Color::srgb(0.78, 0.78, 0.76);
+/// Teintes des façades (une par bâtiment, choisie par hash de l'id) : crème, ocres, gris clair.
+const FACADE_TINTS: [Color; 5] = [
+    Color::srgb(0.93, 0.87, 0.74),
+    Color::srgb(0.90, 0.80, 0.62),
+    Color::srgb(0.86, 0.72, 0.52),
+    Color::srgb(0.80, 0.79, 0.76),
+    Color::srgb(0.95, 0.91, 0.83),
+];
+/// Part de blanc mélangée à la teinte pour le bandeau de corniche.
+const CORNICE_LIGHTEN: f32 = 0.45;
+/// Filtrage anisotrope de l'atlas (façades vues en biais depuis la rue).
+const FACADE_ANISOTROPY: u16 = 4;
 const ROOF_COLOR: Color = Color::srgb(0.28, 0.28, 0.30);
 const QUAY_COLOR: Color = Color::srgb(0.55, 0.50, 0.42);
 const BARRIER_RED: Color = Color::srgb(0.80, 0.08, 0.08);
@@ -112,13 +126,43 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
 
 /// Convertit un `MeshData` en `Mesh` Bevy.
 fn to_mesh(d: MeshData) -> Mesh {
-    Mesh::new(
+    let mut m = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, d.positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, d.normals)
-    .with_inserted_indices(Indices::U32(d.indices))
+    .with_inserted_indices(Indices::U32(d.indices));
+    if !d.uvs.is_empty() {
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, d.uvs);
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, d.colors);
+    }
+    m
+}
+
+/// Atlas de façade généré dans le code (avec ses mipmaps), répété horizontalement.
+fn facade_image() -> Image {
+    let (data, levels) = facade::facade_atlas();
+    let size = Extent3d {
+        width: facade::ATLAS_SIZE,
+        height: facade::ATLAS_SIZE,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new_uninit(
+        size,
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    let mut sampler = ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    };
+    sampler.set_anisotropic_filter(FACADE_ANISOTROPY);
+    image.sampler = ImageSampler::Descriptor(sampler);
+    image
 }
 
 /// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
@@ -136,7 +180,14 @@ fn spawn_map(
     map: Res<MapData>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
+    // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche.
+    let wall = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(facade_image())),
+        perceptual_roughness: 0.95,
+        ..default()
+    });
     let mut mat = |color| {
         materials.add(StandardMaterial {
             base_color: color,
@@ -144,11 +195,10 @@ fn spawn_map(
             ..default()
         })
     };
-    let (ground, road, water, wall, roof) = (
+    let (ground, road, water, roof) = (
         mat(GROUND_COLOR),
         mat(ROAD_COLOR),
         mat(WATER_COLOR),
-        mat(WALL_COLOR),
         mat(ROOF_COLOR),
     );
     let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
@@ -210,18 +260,26 @@ fn spawn_map(
     }
     let boundary = wall_collider(&walls);
 
-    // Bâtiments : murs et toits fusionnés par chunk (cours intérieures ignorées).
-    let mut buildings: HashMap<(i32, i32), (MeshData, MeshData)> = HashMap::new();
+    // Bâtiments : murs texturés, murs simples (collider) et toits fusionnés par chunk
+    // (cours intérieures ignorées). Teinte et décalage des travées tirés du hash de l'id.
+    let linear = |c: Color| c.to_linear().to_f32_array();
+    let light = linear(Color::WHITE);
+    let mut buildings: HashMap<(i32, i32), [MeshData; 3]> = HashMap::new();
     for b in &map.buildings {
-        let (walls, roofs) = buildings
+        let [walls, plain, roofs] = buildings
             .entry(chunk_of(ring_centroid(&b.outer)))
             .or_default();
-        walls.add_walls(&b.outer, b.wall_h);
+        let h = facade::building_hash(&b.id);
+        let tint = linear(FACADE_TINTS[(h % FACADE_TINTS.len() as u64) as usize]);
+        let cornice = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * CORNICE_LIGHTEN);
+        let offset = ((h >> 8) % facade::ATLAS_COLS as u64) as f32;
+        walls.add_facade(&b.outer, b.wall_h, offset, tint, cornice);
+        plain.add_walls(&b.outer, b.wall_h);
         roofs.add_flat_polygon(&b.outer, &[], b.wall_h);
     }
     let mut wall_colliders = Vec::new();
-    for ((cx, cz), (walls, roofs)) in buildings {
-        if let Some(c) = wall_collider(&walls) {
+    for ((cx, cz), [walls, plain, roofs]) in buildings {
+        if let Some(c) = wall_collider(&plain) {
             wall_colliders.push((format!("Wall collider {cx},{cz}"), c));
         }
         spawn(&format!("Walls {cx},{cz}"), walls, &wall, true);
