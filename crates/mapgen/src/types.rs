@@ -20,6 +20,10 @@ pub struct MapFile {
     pub buildings: Vec<Building>,
     /// Routes carrossables, coupées sur `data_bbox`.
     pub roads: Vec<Road>,
+    /// Eau (Dordogne, Isle, bassins), découpée sur `data_bbox`.
+    pub water: Vec<Area>,
+    /// Sol : `data_bbox` moins l'eau.
+    pub ground: Vec<Area>,
     /// Repères OSM situés dans `data_bbox`.
     pub landmarks: Vec<Landmark>,
     /// Point d'apparition du joueur `[x, z]`.
@@ -79,6 +83,13 @@ pub struct Road {
     pub oneway: bool,
     /// Largeur de la chaussée (m).
     pub width: f32,
+}
+
+/// Polygone avec trous (eau, sol). Anneaux ouverts, même sens que `Building`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Area {
+    pub outer: Vec<[f32; 2]>,
+    pub holes: Vec<Vec<[f32; 2]>>,
 }
 
 /// Un repère OSM.

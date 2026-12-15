@@ -11,6 +11,7 @@ pub mod buildings;
 pub mod osm;
 pub mod projection;
 pub mod types;
+pub mod water;
 
 /// Lit `{prefix}_000.json`, `{prefix}_001.json`… de `dir`, dans l'ordre.
 ///
