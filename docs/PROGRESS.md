@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P11).
+Dernière mise à jour : 15/12/2026 (P12).
 
 ## Prompts
 
@@ -17,7 +17,7 @@ Dernière mise à jour : 15/12/2026 (P11).
 | P09 | Caméra anti-murs, bords de la map, déblocage | mergé (15/12/2026) |
 | P10 | Graphe routier | mergé (15/12/2026) |
 | P11 | Voitures garées et vol | mergé (15/12/2026) |
-| P12 | Niveau de recherche et HUD | à faire |
+| P12 | Niveau de recherche et HUD | fait, en attente du merge |
 | P13 | Apparition et poursuite | à faire |
 | P14 | Arrestation, évasion, déblocage de l'IA | à faire |
 | P15 | Session, garage de recel, score | à faire |
@@ -35,6 +35,54 @@ Dernière mise à jour : 15/12/2026 (P11).
 Prompts mergés sur `main` : 11/25 (Avancement — projet : 44 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P12 — Niveau de recherche et HUD
+
+**Statut : fait, en attente du « OK merge ».**
+
+### Fait
+
+- `police/rules.rs` (nouveau, sans Bevy, un test par règle) : `apply_crime(état, type, alarme, vu_par_la_police)` et `tick(état, dt, vu)`.
+  - Vol : 1 étoile au moins si l'alarme sonne ou si une police le voit. Ne s'ajoute pas à un niveau déjà atteint.
+  - Collision avec la police : 1 étoile, ou +1 si déjà recherché (maximum 3).
+  - En vue d'une police pendant la recherche : +1 étoile toutes les 45 s (temps cumulé).
+  - Hors de vue pendant 15 s × niveau : -1 étoile. Le compte repart de zéro à chaque crime qui fait monter le niveau, et quand une police voit le joueur.
+- `police/mod.rs` (nouveau) :
+  - ligne de vue : rayon avian (`cast_ray`) à 1 m de haut, d'une police vers la voiture conduite par le joueur (sinon vers le joueur), bloqué par la couche `Building` seulement (bâtiments et murs invisibles), portée 60 m ;
+  - témoin d'un vol : une police qui voit le lieu du crime ;
+  - collision : message avian `CollisionStart` entre une `Police` (qui porte `CollisionEventsEnabled`) et la voiture conduite par le joueur → `CrimeCommitted(PoliceCollision)`, une fois par police toutes les 2 s ;
+  - F4 (feature `dev`) : voiture-boîte bleue « Police », statique, à 15 m devant la caméra.
+  - Log : `crime: PoliceCollision`, `CarTheft (alarme …, vu par la police …) : recherche 0 → 1`, `recherche : 1 → 0`.
+- `hud/stars.rs` (nouveau) : 3 losanges en haut à droite (jaunes = pleins, sombres = vides), qui clignotent 2 s quand le niveau monte.
+- `core.rs` (ajouts) : ressource `WantedLevel { stars, seen_timer, escalate_timer }`, composant `Police`. Les `expect(dead_code)` de P11 sont retirés (les champs sont lus).
+- `main.rs` : ajout de `PolicePlugin` (hors périmètre du prompt, nécessaire).
+
+### Choix
+
+- **Losanges au lieu d'étoiles** : la police de caractères de Bevy (FiraMono, 95 glyphes) n'a pas « ★ ». Une police CC0 avec ce glyphe demanderait un téléchargement : à voir en P23 (menus).
+- **Portée de vue de 60 m pour tout** : la règle « vu à ≤ 60 m » du vol sert aussi pour « en vue » (montée et décroissance). À régler en P13/P24.
+- `seen_timer` compte le temps **hors** de vue (nom de PLAN §6 gardé).
+- Vu sans être recherché : rien ne se passe (pas de montée sans crime).
+
+### Réglages choisis
+
+Portée de vue 60 m, hauteur du rayon 1 m, montée toutes les 45 s, décroissance 15 s × niveau, maximum 3, délai entre deux collisions comptées 2 s. HUD : losanges de 20 px, écart 14 px, bord 2 px, clignotement 2 s à 4 Hz.
+
+### Mesuré
+
+`--release --bench --no-vsync`, Medium : place 80,8 fps moyen (min 44,1), quais 81,6 (39,1), bord est 79,5 (48,4). Le banc ne déclenche aucun crime : il mesure seulement le coût du HUD.
+
+### À valider par l'humain
+
+- Vol avec alarme (`alarm=true` dans le log) : 1 losange jaune qui clignote, puis s'éteint au bout de 15 s.
+- `--features dev`, F4 devant soi, puis voler une voiture à moins de 60 m de la police, sans mur entre les deux : 1 étoile, même sans alarme.
+- Percuter la police F4 en voiture : +1 étoile, une seule par choc. Rester en vue de la police : le niveau ne baisse pas.
+
+### Limites
+
+- Une police F4 est statique : on ne peut pas la pousser. Elle reste jusqu'à la fin de la partie, et plusieurs F4 en posent plusieurs.
+- Le rayon part du centre de la police : une police collée à un mur peut voir « à travers » le coin si son centre dépasse.
+- Le joueur à pied qui percute la police ne commet pas de crime (seule la voiture compte, comme le dit le prompt).
 
 ## P11 — Voitures garées et vol
 

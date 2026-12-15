@@ -47,6 +47,8 @@ impl Plugin for CorePlugin {
             .add_message::<EnterVehicleRequest>()
             .add_message::<ExitVehicleRequest>()
             .add_message::<CrimeCommitted>()
+            .init_resource::<WantedLevel>()
+            .register_type::<WantedLevel>()
             .insert_resource(GameRng::from_clock())
             .configure_sets(
                 Update,
@@ -144,7 +146,6 @@ pub struct Parked;
 pub struct Stolen;
 
 /// Nature d'un crime.
-#[expect(dead_code, reason = "PoliceCollision est envoyé à partir de P12")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrimeKind {
     CarTheft,
@@ -152,10 +153,6 @@ pub enum CrimeKind {
 }
 
 /// Un crime vient d'être commis à `pos` ; `alarm` : une alarme s'est déclenchée.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "lu par la police à partir de P12")
-)]
 #[derive(Message, Debug, Clone, Copy)]
 pub struct CrimeCommitted {
     pub kind: CrimeKind,
@@ -174,4 +171,21 @@ impl GameRng {
             .map_or(1, |d| d.as_nanos() as u64);
         Self(XorShift64::new(nanos))
     }
+}
+
+/// Voiture (ou agent) de police.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct Police;
+
+/// Niveau de recherche du joueur (règles : `police::rules`).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct WantedLevel {
+    /// 0 à 3 étoiles.
+    pub stars: u8,
+    /// Temps passé hors de vue de toute police (s) : fait baisser le niveau.
+    pub seen_timer: f32,
+    /// Temps cumulé en vue d'une police pendant la recherche (s) : fait monter le niveau.
+    pub escalate_timer: f32,
 }

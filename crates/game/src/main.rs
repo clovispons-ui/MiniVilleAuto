@@ -4,6 +4,7 @@ mod core;
 mod hud;
 mod map;
 mod player;
+mod police;
 mod vehicle;
 
 use avian3d::prelude::PhysicsPlugins;
@@ -37,6 +38,7 @@ fn main() {
         map::MapPlugin,
         vehicle::VehiclePlugin,
         player::PlayerPlugin,
+        police::PolicePlugin,
         hud::HudPlugin,
     ));
     if has("--low") {

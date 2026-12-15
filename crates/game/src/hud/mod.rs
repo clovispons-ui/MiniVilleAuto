@@ -1,7 +1,9 @@
-//! HUD : overlay fps (F3), attribution permanente, et bascule de l'inspecteur (F1, feature `dev`).
+//! HUD : étoiles de recherche, overlay fps (F3), attribution permanente, et bascule de
+//! l'inspecteur (F1, feature `dev`).
 
 mod bench;
 mod fps;
+mod stars;
 
 pub use bench::BenchPlugin;
 use fps::FpsWindow;
@@ -45,15 +47,16 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FpsStats>()
             .add_systems(Startup, spawn_hud)
-            .add_systems(Update, (update_fps, toggle_fps));
+            .add_systems(Update, (update_fps, toggle_fps, stars::update_stars));
         #[cfg(feature = "dev")]
         app.init_resource::<ShowInspector>()
             .add_systems(Update, toggle_inspector);
     }
 }
 
-/// Overlay fps en haut à gauche, et attribution en bas à gauche.
+/// Overlay fps en haut à gauche, étoiles en haut à droite, attribution en bas à gauche.
 fn spawn_hud(mut commands: Commands) {
+    stars::spawn_stars(&mut commands, MARGIN);
     let font = TextFont {
         font_size: FontSize::Px(FONT_SIZE),
         ..default()
