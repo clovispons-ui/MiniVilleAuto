@@ -10,7 +10,7 @@ use logic::{ease_angle, orbit_position, spring_dist, walk_velocity};
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Player, PlayerMode, Vehicle,
+    Player, PlayerBusted, PlayerMode, RoadGraph, Stolen, Vehicle,
 };
 
 // --- Réglages ---
@@ -93,7 +93,7 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
-                (on_enter_request, on_exit_request, orbit_camera)
+                (on_enter_request, on_exit_request, on_busted, orbit_camera)
                     .chain()
                     .in_set(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
@@ -287,6 +287,46 @@ fn on_exit_request(
             .insert((Visibility::Inherited, LinearVelocity::ZERO));
         next.set(PlayerMode::OnFoot);
     }
+}
+
+/// Arrêté : la voiture conduite et les voitures volées disparaissent ; le joueur réapparaît à
+/// pied sur le nœud routier le plus proche du commissariat, tourné vers lui.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn on_busted(
+    mut commands: Commands,
+    mut busted: MessageReader<PlayerBusted>,
+    map: Res<MapData>,
+    graph: Res<RoadGraph>,
+    cars: Query<(Entity, Option<&DrivenBy>, Has<Stolen>)>,
+    mut player: Single<(Entity, &mut Transform, &mut Position), With<Player>>,
+    mut cam: ResMut<OrbitCamera>,
+    mut next: ResMut<NextState<PlayerMode>>,
+) {
+    if busted.read().count() == 0 {
+        return;
+    }
+    for (car, driver, stolen) in &cars {
+        if stolen || driver.is_some_and(|d| d.0 == player.0) {
+            commands.entity(car).despawn();
+        }
+    }
+    let station = Vec2::from(map.police_station);
+    let at = graph
+        .nearest_node(map.police_station)
+        .and_then(|n| graph.nodes.get(n as usize))
+        .map_or(station, |&p| Vec2::from(p));
+    let pos = Vec3::new(at.x, HEIGHT / 2.0, at.y);
+    // Corps désactivé s'il conduisait : on écrit aussi la Position avian (voir `on_exit_request`).
+    player.1.translation = pos;
+    player.2.0 = pos;
+    commands
+        .entity(player.0)
+        .remove::<RigidBodyDisabled>()
+        .insert((Visibility::Inherited, LinearVelocity::ZERO));
+    next.set(PlayerMode::OnFoot);
+    let look = (station - at).normalize_or(Vec2::NEG_Y);
+    cam.yaw = (-look.x).atan2(-look.y);
+    cam.focus = pos;
 }
 
 /// Caméra à la souris autour du joueur (ou de la voiture conduite), suivi lissé.

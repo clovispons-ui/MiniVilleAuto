@@ -1,6 +1,7 @@
-//! HUD : étoiles de recherche, overlay fps (F3), attribution permanente, et bascule de
+//! HUD : étoiles de recherche, fondu et bandeaux (arrêté, semé), overlay fps (F3), attribution permanente, et bascule de
 //! l'inspecteur (F1, feature `dev`).
 
+mod banner;
 mod bench;
 mod fps;
 mod stars;
@@ -47,7 +48,13 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FpsStats>()
             .add_systems(Startup, spawn_hud)
-            .add_systems(Update, (update_fps, toggle_fps, stars::update_stars));
+            .add_systems(Update, (update_fps, toggle_fps, stars::update_stars))
+            .add_systems(
+                Update,
+                banner::update_banner
+                    .in_set(crate::core::GameSet::Ui)
+                    .run_if(in_state(crate::core::AppState::Playing)),
+            );
         #[cfg(feature = "dev")]
         app.init_resource::<ShowInspector>()
             .add_systems(Update, toggle_inspector);
@@ -57,6 +64,7 @@ impl Plugin for HudPlugin {
 /// Overlay fps en haut à gauche, étoiles en haut à droite, attribution en bas à gauche.
 fn spawn_hud(mut commands: Commands) {
     stars::spawn_stars(&mut commands, MARGIN);
+    banner::spawn_banner(&mut commands);
     let font = TextFont {
         font_size: FontSize::Px(FONT_SIZE),
         ..default()
