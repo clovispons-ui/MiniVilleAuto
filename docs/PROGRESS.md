@@ -80,6 +80,7 @@ Portée de vue 60 m, hauteur du rayon 1 m, montée toutes les 45 s, décroissanc
 
 ### Limites
 
+- F4 pose la police sans vérifier la place : dans un bâtiment (invisible, elle bloque la vue) ou sur une voiture garée (poussée contre un mur). Regarder une rue dégagée avant F4.
 - Une police F4 est statique : on ne peut pas la pousser. Elle reste jusqu'à la fin de la partie, et plusieurs F4 en posent plusieurs.
 - Le rayon part du centre de la police : une police collée à un mur peut voir « à travers » le coin si son centre dépasse.
 - Le joueur à pied qui percute la police ne commet pas de crime (seule la voiture compte, comme le dit le prompt).

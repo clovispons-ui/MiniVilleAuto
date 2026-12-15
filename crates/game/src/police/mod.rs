@@ -238,4 +238,55 @@ mod tests {
         assert!(!seen(&mut app, at(0.0, 0.0), at(0.0, -61.0)), "trop loin");
         assert!(seen(&mut app, at(5.0, 5.0), at(5.0, 5.0)), "même point");
     }
+
+    /// Une voiture conduite par le joueur fonce sur une police statique : un seul crime.
+    #[test]
+    fn ramming_police_counts_once() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            TransformPlugin,
+            PhysicsPlugins::default(),
+            bevy::mesh::MeshPlugin,
+            bevy::scene::ScenePlugin,
+        ))
+        .insert_resource(Gravity(Vec3::ZERO))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 64.0),
+        ))
+        .add_message::<CrimeCommitted>()
+        .add_systems(Update, ram_police);
+        let world = app.world_mut();
+        let player = world.spawn((Player, Transform::default())).id();
+        world.spawn((
+            DrivenBy(player),
+            Transform::from_xyz(0.0, 0.7, 0.0),
+            RigidBody::Dynamic,
+            Collider::cuboid(1.8, 1.4, 4.5),
+            LinearVelocity(Vec3::NEG_Z * 15.0),
+            LockedAxes::ROTATION_LOCKED.lock_translation_y(),
+        ));
+        world.spawn((
+            Police,
+            Transform::from_xyz(0.0, 0.7, -10.0),
+            RigidBody::Static,
+            Collider::cuboid(1.8, 1.4, 4.5),
+            CollisionEventsEnabled,
+        ));
+        app.finish();
+        app.cleanup();
+
+        let mut crimes = 0;
+        for _ in 0..96 {
+            app.update();
+            crimes += app
+                .world_mut()
+                .resource_mut::<Messages<CrimeCommitted>>()
+                .drain()
+                .filter(|c| c.kind == CrimeKind::PoliceCollision)
+                .count();
+        }
+        assert_eq!(crimes, 1);
+    }
 }
