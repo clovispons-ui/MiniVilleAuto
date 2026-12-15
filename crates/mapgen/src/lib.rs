@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 
 pub mod buildings;
+pub mod osm;
 pub mod projection;
 pub mod types;
 

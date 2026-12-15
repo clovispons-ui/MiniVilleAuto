@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Version du format. À incrémenter à chaque changement de structure.
-pub const MAP_VERSION: u32 = 1;
+pub const MAP_VERSION: u32 = 2;
 
 /// Contenu complet du fichier de map.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -18,6 +18,16 @@ pub struct MapFile {
     /// Zone des données (zone jouable + marge d'environ 150 m), en mètres.
     pub data_bbox: Rect,
     pub buildings: Vec<Building>,
+    /// Routes carrossables, coupées sur `data_bbox`.
+    pub roads: Vec<Road>,
+    /// Repères OSM situés dans `data_bbox`.
+    pub landmarks: Vec<Landmark>,
+    /// Point d'apparition du joueur `[x, z]`.
+    pub spawn: [f32; 2],
+    /// Commissariat `[x, z]`.
+    pub police_station: [f32; 2],
+    /// Garage de recel `[x, z]`.
+    pub garage: [f32; 2],
 }
 
 /// Rectangle aligné sur les axes, en mètres.
@@ -51,4 +61,32 @@ pub struct Building {
     pub wall_h: f32,
     /// Hauteur gouttière → sommet du toit (m).
     pub roof_h: f32,
+}
+
+/// Une route carrossable : un way OSM, ou le morceau d'un way situé dans `data_bbox`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Road {
+    /// Id du way OSM. Un way qui sort puis rentre dans la zone donne plusieurs routes de même id.
+    pub id: u64,
+    /// Nœuds OSM, un par point. Deux routes qui partagent un nœud se croisent.
+    pub nodes: Vec<u64>,
+    /// Polyligne `[x, z]`, dans le sens de circulation si `oneway`.
+    pub points: Vec<[f32; 2]>,
+    /// Valeur du tag `highway` (`primary`, `residential`…).
+    pub class: String,
+    pub name: Option<String>,
+    /// Sens unique dans l'ordre de `points` (les `oneway=-1` d'OSM sont déjà retournés).
+    pub oneway: bool,
+    /// Largeur de la chaussée (m).
+    pub width: f32,
+}
+
+/// Un repère OSM.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Landmark {
+    /// `police`, `townhall`, `place_of_worship`, `station` ou `square`.
+    pub kind: String,
+    pub name: Option<String>,
+    /// Position `[x, z]` : le nœud, ou le centroïde des nœuds d'un way.
+    pub pos: [f32; 2],
 }
