@@ -90,11 +90,11 @@ Deux lancements donnent un fichier identique (même SHA-1).
 
 ### Problèmes connus
 
-- **Diff de 700 lignes** hors données générées (code ~450, tests ~150, docs ~100), bien au-dessus de la limite de 400. Livré en 4 commits relisibles un par un (voir le résumé de session).
+- **Diff de 700 lignes ajoutées** dans `crates/` (hors données générées), bien au-dessus de la limite de 400. Le dépassement n'a été vu qu'après l'écriture du code : la session ne s'est pas arrêtée pour proposer un découpage. Le travail est rangé en 4 commits : 1/4 lecture commune (+42 / −28), 2/4 OSM (+434, lui-même au-dessus de 400 : `osm.rs` = 223 lignes de code et 120 de tests), 3/4 eau (+120), 4/4 SVG (+106). Choix du découpage laissé à l'humain avant le merge.
 - 35 routes font 3 m (`lanes=1`) : étroit pour une voiture. À revoir en P06 si la conduite coince (largeur minimale).
 - « Kfé des Arts » (zone piétonne d'une terrasse) compte comme une place : sans effet sur le jeu, à filtrer en P21 si besoin.
 - Les routes qui sortent puis rentrent dans la zone donnent plusieurs morceaux de même `id` (un seul cas).
-- Les nœuds `police` et `townhall` peuvent être dans un bâtiment : P13 devra faire apparaître la police sur la route la plus proche du commissariat.
+- Les 3 nœuds `police` (donc `police_station`) et le nœud `townhall` sont **à l'intérieur** d'une emprise de bâtiment (vérifié). P13 devra faire apparaître la police sur la route la plus proche de `police_station`. Le spawn et le garage sont hors bâtiment (vérifié).
 
 ## P03 — mapgen : bâtiments
 
