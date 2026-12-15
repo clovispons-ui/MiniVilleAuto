@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P06).
+Dernière mise à jour : 15/12/2026 (P07).
 
 ## Prompts
 
@@ -12,7 +12,7 @@ Dernière mise à jour : 15/12/2026 (P06).
 | P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | mergé (15/12/2026) |
 | P05 | Contrat partagé et rendu de la map | mergé (15/12/2026) |
 | P06 | Colliders et voiture arcade | mergé (15/12/2026) |
-| P07 | Joueur à pied, monter/descendre, caméra 3e personne | à faire |
+| P07 | Joueur à pied, monter/descendre, caméra 3e personne | mergé (15/12/2026) |
 | P08 | Performance, éclairage, qualité | à faire |
 | P09 | Caméra anti-murs, bords de la map, déblocage | à faire |
 | P10 | Graphe routier | à faire |
@@ -32,7 +32,40 @@ Dernière mise à jour : 15/12/2026 (P06).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 6/25 (Avancement — projet : 24 %).
+Prompts mergés sur `main` : 7/25 (Avancement — projet : 28 %).
+
+**M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P07 — Joueur à pied, monter/descendre, caméra 3e personne
+
+### Fait
+
+- `core.rs` (ajouts seulement) : `Player`, état `PlayerMode { OnFoot, Driving }`, `DrivenBy(Entity)` (sur le véhicule), messages `EnterVehicleRequest { vehicle }` et `ExitVehicleRequest` (API `Message` / `MessageReader` / `MessageWriter` de Bevy 0.20), enregistrés dans `CorePlugin`.
+- `player/logic.rs` : maths pures testées (`walk_velocity`, `ease_angle`, `orbit_position`).
+- `player/mod.rs` : capsule (r 0,35, h 1,8), corps dynamique, rotations et Y verrouillés, vitesse écrite directement (4 m/s, 7 m/s avec Maj, relative à la caméra). E à moins de 3 m (en plan, centre à centre) → `EnterVehicleRequest` ; le joueur est caché + `RigidBodyDisabled`. E en voiture à < 3 m/s : côté gauche puis droit si la capsule n'y recouvre rien (`SpatialQuery::shape_intersections`, murs, voitures, police), sinon refus dans le log. Caméra orbitale : souris (lacet libre, tangage −0,1…1,2 rad), distance 4 m à pied / 7 m en voiture, focus lissé (10/s). Curseur capturé au lancement, Échap le libère, clic gauche le recapture. En voiture, sans souris, le lacet revient derrière la voiture (2/s).
+- `vehicle/mod.rs` : réaction aux messages seulement (`DrivenBy` posé/retiré, `VehicleInput` remis à zéro à la sortie) ; le clavier remplit le `VehicleInput` des véhicules `DrivenBy`. Caméra de suivi P06 et `KeyboardDriven` supprimés. Nouvelle fonction publique `road_dir_near`.
+- `main.rs` : `PlayerPlugin` ajouté, `spawn_camera` retiré (la caméra est créée par le joueur).
+- Test d'intégration headless : monter (joueur caché, état Driving), sortie refusée avec murs des deux côtés, sortie à gauche une fois les murs retirés. Il a attrapé un conflit de requêtes (B0001) qui aurait fait paniquer le jeu.
+
+### Réglages choisis
+
+Marche 4 / course 7 m/s ; portée d'entrée 3 m ; sortie max 3 m/s, décalage latéral 1,6 m ; caméra 4 m / 7 m, focus +1,2 m, sensibilité 0,0025 rad/px, tangage initial 0,35 rad. Joueur apparaît 2,8 m derrière la voiture-boîte (sur l'axe de la route).
+
+### Mesuré
+
+`--release` 30 s : ≈ 60 fps (plafond vsync), aucun panic ni warn. 15 tests game + 15 mapgen verts, clippy propre.
+
+### À valider par l'humain
+
+Parcours M1 complet à la main : apparaître, monter (E), rouler dans une rue, s'arrêter, descendre (E), marcher (Maj = course), remonter ; souris = orbite, Échap = curseur libéré ; sortie refusée collé à un mur des deux côtés ; fluidité sur l'Iris Xe.
+
+### Limites
+
+- Portée d'entrée mesurée au centre de la voiture (3 m ≈ 0,9 m devant le pare-chocs) ; à revoir avec les vrais modèles (P19).
+- Pas d'anti-murs pour la caméra (P09). Capsule bleue provisoire, sans orientation visible (P20).
+- Le joueur désactivé reste à son ancien emplacement pendant la conduite (sans effet : corps désactivé, caché).
+- Sortie testée par recouvrement de la capsule et non par shape cast : même résultat, plus simple.
+- Un clic gauche recapture le curseur : il peut aussi cliquer dans l'inspecteur en `dev`.
 
 ## P06 — Colliders et voiture arcade
 
