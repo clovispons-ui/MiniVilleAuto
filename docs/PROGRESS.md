@@ -9,7 +9,7 @@ Dernière mise à jour : 15/12/2026 (P04).
 | P01 | Toolchain, workspace, CI | mergé (15/12/2026) |
 | P02 | Récupération des données brutes | mergé (15/12/2026) |
 | P03 | mapgen : bâtiments | mergé (15/12/2026) |
-| P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | fait (branche `p04-routes-eau`), en attente du « OK merge » |
+| P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | mergé (15/12/2026) |
 | P05 | Contrat partagé et rendu de la map | à faire |
 | P06 | Colliders et voiture arcade | à faire |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | à faire |
@@ -32,7 +32,7 @@ Dernière mise à jour : 15/12/2026 (P04).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 3/25.
+Prompts mergés sur `main` : 4/25.
 
 ## P04 — mapgen : routes, eau, sol, points de jeu, aperçu SVG
 
