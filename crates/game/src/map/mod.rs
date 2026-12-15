@@ -67,7 +67,14 @@ impl Plugin for MapPlugin {
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
             .add_systems(Update, apply_quality)
-            .add_systems(OnEnter(AppState::Playing), spawn_map);
+            // Une seule fois : revenir dans `Playing` (nouvelle session, P15) garde la map.
+            .add_systems(
+                OnTransition {
+                    exited: AppState::Loading,
+                    entered: AppState::Playing,
+                },
+                spawn_map,
+            );
         #[cfg(feature = "dev")]
         app.init_resource::<debug::ShowGraph>().add_systems(
             Update,

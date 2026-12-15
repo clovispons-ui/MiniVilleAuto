@@ -12,8 +12,10 @@ pub enum AppState {
     /// Chargement de `libourne.json`.
     #[default]
     Loading,
-    /// La map est prête, le jeu tourne.
+    /// La map est prête, le jeu tourne. Chaque entrée dans cet état démarre une session.
     Playing,
+    /// Chrono écoulé : écran de fin (Entrée relance une session).
+    SessionEnd,
 }
 
 /// Ordre d'exécution des systèmes de jeu dans `Update` : entrées, simulation, IA, interface.
@@ -48,6 +50,9 @@ impl Plugin for CorePlugin {
             .add_message::<ExitVehicleRequest>()
             .add_message::<CrimeCommitted>()
             .add_message::<PlayerBusted>()
+            .add_message::<CarDelivered>()
+            .init_resource::<SessionClock>()
+            .init_resource::<SessionScore>()
             .init_resource::<WantedLevel>()
             .register_type::<WantedLevel>()
             .insert_resource(GameRng::from_clock())
@@ -163,7 +168,6 @@ pub struct CrimeCommitted {
 
 /// Le joueur vient d'être arrêté (après le fondu au noir) : chaque plugin remet sa part à zéro
 /// (police supprimée, étoiles à 0, joueur à pied devant le commissariat, voiture volée supprimée).
-// TODO(P15) : la session retire 50 % du butin en lisant ce message.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct PlayerBusted;
 
@@ -195,4 +199,26 @@ pub struct WantedLevel {
     pub seen_timer: f32,
     /// Temps cumulé en vue d'une police pendant la recherche (s) : fait monter le niveau.
     pub escalate_timer: f32,
+}
+
+/// Temps restant de la session (s).
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct SessionClock {
+    pub remaining: f32,
+}
+
+/// Score de la session en cours.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SessionScore {
+    /// Butin (€).
+    pub loot: u32,
+    pub deliveries: u32,
+    pub busts: u32,
+    pub escapes: u32,
+}
+
+/// Une voiture volée vient d'être livrée au garage de recel ; `value` = prix touché (€).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct CarDelivered {
+    pub value: u32,
 }
