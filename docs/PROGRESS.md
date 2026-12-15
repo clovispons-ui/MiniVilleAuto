@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P13).
+Dernière mise à jour : 15/12/2026 (P14).
 
 ## Prompts
 
@@ -19,7 +19,7 @@ Dernière mise à jour : 15/12/2026 (P13).
 | P11 | Voitures garées et vol | mergé (15/12/2026) |
 | P12 | Niveau de recherche et HUD | mergé (15/12/2026) |
 | P13 | Apparition et poursuite | mergé (15/12/2026) |
-| P14 | Arrestation, évasion, déblocage de l'IA | à faire |
+| P14 | Arrestation, évasion, déblocage de l'IA | mergé (15/12/2026) |
 | P15 | Session, garage de recel, score | à faire |
 | P16 | Télémétrie, build de playtest, protocole | à faire |
 | P17 | Façades | à faire |
@@ -32,9 +32,46 @@ Dernière mise à jour : 15/12/2026 (P13).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 13/25 (Avancement — projet : 52 %).
+Prompts mergés sur `main` : 14/25 (Avancement — projet : 56 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P14 — Arrestation, évasion, déblocage de l'IA
+
+**Statut : mergé (15/12/2026).**
+
+### Fait
+
+- `core.rs` : message `PlayerBusted` (ajout seul), avec `TODO(P15)` pour la perte de 50 % du butin.
+- `police/rules.rs` : `arrest_step` (pur, testé). En voiture : vitesse < 2 m/s et police à moins de 5 m pendant 2 s (le compteur repart de 0 dès qu'une condition manque). À pied : police à moins de 4 m, immédiat. Seulement si recherché (≥ 1 étoile). Toute `Police` compte, y compris celles de F4.
+- `police/ai.rs` : `unstick` (pur, testé) : sous 1 m/s en accélérant pendant 2,5 s → marche arrière volant inversé 1,2 s. Le compteur « bloquée » ne repart de 0 qu'après 3 s de conduite normale, sinon l'aller-retour contre un mur le remettrait sans cesse à 0. `teleport_points` : sommets du chemin devant la police, à plus de 12 m (le chemin contient les points des courbes), sans le dernier (le joueur).
+- `police/mod.rs` :
+  - système `arrest` : à l'arrestation, ressource `Arrest` = 1 s de fondu ; à la fin, étoiles à 0, toutes les polices supprimées, `PlayerBusted` envoyé. Test ECS `busted_on_foot_after_fade` ;
+  - `chase` : déblocage, puis si bloquée > 10 s **et** hors de vue (hors du champ de la caméra ou derrière un bâtiment), téléportation sur le premier sommet libre du chemin (test de recouvrement de la caisse), via `commands` (`SpatialQuery` lit déjà `Position`/`Rotation`).
+- `player/mod.rs` : `on_busted` supprime la voiture conduite et **toutes** les voitures `Stolen`, pose le joueur à pied sur le nœud du graphe le plus proche du commissariat, caméra tournée vers lui.
+- `hud/banner.rs` (nouveau) : voile noir (s'assombrit pendant la seconde d'arrestation, revient en 0,5 s), bandeau « ARRETE » (rouge) 2 s, « SEME ! » (vert) 2 s quand le niveau tombe à 0 sans arrestation.
+
+### Réglages choisis
+
+Arrestation : voiture < 2 m/s, < 5 m (centre à centre), 2 s ; à pied < 4 m. Fondu 1 s, retour 0,5 s, bandeaux 2 s, texte 56 px. Déblocage : < 1 m/s pendant 2,5 s, recul 1,2 s, conduite libre 3 s pour remettre « bloquée » à 0, téléportation après 10 s, saut ≥ 12 m.
+
+### Mesuré
+
+`--release --bench --no-vsync`, Medium : Abel-Surchamp 79,9 fps moyen (min 44,5), Quais 79,7 (min 55,5), Bord est 82,6 (min 59,2). Le chemin arrestation → réapparition n'a tourné qu'en test ECS, pas dans le jeu.
+
+### À valider par l'humain
+
+1. En voiture : se faire rattraper (ou F4 puis percuter pour 1 étoile), s'arrêter collé à la police 2 s → écran noir, « ARRETE », à pied devant le commissariat, voiture disparue, 0 étoile. Tester aussi une police arrivée **par l'arrière** (centre à centre ≈ 4,6 m, proche de la limite de 5 m).
+2. À pied avec 1 étoile : laisser une police approcher à moins de 4 m → même résultat.
+3. 1 étoile : casser la ligne de vue dans les ruelles 15 s → « SEME ! » et les polices s'en vont.
+4. 5 minutes de poursuite : aucune police coincée plus de 10 s (le log affiche `police : bloquée … téléportée`).
+
+### Limites
+
+- Les bandeaux sont sans accents (« ARRETE », « SEME ! ») : la police de caractères par défaut de Bevy n'a que l'ASCII. Une police avec accents demande un asset (P23).
+- Pendant la seconde de fondu, le joueur peut encore bouger.
+- Le joueur réapparaît sur le nœud routier le plus proche du commissariat, pas forcément juste devant la porte.
+- La téléportation peut échouer si tous les sommets devant sont occupés : on réessaie à l'image suivante.
 
 ## P13 — Apparition et poursuite
 
