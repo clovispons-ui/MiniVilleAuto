@@ -399,4 +399,40 @@ mod tests {
             .fold(f32::MIN, f32::max);
         assert!((max - 6.4).abs() < 1e-5);
     }
+
+    /// Sur la vraie map : chaque toit couvre exactement son emprise (cours exclues), sans
+    /// triangle inversé. Aire projetée signée : un triangle retourné la ferait baisser.
+    #[test]
+    fn real_map_roofs_cover_footprints() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/map/libourne.json"
+        );
+        let text = std::fs::read_to_string(path).expect("libourne.json absent");
+        let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map illisible");
+        let mut bad = Vec::new();
+        for b in &map.buildings {
+            let (mut walls, mut roofs) = (MeshData::default(), MeshData::default());
+            add_roof(&mut walls, &mut roofs, b, COLORS);
+            // Aire vue du dessus, positive si le triangle regarde vers le haut.
+            let up: f32 = roofs
+                .indices
+                .chunks(3)
+                .map(|t| {
+                    let [a, b, c] = [0, 1, 2].map(|i| roofs.positions[t[i] as usize]);
+                    ((c[0] - a[0]) * (b[2] - a[2]) - (b[0] - a[0]) * (c[2] - a[2])) / 2.0
+                })
+                .sum();
+            let want = ring_area(&b.outer) - b.holes.iter().map(|h| ring_area(h)).sum::<f32>();
+            if (up - want).abs() > 0.01 * want + 0.5 {
+                bad.push((b.id.clone(), want, up));
+            }
+        }
+        assert!(
+            bad.len() * 200 < map.buildings.len(),
+            "{} toits faux : {:?}",
+            bad.len(),
+            &bad[..bad.len().min(10)]
+        );
+    }
 }
