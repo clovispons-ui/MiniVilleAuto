@@ -49,7 +49,7 @@ Prompts mergés sur `main` : 8/25 (Avancement — projet : 32 %).
 
 ### Choix
 
-- **Ponts fermés.** Le Pont de Pierre et ses deux tronçons d'accès traversent la Dordogne dans la zone jouable. Le mur d'eau est continu, donc ils sont fermés par une barrière à chaque rive. Pour les rouvrir, il faudrait des parapets et une coupure du mur d'eau : à voir plus tard si besoin.
+- **Ponts fermés.** Deux ponts traversent l'eau dans la zone jouable : le Pont de Pierre (deux chaussées OSM, 26799156 et 26799149, vers l'ouest, au-delà de la zone) et un pont sans nom au sud (way 75302353, de (-98 ; -462) à (-154 ; -506)). Le mur d'eau est continu, donc ils sont fermés par une barrière à chaque rive. Pour les rouvrir, il faudrait des parapets et une coupure du mur d'eau : à voir plus tard si besoin.
 - Les murs invisibles sont sur la couche `Building` (voitures, joueur et police s'y cognent, la place de sortie de voiture en tient compte). La caméra les exclut grâce au marqueur `Boundary`. `core.rs` n'a pas changé.
 - R refuse les points à moins de 2,5 m d'un mur invisible : jamais sur un pont fermé, dans l'eau ou contre le bord.
 
@@ -69,7 +69,9 @@ Caméra : sonde 0,2 m, marge 0,1 m, distance min 0,5 m, retour 2 /s (≈ 86 % en
 
 ### Limites
 
-- Ponts fermés (voir Choix). Le Pont de Pierre est toujours dessiné à y = 0,02 au-dessus de l'eau, sans tablier.
+- **Ponts fermés, rive opposée inaccessible** : la bande de terre au-delà du pont sud (z < -506 environ) est dans la zone mais inatteignable. Les ponts sont dessinés à y = 0,02 au-dessus de l'eau, sans tablier. À valider par l'humain.
+- R prend le point de route jouable le plus proche, mais écarte tout un segment si son projeté tombe à moins de 2,5 m d'un mur invisible. Coincé contre une barrière au bout d'une route, on peut donc atterrir dans une rue voisine.
+- À pied, R ne tourne pas la caméra dans le sens de la route (seule la voiture est orientée).
 - R choisit le point de route le plus proche à vol d'oiseau. Il peut tomber dans la rue voisine, de l'autre côté d'un bâtiment.
 - Les parois de quai existent aussi sur les découpes de l'eau au bord de `data_bbox`, hors zone jouable, dans le brouillard.
 
