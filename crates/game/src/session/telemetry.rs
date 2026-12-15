@@ -93,7 +93,9 @@ fn begin(mut tel: ResMut<Telemetry>) {
         .map_or(0, |d| d.as_secs());
     let (date, full) = stamp(secs);
     *tel = Telemetry {
-        path: Some(PathBuf::from(format!("playtests/{date}/session_{full}.csv"))),
+        path: Some(PathBuf::from(format!(
+            "playtests/{date}/session_{full}.csv"
+        ))),
         rows: vec![HEADER.to_string()],
         ..default()
     };
@@ -168,8 +170,14 @@ fn record(
     if tel.win_time >= FPS_PERIOD {
         let avg = tel.win_frames as f32 / tel.win_time;
         let min = 1.0 / tel.win_worst;
-        tel.rows
-            .push(row(t, "fps_sample", pos, stars, avg, &format!("min={min:.0}")));
+        tel.rows.push(row(
+            t,
+            "fps_sample",
+            pos,
+            stars,
+            avg,
+            &format!("min={min:.0}"),
+        ));
         (tel.win_time, tel.win_frames, tel.win_worst) = (0.0, 0, 0.0);
     }
 }

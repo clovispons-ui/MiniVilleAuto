@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P15).
+Dernière mise à jour : 15/12/2026 (P16).
 
 ## Prompts
 
@@ -21,7 +21,7 @@ Dernière mise à jour : 15/12/2026 (P15).
 | P13 | Apparition et poursuite | mergé (15/12/2026) |
 | P14 | Arrestation, évasion, déblocage de l'IA | mergé (15/12/2026) |
 | P15 | Session, garage de recel, score | mergé (15/12/2026) |
-| P16 | Télémétrie, build de playtest, protocole | à faire |
+| P16 | Télémétrie, build de playtest, protocole | mergé (15/12/2026) |
 | P17 | Façades | à faire |
 | P18 | Toits | à faire |
 | P19 | Voitures CC0 | à faire |
@@ -32,11 +32,39 @@ Dernière mise à jour : 15/12/2026 (P15).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 15/25 (Avancement — projet : 60 %).
+Prompts mergés sur `main` : 16/25 (Avancement — projet : 64 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P16 — Télémétrie, build de playtest, protocole
+
+**Statut : mergé (15/12/2026).**
+
+### Fait
+
+- `session/telemetry.rs` (nouveau, branché par `session/mod.rs`) : un CSV par session dans `playtests/<date>/session_<date>_<heure>.csv` (relatif au dossier de lancement, UTC). Colonnes `t,event,x,z,stars,fps,detail`. Évènements : `session_start`, `theft` (`alarm=`), `stars_changed` (`0->1`), `pursuit_start`, `pursuit_end` (`escaped` via `logic::escaped`, ou `busted`), `delivery` (prix), `delivery_refused`, `unstuck_R`, `fps_sample` toutes les 5 s (moyenne, `min=` de la pire image), `session_end` (score). Lignes en mémoire, écrites à `OnEnter(SessionEnd)` ou à la fermeture (`AppExit`, ligne `quit`). Fonctions pures testées : date UTC sans dépendance (`civil_from_days`, `stamp`), format de ligne.
+- `map/mod.rs` (hors périmètre, 1 changement) : la map est lue d'abord dans `<dossier du binaire>/assets/map/libourne.json`, sinon dans le dépôt (chemin de compilation). Sans ça, l'archive ne marchait que sur la machine de dev. Le chemin utilisé est écrit dans le log.
+- `tools/package.sh` : build release, puis `dist/minivilleauto-<version>-linux-x86_64.tar.gz` (binaire `minivilleauto`, `assets/`, `README.txt` avec commandes, contrôles, télémétrie, attribution). `dist/` était déjà dans `.gitignore`.
+- `docs/PLAYTEST.md` : protocole (PLAN §10), consigne de 30 s, grille d'observation, 5 questions, colonnes du CSV, modèle de `notes.md`.
+
+### Vérifié automatiquement
+
+fmt, clippy, tests. Partie lancée 25 s puis Ctrl+C : CSV écrit (en-tête, `session_start`, `fps_sample`, `quit`). Archive décompressée dans un dossier temporaire et lancée depuis un autre dossier, sans `CARGO_MANIFEST_DIR` : map lue dans le dossier décompressé, CSV écrit dans le dossier de lancement, ≈ 60 fps.
+
+### Reste / à valider par l'humain
+
+- Une session complète avec vol, poursuite, livraison : vérifier que toutes les lignes attendues apparaissent dans le CSV (seuls `session_start`, `fps_sample` et `quit` ont été vus).
+- Lancer l'archive sur une autre machine (bibliothèques système : alsa, udev, Vulkan).
+- Playtest n°1 avec 3 à 5 personnes selon `docs/PLAYTEST.md`, puis R4.
+
+### Problèmes connus
+
+- Les CSV vont dans le dossier de lancement : lancer le jeu depuis le dossier de l'archive.
+- Un crash (panique) perd les lignes de la session en cours (écriture seulement en fin de session ou à la fermeture propre).
+- `session_start` a une position 0,0 (le joueur n'est pas encore créé à cet instant).
+- Archive ≈ 46 Mo.
 
 ## P15 — Session, garage de recel, score
 
