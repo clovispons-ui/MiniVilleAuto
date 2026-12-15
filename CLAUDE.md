@@ -127,17 +127,16 @@ Moins de 500 draw calls : les bâtiments sont fusionnés par chunk de 100 m. Bro
 1. Lis `docs/PROGRESS.md`, la section de `docs/PLAN.md` utile au prompt et `git log --oneline -15`.
 2. Crée la branche `pNN-sujet` depuis `main` (NN = numéro du prompt).
 3. Avance par petites étapes et lance `cargo check` après chacune.
-4. Diff de 400 lignes maximum (hors données générées). Si c'est plus gros, arrête-toi et propose un découpage.
-5. Ajoute des tests unitaires pour toute logique pure nouvelle.
-6. Lance `cargo fmt --all`, puis clippy, puis les tests : tout doit passer.
-7. Mets à jour `docs/PROGRESS.md` : ce qui est fait, ce qui reste, les problèmes connus, les valeurs de réglage choisies.
-8. Commite sur la branche. Message en français, au format Conventional Commits.
-9. Termine par un message en français avec 4 parties :
+4. Ajoute des tests unitaires pour toute logique pure nouvelle.
+5. Lance `cargo fmt --all`, puis clippy, puis les tests : tout doit passer.
+6. Mets à jour `docs/PROGRESS.md` : ce qui est fait, ce qui reste, les problèmes connus, les valeurs de réglage choisies.
+7. Commite sur la branche. Message en français, au format Conventional Commits.
+8. Termine par un message en français avec 4 parties :
    - **Ce qui a changé** : les fichiers et leur rôle.
    - **Comment ça marche** : 3 à 6 points pour un débutant Rust. Nomme les concepts Rust et Bevy utilisés.
    - **À tester toi-même** : étapes numérotées, et ce que l'humain doit voir à l'écran.
    - **Limites et risques connus.**
-10. Ne merge pas. Attends le « OK merge » de l'humain. Ensuite : merge sur `main` en fast-forward, puis `git push`.
+9. Ne merge pas. Attends le « OK merge » de l'humain. Ensuite : merge sur `main` en fast-forward, puis `git push`.
 
 **Avancement, toujours affiché.** Chaque message à l'humain (points d'étape comme message final) commence par une ligne :
 `Avancement — prompt PNN : X % · projet : Y % (N/25 prompts mergés)`.
