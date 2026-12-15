@@ -1,0 +1,163 @@
+//! Chargement de la map et rendu : un mesh fusionné par chunk de 100 m et par matériau.
+
+mod geometry;
+
+use std::collections::HashMap;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use geometry::{MeshData, chunk_of, ring_centroid};
+use mapgen::types::MapFile;
+
+use crate::core::{AppState, MapData};
+
+/// Fichier de map, lu une fois au démarrage.
+const MAP_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/map/libourne.json"
+);
+
+const ROAD_Y: f32 = 0.02;
+const WATER_Y: f32 = -1.5;
+/// Côtés des disques posés à chaque sommet de route (bouchent les joints).
+const DISC_SIDES: u32 = 10;
+
+const GROUND_COLOR: Color = Color::srgb(0.76, 0.70, 0.58);
+const ROAD_COLOR: Color = Color::srgb(0.18, 0.18, 0.20);
+const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
+const WALL_COLOR: Color = Color::srgb(0.78, 0.78, 0.76);
+const ROOF_COLOR: Color = Color::srgb(0.28, 0.28, 0.30);
+
+pub struct MapPlugin;
+
+impl Plugin for MapPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, (load_map, spawn_lights))
+            .add_systems(OnEnter(AppState::Playing), spawn_map);
+    }
+}
+
+/// Lit le fichier de map, l'insère comme ressource, puis passe en `Playing`.
+fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
+    let text = std::fs::read_to_string(MAP_PATH).unwrap_or_else(|e| {
+        panic!("map introuvable ({MAP_PATH}) : {e}. Lance `cargo run -p mapgen --release`.")
+    });
+    let map: MapFile =
+        serde_json::from_str(&text).expect("libourne.json illisible : régénère la map avec mapgen");
+    assert_eq!(
+        map.version,
+        mapgen::types::MAP_VERSION,
+        "mauvaise version de map : régénère-la avec mapgen"
+    );
+    commands.insert_resource(MapData(map));
+    next.set(AppState::Playing);
+}
+
+/// Soleil sans ombres + lumière ambiante.
+fn spawn_lights(mut commands: Commands) {
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::WHITE,
+        brightness: 300.0,
+        ..default()
+    });
+    commands.spawn((
+        Name::new("Sun"),
+        DirectionalLight {
+            illuminance: 9_000.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(-1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+
+/// Convertit un `MeshData` en `Mesh` Bevy.
+fn to_mesh(d: MeshData) -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, d.positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, d.normals)
+    .with_inserted_indices(Indices::U32(d.indices))
+}
+
+/// Construit tous les meshes de la ville.
+fn spawn_map(
+    mut commands: Commands,
+    map: Res<MapData>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut mat = |color| {
+        materials.add(StandardMaterial {
+            base_color: color,
+            perceptual_roughness: 0.95,
+            ..default()
+        })
+    };
+    let (ground, road, water, wall, roof) = (
+        mat(GROUND_COLOR),
+        mat(ROAD_COLOR),
+        mat(WATER_COLOR),
+        mat(WALL_COLOR),
+        mat(ROOF_COLOR),
+    );
+
+    let mut spawn = |name: &str, data: MeshData, material: &Handle<StandardMaterial>| {
+        if !data.is_empty() {
+            commands.spawn((
+                Name::new(name.to_string()),
+                Mesh3d(meshes.add(to_mesh(data))),
+                MeshMaterial3d(material.clone()),
+            ));
+        }
+    };
+
+    // Sol et eau : quelques gros polygones, un mesh chacun (les trous sont gérés par earcut).
+    let areas = |areas: &[mapgen::types::Area], y| {
+        let mut d = MeshData::default();
+        for a in areas {
+            d.add_flat_polygon(&a.outer, &a.holes, y);
+        }
+        d
+    };
+    spawn("Ground", areas(&map.ground, 0.0), &ground);
+    spawn("Water", areas(&map.water, WATER_Y), &water);
+
+    // Bâtiments : murs et toits fusionnés par chunk (cours intérieures ignorées).
+    let mut buildings: HashMap<(i32, i32), (MeshData, MeshData)> = HashMap::new();
+    for b in &map.buildings {
+        let (walls, roofs) = buildings
+            .entry(chunk_of(ring_centroid(&b.outer)))
+            .or_default();
+        walls.add_walls(&b.outer, b.wall_h);
+        roofs.add_flat_polygon(&b.outer, &[], b.wall_h);
+    }
+    for ((cx, cz), (walls, roofs)) in buildings {
+        spawn(&format!("Walls {cx},{cz}"), walls, &wall);
+        spawn(&format!("Roofs {cx},{cz}"), roofs, &roof);
+    }
+
+    // Routes : un quad par segment, un disque par sommet, fusionnés par chunk.
+    let mut roads: HashMap<(i32, i32), MeshData> = HashMap::new();
+    for r in &map.roads {
+        for w in r.points.windows(2) {
+            let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
+            roads
+                .entry(chunk_of(mid))
+                .or_default()
+                .add_road_segment(w[0], w[1], r.width, ROAD_Y);
+        }
+        for p in &r.points {
+            roads
+                .entry(chunk_of(*p))
+                .or_default()
+                .add_disc(*p, r.width / 2.0, DISC_SIDES, ROAD_Y);
+        }
+    }
+    for ((cx, cz), data) in roads {
+        spawn(&format!("Roads {cx},{cz}"), data, &road);
+    }
+}

@@ -1,44 +1,52 @@
 //! MiniVilleAuto : point d'entrée du jeu.
-//!
-//! P01 : une fenêtre avec un cube éclairé et une caméra, pour valider la chaîne de compilation.
 
+mod core;
+mod map;
+
+use bevy::diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin};
 use bevy::prelude::*;
 
 fn main() {
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins)
-        .add_systems(Startup, spawn_test_scene);
+    app.add_plugins((
+        DefaultPlugins,
+        FrameTimeDiagnosticsPlugin::default(),
+        LogDiagnosticsPlugin::default(),
+        core::CorePlugin,
+        map::MapPlugin,
+    ))
+    .add_systems(Startup, spawn_camera);
 
-    // Inspecteur de debug, seulement avec `--features dev`.
+    // Inspecteur de debug et caméra libre, seulement avec `--features dev`.
     #[cfg(feature = "dev")]
     app.add_plugins((
         bevy_inspector_egui::bevy_egui::EguiPlugin::default(),
         bevy_inspector_egui::quick::WorldInspectorPlugin::default(),
+        bevy::camera_controller::free_camera::FreeCameraPlugin,
     ));
 
     app.run();
 }
 
-/// Crée la scène de test : un cube, une lumière et une caméra.
-fn spawn_test_scene(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    commands.spawn((
-        Name::new("Cube"),
-        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
-        MeshMaterial3d(materials.add(Color::srgb_u8(124, 144, 255))),
-        Transform::from_xyz(0.0, 0.5, 0.0),
-    ));
-    commands.spawn((
-        Name::new("Light"),
-        PointLight::default(),
-        Transform::from_xyz(4.0, 8.0, 4.0),
-    ));
-    commands.spawn((
-        Name::new("Camera"),
-        Camera3d::default(),
-        Transform::from_xyz(-2.5, 4.5, 9.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+/// Caméra au-dessus de la place. En `dev` : caméra libre (WASD + clic droit, Shift = vite, QE = haut/bas).
+fn spawn_camera(mut commands: Commands) {
+    let camera = commands
+        .spawn((
+            Name::new("Camera"),
+            Camera3d::default(),
+            Transform::from_xyz(-138.0, 90.0, 120.0)
+                .looking_at(Vec3::new(-138.0, 0.0, 12.0), Vec3::Y),
+        ))
+        .id();
+
+    #[cfg(feature = "dev")]
+    commands
+        .entity(camera)
+        .insert(bevy::camera_controller::free_camera::FreeCamera {
+            walk_speed: 40.0,
+            run_speed: 160.0,
+            ..default()
+        });
+    #[cfg(not(feature = "dev"))]
+    let _ = camera;
 }

@@ -8,13 +8,16 @@ publish.workspace = true
 
 [dependencies]
 bevy = "0.20.1"
+mapgen = { path = "../mapgen" }
+earcut = "0.4"
+serde_json = "1"
 avian3d = "0.8.0"
 bevy-inspector-egui = { version = "0.38.0", optional = true }
 
 [features]
 # Local uniquement : édition de liens dynamique (recompilation rapide) + inspecteur.
-dev = ["bevy/dynamic_linking", "dep:bevy-inspector-egui"]
+dev = ["bevy/dynamic_linking", "bevy/free_camera", "dep:bevy-inspector-egui"]
 
-# shortcut: dépendances déclarées avant d'être utilisées (P01) ; retirer ce bloc dès qu'elles servent (P03 pour mapgen, P06 pour avian3d).
+# shortcut: dépendances déclarées avant d'être utilisées (P01) ; retirer ce bloc dès qu'elles servent (P06 pour avian3d).
 [lints.cargo]
 unused_dependencies = "allow"
