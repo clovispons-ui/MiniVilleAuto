@@ -139,7 +139,7 @@ fn inside(x: f32, y: f32, x0: f32, x1: f32, y0: f32, y1: f32) -> bool {
 fn stone(x: f32, y: f32, course: f32) -> Rgb {
     let row = (y / course).floor();
     let block = (x / 1.0 + 0.5 * (row % 2.0)).fract();
-    if (y / course).fract() < 0.04 || block < 0.015 {
+    if (y / course).fract() < 0.04 || block < 0.03 {
         JOINT
     } else {
         STONE
@@ -182,8 +182,8 @@ fn ground_cell(cell: usize, x: f32, y: f32) -> Rgb {
         }
         _ => {
             // Porte cochère à arc : rectangle surmonté d'un demi-cercle.
-            let (cx, r) = (2.0, 1.35);
-            let in_arch = |rr: f32| y < 2.2 || (x - cx).hypot(y - 2.2) < rr;
+            let (cx, r) = (2.0, 1.25);
+            let in_arch = |rr: f32| y < 1.55 || (x - cx).hypot(y - 1.55) < rr;
             if (x - cx).abs() < r + 0.15 && in_arch(r + 0.15) && !((x - cx).abs() < r && in_arch(r))
             {
                 STONE_LIGHT

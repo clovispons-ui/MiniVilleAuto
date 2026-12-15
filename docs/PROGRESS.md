@@ -22,7 +22,7 @@ Dernière mise à jour : 15/12/2026 (P16).
 | P14 | Arrestation, évasion, déblocage de l'IA | mergé (15/12/2026) |
 | P15 | Session, garage de recel, score | mergé (15/12/2026) |
 | P16 | Télémétrie, build de playtest, protocole | mergé (15/12/2026) |
-| P17 | Façades | à faire |
+| P17 | Façades | mergé (15/12/2026) |
 | P18 | Toits | à faire |
 | P19 | Voitures CC0 | à faire |
 | P20 | Personnage animé CC0 | à faire |
@@ -32,11 +32,43 @@ Dernière mise à jour : 15/12/2026 (P16).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 16/25 (Avancement — projet : 64 %).
+Prompts mergés sur `main` : 17/25 (Avancement — projet : 68 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P17 — Façades
+
+**Statut : mergé (15/12/2026).**
+
+### Fait
+
+- `map/facade.rs` (sans Bevy) : atlas 512 × 512 généré au démarrage, 4 travées × 2 rangées. Rangée 1 (rez-de-chaussée) : porte en bois à imposte, vitrine à enseigne rouge, porte cochère à arc, boutique à porte vitrée (enseigne bleue). Rangée 2 (étages) : fenêtre haute à petits bois, appui et linteau clairs, persiennes ouvertes (fermées dans la 3e travée), bandeau d'étage. Pierre presque blanche avec assises, joints et grain léger. Mipmaps calculés sur CPU (moyenne 2 × 2, 10 niveaux).
+- `facade_bands(h)` découpe le mur en étages de 3 m (premier sur la rangée 1, les autres sur la rangée 2, dernier étage partiel montrant le bas de sa cellule) et un bandeau de corniche de 0,35 m en haut. `facade_u` : u = distance cumulée le long du contour / 4 m, en cellules d'atlas. Testés (pas d'étirement en u ni en v, couverture de toute la hauteur, rangées).
+- `geometry.rs` : `MeshData` gagne `uvs` et `colors` ; `add_facade` pose un quad indexé (4 sommets) par arête et par bande. Test sur un triangle en biais avec un côté court.
+- `mod.rs` : matériau des murs = atlas (sampler `Repeat` en u, linéaire, anisotrope × 4) × couleur de sommet. Teinte = hash FNV-1a de l'id du bâtiment → 5 nuances ; décalage des travées (0 à 3) tiré du même hash, pour que les rez-de-chaussée voisins diffèrent. Corniche = teinte mélangée à 45 % de blanc. Les colliders restent construits sur les murs simples (un quad par arête), pas sur les façades découpées.
+
+### Réglages choisis
+
+Travée 4 m, étage 3 m, corniche 0,35 m, anisotropie 4, teintes sRGB (0,93 ; 0,87 ; 0,74), (0,90 ; 0,80 ; 0,62), (0,86 ; 0,72 ; 0,52), (0,80 ; 0,79 ; 0,76), (0,95 ; 0,91 ; 0,83).
+
+### Mesuré
+
+`--release --bench --no-vsync`, Medium : place Abel-Surchamp 81,4 fps moyen (min 57,0), quais 82,0 (57,9), bord est 82,4 (61,6). Meshes visibles 255 / 395 / 387 (inchangés : un seul matériau de murs par chunk).
+
+### À valider par l'humain
+
+1. `cargo run -p game --release`, marcher rue Gambetta et place Abel-Surchamp : travées de fenêtres régulières à volets, rez-de-chaussée variés (porte, vitrine, porte cochère, boutique), bâtiments de teintes différentes, bandeau clair en haut des murs.
+2. S'éloigner : pas de scintillement fort des fenêtres au loin (mipmaps).
+3. Vérifier l'acceptation fps (≥ 45 en Medium) sur le vrai matériel en jeu (F3).
+
+### Limites connues
+
+- Le dernier étage d'un mur dont la hauteur n'est pas un multiple de 3 m est coupé (on voit le bas d'une fenêtre sous la corniche).
+- Les travées ne s'alignent pas sur les coins des murs : une fenêtre peut être coupée par un angle.
+- Un seul joint de texture par bâtiment, à la fermeture du contour.
+- Mipmaps moyennés en sRGB (léger assombrissement au loin), sans incidence visible attendue.
 
 ## P16 — Télémétrie, build de playtest, protocole
 
