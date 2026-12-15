@@ -1,11 +1,16 @@
 //! Chargement de la map et rendu : un mesh fusionné par chunk de 100 m et par matériau.
 
 mod geometry;
+mod quality;
+
+pub use quality::Quality;
+use quality::{apply_quality, spawn_lights};
 
 use std::collections::HashMap;
 
 use avian3d::prelude::{Collider, CollisionLayers, RigidBody};
 use bevy::asset::RenderAssetUsages;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use geometry::{MeshData, chunk_of, ring_centroid};
@@ -34,7 +39,10 @@ pub struct MapPlugin;
 
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (load_map, spawn_lights))
+        app.init_resource::<Quality>()
+            .add_systems(Startup, (load_map, spawn_lights))
+            .register_type::<Quality>()
+            .add_systems(Update, apply_quality)
             .add_systems(OnEnter(AppState::Playing), spawn_map);
     }
 }
@@ -53,24 +61,6 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
     );
     commands.insert_resource(MapData(map));
     next.set(AppState::Playing);
-}
-
-/// Soleil sans ombres + lumière ambiante.
-fn spawn_lights(mut commands: Commands) {
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::WHITE,
-        brightness: 300.0,
-        ..default()
-    });
-    commands.spawn((
-        Name::new("Sun"),
-        DirectionalLight {
-            illuminance: 9_000.0,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(-1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
 }
 
 /// Convertit un `MeshData` en `Mesh` Bevy.
@@ -115,15 +105,20 @@ fn spawn_map(
         mat(ROOF_COLOR),
     );
 
-    let mut spawn = |name: &str, data: MeshData, material: &Handle<StandardMaterial>| {
-        if !data.is_empty() {
-            commands.spawn((
-                Name::new(name.to_string()),
-                Mesh3d(meshes.add(to_mesh(data))),
-                MeshMaterial3d(material.clone()),
-            ));
-        }
-    };
+    // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
+    let mut spawn =
+        |name: &str, data: MeshData, material: &Handle<StandardMaterial>, casts_shadow: bool| {
+            if !data.is_empty() {
+                let mut e = commands.spawn((
+                    Name::new(name.to_string()),
+                    Mesh3d(meshes.add(to_mesh(data))),
+                    MeshMaterial3d(material.clone()),
+                ));
+                if !casts_shadow {
+                    e.insert(NotShadowCaster);
+                }
+            }
+        };
 
     // Sol et eau : quelques gros polygones, un mesh chacun (les trous sont gérés par earcut).
     let areas = |areas: &[mapgen::types::Area], y| {
@@ -133,8 +128,8 @@ fn spawn_map(
         }
         d
     };
-    spawn("Ground", areas(&map.ground, 0.0), &ground);
-    spawn("Water", areas(&map.water, WATER_Y), &water);
+    spawn("Ground", areas(&map.ground, 0.0), &ground, false);
+    spawn("Water", areas(&map.water, WATER_Y), &water, false);
 
     // Bâtiments : murs et toits fusionnés par chunk (cours intérieures ignorées).
     let mut buildings: HashMap<(i32, i32), (MeshData, MeshData)> = HashMap::new();
@@ -150,8 +145,8 @@ fn spawn_map(
         if let Some(c) = wall_collider(&walls) {
             wall_colliders.push((format!("Wall collider {cx},{cz}"), c));
         }
-        spawn(&format!("Walls {cx},{cz}"), walls, &wall);
-        spawn(&format!("Roofs {cx},{cz}"), roofs, &roof);
+        spawn(&format!("Walls {cx},{cz}"), walls, &wall, true);
+        spawn(&format!("Roofs {cx},{cz}"), roofs, &roof, true);
     }
 
     // Routes : un quad par segment, un disque par sommet, fusionnés par chunk.
@@ -172,7 +167,7 @@ fn spawn_map(
         }
     }
     for ((cx, cz), data) in roads {
-        spawn(&format!("Roads {cx},{cz}"), data, &road);
+        spawn(&format!("Roads {cx},{cz}"), data, &road, false);
     }
 
     // Un collider statique par chunk, murs seulement (les toits ne bloquent personne).

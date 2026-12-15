@@ -1,0 +1,127 @@
+//! HUD : overlay fps (F3), attribution permanente, et bascule de l'inspecteur (F1, feature `dev`).
+
+mod bench;
+mod fps;
+
+pub use bench::BenchPlugin;
+use fps::FpsWindow;
+
+use bevy::prelude::*;
+
+/// Attribution obligatoire (ODbL, Licence Ouverte 2.0), affichée en permanence.
+const ATTRIBUTION: &str =
+    "© OpenStreetMap contributors (ODbL) · BD TOPO® IGN (Licence Ouverte 2.0)";
+const FONT_SIZE: f32 = 14.0;
+const MARGIN: f32 = 10.0;
+
+/// Racine de l'overlay fps (cachée par F3).
+#[derive(Component)]
+struct FpsRoot;
+
+#[derive(Component)]
+struct FpsText;
+
+/// Fenêtre de mesure des fps (la moyenne et le minimum sont écrits dans le texte).
+#[derive(Resource, Default)]
+struct FpsStats {
+    window: FpsWindow,
+}
+
+/// Inspecteur visible ou non (basculé par F1, utilisé seulement avec la feature `dev`).
+#[cfg(feature = "dev")]
+#[derive(Resource)]
+pub struct ShowInspector(pub bool);
+
+#[cfg(feature = "dev")]
+impl Default for ShowInspector {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+pub struct HudPlugin;
+
+impl Plugin for HudPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<FpsStats>()
+            .add_systems(Startup, spawn_hud)
+            .add_systems(Update, (update_fps, toggle_fps));
+        #[cfg(feature = "dev")]
+        app.init_resource::<ShowInspector>()
+            .add_systems(Update, toggle_inspector);
+    }
+}
+
+/// Overlay fps en haut à gauche, et attribution en bas à gauche.
+fn spawn_hud(mut commands: Commands) {
+    let font = TextFont {
+        font_size: FontSize::Px(FONT_SIZE),
+        ..default()
+    };
+    commands.spawn((
+        Name::new("Fps overlay"),
+        FpsRoot,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(MARGIN),
+            top: Val::Px(MARGIN),
+            ..default()
+        },
+        children![(
+            FpsText,
+            Text::new("fps : --"),
+            font.clone(),
+            TextColor(Color::WHITE)
+        )],
+    ));
+    commands.spawn((
+        Name::new("Attribution"),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(MARGIN),
+            bottom: Val::Px(MARGIN),
+            ..default()
+        },
+        children![(
+            Text::new(ATTRIBUTION),
+            TextFont {
+                font_size: FontSize::Px(11.0),
+                ..default()
+            },
+            TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6)),
+        )],
+    ));
+}
+
+/// Met à jour le texte une fois par seconde.
+fn update_fps(
+    time: Res<Time>,
+    mut stats: ResMut<FpsStats>,
+    mut texts: Query<&mut Text, With<FpsText>>,
+) {
+    if let Some((avg, min)) = stats.window.push(time.delta_secs()) {
+        for mut text in &mut texts {
+            text.0 = format!("fps : moy {avg:.0} · min {min:.0}");
+        }
+    }
+}
+
+/// F3 : affiche ou cache l'overlay fps.
+fn toggle_fps(keys: Res<ButtonInput<KeyCode>>, mut roots: Query<&mut Visibility, With<FpsRoot>>) {
+    if keys.just_pressed(KeyCode::F3) {
+        for mut vis in &mut roots {
+            *vis = match *vis {
+                Visibility::Hidden => Visibility::Inherited,
+                _ => Visibility::Hidden,
+            };
+        }
+    }
+}
+
+/// F1 : affiche ou cache l'inspecteur (feature `dev`).
+#[cfg(feature = "dev")]
+fn toggle_inspector(keys: Res<ButtonInput<KeyCode>>, mut show: ResMut<ShowInspector>) {
+    if keys.just_pressed(KeyCode::F1) {
+        show.0 = !show.0;
+    }
+}
