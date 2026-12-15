@@ -1,0 +1,264 @@
+//! Logique pure de l'IA police (sans ECS) : point de visée sur un chemin, volant et accélérateur,
+//! choix du lieu d'apparition, faute lors d'un choc. Plan 2D : `Vec2(x, z)`.
+
+use bevy::math::Vec2;
+use mapgen::types::RoadGraph;
+
+/// Angle (rad) vers la cible à partir duquel on braque à fond.
+const FULL_STEER_ANGLE: f32 = 0.5;
+/// Vitesse visée (m/s) dans un virage à 90° ou plus.
+const CORNER_SPEED: f32 = 7.0;
+/// Accélérateur minimal en virage : à l'arrêt, une voiture ne tourne pas (`yaw_rate`).
+const MIN_THROTTLE: f32 = 0.3;
+
+/// Point situé `ahead` mètres plus loin que la projection de `pos` sur la polyligne `path`
+/// (borné à son dernier point). `None` si le chemin est vide.
+pub fn aim_point(path: &[Vec2], pos: Vec2, ahead: f32) -> Option<Vec2> {
+    let (&first, rest) = path.split_first()?;
+    if rest.is_empty() {
+        return Some(first);
+    }
+    // Segment le plus proche de `pos`, et la position projetée dessus.
+    let (mut seg, mut start) = (0, first);
+    let mut best = f32::INFINITY;
+    for (i, w) in path.windows(2).enumerate() {
+        let q = closest_on_segment(w[0], w[1], pos);
+        let d = q.distance_squared(pos);
+        if d < best {
+            (best, seg, start) = (d, i, q);
+        }
+    }
+    // On avance de `ahead` le long du chemin à partir de là.
+    let mut left = ahead;
+    let mut from = start;
+    for &to in &path[seg + 1..] {
+        let len = from.distance(to);
+        if len >= left {
+            return Some(from + (to - from) * (left / len));
+        }
+        left -= len;
+        from = to;
+    }
+    path.last().copied()
+}
+
+fn closest_on_segment(a: Vec2, b: Vec2, p: Vec2) -> Vec2 {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    if len2 < 1e-6 {
+        return a;
+    }
+    a + ab * ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+}
+
+/// Angle signé (rad) de `fwd` vers `dir`, positif quand `dir` est à droite.
+/// Repère : X à l'est, Z au sud, vu de dessus ; la droite de `fwd` est `(-fwd.z, fwd.x)`.
+pub fn signed_angle(fwd: Vec2, dir: Vec2) -> f32 {
+    let right = Vec2::new(-fwd.y, fwd.x);
+    dir.dot(right).atan2(dir.dot(fwd))
+}
+
+/// Ordres `(steer, throttle)` pour une voiture en `pos`, orientée `fwd`, roulant à `speed` (m/s)
+/// avec `max_speed` en ligne droite. Le volant vise `steer_target`. La vitesse est réduite
+/// selon l'angle vers `speed_target`, un point plus lointain, pour freiner avant le virage.
+pub fn steer_throttle(
+    fwd: Vec2,
+    pos: Vec2,
+    speed: f32,
+    max_speed: f32,
+    steer_target: Vec2,
+    speed_target: Vec2,
+) -> (f32, f32) {
+    let angle = signed_angle(fwd, steer_target - pos);
+    let steer = (angle / FULL_STEER_ANGLE).clamp(-1.0, 1.0);
+    let turn = angle.abs().max(signed_angle(fwd, speed_target - pos).abs());
+    let sharpness = (turn / std::f32::consts::FRAC_PI_2).min(1.0);
+    let wanted = max_speed + (CORNER_SPEED - max_speed) * sharpness;
+    let throttle = if speed > wanted + 1.0 {
+        -1.0 // freine avant le virage
+    } else {
+        (1.0 - sharpness).max(MIN_THROTTLE)
+    };
+    (steer, throttle)
+}
+
+/// Indices des nœuds où une police peut apparaître : entre `min_d` et `max_d` de `target`, et
+/// dont la direction depuis `target` fait plus de `min_angle` (rad) avec `view` (vue horizontale
+/// de la caméra) : derrière le joueur. `min_angle = 0` accepte toutes les directions.
+pub fn spawn_candidates(
+    nodes: &[Vec2],
+    target: Vec2,
+    view: Vec2,
+    (min_d, max_d): (f32, f32),
+    min_angle: f32,
+) -> Vec<usize> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            let to = **n - target;
+            (min_d..=max_d).contains(&to.length()) && view.angle_to(to).abs() >= min_angle
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Vrai si le joueur a provoqué le choc : il fonce vers la police (plus de `min_speed` m/s)
+/// plus vite qu'elle ne fonce vers lui. Une police qui percute le joueur n'est pas un crime.
+pub fn player_at_fault(
+    player: Vec2,
+    player_vel: Vec2,
+    cop: Vec2,
+    cop_vel: Vec2,
+    min_speed: f32,
+) -> bool {
+    let d = (cop - player).normalize_or_zero();
+    let player_closing = player_vel.dot(d);
+    let cop_closing = -cop_vel.dot(d);
+    player_closing > min_speed && player_closing > cop_closing
+}
+
+/// Direction de départ d'une police posée sur le nœud `node` : la première portion de l'arête
+/// voisine qui pointe le plus vers `toward`. `None` si le nœud n'a pas d'arête.
+pub fn spawn_heading(graph: &RoadGraph, node: u32, toward: Vec2) -> Option<Vec2> {
+    let v = |p: [f32; 2]| Vec2::from(p);
+    let here = v(*graph.nodes.get(node as usize)?);
+    let goal = (toward - here).normalize_or_zero();
+    graph
+        .edges
+        .iter()
+        .filter_map(|e| match e.points.as_slice() {
+            [first, second, ..] if e.a == node => Some(v(*second) - v(*first)),
+            [.., before, last] if e.b == node => Some(v(*before) - v(*last)),
+            _ => None,
+        })
+        .filter_map(|d| d.try_normalize())
+        .max_by(|a, b| a.dot(goal).total_cmp(&b.dot(goal)))
+}
+
+#[cfg(test)]
+mod tests {
+    use mapgen::types::RoadEdge;
+
+    use super::*;
+
+    const EPS: f32 = 1e-4;
+
+    fn close(a: Vec2, b: Vec2) -> bool {
+        a.distance(b) < EPS
+    }
+
+    #[test]
+    fn aim_point_on_paths() {
+        assert_eq!(aim_point(&[], Vec2::ZERO, 8.0), None);
+        let one = [Vec2::new(3.0, 4.0)];
+        assert_eq!(aim_point(&one, Vec2::ZERO, 8.0), Some(one[0]));
+
+        // Chemin en L : 10 m vers l'est puis 10 m vers le sud.
+        let l = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)];
+        // Projection au milieu du premier segment (x = 4), puis 8 m : 6 m d'est + 2 m de sud.
+        let p = aim_point(&l, Vec2::new(4.0, -3.0), 8.0).expect("chemin non vide");
+        assert!(close(p, Vec2::new(10.0, 2.0)), "{p}");
+        // Trop près de la fin : borné au dernier point.
+        let p = aim_point(&l, Vec2::new(10.0, 7.0), 8.0).expect("chemin non vide");
+        assert!(close(p, l[2]), "{p}");
+        // Avant le début du chemin : on part du premier point.
+        let p = aim_point(&l, Vec2::new(-5.0, 0.0), 3.0).expect("chemin non vide");
+        assert!(close(p, Vec2::new(3.0, 0.0)), "{p}");
+    }
+
+    #[test]
+    fn steering_signs() {
+        let fwd = Vec2::new(0.0, -1.0); // vers le nord (-Z)
+        let east = Vec2::new(10.0, 0.0);
+        let ahead = Vec2::new(0.0, -10.0);
+        assert!(signed_angle(fwd, east) > 0.0, "l'est est à droite");
+        let (steer, _) = steer_throttle(fwd, Vec2::ZERO, 10.0, 22.0, east, east);
+        assert!((steer - 1.0).abs() < EPS, "{steer}");
+        let (steer, _) = steer_throttle(fwd, Vec2::ZERO, 10.0, 22.0, -east, -east);
+        assert!((steer + 1.0).abs() < EPS, "{steer}");
+        let (steer, throttle) = steer_throttle(fwd, Vec2::ZERO, 10.0, 22.0, ahead, ahead);
+        assert!(steer.abs() < EPS && (throttle - 1.0).abs() < EPS);
+    }
+
+    #[test]
+    fn slows_down_for_sharp_turns() {
+        let fwd = Vec2::new(0.0, -1.0);
+        let ahead = Vec2::new(0.0, -8.0);
+        let corner = Vec2::new(20.0, -8.0); // virage à droite plus loin
+        // Rapide, virage serré plus loin : frein, même si le volant vise tout droit.
+        let (_, throttle) = steer_throttle(fwd, Vec2::ZERO, 20.0, 22.0, ahead, corner);
+        assert_eq!(throttle, -1.0);
+        // Lent dans le même virage : on ne s'arrête jamais (sinon plus de rotation).
+        let east = Vec2::new(10.0, 0.0);
+        let (_, throttle) = steer_throttle(fwd, Vec2::ZERO, 3.0, 22.0, east, east);
+        assert!((throttle - MIN_THROTTLE).abs() < EPS, "{throttle}");
+    }
+
+    #[test]
+    fn spawn_behind_and_in_range() {
+        let nodes = [
+            Vec2::new(0.0, 150.0),  // derrière (vue vers -Z), à 150 m : oui
+            Vec2::new(0.0, -150.0), // devant : non
+            Vec2::new(0.0, 50.0),   // derrière mais trop près : non
+            Vec2::new(0.0, 300.0),  // derrière mais trop loin : non
+            Vec2::new(150.0, 0.0),  // sur le côté (90°) : non
+        ];
+        let view = Vec2::new(0.0, -1.0);
+        let min_angle = 100f32.to_radians();
+        let range = (120.0, 220.0);
+        assert_eq!(
+            spawn_candidates(&nodes, Vec2::ZERO, view, range, min_angle),
+            [0]
+        );
+        assert_eq!(
+            spawn_candidates(&nodes, Vec2::ZERO, view, range, 0.0),
+            [0, 1, 4]
+        );
+    }
+
+    #[test]
+    fn fault_goes_to_who_drives_into_whom() {
+        let (me, cop) = (Vec2::ZERO, Vec2::new(0.0, -5.0));
+        let north = Vec2::new(0.0, -15.0);
+        assert!(player_at_fault(me, north, cop, Vec2::ZERO, 2.0), "je fonce");
+        assert!(
+            !player_at_fault(me, Vec2::ZERO, cop, -north, 2.0),
+            "elle fonce"
+        );
+        assert!(
+            !player_at_fault(me, Vec2::ZERO, cop, Vec2::ZERO, 2.0),
+            "arrêt"
+        );
+        assert!(
+            !player_at_fault(me, north * 0.2, cop, -north, 2.0),
+            "elle plus vite"
+        );
+    }
+
+    #[test]
+    fn heading_follows_the_edge_toward_the_player() {
+        let edge = |a, b, points: &[[f32; 2]]| RoadEdge {
+            a,
+            b,
+            points: points.to_vec(),
+            length: 0.0,
+            name: None,
+            oneway: false,
+            width: 6.0,
+            class: "residential".into(),
+        };
+        // Nœud 0 au centre ; arête vers l'est (0 → 1) et arête du nord qui arrive (2 → 0).
+        let g = RoadGraph {
+            nodes: vec![[0.0, 0.0], [20.0, 0.0], [0.0, -20.0]],
+            edges: vec![
+                edge(0, 1, &[[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]),
+                edge(2, 0, &[[0.0, -20.0], [0.0, -10.0], [0.0, 0.0]]),
+            ],
+        };
+        let h = |toward| spawn_heading(&g, 0, toward).expect("arête");
+        assert!(close(h(Vec2::new(50.0, 5.0)), Vec2::X));
+        assert!(close(h(Vec2::new(-5.0, -50.0)), Vec2::NEG_Y));
+        assert_eq!(spawn_heading(&g, 7, Vec2::ZERO), None);
+    }
+}

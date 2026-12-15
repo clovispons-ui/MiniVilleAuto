@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P12).
+Dernière mise à jour : 15/12/2026 (P13).
 
 ## Prompts
 
@@ -18,7 +18,7 @@ Dernière mise à jour : 15/12/2026 (P12).
 | P10 | Graphe routier | mergé (15/12/2026) |
 | P11 | Voitures garées et vol | mergé (15/12/2026) |
 | P12 | Niveau de recherche et HUD | mergé (15/12/2026) |
-| P13 | Apparition et poursuite | à faire |
+| P13 | Apparition et poursuite | en revue (branche `p13-poursuite`) |
 | P14 | Arrestation, évasion, déblocage de l'IA | à faire |
 | P15 | Session, garage de recel, score | à faire |
 | P16 | Télémétrie, build de playtest, protocole | à faire |
@@ -35,6 +35,48 @@ Dernière mise à jour : 15/12/2026 (P12).
 Prompts mergés sur `main` : 12/25 (Avancement — projet : 48 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P13 — Apparition et poursuite
+
+**Statut : en revue (branche `p13-poursuite`), pas encore mergé.**
+
+### Fait
+
+- `police/ai.rs` (nouveau, sans ECS, testé) :
+  - `aim_point(chemin, pos, 8 m)` : projette la police sur la polyligne puis avance de 8 m (borné à la fin) ;
+  - `steer_throttle` : volant = angle vers la cible / 0,5 rad, borné à ±1 ; vitesse visée réduite selon l'angle vers un point plus lointain (10 m + 1 s de trajet) pour freiner avant les virages ; accélérateur jamais sous 0,3 (à l'arrêt, une voiture ne tourne pas) ;
+  - `spawn_candidates` (distance 120–220 m, angle > 100° avec la vue de la caméra), `spawn_heading` (arête voisine qui pointe le plus vers le joueur), `player_at_fault` (qui fonce sur qui).
+- `police/mod.rs` :
+  - apparition : autant de polices IA que d'étoiles, une au plus par seconde, sur un nœud du graphe jouable, à plus de 10 m d'une autre police et relié au nœud du joueur par A* (le graphe a des morceaux isolés). Si rien derrière la caméra (dos au bord), toutes les directions sont acceptées ;
+  - corps rigide comme une voiture du joueur, sur la couche `Police`, **sans** `Vehicle` (le joueur ne peut pas la voler) ni `DrivenBy` (le clavier ne la pilote pas). L'IA ne remplit que `VehicleInput` : le contrôleur `vehicle::drive` fait le reste ;
+  - poursuite : A* toutes les 1,5 s du nœud le plus proche de la police vers celui du joueur, chemin terminé par la position du joueur ; à moins de 40 m et en vue, droit sur `pos + vitesse × 0,5` ;
+  - niveau 0 : les polices s'arrêtent, puis disparaissent à plus de 150 m si elles sont hors du champ de la caméra (> 60° de sa vue) ou derrière un bâtiment ;
+  - gyrophare : deux boîtes émissives (rouge, bleu) sur le toit, qui alternent à 2 Hz (pas de vraie lumière) ;
+  - F2 (dev) dessine aussi le chemin courant de chaque police, en bleu clair.
+- Collision avec la police : le crime ne compte plus que si **le joueur** fonce sur la police (plus de 2 m/s, et plus vite qu'elle vers lui), jugé avec les vitesses de l'image d'avant le choc. Sinon une police qui rattrape le joueur ferait monter les étoiles toute seule. Test ajouté.
+- Hors périmètre, signalé : `vehicle/mod.rs` exporte `VehicleTuning` (`pub use`), pour que l'IA connaisse la vitesse max. `core.rs` inchangé (`Police` existait).
+
+### Réglages choisis
+
+Apparition 120–220 m, angle > 100°, 1 par seconde, écart 10 m, marge au bord 3 m. Disparition > 150 m et hors de vue (champ ±60°). Chemin recalculé toutes les 1,5 s, visée 8 m, freinage anticipé à 10 m + 1 s, poursuite directe < 40 m, anticipation 0,5 s. Braquage plein à 0,5 rad, 7 m/s dans un virage à 90°, accélérateur minimal 0,3. Faute au choc : > 2 m/s. Voiture 1,8 × 1,5 × 4,6 m, mêmes réglages de conduite que le joueur (22 m/s max).
+
+### Mesuré
+
+`--release --bench --no-vsync`, Medium : place Abel-Surchamp 75,9 fps moyen (min 42,2). Le banc ne déclenche pas de poursuite : le coût de 3 polices n'est pas mesuré.
+
+### À valider par l'humain
+
+- 1 étoile (vol avec alarme) : une police arrive en moins de 20 s environ, par les rues.
+- 3 étoiles (percuter la police F4 deux fois de plus) : 3 voitures.
+- Aucune ne reste bloquée plus de 5 s. Sinon, noter le lieu ici pour P14 (déblocage).
+
+### Limites
+
+- Pas encore de déblocage (P14) : une police coincée contre un mur ou une voiture garée insiste.
+- Quand le niveau baisse sans tomber à 0 (3 → 1), les polices en trop continuent la poursuite.
+- Le point d'apparition ne vérifie pas qu'une voiture garée y est déjà : le choc les écarte.
+- Les polices s'évitent mal entre elles (aucune règle).
+- À pied, la police fonce sur le joueur et le bouscule : l'arrestation arrive en P14.
 
 ## P12 — Niveau de recherche et HUD
 

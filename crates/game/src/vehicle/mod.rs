@@ -5,9 +5,8 @@ mod parked;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use control::{
-    VehicleTuning, nearest_road_dir, nearest_road_point, step_lateral, step_speed, yaw_rate,
-};
+pub use control::VehicleTuning;
+use control::{nearest_road_dir, nearest_road_point, step_lateral, step_speed, yaw_rate};
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
