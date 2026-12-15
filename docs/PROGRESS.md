@@ -56,7 +56,7 @@ Prompts mergés sur `main` : 18/25 (Avancement — projet : 72 %).
 
 Remplissage ≥ 0,90, aire < 600 m², roof_h ≥ 1 m, pas de cour, demi-largeur > 0,5 m. Acrotère 0,4 m. Tuiles sRGB (0,66 ; 0,31 ; 0,20), (0,72 ; 0,38 ; 0,25), (0,60 ; 0,29 ; 0,21), (0,70 ; 0,34 ; 0,24), choisies par le hash de l'id (bits 16+). Toit plat (0,36 ; 0,22 ; 0,17).
 
-Résultat : **2 211 toits à deux pans sur 5 646** bâtiments (39 %).
+Résultat : **2 211 toits à deux pans sur 5 646** bâtiments (39 %), et 172 sur 356 (48 %) dans un rayon de 150 m autour du spawn (place Abel-Surchamp).
 
 ### Mesuré
 

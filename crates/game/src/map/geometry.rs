@@ -144,7 +144,7 @@ impl MeshData {
     }
 
     /// Polygone horizontal à la hauteur `y`, normale vers le haut, triangulé par earcut.
-    /// `holes` : trous du polygone (vide pour ignorer les cours des bâtiments).
+    /// `holes` : trous du polygone (cours des bâtiments, bassins du sol).
     pub fn add_flat_polygon(&mut self, outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>], y: f32) {
         let mut pts: Vec<[f32; 2]> = outer.to_vec();
         let mut hole_starts: Vec<u32> = Vec::new();
