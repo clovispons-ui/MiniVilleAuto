@@ -32,7 +32,7 @@ impl MeshData {
 
     /// Ajoute un triangle `a, b, c` avec sa normale ; le sens est corrigé pour que la face
     /// visible soit celle de `normal`.
-    fn push_triangle(&mut self, p: [[f32; 3]; 3], normal: [f32; 3]) {
+    pub(super) fn push_triangle(&mut self, p: [[f32; 3]; 3], normal: [f32; 3]) {
         let [a, b, c] = p;
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];

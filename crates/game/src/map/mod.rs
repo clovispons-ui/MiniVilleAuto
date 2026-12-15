@@ -7,6 +7,7 @@ mod debug;
 mod facade;
 mod geometry;
 mod quality;
+mod roof;
 
 pub use quality::Quality;
 use quality::{apply_quality, spawn_lights};
@@ -62,7 +63,15 @@ const FACADE_TINTS: [Color; 5] = [
 const CORNICE_LIGHTEN: f32 = 0.45;
 /// Filtrage anisotrope de l'atlas (façades vues en biais depuis la rue).
 const FACADE_ANISOTROPY: u16 = 4;
-const ROOF_COLOR: Color = Color::srgb(0.28, 0.28, 0.30);
+/// Tuiles des toits à deux pans : une nuance par bâtiment (hash de l'id).
+const TILE_COLORS: [Color; 4] = [
+    Color::srgb(0.66, 0.31, 0.20),
+    Color::srgb(0.72, 0.38, 0.25),
+    Color::srgb(0.60, 0.29, 0.21),
+    Color::srgb(0.70, 0.34, 0.24),
+];
+/// Toits plats : tuile foncée.
+const FLAT_ROOF_COLOR: Color = Color::srgb(0.36, 0.22, 0.17);
 const QUAY_COLOR: Color = Color::srgb(0.55, 0.50, 0.42);
 const BARRIER_RED: Color = Color::srgb(0.80, 0.08, 0.08);
 const BARRIER_WHITE: Color = Color::srgb(0.92, 0.92, 0.92);
@@ -135,6 +144,8 @@ fn to_mesh(d: MeshData) -> Mesh {
     .with_inserted_indices(Indices::U32(d.indices));
     if !d.uvs.is_empty() {
         m.insert_attribute(Mesh::ATTRIBUTE_UV_0, d.uvs);
+    }
+    if !d.colors.is_empty() {
         m.insert_attribute(Mesh::ATTRIBUTE_COLOR, d.colors);
     }
     m
@@ -199,7 +210,7 @@ fn spawn_map(
         mat(GROUND_COLOR),
         mat(ROAD_COLOR),
         mat(WATER_COLOR),
-        mat(ROOF_COLOR),
+        mat(Color::WHITE), // toits : couleur de sommet (tuile)
     );
     let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
 
@@ -260,11 +271,12 @@ fn spawn_map(
     }
     let boundary = wall_collider(&walls);
 
-    // Bâtiments : murs texturés, murs simples (collider) et toits fusionnés par chunk
-    // (cours intérieures ignorées). Teinte et décalage des travées tirés du hash de l'id.
+    // Bâtiments : murs texturés, murs simples (collider) et toits fusionnés par chunk.
+    // Teinte, décalage des travées et nuance de tuile tirés du hash de l'id.
     let linear = |c: Color| c.to_linear().to_f32_array();
     let light = linear(Color::WHITE);
     let mut buildings: HashMap<(i32, i32), [MeshData; 3]> = HashMap::new();
+    let mut gabled = 0;
     for b in &map.buildings {
         let [walls, plain, roofs] = buildings
             .entry(chunk_of(ring_centroid(&b.outer)))
@@ -273,10 +285,20 @@ fn spawn_map(
         let tint = linear(FACADE_TINTS[(h % FACADE_TINTS.len() as u64) as usize]);
         let cornice = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * CORNICE_LIGHTEN);
         let offset = ((h >> 8) % facade::ATLAS_COLS as u64) as f32;
-        walls.add_facade(&b.outer, b.wall_h, offset, tint, cornice);
-        plain.add_walls(&b.outer, b.wall_h);
-        roofs.add_flat_polygon(&b.outer, &[], b.wall_h);
+        for ring in std::iter::once(&b.outer).chain(&b.holes) {
+            walls.add_facade(ring, b.wall_h, offset, tint, cornice);
+            plain.add_walls(ring, b.wall_h);
+        }
+        let tile = linear(TILE_COLORS[((h >> 16) % TILE_COLORS.len() as u64) as usize]);
+        let colors = roof::RoofColors {
+            tint,
+            cornice,
+            tile,
+            flat: linear(FLAT_ROOF_COLOR),
+        };
+        gabled += usize::from(roof::add_roof(walls, roofs, b, colors));
     }
+    info!("toits : {gabled} à deux pans sur {}", map.buildings.len());
     let mut wall_colliders = Vec::new();
     for ((cx, cz), [walls, plain, roofs]) in buildings {
         if let Some(c) = wall_collider(&plain) {
