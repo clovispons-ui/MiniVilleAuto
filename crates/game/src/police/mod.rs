@@ -7,6 +7,7 @@ pub mod rules;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
+use mapgen::parking::{ParkingSpot, overlaps_building};
 
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Player,
@@ -359,6 +360,7 @@ fn spawn_police(
         return;
     };
     // Tirage au hasard ; on écarte les nœuds d'une autre composante du graphe (jamais arrivés).
+    // shortcut: un A* par essai ; à remplacer par les composantes connexes si l'apparition rame.
     while !candidates.is_empty() {
         let k = ((rng.next_f32() * candidates.len() as f32) as usize).min(candidates.len() - 1);
         let node = candidates.swap_remove(k) as u32;
@@ -367,6 +369,16 @@ fn spawn_police(
         }
         let pos = nodes[node as usize];
         let dir = ai::spawn_heading(&graph, node, target).unwrap_or(target - pos);
+        // Quelques nœuds tombent dans une emprise de bâtiment (murs creux) : la police y
+        // serait enfermée.
+        let spot = ParkingSpot {
+            pos: pos.into(),
+            dir: dir.normalize_or(Vec2::NEG_Y).into(),
+        };
+        let half = [POLICE_SIZE.x / 2.0, POLICE_SIZE.z / 2.0];
+        if overlaps_building(&spot, half, &map.buildings) {
+            continue;
+        }
         let at = Vec3::new(pos.x, POLICE_SIZE.y / 2.0, pos.y);
         let light = |red: bool, x: f32| {
             (
