@@ -47,6 +47,7 @@ impl Plugin for CorePlugin {
             .add_message::<EnterVehicleRequest>()
             .add_message::<ExitVehicleRequest>()
             .add_message::<CrimeCommitted>()
+            .add_message::<PlayerBusted>()
             .init_resource::<WantedLevel>()
             .register_type::<WantedLevel>()
             .insert_resource(GameRng::from_clock())
@@ -159,6 +160,12 @@ pub struct CrimeCommitted {
     pub pos: Vec3,
     pub alarm: bool,
 }
+
+/// Le joueur vient d'être arrêté (après le fondu au noir) : chaque plugin remet sa part à zéro
+/// (police supprimée, étoiles à 0, joueur à pied devant le commissariat, voiture volée supprimée).
+// TODO(P15) : la session retire 50 % du butin en lisant ce message.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct PlayerBusted;
 
 /// Hasard du jeu (alarmes…), graine tirée de l'horloge au lancement.
 #[derive(Resource, Debug, Deref, DerefMut)]

@@ -8,6 +8,27 @@ pub const ESCALATE_SECS: f32 = 45.0;
 /// Hors de vue pendant `DECAY_SECS_PER_STAR × étoiles` : -1 étoile.
 pub const DECAY_SECS_PER_STAR: f32 = 15.0;
 
+/// Arrestation en voiture : roule à moins de `ARREST_CAR_SPEED` (m/s) avec une police à moins de
+/// `ARREST_CAR_DIST` (m) pendant `ARREST_CAR_SECS` (s). À pied : une police à moins de
+/// `ARREST_FOOT_DIST` (m).
+pub const ARREST_CAR_SPEED: f32 = 2.0;
+pub const ARREST_CAR_DIST: f32 = 5.0;
+pub const ARREST_CAR_SECS: f32 = 2.0;
+pub const ARREST_FOOT_DIST: f32 = 4.0;
+
+/// Avance le compteur d'arrestation de `dt`. `car_speed` : vitesse de la voiture conduite, `None`
+/// à pied ; `cop_dist` : distance à la police la plus proche. Renvoie `(compteur, arrêté)`.
+pub fn arrest_step(timer: f32, dt: f32, car_speed: Option<f32>, cop_dist: f32) -> (f32, bool) {
+    match car_speed {
+        None => (0.0, cop_dist < ARREST_FOOT_DIST),
+        Some(v) if v < ARREST_CAR_SPEED && cop_dist < ARREST_CAR_DIST => {
+            let t = timer + dt;
+            (t, t >= ARREST_CAR_SECS)
+        }
+        Some(_) => (0.0, false),
+    }
+}
+
 /// Niveau après un crime. Vol : 1 étoile au moins si l'alarme sonne ou si une police l'a vu
 /// (ne s'ajoute pas à un niveau déjà atteint). Collision avec la police : 1 étoile, ou +1 si
 /// déjà recherché.
@@ -78,6 +99,37 @@ mod tests {
             s = tick(s, 0.1, seen);
         }
         s
+    }
+
+    /// Fait avancer le compteur d'arrestation par pas de 0,1 s ; vrai si arrêté.
+    fn arrest_after(secs: f32, car_speed: Option<f32>, cop_dist: f32) -> bool {
+        let mut t = 0.0;
+        (0..(secs * 10.0).round() as u32).any(|_| {
+            let (next, busted) = arrest_step(t, 0.1, car_speed, cop_dist);
+            t = next;
+            busted
+        })
+    }
+
+    #[test]
+    fn arrest_in_car_needs_2_s_slow_and_close() {
+        assert!(!arrest_after(1.8, Some(1.0), 4.0));
+        assert!(arrest_after(2.1, Some(1.0), 4.0));
+        assert!(!arrest_after(10.0, Some(3.0), 4.0), "roule trop vite");
+        assert!(!arrest_after(10.0, Some(1.0), 6.0), "police trop loin");
+    }
+
+    #[test]
+    fn arrest_timer_restarts_when_player_escapes() {
+        let (t, _) = arrest_step(1.9, 0.1, Some(5.0), 3.0);
+        assert_eq!(t, 0.0);
+        assert!(!arrest_step(t, 0.1, Some(0.0), 3.0).1);
+    }
+
+    #[test]
+    fn arrest_on_foot_is_immediate_within_4_m() {
+        assert!(arrest_step(0.0, 0.016, None, 3.9).1);
+        assert!(!arrest_step(0.0, 0.016, None, 4.1).1);
     }
 
     #[test]

@@ -10,6 +10,71 @@ const FULL_STEER_ANGLE: f32 = 0.5;
 const CORNER_SPEED: f32 = 7.0;
 /// Accélérateur minimal en virage : à l'arrêt, une voiture ne tourne pas (`yaw_rate`).
 const MIN_THROTTLE: f32 = 0.3;
+/// Déblocage : sous `STUCK_SPEED` (m/s) en accélérant pendant `STUCK_SECS` (s), marche arrière
+/// volant inversé pendant `REVERSE_SECS` (s). Le compteur « bloquée » (téléportation) ne repart
+/// de zéro qu'après `FREE_SECS` (s) de conduite normale, sinon l'aller-retour contre un mur
+/// le remettrait sans cesse à zéro.
+const STUCK_SPEED: f32 = 1.0;
+const STUCK_SECS: f32 = 2.5;
+pub const REVERSE_SECS: f32 = 1.2;
+const FREE_SECS: f32 = 3.0;
+
+/// État du déblocage d'une police (temps en s).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Stuck {
+    /// Temps passé lente en accélérant.
+    slow: f32,
+    /// Marche arrière restante (> 0 : on recule).
+    pub reverse: f32,
+    /// Temps depuis le dernier vrai départ : au-delà de 10 s, téléportation.
+    pub blocked: f32,
+    /// Temps de conduite normale d'affilée.
+    free: f32,
+}
+
+/// Avance le déblocage de `dt`. `speed` : vitesse vers l'avant (m/s) ; `throttle` : ordre voulu
+/// par la poursuite.
+pub fn unstick(s: Stuck, dt: f32, speed: f32, throttle: f32) -> Stuck {
+    let mut s = Stuck {
+        blocked: s.blocked + dt,
+        ..s
+    };
+    if s.reverse > 0.0 {
+        s.reverse = (s.reverse - dt).max(0.0);
+        s.free = 0.0;
+    } else if speed.abs() < STUCK_SPEED && throttle > 0.0 {
+        s.slow += dt;
+        s.free = 0.0;
+        if s.slow >= STUCK_SECS {
+            s.slow = 0.0;
+            s.reverse = REVERSE_SECS;
+        }
+    } else {
+        s.slow = 0.0;
+        s.free += dt;
+        if s.free >= FREE_SECS {
+            s.blocked = 0.0;
+        }
+    }
+    s
+}
+
+/// Points du chemin où téléporter une police bloquée, dans l'ordre : les sommets après le
+/// segment le plus proche de `pos`, sans le dernier (c'est le joueur lui-même).
+pub fn teleport_points(path: &[Vec2], pos: Vec2) -> &[Vec2] {
+    if path.len() < 3 {
+        return &[];
+    }
+    let seg = path
+        .windows(2)
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            let d = |w: &[Vec2]| closest_on_segment(w[0], w[1], pos).distance_squared(pos);
+            d(a).total_cmp(&d(b))
+        })
+        .map_or(0, |(i, _)| i);
+    &path[(seg + 1).min(path.len() - 1)..path.len() - 1]
+}
 
 /// Point situé `ahead` mètres plus loin que la projection de `pos` sur la polyligne `path`
 /// (borné à son dernier point). `None` si le chemin est vide.
@@ -146,6 +211,56 @@ mod tests {
 
     fn close(a: Vec2, b: Vec2) -> bool {
         a.distance(b) < EPS
+    }
+
+    /// Avance `unstick` par pas de 0,1 s pendant `secs`.
+    fn run_stuck(mut s: Stuck, secs: f32, speed: f32, throttle: f32) -> Stuck {
+        for _ in 0..(secs * 10.0).round() as u32 {
+            s = unstick(s, 0.1, speed, throttle);
+        }
+        s
+    }
+
+    #[test]
+    fn blocked_car_reverses_after_2_5_s_for_1_2_s() {
+        let s = run_stuck(Stuck::default(), 2.4, 0.0, 1.0);
+        assert_eq!(s.reverse, 0.0);
+        let s = run_stuck(s, 0.2, 0.0, 1.0); // 2,6 s (les pas de 0,1 s en f32 font 2,4999 à 2,5)
+        assert!(s.reverse > 1.0, "marche arrière lancée");
+        let s = run_stuck(s, 1.3, -2.0, 1.0);
+        assert_eq!(s.reverse, 0.0, "1,2 s puis on repart");
+    }
+
+    #[test]
+    fn braking_or_driving_is_not_stuck() {
+        assert_eq!(run_stuck(Stuck::default(), 5.0, 0.0, -1.0).reverse, 0.0);
+        assert_eq!(run_stuck(Stuck::default(), 5.0, 8.0, 1.0).reverse, 0.0);
+    }
+
+    #[test]
+    fn back_and_forth_against_a_wall_counts_as_blocked() {
+        let mut s = Stuck::default();
+        // Bute 2,5 s, recule 1,2 s, roule 1 s puis bute de nouveau : jamais 3 s de route libre.
+        for _ in 0..3 {
+            s = run_stuck(s, 2.5, 0.0, 1.0);
+            s = run_stuck(s, 1.2, -2.0, 1.0);
+            s = run_stuck(s, 1.0, 3.0, 1.0);
+        }
+        assert!(s.blocked > 10.0);
+        // 3 s de vraie route : plus bloquée.
+        assert_eq!(run_stuck(s, 3.0, 10.0, 1.0).blocked, 0.0);
+    }
+
+    #[test]
+    fn teleport_points_skip_behind_and_player() {
+        let p = |x: f32| Vec2::new(x, 0.0);
+        let path = [p(0.0), p(10.0), p(20.0), p(30.0), p(31.0)];
+        assert_eq!(
+            teleport_points(&path, Vec2::new(12.0, 2.0)),
+            &[p(20.0), p(30.0)]
+        );
+        assert_eq!(teleport_points(&path, p(30.5)), &[] as &[Vec2]);
+        assert_eq!(teleport_points(&path[..2], p(0.0)), &[] as &[Vec2]);
     }
 
     #[test]
