@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P09).
+Dernière mise à jour : 15/12/2026 (P10).
 
 ## Prompts
 
@@ -15,7 +15,7 @@ Dernière mise à jour : 15/12/2026 (P09).
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | mergé (15/12/2026) |
 | P08 | Performance, éclairage, qualité | mergé (15/12/2026) |
 | P09 | Caméra anti-murs, bords de la map, déblocage | mergé (15/12/2026) |
-| P10 | Graphe routier | à faire |
+| P10 | Graphe routier | fait, en attente du merge |
 | P11 | Voitures garées et vol | à faire |
 | P12 | Niveau de recherche et HUD | à faire |
 | P13 | Apparition et poursuite | à faire |
@@ -35,6 +35,37 @@ Dernière mise à jour : 15/12/2026 (P09).
 Prompts mergés sur `main` : 9/25 (Avancement — projet : 36 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P10 — Graphe routier
+
+**Statut : fait sur `p10-graphe-routier`, en attente du « OK merge ».**
+
+### Fait
+
+- `mapgen/graph.rs` (nouveau, pur, testé) : `build(roads, keep)` coupe les routes aux carrefours (nœud OSM présent ≥ 2 fois) et aux extrémités. `playable_segment(play_bbox, water)` refuse les segments hors zone jouable ou qui touchent l'eau. `RoadGraph::nearest_node`, `astar` (petgraph, sens uniques ignorés, heuristique à vol d'oiseau), `path_polyline` (arête la plus courte entre deux nœuds, retournée si besoin), `largest_component` (union-find).
+- `mapgen/types.rs` : `MapFile::graph` (`RoadGraph { nodes, edges }`, chaque arête garde sa polyligne, sa longueur, son nom, oneway, sa largeur et sa classe). `MAP_VERSION` passe à 3. Map régénérée.
+- `core.rs` : ressource `RoadGraph` (une copie de `MapData::graph`), insérée par `map::load_map`.
+- `map/debug.rs` (feature `dev`) : F2 dessine les arêtes (jaune, sens unique en rouge), les nœuds, le commissariat (sphère bleue) et le chemin A* du joueur (ou de sa voiture) vers le commissariat (vert).
+- Dépendance : `petgraph 0.8` (sans les features par défaut) dans `mapgen` seulement, comme prévu par CLAUDE.md.
+
+### Choix
+
+- **Graphe coupé à la zone jouable et à l'eau.** Les routes du fichier couvrent `data_bbox` (marge de 150 m derrière les murs invisibles) et passent sur les ponts fermés en P09. Le graphe ne garde que les segments praticables, pour que la police (P13) n'apparaisse jamais derrière un mur et ne prenne pas un pont. Segments coupés par l'eau : exactement les 3 tabliers (Pont de Pierre, deux chaussées, et le pont sud 75302353). Aucun quai touché.
+- Le graphe petgraph est reconstruit à chaque `astar` (coût comparable à la recherche). À mettre en cache en P13 si besoin.
+
+### Mesuré
+
+Graphe : 466 nœuds, 624 arêtes (457 à sens unique), 28,6 km. Plus grande composante : **94,6 %** des nœuds (test `real_map_is_connected`). Fichier de map : 1,48 Mo.
+
+### À valider par l'humain
+
+- F2 : le graphe suit les rues, le chemin vert vers le commissariat est plausible et suit les rues, à pied comme en voiture.
+
+### Limites
+
+- 5,4 % des nœuds sont hors de la grande composante : bande au-delà du pont sud, impasses coupées par le bord de la zone, bouts de `service` isolés. La police (P13) doit apparaître sur la grande composante.
+- `path_polyline` relie deux nœuds en ligne droite s'il n'existe aucune arête entre eux (impossible avec un chemin issu d'`astar`).
+- Le chemin F2 part du nœud le plus proche à vol d'oiseau : il peut commencer dans la rue voisine, de l'autre côté d'un bâtiment.
 
 ## P09 — Caméra anti-murs, bords de la map, déblocage
 

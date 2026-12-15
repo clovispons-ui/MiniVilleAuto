@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Version du format. À incrémenter à chaque changement de structure.
-pub const MAP_VERSION: u32 = 2;
+pub const MAP_VERSION: u32 = 3;
 
 /// Contenu complet du fichier de map.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -24,6 +24,8 @@ pub struct MapFile {
     pub water: Vec<Area>,
     /// Sol : `data_bbox` moins l'eau.
     pub ground: Vec<Area>,
+    /// Graphe routier de la zone jouable (voir `graph`).
+    pub graph: RoadGraph,
     /// Repères OSM situés dans `data_bbox`.
     pub landmarks: Vec<Landmark>,
     /// Point d'apparition du joueur `[x, z]`.
@@ -100,4 +102,33 @@ pub struct Landmark {
     pub name: Option<String>,
     /// Position `[x, z]` : le nœud, ou le centroïde des nœuds d'un way.
     pub pos: [f32; 2],
+}
+
+/// Graphe routier : carrefours et bouts de rue, reliés par des morceaux de route.
+///
+/// Seulement la partie atteignable : coupé sur `play_bbox` et à l'eau (ponts fermés).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct RoadGraph {
+    /// Position `[x, z]` de chaque nœud. L'indice dans ce tableau est l'id du nœud.
+    pub nodes: Vec<[f32; 2]>,
+    pub edges: Vec<RoadEdge>,
+}
+
+/// Un morceau de route entre deux nœuds du graphe, sans carrefour au milieu.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RoadEdge {
+    /// Nœud de départ (indice dans `RoadGraph::nodes`) : premier point de `points`.
+    pub a: u32,
+    /// Nœud d'arrivée : dernier point de `points`.
+    pub b: u32,
+    /// Polyligne de `a` vers `b`, extrémités comprises.
+    pub points: Vec<[f32; 2]>,
+    /// Longueur de la polyligne (m).
+    pub length: f32,
+    pub name: Option<String>,
+    /// Sens unique de `a` vers `b`.
+    pub oneway: bool,
+    pub width: f32,
+    /// Valeur du tag `highway`.
+    pub class: String,
 }

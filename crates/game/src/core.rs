@@ -31,6 +31,10 @@ pub enum GameSet {
 #[derive(Resource, Deref)]
 pub struct MapData(pub MapFile);
 
+/// Graphe routier de la zone jouable (copie de `MapData::graph`) : A* pour la police.
+#[derive(Resource, Deref)]
+pub struct RoadGraph(pub mapgen::types::RoadGraph);
+
 /// Branche l'état `AppState` et l'ordre des `GameSet`.
 pub struct CorePlugin;
 

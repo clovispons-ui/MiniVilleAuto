@@ -7,7 +7,7 @@ use std::path::Path;
 
 use mapgen::projection::{ORIGIN_LAT, ORIGIN_LON, project};
 use mapgen::types::{Landmark, MAP_VERSION, MapFile, Rect};
-use mapgen::{buildings, osm, svg, water};
+use mapgen::{buildings, graph, osm, svg, water};
 
 /// Zone jouable `[ouest, sud, est, nord]` en degrés (lon, lat), centrée sur l'origine.
 const PLAY_BBOX: [f64; 4] = [-0.2500, 44.9100, -0.2360, 44.9200];
@@ -40,6 +40,7 @@ fn main() {
     let roads = osm::roads(&elements, &data_bbox);
     let landmarks = osm::landmarks(&elements, &data_bbox);
     let (water, ground) = water::load_dir(&raw, &data_bbox);
+    let graph = graph::build(&roads, graph::playable_segment(play_bbox, &water));
 
     let spawn = osm::find_spawn(&landmarks).expect("ni place Abel-Surchamp ni hôtel de ville");
     let police = osm::nearest(&landmarks, "police", spawn.pos).expect("aucun amenity=police");
@@ -62,6 +63,7 @@ fn main() {
         roads,
         water,
         ground,
+        graph,
         landmarks,
         spawn,
         police_station,
@@ -150,6 +152,15 @@ fn main() {
         map.ground.len(),
         total(&map.ground),
         (total(&map.water) + total(&map.ground)) / bbox_area
+    );
+    let g = &map.graph;
+    println!(
+        "Graphe : {} nœuds, {} arêtes ({} à sens unique), {:.1} km ; plus grande composante : {:.1} % des nœuds",
+        g.nodes.len(),
+        g.edges.len(),
+        g.edges.iter().filter(|e| e.oneway).count(),
+        g.edges.iter().map(|e| e.length).sum::<f32>() / 1000.0,
+        100.0 * g.largest_component() as f32 / g.nodes.len() as f32
     );
     let mut kinds = BTreeMap::new();
     for l in &map.landmarks {

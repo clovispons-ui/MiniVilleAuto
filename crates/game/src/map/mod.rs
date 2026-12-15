@@ -1,6 +1,9 @@
 //! Chargement de la map et rendu : un mesh fusionné par chunk de 100 m et par matériau.
+//! Avec la feature `dev`, F2 dessine le graphe routier (`debug`).
 
 mod bounds;
+#[cfg(feature = "dev")]
+mod debug;
 mod geometry;
 mod quality;
 
@@ -17,7 +20,7 @@ use bevy::prelude::*;
 use geometry::{MeshData, chunk_of, ring_centroid};
 use mapgen::types::MapFile;
 
-use crate::core::{AppState, GameLayer, MapData};
+use crate::core::{AppState, GameLayer, MapData, RoadGraph};
 
 /// Marque les murs invisibles des bords : la caméra les ignore (elle ne heurte que les bâtiments).
 #[derive(Component)]
@@ -65,6 +68,11 @@ impl Plugin for MapPlugin {
             .register_type::<Quality>()
             .add_systems(Update, apply_quality)
             .add_systems(OnEnter(AppState::Playing), spawn_map);
+        #[cfg(feature = "dev")]
+        app.init_resource::<debug::ShowGraph>().add_systems(
+            Update,
+            (debug::toggle_graph, debug::draw_graph).run_if(in_state(AppState::Playing)),
+        );
     }
 }
 
@@ -80,6 +88,7 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
         mapgen::types::MAP_VERSION,
         "mauvaise version de map : régénère-la avec mapgen"
     );
+    commands.insert_resource(RoadGraph(map.graph.clone()));
     commands.insert_resource(MapData(map));
     next.set(AppState::Playing);
 }
