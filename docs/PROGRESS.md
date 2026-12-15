@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P08, non mergé).
+Dernière mise à jour : 15/12/2026 (P08).
 
 ## Prompts
 
@@ -13,7 +13,7 @@ Dernière mise à jour : 15/12/2026 (P08, non mergé).
 | P05 | Contrat partagé et rendu de la map | mergé (15/12/2026) |
 | P06 | Colliders et voiture arcade | mergé (15/12/2026) |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | mergé (15/12/2026) |
-| P08 | Performance, éclairage, qualité | fait, en attente du « OK merge » |
+| P08 | Performance, éclairage, qualité | mergé (15/12/2026) |
 | P09 | Caméra anti-murs, bords de la map, déblocage | à faire |
 | P10 | Graphe routier | à faire |
 | P11 | Voitures garées et vol | à faire |
@@ -32,13 +32,13 @@ Dernière mise à jour : 15/12/2026 (P08, non mergé).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 7/25 (Avancement — projet : 28 %).
+Prompts mergés sur `main` : 8/25 (Avancement — projet : 32 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 ## P08 — Performance, éclairage, qualité
 
-**Statut : fait, non mergé.** Diff de 473 lignes ajoutées : la limite de 400 lignes a été retirée de `CLAUDE.md` par l'humain, le découpage n'est plus nécessaire.
+**Statut : mergé (15/12/2026).** Diff de 473 lignes ajoutées : la limite de 400 lignes a été retirée de `CLAUDE.md` par l'humain, le découpage n'est plus nécessaire.
 
 ### Fait
 
