@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P10).
+Dernière mise à jour : 15/12/2026 (P11).
 
 ## Prompts
 
@@ -16,7 +16,7 @@ Dernière mise à jour : 15/12/2026 (P10).
 | P08 | Performance, éclairage, qualité | mergé (15/12/2026) |
 | P09 | Caméra anti-murs, bords de la map, déblocage | mergé (15/12/2026) |
 | P10 | Graphe routier | mergé (15/12/2026) |
-| P11 | Voitures garées et vol | à faire |
+| P11 | Voitures garées et vol | fait, en attente du merge |
 | P12 | Niveau de recherche et HUD | à faire |
 | P13 | Apparition et poursuite | à faire |
 | P14 | Arrestation, évasion, déblocage de l'IA | à faire |
@@ -35,6 +35,49 @@ Dernière mise à jour : 15/12/2026 (P10).
 Prompts mergés sur `main` : 10/25 (Avancement — projet : 40 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P11 — Voitures garées et vol
+
+**Statut : fait, en attente du « OK merge ».**
+
+### Fait
+
+- `mapgen/rng.rs` (nouveau, pur, testé) : générateur `XorShift64` (graine 0 remplacée par une constante, `next_f32`, `chance`, `below`).
+- `mapgen/parking.rs` (nouveau, pur, testé) : `parking_spots(graph, seed)` sur les arêtes `residential`, `unclassified` et `tertiary` : une place tous les 11 m, côté droit puis gauche en alternance, décalage `largeur/2 − 1,1 m`, rien à moins de 12 m d'un nœud du graphe (distance réelle à tous les nœuds). Tirage de 25 % des candidates (mélange de Fisher-Yates), 80 au maximum, déterministe. `overlaps_building(place, demi-taille, bâtiments)` : le rectangle de la voiture touche-t-il une emprise (bord ou intérieur) ?
+- `core.rs` (ajouts seulement) : `Parked`, `Stolen`, `CrimeKind { CarTheft, PoliceCollision }`, message `CrimeCommitted { kind, pos, alarm }`, ressource `GameRng` (graine = horloge), réexport de `XorShift64`, `VehicleKind::City` et `VehicleKind::Suv`.
+- `vehicle/parked.rs` (nouveau) : une voiture-boîte par place au lancement. 3 modèles (citadine jaune 800 €, berline bleu-gris 1 500 €, SUV vert 2 500 €), un mesh et un matériau partagés par modèle. Corps dynamiques amortis, sans `VehicleInput` (le contrôleur ne les touche pas). Monter dans une voiture `Parked` = vol : `Parked` et l'amortissement retirés, `Stolen` et `VehicleInput` ajoutés, `CrimeCommitted` envoyé, log `crime: CarTheft alarm=…`. Alarme : clignote en orange 3 s.
+- `vehicle/mod.rs` : la voiture rouge de départ est supprimée ; `car_physics(size)` prend la taille du modèle.
+- `player/` : le joueur apparaît à pied sur le point `spawn`.
+
+### Choix
+
+- **Générateur dans `mapgen`, réexporté par `core.rs`** (écart au prompt, qui le voulait dans `core.rs`) : `parking_spots` est dans `mapgen`, qui ne voit pas le jeu. Une seule implémentation au lieu de deux.
+- **Test des bâtiments en géométrie pure (`geo`) au lieu d'une requête spatiale avian** : les colliders des murs naissent dans le même `OnEnter` que les voitures, donc une requête spatiale ne les verrait pas encore. De plus, les murs sont des trimesh creux : une voiture entièrement sous une arcade ne toucherait aucun triangle.
+- Places calculées au lancement (pas stockées dans le fichier de map) : pas de régénération, `MAP_VERSION` inchangée.
+- Graine du stationnement fixe (`parking::SEED`) : la même ville à chaque partie. Les modèles aussi. L'alarme, elle, change à chaque partie.
+- Places retirées en jeu aussi si elles sont à moins de 2,5 m d'un mur invisible ou à moins de 6 m du point d'apparition.
+
+### Réglages choisis
+
+Pas 11 m, 12 m des nœuds, retrait du bord 1,1 m, remplissage 25 %, maximum 80. Modèles (l × h × L) : citadine 1,65 × 1,45 × 3,7 m (45 %), berline 1,8 × 1,4 × 4,5 m (35 %), SUV 2,0 × 1,8 × 4,8 m (20 %). Amortissement garé : linéaire 4 /s, angulaire 6 /s. Alarme : 50 %, 3 s, 4 clignotements par seconde, orange (1,0 ; 0,45 ; 0).
+
+### Mesuré
+
+80 places tirées, **74 voitures garées** (6 retirées). `--release --bench --no-vsync`, Medium : place 79,6 fps moyen (min 42,7), quais 83,7 (56,1), bord est 78,4 (55,2). Meshes visibles 261 / 404 / 390, soit +24 à +59 par rapport à P09 : sous le budget de 500 draw calls, mais la marge diminue.
+
+### À valider par l'humain
+
+- Environ 74 voitures le long des rues, aucune dans un mur ni sous une arcade.
+- E près d'une voiture garée : on monte, le log affiche `crime: CarTheft alarm=true` ou `false`. Avec `true`, la voiture clignote en orange environ 3 s. Environ une fois sur deux.
+- Remonter dans une voiture déjà volée : aucun nouveau crime.
+- On peut pousser une voiture garée à pied ou en voiture ; elle s'arrête vite.
+
+### Limites
+
+- Personne ne lit encore `CrimeCommitted` (la police arrive en P12).
+- Une voiture garée se touche à peine avec les barrières (sans collider) : sans effet, elles sont au bout des routes coupées.
+- Les places suivent la ligne centrale OSM : sur une rue mal tracée, une voiture peut se retrouver au milieu d'une place piétonne ou d'un trottoir.
+- Rues à double chaussée (deux arêtes parallèles) : des voitures peuvent être garées côté terre-plein central.
 
 ## P10 — Graphe routier
 

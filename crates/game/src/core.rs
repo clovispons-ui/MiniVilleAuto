@@ -2,6 +2,8 @@
 
 use avian3d::prelude::PhysicsLayer;
 use bevy::prelude::*;
+/// Générateur pseudo-aléatoire xorshift64 (défini dans `mapgen`, qui s'en sert pour le stationnement).
+pub use mapgen::rng::XorShift64;
 use mapgen::types::MapFile;
 
 /// États de l'application. P05 : on charge la map, puis on joue.
@@ -44,6 +46,8 @@ impl Plugin for CorePlugin {
             .init_state::<PlayerMode>()
             .add_message::<EnterVehicleRequest>()
             .add_message::<ExitVehicleRequest>()
+            .add_message::<CrimeCommitted>()
+            .insert_resource(GameRng::from_clock())
             .configure_sets(
                 Update,
                 (
@@ -75,7 +79,11 @@ pub enum GameLayer {
 /// Type de voiture. Complété par les prompts suivants (voitures CC0, police).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Reflect)]
 pub enum VehicleKind {
+    /// Citadine.
+    City,
+    /// Berline.
     Sedan,
+    Suv,
     Police,
 }
 
@@ -124,3 +132,46 @@ pub struct EnterVehicleRequest {
 /// Le joueur descend du véhicule qu'il conduit (la place libre est déjà vérifiée).
 #[derive(Message, Debug, Clone, Copy)]
 pub struct ExitVehicleRequest;
+
+/// Voiture garée : volable, immobile tant que personne ne la pousse.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct Parked;
+
+/// Voiture volée par le joueur (à livrer au garage, P15).
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct Stolen;
+
+/// Nature d'un crime.
+#[expect(dead_code, reason = "PoliceCollision est envoyé à partir de P12")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrimeKind {
+    CarTheft,
+    PoliceCollision,
+}
+
+/// Un crime vient d'être commis à `pos` ; `alarm` : une alarme s'est déclenchée.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "lu par la police à partir de P12")
+)]
+#[derive(Message, Debug, Clone, Copy)]
+pub struct CrimeCommitted {
+    pub kind: CrimeKind,
+    pub pos: Vec3,
+    pub alarm: bool,
+}
+
+/// Hasard du jeu (alarmes…), graine tirée de l'horloge au lancement.
+#[derive(Resource, Debug, Deref, DerefMut)]
+pub struct GameRng(pub XorShift64);
+
+impl GameRng {
+    fn from_clock() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64);
+        Self(XorShift64::new(nanos))
+    }
+}

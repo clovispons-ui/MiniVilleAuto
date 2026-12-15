@@ -1,6 +1,7 @@
-//! Voitures : contrôleur arcade sur un corps rigide avian, voiture-boîte temporaire pilotée au clavier.
+//! Voitures : contrôleur arcade sur un corps rigide avian, voitures garées et vol (`parked`).
 
 mod control;
+mod parked;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -10,11 +11,9 @@ use control::{
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Player, Vehicle, VehicleInput, VehicleKind,
+    Player, Vehicle, VehicleInput,
 };
 
-/// Dimensions de la caisse (m) : largeur × hauteur × longueur. L'avant est vers -Z.
-const CAR_SIZE: Vec3 = Vec3::new(1.8, 1.4, 4.2);
 /// Touche R : distance minimale du point d'arrivée aux murs invisibles (demi-longueur de
 /// voiture + marge), pour ne jamais atterrir sur un pont fermé ou contre le bord.
 const RESCUE_MARGIN: f32 = 2.5;
@@ -28,7 +27,7 @@ impl Plugin for VehiclePlugin {
             .register_type::<VehicleInput>()
             // Pas de gravité : terrain plat, tout est verrouillé en Y.
             .insert_resource(Gravity(Vec3::ZERO))
-            .add_systems(OnEnter(AppState::Playing), spawn_test_car)
+            .add_systems(OnEnter(AppState::Playing), parked::spawn_parked)
             .add_systems(
                 Update,
                 (keyboard_input, rescue)
@@ -37,7 +36,12 @@ impl Plugin for VehiclePlugin {
             )
             .add_systems(
                 Update,
-                (on_enter_request, on_exit_request)
+                (
+                    on_enter_request,
+                    on_exit_request,
+                    parked::steal,
+                    parked::blink_alarm,
+                )
                     .in_set(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
             )
@@ -50,34 +54,12 @@ pub fn road_dir_near(map: &MapData, p: [f32; 2]) -> [f32; 2] {
     nearest_road_dir(&map.roads, p).unwrap_or([0.0, -1.0])
 }
 
-/// Voiture-boîte rouge au point d'apparition, orientée le long de la route la plus proche.
-fn spawn_test_car(
-    mut commands: Commands,
-    map: Res<MapData>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let [x, z] = map.spawn;
-    let [dx, dz] = road_dir_near(&map, [x, z]);
-    commands.spawn((
-        Name::new("Test car"),
-        Vehicle {
-            kind: VehicleKind::Sedan,
-            value: 1000,
-        },
-        VehicleInput::default(),
-        Mesh3d(meshes.add(Cuboid::new(CAR_SIZE.x, CAR_SIZE.y, CAR_SIZE.z))),
-        MeshMaterial3d(materials.add(Color::srgb(0.85, 0.1, 0.1))),
-        Transform::from_xyz(x, CAR_SIZE.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
-        car_physics(),
-    ));
-}
-
-/// Corps rigide d'une voiture : dynamique, collisions, axes verrouillés, CCD.
-fn car_physics() -> impl Bundle {
+/// Corps rigide d'une voiture de dimensions `size` (largeur × hauteur × longueur, avant vers -Z) :
+/// dynamique, collisions, axes verrouillés, CCD.
+fn car_physics(size: Vec3) -> impl Bundle {
     (
         RigidBody::Dynamic,
-        Collider::cuboid(CAR_SIZE.x, CAR_SIZE.y, CAR_SIZE.z),
+        Collider::cuboid(size.x, size.y, size.z),
         CollisionLayers::new(
             GameLayer::Vehicle,
             [
@@ -225,6 +207,8 @@ mod tests {
 
     use super::*;
 
+    const CAR_SIZE: Vec3 = Vec3::new(1.8, 1.4, 4.5);
+
     /// Voiture lancée plein gaz sur un mur fin (deux triangles, comme ceux de la map) :
     /// elle ne le traverse pas, ne se retourne pas et finit à l'arrêt sans trembler.
     #[test]
@@ -267,7 +251,7 @@ mod tests {
                     ..default()
                 },
                 Transform::from_xyz(0.0, CAR_SIZE.y / 2.0, 0.0),
-                car_physics(),
+                car_physics(CAR_SIZE),
             ))
             .id();
 

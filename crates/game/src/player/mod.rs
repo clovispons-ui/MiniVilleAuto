@@ -23,8 +23,6 @@ const ENTER_RANGE: f32 = 3.0;
 const EXIT_MAX_SPEED: f32 = 3.0;
 /// Écart latéral du joueur au centre du véhicule à la sortie (demi-largeur 0,9 + rayon + marge).
 const EXIT_SIDE: f32 = 1.6;
-/// Au spawn : distance derrière la voiture-boîte (centre à centre).
-const SPAWN_BEHIND: f32 = 2.8;
 // Caméra.
 const CAM_DIST_FOOT: f32 = 4.0;
 const CAM_DIST_CAR: f32 = 7.0;
@@ -116,7 +114,7 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-/// Le joueur apparaît à pied, juste derrière la voiture-boîte (même point `spawn` de la map).
+/// Le joueur apparaît à pied au point `spawn` de la map, tourné dans le sens de la route.
 fn spawn_player(
     mut commands: Commands,
     map: Res<MapData>,
@@ -126,7 +124,7 @@ fn spawn_player(
 ) {
     let [x, z] = map.spawn;
     let [dx, dz] = crate::vehicle::road_dir_near(&map, [x, z]);
-    let pos = Vec3::new(x - dx * SPAWN_BEHIND, HEIGHT / 2.0, z - dz * SPAWN_BEHIND);
+    let pos = Vec3::new(x, HEIGHT / 2.0, z);
     // La caméra regarde dans le sens de la route (lacet de -Z vers (dx, dz)).
     cam.yaw = (-dx).atan2(-dz);
     cam.focus = pos;
