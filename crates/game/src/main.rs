@@ -2,6 +2,7 @@
 
 mod core;
 mod map;
+mod player;
 mod vehicle;
 
 use avian3d::prelude::PhysicsPlugins;
@@ -18,8 +19,8 @@ fn main() {
         PhysicsPlugins::default(),
         map::MapPlugin,
         vehicle::VehiclePlugin,
-    ))
-    .add_systems(Startup, spawn_camera);
+        player::PlayerPlugin,
+    ));
 
     // Inspecteur de debug, seulement avec `--features dev`.
     #[cfg(feature = "dev")]
@@ -29,13 +30,4 @@ fn main() {
     ));
 
     app.run();
-}
-
-/// Caméra de départ ; `vehicle::follow_camera` la déplace derrière la voiture.
-fn spawn_camera(mut commands: Commands) {
-    commands.spawn((
-        Name::new("Camera"),
-        Camera3d::default(),
-        Transform::from_xyz(-138.0, 90.0, 120.0).looking_at(Vec3::new(-138.0, 0.0, 12.0), Vec3::Y),
-    ));
 }

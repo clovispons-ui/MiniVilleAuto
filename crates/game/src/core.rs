@@ -36,16 +36,20 @@ pub struct CorePlugin;
 
 impl Plugin for CorePlugin {
     fn build(&self, app: &mut App) {
-        app.init_state::<AppState>().configure_sets(
-            Update,
-            (
-                GameSet::Input,
-                GameSet::Simulation,
-                GameSet::Ai,
-                GameSet::Ui,
-            )
-                .chain(),
-        );
+        app.init_state::<AppState>()
+            .init_state::<PlayerMode>()
+            .add_message::<EnterVehicleRequest>()
+            .add_message::<ExitVehicleRequest>()
+            .configure_sets(
+                Update,
+                (
+                    GameSet::Input,
+                    GameSet::Simulation,
+                    GameSet::Ai,
+                    GameSet::Ui,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -89,3 +93,30 @@ pub struct VehicleInput {
     pub steer: f32,
     pub handbrake: bool,
 }
+
+/// Le joueur (capsule à pied). Un seul dans le monde.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct Player;
+
+/// Ce que fait le joueur : marche ou conduit.
+#[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlayerMode {
+    #[default]
+    OnFoot,
+    Driving,
+}
+
+/// Posé sur un véhicule conduit ; contient l'entité du conducteur (le joueur, plus tard l'IA).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct DrivenBy(pub Entity);
+
+/// Le joueur veut monter dans ce véhicule.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct EnterVehicleRequest {
+    pub vehicle: Entity,
+}
+
+/// Le joueur descend du véhicule qu'il conduit (la place libre est déjà vérifiée).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct ExitVehicleRequest;

@@ -6,20 +6,13 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use control::{VehicleTuning, nearest_road_dir, step_lateral, step_speed, yaw_rate};
 
-use crate::core::{AppState, GameLayer, GameSet, MapData, Vehicle, VehicleInput, VehicleKind};
+use crate::core::{
+    AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
+    Player, Vehicle, VehicleInput, VehicleKind,
+};
 
 /// Dimensions de la caisse (m) : largeur × hauteur × longueur. L'avant est vers -Z.
 const CAR_SIZE: Vec3 = Vec3::new(1.8, 1.4, 4.2);
-/// Caméra de suivi : distance derrière la voiture, hauteur, point visé, vivacité du lissage.
-const CAM_BACK: f32 = 9.0;
-const CAM_HEIGHT: f32 = 4.5;
-const CAM_LOOK_UP: f32 = 1.0;
-const CAM_SMOOTH: f32 = 8.0;
-
-/// Marque la voiture pilotée au clavier (temporaire, remplacée par le joueur en P07).
-#[derive(Component)]
-struct KeyboardDriven;
-
 pub struct VehiclePlugin;
 
 impl Plugin for VehiclePlugin {
@@ -39,12 +32,17 @@ impl Plugin for VehiclePlugin {
             )
             .add_systems(
                 Update,
-                follow_camera
-                    .after(GameSet::Simulation)
+                (on_enter_request, on_exit_request)
+                    .in_set(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(FixedUpdate, drive.run_if(in_state(AppState::Playing)));
     }
+}
+
+/// Direction `[x, z]` de la route la plus proche de `p` (vers -Z si la map n'a pas de route).
+pub fn road_dir_near(map: &MapData, p: [f32; 2]) -> [f32; 2] {
+    nearest_road_dir(&map.roads, p).unwrap_or([0.0, -1.0])
 }
 
 /// Voiture-boîte rouge au point d'apparition, orientée le long de la route la plus proche.
@@ -55,7 +53,7 @@ fn spawn_test_car(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let [x, z] = map.spawn;
-    let [dx, dz] = nearest_road_dir(&map.roads, [x, z]).unwrap_or([0.0, -1.0]);
+    let [dx, dz] = road_dir_near(&map, [x, z]);
     commands.spawn((
         Name::new("Test car"),
         Vehicle {
@@ -63,7 +61,6 @@ fn spawn_test_car(
             value: 1000,
         },
         VehicleInput::default(),
-        KeyboardDriven,
         Mesh3d(meshes.add(Cuboid::new(CAR_SIZE.x, CAR_SIZE.y, CAR_SIZE.z))),
         MeshMaterial3d(materials.add(Color::srgb(0.85, 0.1, 0.1))),
         Transform::from_xyz(x, CAR_SIZE.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
@@ -100,7 +97,7 @@ fn car_physics() -> impl Bundle {
 /// ZQSD/WASD (touches physiques) et flèches → `VehicleInput`. Espace = frein à main.
 fn keyboard_input(
     keys: Res<ButtonInput<KeyCode>>,
-    mut cars: Query<&mut VehicleInput, With<KeyboardDriven>>,
+    mut cars: Query<&mut VehicleInput, With<DrivenBy>>,
 ) {
     let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
         keys.any_pressed(plus.iter().copied()) as i8 as f32
@@ -140,17 +137,30 @@ fn drive(
     }
 }
 
-/// Caméra derrière la voiture pilotée, lissée.
-fn follow_camera(
-    time: Res<Time>,
-    car: Single<&Transform, (With<KeyboardDriven>, Without<Camera3d>)>,
-    mut cam: Single<&mut Transform, With<Camera3d>>,
+/// Le joueur monte : le véhicule reçoit son conducteur et lit désormais le clavier.
+fn on_enter_request(
+    mut commands: Commands,
+    mut requests: MessageReader<EnterVehicleRequest>,
+    player: Single<Entity, With<Player>>,
 ) {
-    let target = car.translation + Vec3::Y * CAM_LOOK_UP;
-    let wanted = car.translation + car.back() * CAM_BACK + Vec3::Y * CAM_HEIGHT;
-    let k = 1.0 - (-CAM_SMOOTH * time.delta_secs()).exp();
-    cam.translation = cam.translation.lerp(wanted, k);
-    cam.look_at(target, Vec3::Y);
+    for req in requests.read() {
+        commands.entity(req.vehicle).insert(DrivenBy(*player));
+    }
+}
+
+/// Le joueur descend : plus de conducteur, ordres remis à zéro (la voiture roule jusqu'à l'arrêt).
+fn on_exit_request(
+    mut commands: Commands,
+    mut requests: MessageReader<ExitVehicleRequest>,
+    mut cars: Query<(Entity, &mut VehicleInput), With<DrivenBy>>,
+) {
+    if requests.read().next().is_none() {
+        return;
+    }
+    for (car, mut input) in &mut cars {
+        *input = VehicleInput::default();
+        commands.entity(car).remove::<DrivenBy>();
+    }
 }
 
 #[cfg(test)]
