@@ -1,0 +1,146 @@
+# CLAUDE.md — MiniVilleAuto
+
+Jeu solo en monde ouvert, inspiré de GTA et simplifié, sur la carte réelle de la bastide de Libourne (Gironde).
+Rust + Bevy, Linux x86_64 (Vulkan). Le plan complet est dans `docs/PLAN.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
+
+Le développeur humain débute en Rust. Il relit et teste tout. Tu écris le code. Explique toujours tes changements simplement, en français.
+
+## 1. Versions figées (vérifiées sur crates.io le 15/12/2026)
+
+| Crate | Version | Rôle |
+|---|---|---|
+| bevy | 0.20.1 (MSRV Rust 1.97.1) | moteur |
+| avian3d | 0.8.0 (dépend de bevy ^0.20) | physique |
+| bevy-inspector-egui | 0.38.0 (bevy ^0.20.0) | inspecteur de debug, feature `dev` uniquement |
+| bevy_egui | 0.43.2 (bevy ^0.20.0) | tiré par l'inspecteur, ne pas l'ajouter à part |
+| petgraph | 0.8.x | graphe routier, A* |
+| geo | 0.34.x | géométrie 2D (simplification, aire, union, clipping) |
+| earcut ou earcutr | 0.4.x / 0.5.x | triangulation des toits |
+| serde, serde_json | 1.x | lecture des données et du fichier de map |
+
+Ne change jamais la version de Bevy ni celle d'avian3d. N'ajoute aucune dépendance absente de ce tableau sans l'annoncer, la justifier et attendre l'accord de l'humain.
+
+## 2. Règle n°1 : Bevy 0.20 est plus récent que tes connaissances
+
+Bevy 0.20 est sorti le 8 octobre 2026 et avian3d 0.8 ensuite. Tes souvenirs d'API datent de Bevy 0.18 ou 0.19 et seront souvent faux.
+
+- Avant d'utiliser une API Bevy ou avian que tu n'as pas déjà vue dans ce dépôt, lis la source réelle dans `~/.cargo/registry/src/*/bevy_*-0.20.1/` ou `~/.cargo/registry/src/*/avian3d-0.8.0/`.
+- Exemples officiels de la version exacte : https://github.com/bevyengine/bevy/tree/v0.20.1/examples (ou un clone local `git clone --depth 1 --branch v0.20.1`).
+- Guides de migration : https://bevy.org/learn/migration-guides/ (lire 0.18→0.19 et 0.19→0.20).
+- Docs : https://docs.rs/bevy/0.20.1 , https://docs.rs/avian3d/0.8.0 , https://docs.rs/bevy-inspector-egui/0.38.0
+- Points connus à vérifier dans la source : les évènements « bufferisés » s'appellent `Message` / `MessageWriter` / `MessageReader` depuis Bevy 0.17 ; les scènes (BSN) et les shaders (WESL) ont changé en 0.20 ; l'API d'animation glTF a changé plusieurs fois.
+- Compile (`cargo check`) après chaque petite étape, pas à la fin.
+- Si la même erreur de compilation persiste après 3 tentatives, arrête de modifier. Lis la source de l'API concernée, explique le problème à l'humain et propose une piste.
+
+## 3. Dépendances système (Ubuntu/Debian)
+
+Tu ne peux pas utiliser `sudo`. Affiche la commande et demande à l'humain de la lancer :
+
+```
+sudo apt install build-essential pkg-config clang mold libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers vulkan-tools
+```
+
+Rust via rustup, version stable ≥ 1.97.1. Vérification du GPU : `vulkaninfo --summary` doit lister l'Intel Iris Xe (pilote ANV).
+
+## 4. Temps de compilation
+
+- Linker : `clang` + `mold`, configuré dans `.cargo/config.toml` pour la cible `x86_64-unknown-linux-gnu`.
+- Profil dev : `opt-level = 1` pour nos crates, `opt-level = 3` pour toutes les dépendances.
+- Feature `dev` du crate `game` = `bevy/dynamic_linking` + inspecteur. À utiliser en local uniquement, jamais en CI ni en release.
+
+## 5. Commandes
+
+| But | Commande |
+|---|---|
+| Lancer le jeu (dev) | `cargo run -p game --features dev` |
+| Lancer le jeu (perf réelle) | `cargo run -p game --release` |
+| Régénérer la map | `cargo run -p mapgen --release` |
+| Récupérer les données brutes | `tools/fetch_data.sh` (rarement : les données sont commitées) |
+| Tests | `cargo test --workspace` |
+| Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Format | `cargo fmt --all` |
+
+La CI GitHub Actions (Ubuntu) lance `cargo build`, `clippy` et `test`, sans `dynamic_linking`.
+
+## 6. Structure du dépôt
+
+```
+crates/mapgen/   lib + bin, SANS Bevy. Données brutes -> assets/map/libourne.json. Fonctions pures testées.
+crates/game/     binaire Bevy. Un plugin par dossier :
+  src/core.rs      contrat partagé : composants, messages, ressources, états, SystemSets
+  src/map/         chargement de la map, meshes par chunk, colliders, bords
+  src/vehicle/     voitures (conduite arcade), voitures garées
+  src/player/      joueur à pied, monter/descendre, caméra 3e personne
+  src/police/      niveau de recherche, IA police
+  src/hud/         HUD, menus, crédits
+  src/session/     timer, score, garage de recel, télémétrie
+  src/audio/       sons (ajouté en P22)
+data/raw/        snapshots bruts (OSM via Overpass, BD TOPO via WFS IGN), commités
+assets/          map générée, modèles CC0, sons CC0
+tools/           scripts de récupération des données
+docs/            PLAN.md, PROMPTS.md, PROGRESS.md
+```
+
+Chaque prompt dit quels modules tu peux modifier. Ne touche pas aux autres. Si `core.rs` doit changer, fais le plus petit changement possible et signale-le dans ton résumé.
+
+## 7. Conventions
+
+- Rust edition 2024, `rustfmt`, zéro warning `clippy`.
+- Code et identifiants en anglais. Docs, commentaires de doc et messages à l'humain en français.
+- Unités : mètres, secondes, radians. Repère : Y vers le haut, X vers l'est, Z vers le sud. Origine au centre de la zone (lon -0.2430, lat 44.9150).
+- Terrain plat : tout ce qui bouge a la translation Y et les rotations X/Z verrouillées. Pas de gravité utile, pas de collider de sol.
+- Pas de `unwrap()` dans les systèmes de jeu. `expect("message clair")` autorisé au chargement des données.
+- Les constantes de réglage (vitesses, distances, délais) sont regroupées en haut de chaque plugin, ou dans une ressource éditable dans l'inspecteur.
+- Toute logique pure (géométrie, règles de recherche, score) va dans des fonctions sans Bevy, avec des tests unitaires.
+
+## 8. Budget de performance
+
+Machine cible : Intel Iris Xe (GPU intégré). Objectif : 45 fps moyens et jamais sous 30 fps en 1080p, en `--release`.
+Interdits pour le rendu : Solari et le ray tracing, SSAO, bloom, plus d'une lumière qui projette des ombres.
+Moins de 500 draw calls : les bâtiments sont fusionnés par chunk de 100 m. Brouillard et distance d'affichage d'environ 250 m.
+
+## 9. Données et licences
+
+- OSM : routes, noms, repères. © contributeurs OpenStreetMap, licence ODbL.
+- BD TOPO® (IGN), couches `BDTOPO_V3:batiment` (emprises et hauteurs) et `BDTOPO_V3:surface_hydrographique` (Dordogne, Isle), Licence Ouverte 2.0.
+- Requête WFS qui marche (attention, BBOX en lat,lon) :
+  `https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:batiment&COUNT=5000&BBOX=44.9100,-0.2500,44.9200,-0.2360,urn:ogc:def:crs:EPSG::4326&OUTPUTFORMAT=application/json`
+  Elle renvoie 4 392 MultiPolygon. `hauteur` (sol → gouttière) est présent pour 4 387 d'entre eux, médiane 6,9 m.
+  La hauteur totale vaut `altitude_maximale_toit - altitude_minimale_sol` (présente pour 4 128, médiane 8,9 m).
+- Les fichiers dérivés (`data/raw/*`, `assets/map/*`) sont sous ODbL. Le code est sous MIT.
+- Le jeu affiche l'attribution en permanence (petit texte) et dans l'écran de crédits.
+- Assets tiers : CC0 uniquement (Kenney, Quaternius, ambientCG, Poly Haven). Chaque asset est listé dans `assets/CREDITS.md`.
+- La police du jeu est générique (« POLICE », livrée fictive). Pas de logo réel de la ville ni de la police municipale.
+
+## 10. Interdits
+
+- Changer la version de Bevy, d'avian3d ou de l'inspecteur.
+- Ajouter une dépendance sans accord.
+- Modifier un module hors du périmètre du prompt sans le signaler.
+- Accès réseau au runtime du jeu.
+- `git push --force`, réécrire l'historique de `main`, merger sans l'accord de l'humain.
+- Lancer `sudo`, télécharger des assets sans demander : indique l'URL et laisse l'humain le faire.
+- Modifier `data/raw/` à la main.
+
+## 11. Protocole de chaque session (à suivre pour chaque prompt)
+
+1. Lis `docs/PROGRESS.md`, la section de `docs/PLAN.md` utile au prompt et `git log --oneline -15`.
+2. Crée la branche `pNN-sujet` depuis `main` (NN = numéro du prompt).
+3. Avance par petites étapes et lance `cargo check` après chacune.
+4. Diff de 400 lignes maximum (hors données générées). Si c'est plus gros, arrête-toi et propose un découpage.
+5. Ajoute des tests unitaires pour toute logique pure nouvelle.
+6. Lance `cargo fmt --all`, puis clippy, puis les tests : tout doit passer.
+7. Mets à jour `docs/PROGRESS.md` : ce qui est fait, ce qui reste, les problèmes connus, les valeurs de réglage choisies.
+8. Commite sur la branche. Message en français, au format Conventional Commits.
+9. Termine par un message en français avec 4 parties :
+   - **Ce qui a changé** : les fichiers et leur rôle.
+   - **Comment ça marche** : 3 à 6 points pour un débutant Rust. Nomme les concepts Rust et Bevy utilisés.
+   - **À tester toi-même** : étapes numérotées, et ce que l'humain doit voir à l'écran.
+   - **Limites et risques connus.**
+10. Ne merge pas. Attends le « OK merge » de l'humain. Ensuite : merge sur `main` en fast-forward, puis `git push`.
+
+**Avancement, toujours affiché.** Chaque message à l'humain (points d'étape comme message final) commence par une ligne :
+`Avancement — prompt PNN : X % · projet : Y % (N/25 prompts mergés)`.
+- X % : part faite du prompt en cours, estimée sur ses tâches et sur les étapes 1 à 10 ci-dessus.
+- Y % : prompts mergés sur `main` divisés par 25 (P01 à P25 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
+- Sans prompt en cours, écris `prompt : aucun`.

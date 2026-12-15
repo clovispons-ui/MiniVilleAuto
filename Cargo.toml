@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/mapgen", "crates/game"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+license = "MIT"
+publish = false
+
+# Nos crates : compilation rapide, un peu optimisée.
+[profile.dev]
+opt-level = 1
+
+# Dépendances (Bevy, avian…) : optimisées à fond, compilées une seule fois.
+# Sans infos de debug : target/ bien plus petit et édition de liens plus rapide.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
