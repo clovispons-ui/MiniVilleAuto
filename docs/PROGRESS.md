@@ -17,7 +17,7 @@ Dernière mise à jour : 15/12/2026 (P12).
 | P09 | Caméra anti-murs, bords de la map, déblocage | mergé (15/12/2026) |
 | P10 | Graphe routier | mergé (15/12/2026) |
 | P11 | Voitures garées et vol | mergé (15/12/2026) |
-| P12 | Niveau de recherche et HUD | fait, en attente du merge |
+| P12 | Niveau de recherche et HUD | mergé (15/12/2026) |
 | P13 | Apparition et poursuite | à faire |
 | P14 | Arrestation, évasion, déblocage de l'IA | à faire |
 | P15 | Session, garage de recel, score | à faire |
@@ -32,13 +32,13 @@ Dernière mise à jour : 15/12/2026 (P12).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 11/25 (Avancement — projet : 44 %).
+Prompts mergés sur `main` : 12/25 (Avancement — projet : 48 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 ## P12 — Niveau de recherche et HUD
 
-**Statut : fait, en attente du « OK merge ».**
+**Statut : mergé (15/12/2026).**
 
 ### Fait
 
