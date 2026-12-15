@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P04).
+Dernière mise à jour : 15/12/2026 (P05).
 
 ## Prompts
 
@@ -10,7 +10,7 @@ Dernière mise à jour : 15/12/2026 (P04).
 | P02 | Récupération des données brutes | mergé (15/12/2026) |
 | P03 | mapgen : bâtiments | mergé (15/12/2026) |
 | P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | mergé (15/12/2026) |
-| P05 | Contrat partagé et rendu de la map | à faire |
+| P05 | Contrat partagé et rendu de la map | mergé (15/12/2026) |
 | P06 | Colliders et voiture arcade | à faire |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | à faire |
 | P08 | Performance, éclairage, qualité | à faire |
@@ -32,7 +32,32 @@ Dernière mise à jour : 15/12/2026 (P04).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 4/25.
+Prompts mergés sur `main` : 5/25 (Avancement — projet : 20 %).
+
+## P05 — Contrat partagé et rendu de la map
+
+### Fait
+
+- `crates/game/src/core.rs` : `AppState` (Loading, Playing), `GameSet` (Input, Simulation, Ai, Ui), `MapData` (ressource), `CorePlugin`.
+- `crates/game/src/map/geometry.rs` : géométrie pure sans Bevy (`MeshData`, murs, toit/polygone earcut, segment de route, disque), 4 tests (cube = 12 triangles, normales sortantes, sens des triangles, polygone avec trou, chunks).
+- `crates/game/src/map/mod.rs` : `MapPlugin` lit `assets/map/libourne.json`, insère `MapData`, passe en `Playing`, puis construit un mesh par chunk de 100 m et par matériau (murs, toits, routes), plus sol et eau. Soleil sans ombres + lumière ambiante.
+- `main.rs` : FPS dans le log ; en `dev`, caméra libre `FreeCamera` (feature Bevy `free_camera`) et inspecteur.
+
+### Réglages choisis
+
+Routes y = 0,02 ; eau y = -1,5 ; disques de 10 côtés ; soleil 9 000 lux, ambiante 300.
+
+### Mesuré
+
+`--release` : environ 60 fps (plafond vsync) pendant 25 s, aucun panic ni erreur.
+
+### À valider par l'humain
+
+Survol en `cargo run -p game --features dev` : reconnaître le damier de la bastide, les quais, l'eau. Aspect des couleurs provisoires.
+
+### Limites
+
+Cours intérieures (holes) ignorées. Pas de parois de quai (P09). Pas d'ombres (P08).
 
 ## P04 — mapgen : routes, eau, sol, points de jeu, aperçu SVG
 
