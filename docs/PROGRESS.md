@@ -18,7 +18,7 @@ Dernière mise à jour : 15/12/2026 (P13).
 | P10 | Graphe routier | mergé (15/12/2026) |
 | P11 | Voitures garées et vol | mergé (15/12/2026) |
 | P12 | Niveau de recherche et HUD | mergé (15/12/2026) |
-| P13 | Apparition et poursuite | en revue (branche `p13-poursuite`) |
+| P13 | Apparition et poursuite | mergé (15/12/2026) |
 | P14 | Arrestation, évasion, déblocage de l'IA | à faire |
 | P15 | Session, garage de recel, score | à faire |
 | P16 | Télémétrie, build de playtest, protocole | à faire |
@@ -32,13 +32,13 @@ Dernière mise à jour : 15/12/2026 (P13).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 12/25 (Avancement — projet : 48 %).
+Prompts mergés sur `main` : 13/25 (Avancement — projet : 52 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 ## P13 — Apparition et poursuite
 
-**Statut : en revue (branche `p13-poursuite`), pas encore mergé.**
+**Statut : mergé (15/12/2026).**
 
 ### Fait
 
