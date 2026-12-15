@@ -7,7 +7,7 @@ use bevy::transform::TransformSystems;
 use super::fps::FpsWindow;
 
 /// Temps d'attente après l'arrivée à un endroit (s), pour laisser le rendu se stabiliser.
-const WARMUP: f32 = 2.0;
+const WARMUP: f32 = 4.0;
 /// Temps de mesure à chaque endroit (s).
 const MEASURE: f32 = 8.0;
 
@@ -35,8 +35,12 @@ pub struct BenchPlugin;
 
 impl Plugin for BenchPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Bench>()
-            .add_systems(PostUpdate, run_bench.before(TransformSystems::Propagate));
+        // `min_fps` part de l'infini : le `Default` mettrait 0 et fausserait le minimum.
+        app.insert_resource(Bench {
+            min_fps: f32::INFINITY,
+            ..default()
+        })
+        .add_systems(PostUpdate, run_bench.before(TransformSystems::Propagate));
     }
 }
 
@@ -48,6 +52,8 @@ struct Bench {
     frames: u32,
     min_fps: f32,
     window: FpsWindow,
+    /// Faux au premier passage : le `delta` de la première frame inclut le démarrage.
+    started: bool,
 }
 
 /// Déplace la caméra (après la logique de la caméra en `Update`) et relève les fps.
@@ -65,7 +71,15 @@ fn run_bench(
     for mut cam in &mut cameras {
         *cam = Transform::from_translation(eye).looking_at(target, Vec3::Y);
     }
+    if !bench.started {
+        bench.started = true;
+        return;
+    }
     let dt = time.delta_secs();
+    // Une frame de plus de 0,5 s = compilation de shaders au premier passage : ignorée.
+    if dt > 0.5 {
+        return;
+    }
     bench.t += dt;
     if bench.t < WARMUP {
         return;
