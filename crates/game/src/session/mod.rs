@@ -5,6 +5,7 @@
 //! sortie de l'écran de fin, puis recréés par les `OnEnter(Playing)` de leurs plugins.
 
 pub mod logic;
+mod telemetry;
 
 use avian3d::prelude::*;
 use bevy::light::NotShadowCaster;
@@ -44,6 +45,7 @@ pub struct SessionPlugin;
 impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<DeliveryRefused>()
+            .add_plugins(telemetry::TelemetryPlugin)
             .init_resource::<BestScore>()
             .init_resource::<Tracker>()
             .add_systems(OnEnter(AppState::Playing), start_session)

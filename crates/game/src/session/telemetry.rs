@@ -1,0 +1,243 @@
+//! Télémétrie de playtest : un CSV par session dans `playtests/<date>/session_<horodatage>.csv`
+//! (chemin relatif au dossier de lancement, dates et heures en UTC).
+//!
+//! Colonnes : `t,event,x,z,stars,fps,detail`. Les lignes sont gardées en mémoire et écrites d'un
+//! coup à la fin du chrono ou à la fermeture du jeu. Aucune donnée personnelle (ni nom, ni chemin).
+
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bevy::prelude::*;
+
+use super::{DeliveryRefused, SESSION_SECS, logic::escaped};
+use crate::core::{
+    AppState, CarDelivered, CrimeCommitted, CrimeKind, DrivenBy, GameSet, Player, PlayerBusted,
+    SessionClock, SessionScore, Vehicle, WantedLevel,
+};
+use crate::police::Arrest;
+
+/// Période des relevés de fps (s).
+const FPS_PERIOD: f32 = 5.0;
+const HEADER: &str = "t,event,x,z,stars,fps,detail";
+
+/// Lignes de la session en cours et mémoire d'une image à l'autre.
+#[derive(Resource, Debug, Default)]
+struct Telemetry {
+    /// Fichier de destination ; `None` = rien à écrire (déjà vidé, ou pas de session).
+    path: Option<PathBuf>,
+    rows: Vec<String>,
+    prev_stars: u8,
+    in_pursuit: bool,
+    /// Fenêtre de fps en cours : durée, images, pire image (s).
+    win_time: f32,
+    win_frames: u32,
+    win_worst: f32,
+}
+
+pub struct TelemetryPlugin;
+
+impl Plugin for TelemetryPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Telemetry>()
+            // Après `start_session` (qui remet le chrono et les étoiles à zéro).
+            .add_systems(
+                OnEnter(AppState::Playing),
+                begin.after(super::start_session),
+            )
+            .add_systems(OnEnter(AppState::SessionEnd), end)
+            .add_systems(
+                Update,
+                record
+                    .after(GameSet::Ui)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(Last, flush_on_exit);
+    }
+}
+
+/// Jour civil (année, mois, jour) d'un nombre de jours depuis le 1970-01-01
+/// (algorithme « days from civil » inversé de H. Hinnant).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// `("2026-12-15", "2026-12-15_143005")` pour des secondes Unix (UTC).
+fn stamp(unix_secs: u64) -> (String, String) {
+    let (y, m, d) = civil_from_days((unix_secs / 86_400) as i64);
+    let s = unix_secs % 86_400;
+    let date = format!("{y:04}-{m:02}-{d:02}");
+    let full = format!("{date}_{:02}{:02}{:02}", s / 3600, s / 60 % 60, s % 60);
+    (date, full)
+}
+
+/// Une ligne CSV ; `detail` ne doit pas contenir de virgule.
+fn row(t: f32, event: &str, pos: Vec2, stars: u8, fps: f32, detail: &str) -> String {
+    format!(
+        "{t:.1},{event},{:.1},{:.1},{stars},{fps:.0},{detail}",
+        pos.x, pos.y
+    )
+}
+
+/// Nouvelle session : nouveau fichier, ligne `session_start`.
+fn begin(mut tel: ResMut<Telemetry>) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (date, full) = stamp(secs);
+    *tel = Telemetry {
+        path: Some(PathBuf::from(format!("playtests/{date}/session_{full}.csv"))),
+        rows: vec![HEADER.to_string()],
+        ..default()
+    };
+    tel.rows
+        .push(row(0.0, "session_start", Vec2::ZERO, 0, 0.0, ""));
+}
+
+/// Relève les évènements de l'image.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par source d'évènement
+fn record(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    clock: Res<SessionClock>,
+    wanted: Res<WantedLevel>,
+    arrest: Res<Arrest>,
+    player: Single<(Entity, &Transform), With<Player>>,
+    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+    mut crimes: MessageReader<CrimeCommitted>,
+    mut busted: MessageReader<PlayerBusted>,
+    mut delivered: MessageReader<CarDelivered>,
+    mut refused: MessageReader<DeliveryRefused>,
+    mut tel: ResMut<Telemetry>,
+) {
+    let dt = time.delta_secs();
+    let t = SESSION_SECS - clock.remaining;
+    let fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
+    // Position : la voiture conduite par le joueur, sinon le joueur.
+    let pos = cars
+        .iter()
+        .find(|(d, _)| d.0 == player.0)
+        .map_or(player.1, |(_, tf)| tf)
+        .translation
+        .xz();
+    let stars = wanted.stars;
+    let push = |tel: &mut Telemetry, event: &str, detail: &str| {
+        tel.rows.push(row(t, event, pos, stars, fps, detail));
+    };
+
+    for c in crimes.read().filter(|c| c.kind == CrimeKind::CarTheft) {
+        push(&mut tel, "theft", &format!("alarm={}", c.alarm));
+    }
+    let was_busted = busted.read().count() > 0;
+    let prev = tel.prev_stars;
+    if stars != prev {
+        push(&mut tel, "stars_changed", &format!("{prev}->{stars}"));
+    }
+    if prev == 0 && stars > 0 && !tel.in_pursuit {
+        tel.in_pursuit = true;
+        push(&mut tel, "pursuit_start", "");
+    }
+    if tel.in_pursuit && was_busted {
+        tel.in_pursuit = false;
+        push(&mut tel, "pursuit_end", "busted");
+    } else if tel.in_pursuit && escaped(prev, stars, arrest.0.is_some(), was_busted) {
+        tel.in_pursuit = false;
+        push(&mut tel, "pursuit_end", "escaped");
+    }
+    tel.prev_stars = stars;
+    for d in delivered.read() {
+        push(&mut tel, "delivery", &d.value.to_string());
+    }
+    for _ in refused.read() {
+        push(&mut tel, "delivery_refused", "");
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        push(&mut tel, "unstuck_R", "");
+    }
+
+    tel.win_time += dt;
+    tel.win_frames += 1;
+    tel.win_worst = tel.win_worst.max(dt);
+    if tel.win_time >= FPS_PERIOD {
+        let avg = tel.win_frames as f32 / tel.win_time;
+        let min = 1.0 / tel.win_worst;
+        tel.rows
+            .push(row(t, "fps_sample", pos, stars, avg, &format!("min={min:.0}")));
+        (tel.win_time, tel.win_frames, tel.win_worst) = (0.0, 0, 0.0);
+    }
+}
+
+/// Fin du chrono : ligne `session_end` (score en détail) puis écriture du fichier.
+fn end(score: Res<SessionScore>, wanted: Res<WantedLevel>, mut tel: ResMut<Telemetry>) {
+    let s = *score;
+    let detail = format!(
+        "loot={} deliveries={} busts={} escapes={}",
+        s.loot, s.deliveries, s.busts, s.escapes
+    );
+    tel.rows.push(row(
+        SESSION_SECS,
+        "session_end",
+        Vec2::ZERO,
+        wanted.stars,
+        0.0,
+        &detail,
+    ));
+    write(&mut tel);
+}
+
+/// Fermeture du jeu en pleine session : on écrit quand même ce qu'on a (sans `session_end`).
+fn flush_on_exit(mut exit: MessageReader<AppExit>, mut tel: ResMut<Telemetry>) {
+    if exit.read().count() > 0 {
+        tel.rows.push("-1,quit,0,0,0,0,".to_string());
+        write(&mut tel);
+    }
+}
+
+/// Écrit les lignes dans le fichier (une seule fois par session).
+fn write(tel: &mut Telemetry) {
+    let Some(path) = tel.path.take() else {
+        return;
+    };
+    let mut text = tel.rows.join("\n");
+    text.push('\n');
+    let res = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, text));
+    match res {
+        Ok(()) => info!("Télémétrie écrite dans {}", path.display()),
+        Err(e) => warn!("Télémétrie non écrite ({}) : {e}", path.display()),
+    }
+    tel.rows.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_utc() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        // 2000-02-29 (année bissextile séculaire).
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        // 2026-12-15 14:30:05 UTC = 1 797 345 005 s.
+        let (date, full) = stamp(1_797_345_005);
+        assert_eq!(date, "2026-12-15");
+        assert_eq!(full, "2026-12-15_143005");
+    }
+
+    #[test]
+    fn row_format() {
+        let r = row(12.34, "theft", Vec2::new(1.26, -3.0), 1, 59.6, "alarm=true");
+        assert_eq!(r, "12.3,theft,1.3,-3.0,1,60,alarm=true");
+        assert_eq!(r.split(',').count(), HEADER.split(',').count());
+    }
+}

@@ -85,8 +85,18 @@ impl Plugin for MapPlugin {
 
 /// Lit le fichier de map, l'insère comme ressource, puis passe en `Playing`.
 fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
-    let text = std::fs::read_to_string(MAP_PATH).unwrap_or_else(|e| {
-        panic!("map introuvable ({MAP_PATH}) : {e}. Lance `cargo run -p mapgen --release`.")
+    // Archive de playtest : `assets/` à côté du binaire ; sinon le dépôt (`cargo run`).
+    let packaged = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("assets/map/libourne.json")))
+        .filter(|p| p.is_file());
+    let path = packaged.unwrap_or_else(|| MAP_PATH.into());
+    info!("Map lue dans {}", path.display());
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "map introuvable ({}) : {e}. Lance `cargo run -p mapgen --release`.",
+            path.display()
+        )
     });
     let map: MapFile =
         serde_json::from_str(&text).expect("libourne.json illisible : régénère la map avec mapgen");
