@@ -1,0 +1,240 @@
+//! Voitures : contrôleur arcade sur un corps rigide avian, voiture-boîte temporaire pilotée au clavier.
+
+mod control;
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use control::{VehicleTuning, nearest_road_dir, step_lateral, step_speed, yaw_rate};
+
+use crate::core::{AppState, GameLayer, GameSet, MapData, Vehicle, VehicleInput, VehicleKind};
+
+/// Dimensions de la caisse (m) : largeur × hauteur × longueur. L'avant est vers -Z.
+const CAR_SIZE: Vec3 = Vec3::new(1.8, 1.4, 4.2);
+/// Caméra de suivi : distance derrière la voiture, hauteur, point visé, vivacité du lissage.
+const CAM_BACK: f32 = 9.0;
+const CAM_HEIGHT: f32 = 4.5;
+const CAM_LOOK_UP: f32 = 1.0;
+const CAM_SMOOTH: f32 = 8.0;
+
+/// Marque la voiture pilotée au clavier (temporaire, remplacée par le joueur en P07).
+#[derive(Component)]
+struct KeyboardDriven;
+
+pub struct VehiclePlugin;
+
+impl Plugin for VehiclePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<VehicleTuning>()
+            .register_type::<VehicleTuning>()
+            .register_type::<Vehicle>()
+            .register_type::<VehicleInput>()
+            // Pas de gravité : terrain plat, tout est verrouillé en Y.
+            .insert_resource(Gravity(Vec3::ZERO))
+            .add_systems(OnEnter(AppState::Playing), spawn_test_car)
+            .add_systems(
+                Update,
+                keyboard_input
+                    .in_set(GameSet::Input)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                Update,
+                follow_camera
+                    .after(GameSet::Simulation)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(FixedUpdate, drive.run_if(in_state(AppState::Playing)));
+    }
+}
+
+/// Voiture-boîte rouge au point d'apparition, orientée le long de la route la plus proche.
+fn spawn_test_car(
+    mut commands: Commands,
+    map: Res<MapData>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let [x, z] = map.spawn;
+    let [dx, dz] = nearest_road_dir(&map.roads, [x, z]).unwrap_or([0.0, -1.0]);
+    commands.spawn((
+        Name::new("Test car"),
+        Vehicle {
+            kind: VehicleKind::Sedan,
+            value: 1000,
+        },
+        VehicleInput::default(),
+        KeyboardDriven,
+        Mesh3d(meshes.add(Cuboid::new(CAR_SIZE.x, CAR_SIZE.y, CAR_SIZE.z))),
+        MeshMaterial3d(materials.add(Color::srgb(0.85, 0.1, 0.1))),
+        Transform::from_xyz(x, CAR_SIZE.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
+        car_physics(),
+    ));
+}
+
+/// Corps rigide d'une voiture : dynamique, collisions, axes verrouillés, CCD.
+fn car_physics() -> impl Bundle {
+    (
+        RigidBody::Dynamic,
+        Collider::cuboid(CAR_SIZE.x, CAR_SIZE.y, CAR_SIZE.z),
+        CollisionLayers::new(
+            GameLayer::Vehicle,
+            [
+                GameLayer::Building,
+                GameLayer::Vehicle,
+                GameLayer::Player,
+                GameLayer::Police,
+            ],
+        ),
+        LockedAxes::new()
+            .lock_translation_y()
+            .lock_rotation_x()
+            .lock_rotation_z(),
+        GravityScale(0.0),
+        Friction::ZERO, // glisse le long des murs au lieu de s'y coller
+        Restitution::ZERO,
+        SweptCcd::default(), // pas de tunnel à pleine vitesse contre un mur fin
+        TransformInterpolation, // rendu fluide malgré le pas fixe
+    )
+}
+
+/// ZQSD/WASD (touches physiques) et flèches → `VehicleInput`. Espace = frein à main.
+fn keyboard_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut cars: Query<&mut VehicleInput, With<KeyboardDriven>>,
+) {
+    let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
+        keys.any_pressed(plus.iter().copied()) as i8 as f32
+            - keys.any_pressed(minus.iter().copied()) as i8 as f32
+    };
+    for mut input in &mut cars {
+        input.throttle = axis(
+            &[KeyCode::KeyW, KeyCode::ArrowUp],
+            &[KeyCode::KeyS, KeyCode::ArrowDown],
+        );
+        input.steer = axis(
+            &[KeyCode::KeyD, KeyCode::ArrowRight],
+            &[KeyCode::KeyA, KeyCode::ArrowLeft],
+        );
+        input.handbrake = keys.pressed(KeyCode::Space);
+    }
+}
+
+/// Contrôleur : lit `VehicleInput` et écrit les vitesses du corps rigide (pas fixe).
+fn drive(
+    time: Res<Time>,
+    tuning: Res<VehicleTuning>,
+    mut cars: Query<(
+        &Transform,
+        &VehicleInput,
+        &mut LinearVelocity,
+        &mut AngularVelocity,
+    )>,
+) {
+    let dt = time.delta_secs();
+    for (tf, input, mut lin, mut ang) in &mut cars {
+        let (fwd, right) = (*tf.forward(), *tf.right());
+        let vf = step_speed(lin.dot(fwd), input.throttle, input.handbrake, dt, &tuning);
+        let vl = step_lateral(lin.dot(right), input.handbrake, dt, &tuning);
+        lin.0 = (fwd * vf + right * vl).with_y(0.0);
+        ang.0 = Vec3::Y * yaw_rate(input.steer, vf, input.handbrake, &tuning);
+    }
+}
+
+/// Caméra derrière la voiture pilotée, lissée.
+fn follow_camera(
+    time: Res<Time>,
+    car: Single<&Transform, (With<KeyboardDriven>, Without<Camera3d>)>,
+    mut cam: Single<&mut Transform, With<Camera3d>>,
+) {
+    let target = car.translation + Vec3::Y * CAM_LOOK_UP;
+    let wanted = car.translation + car.back() * CAM_BACK + Vec3::Y * CAM_HEIGHT;
+    let k = 1.0 - (-CAM_SMOOTH * time.delta_secs()).exp();
+    cam.translation = cam.translation.lerp(wanted, k);
+    cam.look_at(target, Vec3::Y);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::time::TimeUpdateStrategy;
+
+    use super::*;
+
+    /// Voiture lancée plein gaz sur un mur fin (deux triangles, comme ceux de la map) :
+    /// elle ne le traverse pas, ne se retourne pas et finit à l'arrêt sans trembler.
+    #[test]
+    fn car_stops_at_thin_wall_and_stays_upright() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            TransformPlugin,
+            PhysicsPlugins::default(),
+            bevy::mesh::MeshPlugin,
+            bevy::scene::ScenePlugin,
+        ))
+        .insert_resource(Gravity(Vec3::ZERO))
+        .init_resource::<VehicleTuning>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / 64.0,
+        )))
+        .add_systems(FixedUpdate, drive);
+
+        let wall = Collider::trimesh(
+            vec![
+                Vec3::new(-20.0, 0.0, -60.0),
+                Vec3::new(20.0, 0.0, -60.0),
+                Vec3::new(20.0, 5.0, -60.0),
+                Vec3::new(-20.0, 5.0, -60.0),
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        app.world_mut().spawn((
+            RigidBody::Static,
+            wall,
+            CollisionLayers::new(GameLayer::Building, [GameLayer::Vehicle]),
+        ));
+        let car = app
+            .world_mut()
+            .spawn((
+                VehicleInput {
+                    throttle: 1.0,
+                    ..default()
+                },
+                Transform::from_xyz(0.0, CAR_SIZE.y / 2.0, 0.0),
+                car_physics(),
+            ))
+            .id();
+
+        // Les plugins avian créent certaines ressources dans `finish`, normalement appelé par `run`.
+        app.finish();
+        app.cleanup();
+
+        let mut top_speed = 0.0_f32;
+        for step in 0..64 * 12 {
+            app.update();
+            let e = app.world().entity(car);
+            top_speed = top_speed.max(e.get::<LinearVelocity>().map_or(0.0, |v| v.length()));
+            let z = e.get::<Transform>().map_or(0.0, |t| t.translation.z);
+            assert!(z > -60.0, "mur traversé au pas {step} (z = {z})");
+        }
+        let e = app.world().entity(car);
+        let (tf, v) = (
+            e.get::<Transform>().unwrap(),
+            e.get::<LinearVelocity>().unwrap(),
+        );
+        assert!(
+            top_speed > 20.0,
+            "n'a pas atteint la vitesse max : {top_speed}"
+        );
+        assert!(
+            tf.translation.z < -55.0,
+            "n'a pas atteint le mur : {}",
+            tf.translation
+        );
+        assert!((tf.translation.y - CAR_SIZE.y / 2.0).abs() < 1e-3);
+        assert!(tf.up().y > 0.999, "retournée : {:?}", tf.up());
+        assert!(v.length() < 0.5, "tremble contre le mur : {v:?}");
+    }
+}

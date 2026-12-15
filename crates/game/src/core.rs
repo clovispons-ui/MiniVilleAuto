@@ -1,5 +1,6 @@
 //! Contrat partagé entre les plugins (voir `docs/PLAN.md` §6). N'évolue que par ajouts.
 
+use avian3d::prelude::PhysicsLayer;
 use bevy::prelude::*;
 use mapgen::types::MapFile;
 
@@ -46,4 +47,45 @@ impl Plugin for CorePlugin {
                 .chain(),
         );
     }
+}
+
+/// Couches de collision avian : qui touche quoi (voir `CollisionLayers`).
+#[derive(PhysicsLayer, Default, Clone, Copy, Debug)]
+pub enum GameLayer {
+    #[default]
+    Default,
+    /// Murs des bâtiments (statiques).
+    Building,
+    /// Voitures civiles et volées.
+    Vehicle,
+    /// Joueur à pied.
+    Player,
+    /// Voitures et agents de police.
+    Police,
+}
+
+/// Type de voiture. Complété par les prompts suivants (voitures CC0, police).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+pub enum VehicleKind {
+    Sedan,
+    Police,
+}
+
+/// Une voiture ; `value` = prix de recel (utilisé par la session, P15).
+#[derive(Component, Debug, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct Vehicle {
+    pub kind: VehicleKind,
+    pub value: u32,
+}
+
+/// Ordres donnés à une voiture, remplis par le joueur ou par l'IA. Le contrôleur ne lit QUE ça.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct VehicleInput {
+    /// -1 (marche arrière / frein) à 1 (accélérateur).
+    pub throttle: f32,
+    /// -1 (gauche) à 1 (droite).
+    pub steer: f32,
+    pub handbrake: bool,
 }

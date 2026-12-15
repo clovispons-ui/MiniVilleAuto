@@ -4,13 +4,14 @@ mod geometry;
 
 use std::collections::HashMap;
 
+use avian3d::prelude::{Collider, CollisionLayers, RigidBody};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use geometry::{MeshData, chunk_of, ring_centroid};
 use mapgen::types::MapFile;
 
-use crate::core::{AppState, MapData};
+use crate::core::{AppState, GameLayer, MapData};
 
 /// Fichier de map, lu une fois au démarrage.
 const MAP_PATH: &str = concat!(
@@ -83,6 +84,15 @@ fn to_mesh(d: MeshData) -> Mesh {
     .with_inserted_indices(Indices::U32(d.indices))
 }
 
+/// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
+fn wall_collider(d: &MeshData) -> Option<Collider> {
+    let vertices = d.positions.iter().map(|&p| Vec3::from(p)).collect();
+    let triangles = d.indices.as_chunks::<3>().0.to_vec();
+    Collider::try_trimesh(vertices, triangles)
+        .inspect_err(|e| warn!("collider de murs refusé : {e:?}"))
+        .ok()
+}
+
 /// Construit tous les meshes de la ville.
 fn spawn_map(
     mut commands: Commands,
@@ -135,7 +145,11 @@ fn spawn_map(
         walls.add_walls(&b.outer, b.wall_h);
         roofs.add_flat_polygon(&b.outer, &[], b.wall_h);
     }
+    let mut wall_colliders = Vec::new();
     for ((cx, cz), (walls, roofs)) in buildings {
+        if let Some(c) = wall_collider(&walls) {
+            wall_colliders.push((format!("Wall collider {cx},{cz}"), c));
+        }
         spawn(&format!("Walls {cx},{cz}"), walls, &wall);
         spawn(&format!("Roofs {cx},{cz}"), roofs, &roof);
     }
@@ -159,5 +173,18 @@ fn spawn_map(
     }
     for ((cx, cz), data) in roads {
         spawn(&format!("Roads {cx},{cz}"), data, &road);
+    }
+
+    // Un collider statique par chunk, murs seulement (les toits ne bloquent personne).
+    for (name, collider) in wall_colliders {
+        commands.spawn((
+            Name::new(name),
+            RigidBody::Static,
+            collider,
+            CollisionLayers::new(
+                GameLayer::Building,
+                [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
+            ),
+        ));
     }
 }

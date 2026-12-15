@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P05).
+Dernière mise à jour : 15/12/2026 (P06).
 
 ## Prompts
 
@@ -11,7 +11,7 @@ Dernière mise à jour : 15/12/2026 (P05).
 | P03 | mapgen : bâtiments | mergé (15/12/2026) |
 | P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | mergé (15/12/2026) |
 | P05 | Contrat partagé et rendu de la map | mergé (15/12/2026) |
-| P06 | Colliders et voiture arcade | à faire |
+| P06 | Colliders et voiture arcade | mergé (15/12/2026) |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | à faire |
 | P08 | Performance, éclairage, qualité | à faire |
 | P09 | Caméra anti-murs, bords de la map, déblocage | à faire |
@@ -32,7 +32,36 @@ Dernière mise à jour : 15/12/2026 (P05).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 5/25 (Avancement — projet : 20 %).
+Prompts mergés sur `main` : 6/25 (Avancement — projet : 24 %).
+
+## P06 — Colliders et voiture arcade
+
+### Fait
+
+- `core.rs` (ajouts seulement) : `GameLayer` (Default, Building, Vehicle, Player, Police), `VehicleKind` (Sedan, Police), composants `Vehicle { kind, value }` et `VehicleInput { throttle, steer, handbrake }`.
+- `map/mod.rs` : un collider trimesh statique par chunk de 100 m, murs seulement (couche `Building`, filtre Vehicle/Player/Police). `wall_collider` refuse proprement (warn) si avian rejette le mesh.
+- `vehicle/control.rs` : `VehicleTuning` (Resource + Reflect, éditable dans l'inspecteur) et fonctions pures `step_speed`, `step_lateral`, `yaw_rate`, `nearest_road_dir` (6 tests).
+- `vehicle/mod.rs` : `VehiclePlugin`. Voiture-boîte rouge (cuboid 1,8 × 1,4 × 4,2) au spawn, orientée sur la route la plus proche. Corps `Dynamic`, `LockedAxes` (Y, rotations X/Z), `GravityScale(0)`, `SweptCcd`, `Friction::ZERO`, `TransformInterpolation`. Contrôleur dans `FixedUpdate` : lit seulement `VehicleInput`, écrit `LinearVelocity` et `AngularVelocity`. Entrées : KeyW/A/S/D + flèches, Espace = frein à main. Caméra de suivi lissée.
+- `main.rs` : `PhysicsPlugins`, `VehiclePlugin`. **La caméra libre `FreeCamera` (dev) est retirée** : elle se battait avec la caméra de suivi. La feature Cargo `bevy/free_camera` reste déclarée (inutilisée, `Cargo.toml` hors périmètre).
+- Test d'intégration headless (`car_stops_at_thin_wall_and_stays_upright`) : voiture plein gaz contre un mur fin de 2 triangles → ne le traverse pas, reste droite (Y et orientation), vitesse finale < 0,5 m/s (pas de tremblement).
+
+### Réglages choisis (`VehicleTuning::default`)
+
+vitesse max 22 / arrière 8 m/s ; moteur 9 m/s² (arrière 6) ; frein 25 ; roue libre 3 ; traînée 0,1/s ; adhérence latérale 8/s (frein à main 1,2/s, + 4 m/s² de freinage) ; rotation max 2 rad/s, pleine à 6 m/s, −40 % à vitesse max, ×1,6 avec le frein à main. Caméra : 9 m derrière, 4,5 m au-dessus, lissage 8/s.
+
+### Mesuré
+
+`--release` avec les vrais colliders de la map : ≈ 60 fps (plafond vsync) pendant 30 s, aucun warn ni panic. 11 tests game + 15 mapgen verts, clippy propre.
+
+### À valider par l'humain
+
+Rouler dans la bastide ; taper un mur à pleine vitesse (ne pas le traverser) ; la voiture ne se retourne pas et ne tremble pas à l'arrêt ; demi-tour au frein à main (Espace + virage) dans un carrefour ; ressenti général des réglages (surtout adhérence et rotation).
+
+### Limites
+
+- Murs sans épaisseur (trimesh) : le test headless passe, mais le garde-fou « colliders rétrécis de 0,3 m » du PLAN n'est pas fait ; à voir si des voitures coincent dans les ruelles de 3 m (P09/P24).
+- La voiture peut apparaître chevauchant un mur si la place est étroite (orientation prise sur la route la plus proche, position = spawn).
+- Les vitesses sont écrites directement (pas de forces) : une voiture ne pousse pas les autres de façon réaliste.
 
 ## P05 — Contrat partagé et rendu de la map
 
