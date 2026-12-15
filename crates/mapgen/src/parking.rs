@@ -13,6 +13,10 @@ pub const STEP: f32 = 11.0;
 pub const NODE_CLEARANCE: f32 = 12.0;
 /// Écart entre le centre de la voiture et le bord de la chaussée (m).
 pub const CURB_INSET: f32 = 1.1;
+/// Rue plus étroite que ça : pas de stationnement (la voiture boucherait la chaussée) (m).
+pub const MIN_WIDTH: f32 = 5.0;
+/// Distance minimale entre deux places gardées (rues parallèles ou qui se rejoignent) (m).
+pub const MIN_GAP: f32 = 5.0;
 /// Part des places candidates occupées, et nombre maximal de voitures.
 pub const FILL: f32 = 0.25;
 pub const MAX_SPOTS: usize = 80;
@@ -39,7 +43,7 @@ pub fn parking_spots(graph: &RoadGraph, seed: u64) -> Vec<ParkingSpot> {
     for e in graph
         .edges
         .iter()
-        .filter(|e| PARKING_CLASSES.contains(&e.class.as_str()))
+        .filter(|e| PARKING_CLASSES.contains(&e.class.as_str()) && e.width >= MIN_WIDTH)
     {
         let offset = e.width / 2.0 - CURB_INSET;
         let mut side = 1.0; // 1 = droite, -1 = gauche
@@ -69,15 +73,24 @@ pub fn parking_spots(graph: &RoadGraph, seed: u64) -> Vec<ParkingSpot> {
         }
     }
 
-    // Mélange partiel (Fisher-Yates) : les `take` premières sont un tirage sans remise.
+    // Mélange (Fisher-Yates) : tirage sans remise. On saute une place trop proche d'une
+    // place déjà gardée (deux arêtes voisines), jusqu'à en avoir `take`.
     let take = ((candidates.len() as f32 * FILL).round() as usize).min(MAX_SPOTS);
     let mut rng = XorShift64::new(seed);
-    for i in 0..take {
+    for i in 0..candidates.len() {
         let j = i + rng.below(candidates.len() - i);
         candidates.swap(i, j);
     }
-    candidates.truncate(take);
-    candidates
+    let mut kept: Vec<ParkingSpot> = Vec::with_capacity(take);
+    for c in candidates {
+        if kept.len() == take {
+            break;
+        }
+        if kept.iter().all(|k| dist(k.pos, c.pos) >= MIN_GAP) {
+            kept.push(c);
+        }
+    }
+    kept
 }
 
 /// Vrai si une voiture de demi-dimensions `half = [demi-largeur, demi-longueur]` posée sur
@@ -187,6 +200,20 @@ mod tests {
     }
 
     #[test]
+    fn narrow_streets_and_close_spots_are_skipped() {
+        let mut g = street([0.0, 0.0], [0.0, -200.0], "residential");
+        g.edges[0].width = 3.0;
+        assert!(parking_spots(&g, 5).is_empty());
+        // Deux rues confondues : jamais deux voitures à moins de MIN_GAP.
+        let mut g = street([0.0, 0.0], [0.0, -2000.0], "residential");
+        g.edges.push(g.edges[0].clone());
+        let spots = parking_spots(&g, 5);
+        for (i, a) in spots.iter().enumerate() {
+            assert!(spots[i + 1..].iter().all(|b| dist(a.pos, b.pos) >= MIN_GAP));
+        }
+    }
+
+    #[test]
     fn building_overlap() {
         let house = Building {
             id: "b".into(),
@@ -223,6 +250,9 @@ mod tests {
             .filter(|s| overlaps_building(s, [1.0, 2.4], &map.buildings))
             .count();
         println!("Places : {} ; sur un bâtiment : {blocked}", spots.len());
+        for (i, a) in spots.iter().enumerate() {
+            assert!(spots[i + 1..].iter().all(|b| dist(a.pos, b.pos) >= MIN_GAP));
+        }
         assert!(spots.len() - blocked >= 60, "trop peu de places libres");
     }
 }

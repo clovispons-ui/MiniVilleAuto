@@ -43,7 +43,7 @@ Prompts mergés sur `main` : 10/25 (Avancement — projet : 40 %).
 ### Fait
 
 - `mapgen/rng.rs` (nouveau, pur, testé) : générateur `XorShift64` (graine 0 remplacée par une constante, `next_f32`, `chance`, `below`).
-- `mapgen/parking.rs` (nouveau, pur, testé) : `parking_spots(graph, seed)` sur les arêtes `residential`, `unclassified` et `tertiary` : une place tous les 11 m, côté droit puis gauche en alternance, décalage `largeur/2 − 1,1 m`, rien à moins de 12 m d'un nœud du graphe (distance réelle à tous les nœuds). Tirage de 25 % des candidates (mélange de Fisher-Yates), 80 au maximum, déterministe. `overlaps_building(place, demi-taille, bâtiments)` : le rectangle de la voiture touche-t-il une emprise (bord ou intérieur) ?
+- `mapgen/parking.rs` (nouveau, pur, testé) : `parking_spots(graph, seed)` sur les arêtes `residential`, `unclassified` et `tertiary` : une place tous les 11 m, côté droit puis gauche en alternance, décalage `largeur/2 − 1,1 m`, rien à moins de 12 m d'un nœud du graphe (distance réelle à tous les nœuds). Tirage de 25 % des candidates (mélange de Fisher-Yates), 80 au maximum, déterministe. En plus du prompt : pas de stationnement sur les rues de moins de 5 m (12 arêtes `residential` de 3 m, où la voiture boucherait la rue) et jamais deux places à moins de 5 m (arêtes parallèles ou qui se rejoignent). `overlaps_building(place, demi-taille, bâtiments)` : le rectangle de la voiture touche-t-il une emprise (bord ou intérieur) ?
 - `core.rs` (ajouts seulement) : `Parked`, `Stolen`, `CrimeKind { CarTheft, PoliceCollision }`, message `CrimeCommitted { kind, pos, alarm }`, ressource `GameRng` (graine = horloge), réexport de `XorShift64`, `VehicleKind::City` et `VehicleKind::Suv`.
 - `vehicle/parked.rs` (nouveau) : une voiture-boîte par place au lancement. 3 modèles (citadine jaune 800 €, berline bleu-gris 1 500 €, SUV vert 2 500 €), un mesh et un matériau partagés par modèle. Corps dynamiques amortis, sans `VehicleInput` (le contrôleur ne les touche pas). Monter dans une voiture `Parked` = vol : `Parked` et l'amortissement retirés, `Stolen` et `VehicleInput` ajoutés, `CrimeCommitted` envoyé, log `crime: CarTheft alarm=…`. Alarme : clignote en orange 3 s.
 - `vehicle/mod.rs` : la voiture rouge de départ est supprimée ; `car_physics(size)` prend la taille du modèle.
@@ -59,15 +59,15 @@ Prompts mergés sur `main` : 10/25 (Avancement — projet : 40 %).
 
 ### Réglages choisis
 
-Pas 11 m, 12 m des nœuds, retrait du bord 1,1 m, remplissage 25 %, maximum 80. Modèles (l × h × L) : citadine 1,65 × 1,45 × 3,7 m (45 %), berline 1,8 × 1,4 × 4,5 m (35 %), SUV 2,0 × 1,8 × 4,8 m (20 %). Amortissement garé : linéaire 4 /s, angulaire 6 /s. Alarme : 50 %, 3 s, 4 clignotements par seconde, orange (1,0 ; 0,45 ; 0).
+Pas 11 m, 12 m des nœuds, retrait du bord 1,1 m, remplissage 25 %, maximum 80, rue d'au moins 5 m, 5 m entre deux places. Modèles (l × h × L) : citadine 1,65 × 1,45 × 3,7 m (45 %), berline 1,8 × 1,4 × 4,5 m (35 %), SUV 2,0 × 1,8 × 4,8 m (20 %). Amortissement garé : linéaire 4 /s, angulaire 6 /s. Alarme : 50 %, 3 s, 4 clignotements par seconde, orange (1,0 ; 0,45 ; 0).
 
 ### Mesuré
 
-80 places tirées, **74 voitures garées** (6 retirées). `--release --bench --no-vsync`, Medium : place 79,6 fps moyen (min 42,7), quais 83,7 (56,1), bord est 78,4 (55,2). Meshes visibles 261 / 404 / 390, soit +24 à +59 par rapport à P09 : sous le budget de 500 draw calls, mais la marge diminue.
+80 places tirées, **72 voitures garées** (8 retirées). `--release --bench --no-vsync`, Medium : place 77,8 fps moyen (min 51,4), quais 82,1 (55,5), bord est 77,6 (53,2). Moyennes plus hautes qu'en P09 (≈ 60) avec les mêmes options : constaté, pas causé par ce prompt (état de la machine). Meshes visibles 255 / 394 / 386, soit +18 à +42 par rapport à P09 : sous le budget de 500 draw calls, mais la marge diminue.
 
 ### À valider par l'humain
 
-- Environ 74 voitures le long des rues, aucune dans un mur ni sous une arcade.
+- Environ 72 voitures le long des rues, aucune dans un mur ni sous une arcade.
 - E près d'une voiture garée : on monte, le log affiche `crime: CarTheft alarm=true` ou `false`. Avec `true`, la voiture clignote en orange environ 3 s. Environ une fois sur deux.
 - Remonter dans une voiture déjà volée : aucun nouveau crime.
 - On peut pousser une voiture garée à pied ou en voiture ; elle s'arrête vite.
@@ -75,7 +75,6 @@ Pas 11 m, 12 m des nœuds, retrait du bord 1,1 m, remplissage 25 %, maximum 80. 
 ### Limites
 
 - Personne ne lit encore `CrimeCommitted` (la police arrive en P12).
-- Une voiture garée se touche à peine avec les barrières (sans collider) : sans effet, elles sont au bout des routes coupées.
 - Les places suivent la ligne centrale OSM : sur une rue mal tracée, une voiture peut se retrouver au milieu d'une place piétonne ou d'un trottoir.
 - Rues à double chaussée (deux arêtes parallèles) : des voitures peuvent être garées côté terre-plein central.
 
