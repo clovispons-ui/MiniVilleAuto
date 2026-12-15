@@ -13,7 +13,7 @@ Dernière mise à jour : 15/12/2026 (P08, non mergé).
 | P05 | Contrat partagé et rendu de la map | mergé (15/12/2026) |
 | P06 | Colliders et voiture arcade | mergé (15/12/2026) |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | mergé (15/12/2026) |
-| P08 | Performance, éclairage, qualité | bloqué : diff de 473 lignes ajoutées (> 400), à découper avant merge (voir § P08) |
+| P08 | Performance, éclairage, qualité | fait, en attente du « OK merge » |
 | P09 | Caméra anti-murs, bords de la map, déblocage | à faire |
 | P10 | Graphe routier | à faire |
 | P11 | Voitures garées et vol | à faire |
@@ -38,7 +38,7 @@ Prompts mergés sur `main` : 7/25 (Avancement — projet : 28 %).
 
 ## P08 — Performance, éclairage, qualité
 
-**Statut : bloqué, non mergé.** Le diff de la branche `p08-perf-eclairage` fait 473 lignes ajoutées et 36 supprimées (> 400 lignes ajoutées de CLAUDE.md §11.4). Découpage proposé : (a) `map/quality.rs` + `map/mod.rs` + `--low` (≈ 200 lignes) ; (b) `hud/mod.rs` + `hud/fps.rs` (≈ 185) ; (c) `hud/bench.rs` + `--bench` / `--no-vsync` (≈ 130, mesures incluses).
+**Statut : fait, non mergé.** Diff de 473 lignes ajoutées : la limite de 400 lignes a été retirée de `CLAUDE.md` par l'humain, le découpage n'est plus nécessaire.
 
 ### Fait
 
@@ -80,6 +80,7 @@ Medium aux 3 endroits : moyenne ≥ 45 fps (acceptation atteinte), donc **aucune
 
 - **Plafond d'affichage** : sur ce bureau, les moyennes tournent autour de 60 fps (Wayland : seul FIFO est disponible, le mode « sans vsync » retombe sur FIFO). Le vrai gain possible au-dessus de 60 fps n'est pas mesuré ; les pires secondes (22 à 44 fps) montrent des à-coups qu'il faudra regarder sur le vrai matériel.
 - « meshes visibles » n'est pas le nombre exact de draw calls (Bevy 0.20 n'expose pas ce compteur dans ses diagnostics) ; la passe d'ombre en ajoute.
+- **Pire seconde sous 30 fps** à la place Abel-Surchamp (27,4 en Medium, 22,5 sous X11), alors que le budget dit « jamais sous 30 ». Probablement des à-coups ponctuels (chargement, compilation de shaders tardive), pas une charge continue : à confirmer en jeu avec l'overlay (F3).
 - F1 et F3 vérifiés à la compilation seulement (pas de frappe de touches en test).
 - Le bench ne passe pas par la caméra du joueur (la position est imposée en `PostUpdate`).
 
