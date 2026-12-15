@@ -1,2 +1,5 @@
 target/
 dist/
+
+# Télémétrie des lancements locaux (P16)
+playtests/*/*.csv

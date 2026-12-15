@@ -44,7 +44,7 @@ Prompts mergés sur `main` : 16/25 (Avancement — projet : 64 %).
 
 ### Fait
 
-- `session/telemetry.rs` (nouveau, branché par `session/mod.rs`) : un CSV par session dans `playtests/<date>/session_<date>_<heure>.csv` (relatif au dossier de lancement, UTC). Colonnes `t,event,x,z,stars,fps,detail`. Évènements : `session_start`, `theft` (`alarm=`), `stars_changed` (`0->1`), `pursuit_start`, `pursuit_end` (`escaped` via `logic::escaped`, ou `busted`), `delivery` (prix), `delivery_refused`, `unstuck_R`, `fps_sample` toutes les 5 s (moyenne, `min=` de la pire image), `session_end` (score). Lignes en mémoire, écrites à `OnEnter(SessionEnd)` ou à la fermeture (`AppExit`, ligne `quit`). Fonctions pures testées : date UTC sans dépendance (`civil_from_days`, `stamp`), format de ligne.
+- `session/telemetry.rs` (nouveau, branché par `session/mod.rs`) : un CSV par session dans `playtests/<date>/session_<date>_<heure>.csv` (relatif au dossier de lancement, UTC). Colonnes `t,event,x,z,stars,fps,detail`. Évènements : `session_start`, `theft` (`alarm=`), `stars_changed` (`0->1`), `pursuit_start`, `pursuit_end` (`escaped` via `logic::escaped`, ou `busted`), `delivery` (prix), `delivery_refused`, `unstuck_R`, `fps_sample` toutes les 5 s (moyenne, `min=` de la pire image), `session_end` (score). Lignes en mémoire, écrites à `OnEnter(SessionEnd)` ou à la fermeture (`AppExit`, ligne `quit`). Fonctions pures testées : date UTC sans dépendance (`civil_from_days`, `stamp`), début/fin de poursuite (`pursuit_step`), format de ligne. La ligne `quit` porte le temps joué.
 - `map/mod.rs` (hors périmètre, 1 changement) : la map est lue d'abord dans `<dossier du binaire>/assets/map/libourne.json`, sinon dans le dépôt (chemin de compilation). Sans ça, l'archive ne marchait que sur la machine de dev. Le chemin utilisé est écrit dans le log.
 - `tools/package.sh` : build release, puis `dist/minivilleauto-<version>-linux-x86_64.tar.gz` (binaire `minivilleauto`, `assets/`, `README.txt` avec commandes, contrôles, télémétrie, attribution). `dist/` était déjà dans `.gitignore`.
 - `docs/PLAYTEST.md` : protocole (PLAN §10), consigne de 30 s, grille d'observation, 5 questions, colonnes du CSV, modèle de `notes.md`.
@@ -65,6 +65,8 @@ fmt, clippy, tests. Partie lancée 25 s puis Ctrl+C : CSV écrit (en-tête, `ses
 - Un crash (panique) perd les lignes de la session en cours (écriture seulement en fin de session ou à la fermeture propre).
 - `session_start` a une position 0,0 (le joueur n'est pas encore créé à cet instant).
 - Archive ≈ 46 Mo.
+- `.gitignore` (hors périmètre) : `playtests/*/*.csv` ignorés, pour que les lancements locaux ne salissent pas l'arbre ; les `notes.md` restent commitables.
+- Ctrl+C reçu deux fois (ex. `timeout` sur `cargo run`) : Bevy saute l'arrêt propre et le CSV n'est pas écrit. Une seule fermeture (croix de la fenêtre, un Ctrl+C) l'écrit.
 
 ## P15 — Session, garage de recel, score
 

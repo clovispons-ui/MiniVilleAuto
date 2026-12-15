@@ -42,7 +42,7 @@ Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 | `unstuck_R` | |
 | `fps_sample` | `min=N` : fps de la pire image des 5 dernières secondes |
 | `session_end` | `loot=… deliveries=… busts=… escapes=…` |
-| `quit` | jeu fermé avant la fin du chrono (`t` vaut -1) |
+| `quit` | jeu fermé avant la fin du chrono (`t` = temps joué) |
 
 ## 2. Consigne lue au testeur (30 s, rien d'autre)
 

@@ -78,6 +78,31 @@ fn stamp(unix_secs: u64) -> (String, String) {
     (date, full)
 }
 
+/// Poursuite d'une image à l'autre : renvoie (en poursuite ?, changement). Changement :
+/// `"start"` (0 → 1+ étoile), `"busted"` (arrestation), `"escaped"` (retour à 0 sans arrestation).
+fn pursuit_step(
+    in_pursuit: bool,
+    prev: u8,
+    stars: u8,
+    arresting: bool,
+    busted: bool,
+) -> (bool, Option<&'static str>) {
+    if !in_pursuit {
+        return if prev == 0 && stars > 0 {
+            (true, Some("start"))
+        } else {
+            (false, None)
+        };
+    }
+    if busted {
+        (false, Some("busted"))
+    } else if escaped(prev, stars, arresting, busted) {
+        (false, Some("escaped"))
+    } else {
+        (true, None)
+    }
+}
+
 /// Une ligne CSV ; `detail` ne doit pas contenir de virgule.
 fn row(t: f32, event: &str, pos: Vec2, stars: u8, fps: f32, detail: &str) -> String {
     format!(
@@ -142,16 +167,13 @@ fn record(
     if stars != prev {
         push(&mut tel, "stars_changed", &format!("{prev}->{stars}"));
     }
-    if prev == 0 && stars > 0 && !tel.in_pursuit {
-        tel.in_pursuit = true;
-        push(&mut tel, "pursuit_start", "");
-    }
-    if tel.in_pursuit && was_busted {
-        tel.in_pursuit = false;
-        push(&mut tel, "pursuit_end", "busted");
-    } else if tel.in_pursuit && escaped(prev, stars, arrest.0.is_some(), was_busted) {
-        tel.in_pursuit = false;
-        push(&mut tel, "pursuit_end", "escaped");
+    let (in_pursuit, change) =
+        pursuit_step(tel.in_pursuit, prev, stars, arrest.0.is_some(), was_busted);
+    tel.in_pursuit = in_pursuit;
+    match change {
+        Some("start") => push(&mut tel, "pursuit_start", ""),
+        Some(end) => push(&mut tel, "pursuit_end", end),
+        None => {}
     }
     tel.prev_stars = stars;
     for d in delivered.read() {
@@ -201,9 +223,15 @@ fn end(score: Res<SessionScore>, wanted: Res<WantedLevel>, mut tel: ResMut<Telem
 }
 
 /// Fermeture du jeu en pleine session : on écrit quand même ce qu'on a (sans `session_end`).
-fn flush_on_exit(mut exit: MessageReader<AppExit>, mut tel: ResMut<Telemetry>) {
-    if exit.read().count() > 0 {
-        tel.rows.push("-1,quit,0,0,0,0,".to_string());
+fn flush_on_exit(
+    mut exit: MessageReader<AppExit>,
+    clock: Res<SessionClock>,
+    mut tel: ResMut<Telemetry>,
+) {
+    if exit.read().count() > 0 && tel.path.is_some() {
+        let t = SESSION_SECS - clock.remaining;
+        let quit = row(t, "quit", Vec2::ZERO, tel.prev_stars, 0.0, "");
+        tel.rows.push(quit);
         write(&mut tel);
     }
 }
@@ -240,6 +268,26 @@ mod tests {
         let (date, full) = stamp(1_797_345_005);
         assert_eq!(date, "2026-12-15");
         assert_eq!(full, "2026-12-15_143005");
+    }
+
+    #[test]
+    fn pursuit_edges() {
+        assert_eq!(
+            pursuit_step(false, 0, 1, false, false),
+            (true, Some("start"))
+        );
+        assert_eq!(pursuit_step(true, 1, 2, false, false), (true, None));
+        assert_eq!(
+            pursuit_step(true, 1, 0, false, false),
+            (false, Some("escaped"))
+        );
+        // Arrestation : fondu (étoiles encore là), message, puis étoiles à 0 l'image suivante.
+        assert_eq!(pursuit_step(true, 2, 2, true, false), (true, None));
+        assert_eq!(
+            pursuit_step(true, 2, 2, true, true),
+            (false, Some("busted"))
+        );
+        assert_eq!(pursuit_step(false, 2, 0, false, false), (false, None));
     }
 
     #[test]
