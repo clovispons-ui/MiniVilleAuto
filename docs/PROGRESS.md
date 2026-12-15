@@ -8,7 +8,7 @@ Dernière mise à jour : 15/12/2026 (P03).
 |---|---|---|
 | P01 | Toolchain, workspace, CI | mergé (15/12/2026) |
 | P02 | Récupération des données brutes | mergé (15/12/2026) |
-| P03 | mapgen : bâtiments | fait (branche `p03-mapgen-batiments`), en attente du « OK merge » |
+| P03 | mapgen : bâtiments | mergé (15/12/2026) |
 | P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | à faire |
 | P05 | Contrat partagé et rendu de la map | à faire |
 | P06 | Colliders et voiture arcade | à faire |
@@ -32,7 +32,7 @@ Dernière mise à jour : 15/12/2026 (P03).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 2/25.
+Prompts mergés sur `main` : 3/25.
 
 ## P03 — mapgen : bâtiments
 
