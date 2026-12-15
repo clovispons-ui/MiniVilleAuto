@@ -1,13 +1,13 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P01).
+Dernière mise à jour : 15/12/2026 (P02).
 
 ## Prompts
 
 | Prompt | Sujet | Statut |
 |---|---|---|
 | P01 | Toolchain, workspace, CI | mergé (15/12/2026) |
-| P02 | Récupération des données brutes | à faire |
+| P02 | Récupération des données brutes | fait (branche `p02-donnees`), en attente du « OK merge » |
 | P03 | mapgen : bâtiments | à faire |
 | P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | à faire |
 | P05 | Contrat partagé et rendu de la map | à faire |
@@ -33,6 +33,47 @@ Dernière mise à jour : 15/12/2026 (P01).
 | P25 | Livraison | à faire |
 
 Prompts mergés sur `main` : 1/25.
+
+## P02 — Récupération des données brutes
+
+### Fait
+
+- `tools/fetch_data.sh` (bash + curl, `set -euo pipefail`). Zone de données : lon -0.2520 à -0.2340, lat 44.9087 à 44.9213.
+  - BD TOPO (WFS IGN), lancé en premier : `batiment` et `surface_hydrographique`, paginés par 5000 (`SORTBY=cleabs`, `STARTINDEX`). Le script vérifie que le total reçu égale `numberMatched`.
+  - OSM : Overpass (overpass-api.de puis overpass.kumi.systems), sinon l'API principale `map.json`. Si l'API répond 400, la zone est coupée en deux à lon -0.2430 (`osm_000`, `osm_001`).
+  - Chaque réponse doit commencer par `{` (rejette les pages HTML et les erreurs XML). Overpass est aussi rejeté si sa réponse contient `"remark"` (résultat partiel).
+  - Téléchargement dans un dossier temporaire : `data/raw/` n'est remplacé que si tout a réussi. Les anciens `osm_*.json` et `bdtopo_*.json` sont supprimés avant, pour qu'aucune vieille page ne reste.
+  - Le script écrit `data/raw/SOURCES.md` : date, URLs, licences, nombre d'objets par fichier (compté avec grep).
+- Données du 15/12/2026, commitées (18 Mo) :
+
+| Fichier | Contenu | Taille |
+|---|---|---|
+| `osm_000.json` | 36 947 nœuds, 7 494 ways (dont 795 highway), 175 relations : 44 616 éléments | 9,8 Mo |
+| `bdtopo_batiment_000.json` | 5 000 bâtiments | 6,3 Mo |
+| `bdtopo_batiment_001.json` | 1 111 bâtiments | 1,4 Mo |
+| `bdtopo_eau_000.json` | 4 surfaces d'eau | 0,6 Mo |
+
+- Source OSM utilisée : l'API principale (secours). Overpass était encore en panne : overpass-api.de refuse la connexion, overpass.kumi.systems renvoie une page HTML avec le code 200.
+- Durée d'un lancement complet : 10 s.
+
+### Réglages choisis
+
+- curl : `--connect-timeout 20 --max-time 300 --retry 4 --retry-delay 30`. User-Agent générique `fetch_data.sh (curl)`.
+- Requête Overpass : `[timeout:180]`, `out body; >; out skel qt;`.
+
+### À savoir pour P03 et P04
+
+- Le GeoJSON de l'IGN donne les coordonnées en **lon,lat** (plus une altitude), alors que la BBOX de la requête est en lat,lon.
+- Les 4 surfaces d'eau débordent largement de la zone (jusqu'à lat 45,04) : à découper en P04.
+- L'API OSM renvoie tout (bâtiments OSM, arrêts de bus…), pas seulement les highways : mapgen doit filtrer par tags.
+- Si l'OSM est un jour coupé en deux fichiers, un way qui traverse la coupure est dans les deux : dédoublonner par id.
+
+### Problèmes connus
+
+- Branche Overpass du script non testée en vrai : les deux miroirs étaient en panne.
+- Branche « HTTP 400, coupe en deux » non testée : l'API a accepté la zone entière (44 616 éléments, limite 50 000 nœuds).
+- Les JSON tiennent sur une seule ligne : un `git diff` après une nouvelle récupération sera illisible.
+- shellcheck n'est pas installé : seul `bash -n` a vérifié la syntaxe.
 
 ## P01 — Toolchain, workspace, CI
 
