@@ -60,8 +60,9 @@ pub fn unstick(s: Stuck, dt: f32, speed: f32, throttle: f32) -> Stuck {
 }
 
 /// Points du chemin où téléporter une police bloquée, dans l'ordre : les sommets après le
-/// segment le plus proche de `pos`, sans le dernier (c'est le joueur lui-même).
-pub fn teleport_points(path: &[Vec2], pos: Vec2) -> &[Vec2] {
+/// segment le plus proche de `pos` et à plus de `min_dist` (le chemin contient aussi les points
+/// des courbes, parfois à 1 m de l'obstacle), sans le dernier (c'est le joueur lui-même).
+pub fn teleport_points(path: &[Vec2], pos: Vec2, min_dist: f32) -> &[Vec2] {
     if path.len() < 3 {
         return &[];
     }
@@ -73,7 +74,12 @@ pub fn teleport_points(path: &[Vec2], pos: Vec2) -> &[Vec2] {
             d(a).total_cmp(&d(b))
         })
         .map_or(0, |(i, _)| i);
-    &path[(seg + 1).min(path.len() - 1)..path.len() - 1]
+    let ahead = &path[(seg + 1).min(path.len() - 1)..path.len() - 1];
+    let far = ahead
+        .iter()
+        .position(|q| q.distance(pos) >= min_dist)
+        .unwrap_or(ahead.len());
+    &ahead[far..]
 }
 
 /// Point situé `ahead` mètres plus loin que la projection de `pos` sur la polyligne `path`
@@ -255,12 +261,13 @@ mod tests {
     fn teleport_points_skip_behind_and_player() {
         let p = |x: f32| Vec2::new(x, 0.0);
         let path = [p(0.0), p(10.0), p(20.0), p(30.0), p(31.0)];
-        assert_eq!(
-            teleport_points(&path, Vec2::new(12.0, 2.0)),
-            &[p(20.0), p(30.0)]
-        );
-        assert_eq!(teleport_points(&path, p(30.5)), &[] as &[Vec2]);
-        assert_eq!(teleport_points(&path[..2], p(0.0)), &[] as &[Vec2]);
+        let tp = |path, pos| teleport_points(path, pos, 0.0);
+        assert_eq!(tp(&path, Vec2::new(12.0, 2.0)), &[p(20.0), p(30.0)]);
+        assert_eq!(tp(&path, p(30.5)), &[] as &[Vec2]);
+        assert_eq!(tp(&path[..2], p(0.0)), &[] as &[Vec2]);
+        // Courbe dense : les sommets à moins de 12 m sont sautés.
+        let dense = [p(0.0), p(1.0), p(2.0), p(5.0), p(13.0), p(20.0), p(25.0)];
+        assert_eq!(teleport_points(&dense, p(0.5), 12.0), &[p(13.0), p(20.0)]);
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub const BUST_FADE_SECS: f32 = 1.0;
 /// Une police bloquée depuis plus de `TELEPORT_AFTER` (s) et hors de vue saute plus loin sur
 /// son chemin.
 const TELEPORT_AFTER: f32 = 10.0;
+/// Saut minimal (m) : assez loin pour quitter le coin où elle était coincée.
+const TELEPORT_MIN_DIST: f32 = 12.0;
 
 /// Voiture de police : dimensions (m), gyrophare (taille d'un feu, fréquence en Hz).
 const POLICE_SIZE: Vec3 = Vec3::new(1.8, 1.5, 4.6);
@@ -557,7 +559,7 @@ fn chase(
             GameLayer::Police,
         ])
         .with_excluded_entities([cop]);
-        let points = ai::teleport_points(&brain.path, pos);
+        let points = ai::teleport_points(&brain.path, pos, TELEPORT_MIN_DIST);
         let spot = points.iter().enumerate().find_map(|(i, &q)| {
             let next = points.get(i + 1).copied().unwrap_or(target);
             let dir = (next - q).normalize_or(fwd);
