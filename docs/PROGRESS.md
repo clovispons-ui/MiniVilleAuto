@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P16).
+Dernière mise à jour : 15/12/2026 (P18).
 
 ## Prompts
 
@@ -23,7 +23,7 @@ Dernière mise à jour : 15/12/2026 (P16).
 | P15 | Session, garage de recel, score | mergé (15/12/2026) |
 | P16 | Télémétrie, build de playtest, protocole | mergé (15/12/2026) |
 | P17 | Façades | mergé (15/12/2026) |
-| P18 | Toits | à faire |
+| P18 | Toits | mergé (15/12/2026) |
 | P19 | Voitures CC0 | à faire |
 | P20 | Personnage animé CC0 | à faire |
 | P21 | Repères et noms de rues | à faire |
@@ -32,11 +32,61 @@ Dernière mise à jour : 15/12/2026 (P16).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 17/25 (Avancement — projet : 68 %).
+Prompts mergés sur `main` : 18/25 (Avancement — projet : 72 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P18 — Toits
+
+**Statut : mergé (15/12/2026).**
+
+### Fait
+
+- `map/roof.rs` (nouveau, sans Bevy). Calcul fait dans le jeu et pas dans `mapgen` : il n'utilise que `outer`, `holes`, `wall_h`, `roof_h`, déjà dans `libourne.json`, donc ni changement de format ni régénération de la map.
+  - Fonctions pures testées : `ring_area` (lacet), `min_area_rect` (rectangle orienté minimal : on essaie la direction de chaque arête), `fill_ratio`, `ridge_height` (= `wall_h + roof_h`), `gable_rect` (règle du toit à deux pans).
+  - Deux pans : l'emprise est coupée en deux le long du faîtage (grand axe passant par le centre du rectangle, découpe Sutherland–Hodgman), chaque moitié triangulée par earcut puis relevée sur son plan. Pignons : sur chaque mur, le contour entre la gouttière et le toit (triangle si le faîtage coupe le mur, mince bande si l'emprise n'est pas tout à fait rectangulaire), dans le maillage des murs (bandeau uni de l'atlas, teinte du bâtiment).
+  - Toit plat : à `wall_h`, triangulé avec les cours (trous). Acrotère de 0,4 m sans épaisseur : face extérieure dans le maillage des murs (couleur de corniche, prolonge le bandeau), face intérieure dans celui des toits (tuile foncée).
+- `map/mod.rs` : les cours intérieures (ignorées en P05) reçoivent façades et murs de collider. Matériau des toits blanc × couleur de sommet ; `to_mesh` ajoute les couleurs même sans UV. Log au chargement : nombre de toits à deux pans.
+- `facade.rs` : `CORNICE_V` public. `geometry.rs` : `push_triangle` visible dans `map`.
+- Tests : rectangle tourné de 30° (centre, axes, remplissage 1), L (remplissage 0,75 → plat), règles (roof_h < 1 m, 640 m², cour), faîtage à 8,5 m et pans vers le haut, aire projetée = emprise, toit plat troué avec acrotère, et **la vraie map** : pour les 5 646 bâtiments, aire du toit vue du dessus (signée, un triangle retourné la ferait baisser) = emprise moins cours, à 1 % près. Aucun écart.
+
+### Réglages choisis
+
+Remplissage ≥ 0,90, aire < 600 m², roof_h ≥ 1 m, pas de cour, demi-largeur > 0,5 m. Acrotère 0,4 m. Tuiles sRGB (0,66 ; 0,31 ; 0,20), (0,72 ; 0,38 ; 0,25), (0,60 ; 0,29 ; 0,21), (0,70 ; 0,34 ; 0,24), choisies par le hash de l'id (bits 16+). Toit plat (0,36 ; 0,22 ; 0,17).
+
+Résultat : **2 211 toits à deux pans sur 5 646** bâtiments (39 %).
+
+### Mesuré
+
+`--release --bench --no-vsync`, binaire final.
+
+| Qualité | Lieu | fps moyen | fps min | meshes visibles |
+|---|---|---|---|---|
+| Medium | Place Abel-Surchamp | 81,5 | 59,0 | 255 |
+| Medium | Quais | 78,0 | 56,5 | 395 |
+| Medium | Bord est | 79,5 | 56,8 | 387 |
+| Low | Place Abel-Surchamp | 86,9 | 41,6 | 251 |
+| Low | Quais | 85,3 | 62,2 | 387 |
+| Low | Bord est | 85,6 | 60,6 | 381 |
+
+Acceptation fps atteinte (≥ 45 en Medium). Meshes visibles inchangés (toujours un mesh de toits par chunk). Une passe précédente avait donné un min de 39,5 fps aux quais en Medium : creux ponctuel, non reproduit.
+
+### À valider par l'humain
+
+1. `cargo run -p game --release`, depuis la place Abel-Surchamp : toits en tuile à deux pans sur une bonne partie des immeubles, pignons triangulaires de la couleur des murs, nuances de tuile variées.
+2. Grands bâtiments et formes irrégulières : toit plat brun foncé avec un petit rebord (acrotère).
+3. Survol (`--features dev`, caméra libre) : pas de trou dans les toits, pas de triangle noir ou manquant ; les cours intérieures sont ouvertes avec des façades.
+4. fps ≥ 45 en Medium sur le vrai matériel (F3).
+
+### Limites connues
+
+- Acrotère sans épaisseur ni dessus : vu de très près, c'est une feuille.
+- Faîtage sur le grand axe même pour une emprise presque carrée : l'orientation peut alors sembler arbitraire.
+- Emprise un peu irrégulière (90 à 100 % du rectangle) : les pans gardent la pente du rectangle, une mince bande de mur apparaît sous l'égout là où le mur est en retrait.
+- Pas de débord de toit ni de collider sur les toits (inutile : on ne monte pas dessus).
+- Pignons sans fenêtre (bandeau uni de l'atlas) : pas d'ouverture dans les combles.
 
 ## P17 — Façades
 
