@@ -106,7 +106,7 @@ fn start_session(
 /// le recherche (la voiture disparaît, le joueur est à pied à sa place), sinon refusée.
 /// Le joueur est remis à pied comme dans `player::on_busted` (pas d'`ExitVehicleRequest` : la
 /// voiture n'existe plus quand le plugin véhicule le lirait).
-#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 fn deliver(
     mut commands: Commands,
     map: Res<MapData>,

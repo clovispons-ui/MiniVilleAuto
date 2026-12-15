@@ -1,10 +1,13 @@
-//! Fondu au noir de l'arrestation et bandeaux au centre de l'écran : « ARRETE » (arrêté) et
-//! « SEME ! » (police semée). La police par défaut de Bevy n'a que l'ASCII : pas d'accents.
+//! Fondu au noir de l'arrestation et bandeaux au centre de l'écran : « ARRETE » (arrêté),
+//! « SEME ! » (police semée), « +1 500 EUR » (livraison) et refus du receleur. La police par
+//! défaut de Bevy n'a que l'ASCII : pas d'accents ni de « € ».
 
 use bevy::prelude::*;
 
-use crate::core::{PlayerBusted, WantedLevel};
+use crate::core::{CarDelivered, PlayerBusted, SessionScore};
 use crate::police::{Arrest, BUST_FADE_SECS};
+use crate::session::DeliveryRefused;
+use crate::session::logic::format_money;
 
 /// Durée d'affichage d'un bandeau (s), retour du noir après la réapparition (s).
 const BANNER_SECS: f32 = 2.0;
@@ -12,6 +15,8 @@ const FADE_IN_SECS: f32 = 0.5;
 const BANNER_PX: f32 = 56.0;
 const BUSTED_COLOR: Color = Color::srgb(0.95, 0.2, 0.15);
 const ESCAPED_COLOR: Color = Color::srgb(0.3, 0.95, 0.4);
+const LOOT_COLOR: Color = Color::srgb(1.0, 0.8, 0.15);
+const REFUSED_COLOR: Color = Color::srgb(1.0, 0.55, 0.1);
 
 /// Voile noir plein écran (transparent hors fondu).
 #[derive(Component)]
@@ -20,10 +25,10 @@ pub(super) struct Fade;
 #[derive(Component)]
 pub(super) struct Banner;
 
-/// Étoiles de l'image d'avant, temps restant du bandeau, du retour du noir.
+/// Évasions de l'image d'avant, temps restant du bandeau, du retour du noir.
 #[derive(Default)]
 pub(super) struct BannerState {
-    stars: u8,
+    escapes: u32,
     banner: f32,
     fade_in: f32,
 }
@@ -63,13 +68,17 @@ pub(super) fn spawn_banner(commands: &mut Commands) {
     ));
 }
 
-/// Arrêté (`PlayerBusted`) : « ARRETE » et l'écran revient du noir. Le niveau tombe à 0 sans
-/// arrestation : « SEME ! ». Pendant l'arrestation, l'écran s'assombrit (`police::Arrest`).
+/// Arrêté (`PlayerBusted`) : « ARRETE » et l'écran revient du noir. Une évasion de plus dans le
+/// score : « SEME ! ». Livraison : le prix ; refus : le message du receleur. Pendant
+/// l'arrestation, l'écran s'assombrit (`police::Arrest`).
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 pub(super) fn update_banner(
     time: Res<Time>,
     arrest: Res<Arrest>,
-    wanted: Res<WantedLevel>,
+    score: Res<SessionScore>,
     mut busted: MessageReader<PlayerBusted>,
+    mut delivered: MessageReader<CarDelivered>,
+    mut refused: MessageReader<DeliveryRefused>,
     mut state: Local<BannerState>,
     mut fade: Single<&mut BackgroundColor, With<Fade>>,
     mut banner: Single<(&mut Text, &mut TextColor, &mut Visibility), With<Banner>>,
@@ -77,18 +86,25 @@ pub(super) fn update_banner(
     let dt = time.delta_secs();
     let shown = if busted.read().count() > 0 {
         state.fade_in = FADE_IN_SECS;
-        Some(("ARRETE", BUSTED_COLOR))
-    } else if state.stars > 0 && wanted.stars == 0 && arrest.0.is_none() {
-        Some(("SEME !", ESCAPED_COLOR))
+        Some(("ARRETE".to_string(), BUSTED_COLOR))
+    } else if let Some(d) = delivered.read().last() {
+        Some((format!("+{} EUR", format_money(d.value)), LOOT_COLOR))
+    } else if refused.read().count() > 0 {
+        Some((
+            "Le receleur refuse : seme la police".to_string(),
+            REFUSED_COLOR,
+        ))
+    } else if score.escapes > state.escapes {
+        Some(("SEME !".to_string(), ESCAPED_COLOR))
     } else {
         None
     };
     if let Some((text, color)) = shown {
-        banner.0.0 = text.into();
+        banner.0.0 = text;
         banner.1.0 = color;
         state.banner = BANNER_SECS;
     }
-    state.stars = wanted.stars;
+    state.escapes = score.escapes;
     state.banner = (state.banner - dt).max(0.0);
     state.fade_in = (state.fade_in - dt).max(0.0);
     banner.2.set_if_neq(if state.banner > 0.0 {

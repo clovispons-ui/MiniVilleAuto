@@ -1,9 +1,11 @@
-//! HUD : étoiles de recherche, fondu et bandeaux (arrêté, semé), overlay fps (F3), attribution permanente, et bascule de
-//! l'inspecteur (F1, feature `dev`).
+//! HUD : étoiles de recherche, chrono, butin, garage, écran de fin, fondu et bandeaux (arrêté,
+//! semé, livraison), overlay fps (F3), attribution permanente, et bascule de l'inspecteur (F1,
+//! feature `dev`).
 
 mod banner;
 mod bench;
 mod fps;
+mod session;
 mod stars;
 
 pub use bench::BenchPlugin;
@@ -51,9 +53,13 @@ impl Plugin for HudPlugin {
             .add_systems(Update, (update_fps, toggle_fps, stars::update_stars))
             .add_systems(
                 Update,
-                banner::update_banner
+                (banner::update_banner, session::update_session_hud)
                     .in_set(crate::core::GameSet::Ui)
                     .run_if(in_state(crate::core::AppState::Playing)),
+            )
+            .add_systems(
+                OnEnter(crate::core::AppState::SessionEnd),
+                session::spawn_end_screen,
             );
         #[cfg(feature = "dev")]
         app.init_resource::<ShowInspector>()
@@ -65,6 +71,7 @@ impl Plugin for HudPlugin {
 fn spawn_hud(mut commands: Commands) {
     stars::spawn_stars(&mut commands, MARGIN);
     banner::spawn_banner(&mut commands);
+    session::spawn_session_hud(&mut commands, MARGIN);
     let font = TextFont {
         font_size: FontSize::Px(FONT_SIZE),
         ..default()

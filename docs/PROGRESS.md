@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P14).
+Dernière mise à jour : 15/12/2026 (P15).
 
 ## Prompts
 
@@ -20,7 +20,7 @@ Dernière mise à jour : 15/12/2026 (P14).
 | P12 | Niveau de recherche et HUD | mergé (15/12/2026) |
 | P13 | Apparition et poursuite | mergé (15/12/2026) |
 | P14 | Arrestation, évasion, déblocage de l'IA | mergé (15/12/2026) |
-| P15 | Session, garage de recel, score | à faire |
+| P15 | Session, garage de recel, score | mergé (15/12/2026) |
 | P16 | Télémétrie, build de playtest, protocole | à faire |
 | P17 | Façades | à faire |
 | P18 | Toits | à faire |
@@ -32,9 +32,35 @@ Dernière mise à jour : 15/12/2026 (P14).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 14/25 (Avancement — projet : 56 %).
+Prompts mergés sur `main` : 15/25 (Avancement — projet : 60 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+**M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P15 — Session, garage de recel, score
+
+**Statut : mergé (15/12/2026).**
+
+### Fait
+
+- `core.rs` (ajouts seuls) : `AppState::SessionEnd`, ressources `SessionClock { remaining }` et `SessionScore { loot, deliveries, busts, escapes }`, message `CarDelivered { value }`. `TODO(P15)` de `PlayerBusted` retiré (traité).
+- `session/logic.rs` (pur, testé) : `format_clock` (`mm:ss`, arrondi au-dessus), `format_money` (`1 500`), `escaped` (front 1+ → 0 étoile sans arrestation en cours ni à l'instant), `apply_bust` (+1 arrestation, butin / 2), `in_garage` (< 6 m, < 4 m/s), `best_path`/`read_best`/`write_best` (`$HOME/.local/share/minivilleauto/best.txt`, fichier absent ou illisible = 0).
+- `session/mod.rs` : chaque entrée dans `Playing` démarre une session (chrono 12 min, score, étoiles et `Arrest` remis à zéro, joueur à pied, cylindre du garage). `deliver` : voiture `Stolen` conduite par le joueur dans le cercle et lente → si 0 étoile, la voiture disparaît, le joueur est à pied à sa place, `CarDelivered` ; sinon `DeliveryRefused` (une fois par entrée dans la zone). `track_score` : arrestations et évasions. `tick_clock` : à 0, meilleur score lu/écrit, puis `SessionEnd`. Entrée relance ; à la sortie de `SessionEnd`, joueur, voitures et police sont supprimés, puis recréés par les `OnEnter(Playing)` existants (joueur au point de départ, voitures garées retirées au sort).
+- `map/mod.rs` (hors périmètre, 1 changement) : `spawn_map` passe de `OnEnter(Playing)` à `OnTransition { Loading → Playing }`, sinon chaque relance dupliquait la ville.
+- `hud/session.rs` (nouveau) : chrono en haut au centre, « Garage : N m » dessous quand on conduit une voiture volée, butin « N EUR » en haut à droite sous les étoiles, écran de fin (butin, livraisons, arrestations, évasions, meilleur score, « Entree : rejouer »).
+- `hud/banner.rs` : bandeaux « +1 500 EUR » (livraison) et « Le receleur refuse : seme la police ». « SEME ! » suit maintenant `SessionScore::escapes` (plus de faux « SEME ! » à la relance).
+
+### Réglages choisis
+
+Session 720 s. Garage : rayon 6 m, vitesse < 4 m/s, cylindre de 4 m de haut, vert à 25 % d'opacité, sans ombre. Arrestation : butin divisé par 2 (arrondi en bas). Meilleur score = butin de fin.
+
+### Problèmes connus / à valider par l'humain
+
+- Partie complète de 12 min (vols, poursuite, arrestation, livraison refusée puis acceptée, écran de fin, relance) : à valider par l'humain. Vérifié automatiquement : fmt, clippy, tests, lancement de 40 s sans erreur. La relance n'a tourné ni en test ECS ni en jeu.
+- Police par défaut ASCII : « EUR » au lieu de « € », pas d'accents (« seme », « Evasions », « Entree »).
+- Le chrono continue pendant le fondu d'arrestation.
+- Pour tester vite, il n'y a pas d'option « session courte » : modifier `SESSION_SECS` en local.
 
 ## P14 — Arrestation, évasion, déblocage de l'IA
 
