@@ -14,7 +14,7 @@ Dernière mise à jour : 15/12/2026 (P09).
 | P06 | Colliders et voiture arcade | mergé (15/12/2026) |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | mergé (15/12/2026) |
 | P08 | Performance, éclairage, qualité | mergé (15/12/2026) |
-| P09 | Caméra anti-murs, bords de la map, déblocage | fait, en attente du « OK merge » |
+| P09 | Caméra anti-murs, bords de la map, déblocage | mergé (15/12/2026) |
 | P10 | Graphe routier | à faire |
 | P11 | Voitures garées et vol | à faire |
 | P12 | Niveau de recherche et HUD | à faire |
@@ -32,13 +32,13 @@ Dernière mise à jour : 15/12/2026 (P09).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 8/25 (Avancement — projet : 32 %).
+Prompts mergés sur `main` : 9/25 (Avancement — projet : 36 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 ## P09 — Caméra anti-murs, bords de la map, déblocage
 
-**Statut : fait sur la branche `p09-camera-bords`, en attente du « OK merge ».**
+**Statut : mergé (15/12/2026).**
 
 ### Fait
 
