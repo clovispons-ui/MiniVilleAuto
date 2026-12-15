@@ -4,13 +4,13 @@
 //! simplification (Ramer-Douglas-Peucker), suppression des anneaux dégénérés et des petites
 //! emprises, puis orientation des anneaux.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use geo::{Coord, LineString, Polygon, Simplify};
 use serde::Deserialize;
 
 use crate::projection::project;
+use crate::read_pages;
 use crate::types::Building;
 
 /// Anneau ouvert de sommets `[x, z]` en mètres.
@@ -27,26 +27,27 @@ pub const SIMPLIFY_EPS: f64 = 0.2;
 /// Aire minimale d'une emprise ou d'une cour intérieure (m²).
 pub const MIN_AREA: f64 = 4.0;
 
+/// GeoJSON du WFS de l'IGN (aussi lu par `water`).
 #[derive(Deserialize)]
-struct FeatureCollection {
-    features: Vec<Feature>,
+pub(crate) struct FeatureCollection {
+    pub features: Vec<Feature>,
 }
 
 #[derive(Deserialize)]
-struct Feature {
-    geometry: MultiPolygon,
+pub(crate) struct Feature {
+    pub geometry: MultiPolygon,
     properties: Props,
 }
 
 /// Seul le type `MultiPolygon` est attendu : un autre type fait échouer la lecture.
 #[derive(Deserialize)]
-struct MultiPolygon {
+pub(crate) struct MultiPolygon {
     /// Polygones → anneaux → points `[lon, lat, altitude]`.
-    coordinates: Vec<Vec<Vec<Vec<f64>>>>,
+    pub coordinates: Vec<Vec<Vec<Vec<f64>>>>,
 }
 
 #[derive(Deserialize)]
-struct Props {
+pub(crate) struct Props {
     cleabs: String,
     hauteur: Option<f64>,
     altitude_minimale_sol: Option<f64>,
@@ -68,24 +69,9 @@ pub struct Stats {
 
 /// Lit `bdtopo_batiment_000.json`, `_001`… de `dir`, dans l'ordre.
 pub fn load_dir(dir: &Path) -> (Vec<Building>, Stats) {
-    // `tools/fetch_data.sh` numérote les pages sans trou : on s'arrête au premier absent.
-    let files: Vec<PathBuf> = (0..)
-        .map(|i| dir.join(format!("bdtopo_batiment_{i:03}.json")))
-        .take_while(|p| p.exists())
-        .collect();
-    assert!(
-        !files.is_empty(),
-        "aucun bdtopo_batiment_*.json dans {}",
-        dir.display()
-    );
-
     let mut buildings = Vec::new();
     let mut stats = Stats::default();
-    for path in &files {
-        let text = fs::read_to_string(path)
-            .unwrap_or_else(|e| panic!("lecture de {} impossible : {e}", path.display()));
-        let collection: FeatureCollection = serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("JSON invalide dans {} : {e}", path.display()));
+    for collection in read_pages::<FeatureCollection>(dir, "bdtopo_batiment") {
         for feature in collection.features {
             let p = feature.properties;
             stats.features += 1;
@@ -154,7 +140,7 @@ pub fn clean_polygon(rings: &[Vec<Vec<f64>>]) -> Option<(Ring, Vec<Ring>)> {
 }
 
 /// Projette un anneau et supprime les sommets dupliqués consécutifs.
-fn project_ring(ring: &[Vec<f64>]) -> LineString {
+pub(crate) fn project_ring(ring: &[Vec<f64>]) -> LineString {
     let mut coords: Vec<Coord> = ring
         .iter()
         .map(|p| {
@@ -168,7 +154,7 @@ fn project_ring(ring: &[Vec<f64>]) -> LineString {
 }
 
 /// Convertit en `f32`, retire le sommet de fermeture. `None` s'il reste moins de 3 sommets.
-fn open_ring(ring: &LineString) -> Option<Vec<[f32; 2]>> {
+pub(crate) fn open_ring(ring: &LineString) -> Option<Vec<[f32; 2]>> {
     let mut pts: Vec<[f32; 2]> = ring.coords().map(|c| [c.x as f32, c.y as f32]).collect();
     pts.dedup();
     if pts.len() > 1 && pts.first() == pts.last() {
@@ -204,7 +190,7 @@ pub fn is_ccw_from_above(ring: &[[f32; 2]]) -> bool {
 }
 
 /// Retourne l'anneau si besoin, pour qu'il soit anti-horaire vu de dessus (`ccw`) ou horaire.
-fn orient(mut ring: Vec<[f32; 2]>, ccw: bool) -> Vec<[f32; 2]> {
+pub(crate) fn orient(mut ring: Vec<[f32; 2]>, ccw: bool) -> Vec<[f32; 2]> {
     if is_ccw_from_above(&ring) != ccw {
         ring.reverse();
     }
