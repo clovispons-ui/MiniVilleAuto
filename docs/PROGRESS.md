@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P02).
+Dernière mise à jour : 15/12/2026 (P03).
 
 ## Prompts
 
@@ -8,7 +8,7 @@ Dernière mise à jour : 15/12/2026 (P02).
 |---|---|---|
 | P01 | Toolchain, workspace, CI | mergé (15/12/2026) |
 | P02 | Récupération des données brutes | mergé (15/12/2026) |
-| P03 | mapgen : bâtiments | à faire |
+| P03 | mapgen : bâtiments | fait (branche `p03-mapgen-batiments`), en attente du « OK merge » |
 | P04 | mapgen : routes, eau, sol, points de jeu, aperçu SVG | à faire |
 | P05 | Contrat partagé et rendu de la map | à faire |
 | P06 | Colliders et voiture arcade | à faire |
@@ -33,6 +33,56 @@ Dernière mise à jour : 15/12/2026 (P02).
 | P25 | Livraison | à faire |
 
 Prompts mergés sur `main` : 2/25.
+
+## P03 — mapgen : bâtiments
+
+### Fait
+
+- `crates/mapgen/src/projection.rs` : projection équirectangulaire locale, origine lon -0.2430, lat 44.9150, R = 6 371 000 m, `cos(lat0)` fixe. X vers l'est, Z vers le sud.
+- `crates/mapgen/src/types.rs` : `MapFile` (version 1, `origin` = `[lon, lat]`, `play_bbox`, `data_bbox`, `buildings`), `Rect` (`min` = coin nord-ouest, `max` = coin sud-est, en mètres), `Building`. Aucun type `geo` : le jeu pourra dépendre de ce module en P05.
+- `crates/mapgen/src/buildings.rs` : lecture de `bdtopo_batiment_000.json`, `_001`… puis, pour chaque polygone : projection, sommets dupliqués consécutifs, simplification RDP (`geo::Simplify`), anneaux de moins de 3 sommets supprimés, emprise ou cour de moins de 4 m² supprimée, orientation.
+- `crates/mapgen/src/main.rs` : écrit `assets/map/libourne.json` (JSON compact, commité) et affiche les stats.
+- Dépendance ajoutée : `geo 0.34.0` (fonctions par défaut). Le bloc `[lints.cargo] unused_dependencies = "allow"` de mapgen est retiré.
+- 8 tests unitaires : projection (origine, nord, est), sens des sommets, extérieur/cour, doublons et quasi-alignés, filtre d'aire, règles de hauteur.
+
+### Format de `libourne.json` (version 1)
+
+- Sommets `[x, z]` en mètres (f32). Anneaux **ouverts** : le dernier sommet n'est pas une copie du premier.
+- Extérieur anti-horaire vu de dessus, cours horaires. En (x, z), anti-horaire vu de dessus = aire signée (formule du lacet) **négative**, car Z pointe vers le sud. Dans Bevy, un triangle anti-horaire vu de dessus a sa normale vers +Y : utile pour les toits en P05.
+- `id` = `cleabs` BD TOPO, suffixe `#n` pour le n-ième polygone d'un MultiPolygon (aucun cas dans les données actuelles).
+
+### Résultat de `cargo run -p mapgen --release` (8,6 s)
+
+| Mesure | Valeur |
+|---|---|
+| Zone jouable (m) | x ±551,2, z ±556,0 |
+| Zone des données (m) | x ±708,7, z ±700,5 |
+| Bâtiments écrits | 5 646, dont 4 054 centrés dans la zone jouable |
+| Polygones supprimés (< 4 m²) | 465 (dont 159 « construction légère ») |
+| `hauteur` absente | 9 (→ 7 m) |
+| Valeur du toit absente | 380 (→ 2 m) |
+| Médiane `wall_h` / `roof_h` | 6,40 m / 1,80 m (toute la zone) ; 7,10 m / 1,90 m (zone jouable) |
+| Sommets | 32 995 (11 cours intérieures), contre 56 172 points bruts |
+| Taille du fichier | 1,19 Mo |
+
+Recoupé en Python sur les données brutes : 465 emprises < 4 m², médiane de `hauteur` 6,9 m dans la zone jouable et 6,1 m sur toute la zone. La marge (périphérie, hangars) tire la médiane globale vers le bas. Deux lancements donnent un fichier identique (même SHA-1).
+
+### Réglages choisis
+
+- Zone jouable : lon -0.2500 à -0.2360, lat 44.9100 à 44.9200 (la BBOX WFS de `CLAUDE.md`, centrée sur l'origine). Constantes `PLAY_BBOX` et `DATA_BBOX` en haut de `main.rs`.
+- `SIMPLIFY_EPS` = 0,2 m, `MIN_AREA` = 4 m² (aussi pour les cours), `DEFAULT_WALL_H` = 7 m, `DEFAULT_ROOF_H` = 2 m, `MAX_ROOF_H` = 6 m.
+
+### À savoir pour P04 et P05
+
+- Les 4 392 bâtiments de la requête WFS d'origine comptent tout objet qui **touche** la zone, petits compris. Ici, 4 054 ont leur centre dans la zone après le filtre des 4 m².
+- `Rect::contains` existe déjà pour tester un point.
+- `geo` attend `(x, y)` : on y met `(x, z)`. Ses notions de « sens horaire » sont donc inversées par rapport à « vu de dessus ». Utiliser `buildings::is_ccw_from_above`.
+
+### Problèmes connus
+
+- Diff de 476 lignes hors données générées (code ~310, tests ~90, commentaires ~80), au-dessus de la limite de 400.
+- La simplification RDP ne garantit pas un polygone valide (pas d'auto-intersection). Non vérifié sur les données : la triangulation des toits (P05) peut révéler des cas.
+- Les bâtiments ne sont pas découpés sur `data_bbox` : ceux qui touchent le bord dépassent un peu.
 
 ## P02 — Récupération des données brutes
 

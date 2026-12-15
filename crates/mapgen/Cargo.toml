@@ -7,9 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+geo = "0.34"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-# shortcut: dépendances déclarées avant d'être utilisées (P01) ; retirer ce bloc dès qu'elles servent (P03 pour mapgen, P06 pour avian3d).
-[lints.cargo]
-unused_dependencies = "allow"
