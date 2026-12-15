@@ -6,7 +6,7 @@ use avian3d::prelude::*;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
-use logic::{ease_angle, orbit_position, walk_velocity};
+use logic::{ease_angle, orbit_position, spring_dist, walk_velocity};
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
@@ -35,6 +35,12 @@ const PITCH_MIN: f32 = -0.1;
 const PITCH_MAX: f32 = 1.2;
 /// En voiture, sans mouvement de souris, le lacet revient derrière la voiture à cette vivacité (1/s).
 const CAM_RECENTER: f32 = 2.0;
+/// Anti-murs : rayon de la sphère lancée, marge laissée devant le mur, distance minimale,
+/// vivacité du retour quand la voie se libère (1/s).
+const CAM_PROBE_RADIUS: f32 = 0.2;
+const CAM_WALL_MARGIN: f32 = 0.1;
+const CAM_MIN_DIST: f32 = 0.5;
+const CAM_OUT_RATE: f32 = 2.0;
 
 /// Filtre : la voiture conduite (ni caméra ni joueur, pour ne pas chevaucher leurs `Transform`).
 type DrivenCar = (With<DrivenBy>, Without<Camera3d>, Without<Player>);
@@ -46,6 +52,8 @@ struct OrbitCamera {
     yaw: f32,
     pitch: f32,
     dist: f32,
+    /// Distance réelle après l'anti-murs (≤ `dist`).
+    boom: f32,
     focus: Vec3,
 }
 
@@ -55,6 +63,7 @@ impl Default for OrbitCamera {
             yaw: 0.0,
             pitch: 0.35,
             dist: CAM_DIST_FOOT,
+            boom: CAM_DIST_FOOT,
             focus: Vec3::ZERO,
         }
     }
@@ -283,6 +292,7 @@ fn on_exit_request(
 }
 
 /// Caméra à la souris autour du joueur (ou de la voiture conduite), suivi lissé.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn orbit_camera(
     time: Res<Time>,
     mouse: Res<AccumulatedMouseMotion>,
@@ -291,6 +301,8 @@ fn orbit_camera(
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
     car: Query<&Transform, DrivenCar>,
     mut cam: Single<&mut Transform, With<Camera3d>>,
+    spatial: SpatialQuery,
+    boundaries: Query<Entity, With<crate::map::Boundary>>,
 ) {
     let dt = time.delta_secs();
     let captured = cursor.grab_mode != CursorGrabMode::None;
@@ -311,7 +323,26 @@ fn orbit_camera(
     let k = 1.0 - (-CAM_FOLLOW * dt).exp();
     orbit.focus = orbit.focus.lerp(target + Vec3::Y * CAM_FOCUS_UP, k);
     orbit.dist += (dist - orbit.dist) * k;
-    cam.translation = orbit_position(orbit.focus, orbit.yaw, orbit.pitch, orbit.dist);
+
+    // Anti-murs : une petite sphère part du point visé vers la position voulue ; seuls les
+    // bâtiments l'arrêtent (pas les murs invisibles des bords).
+    let dir = orbit_position(Vec3::ZERO, orbit.yaw, orbit.pitch, 1.0);
+    let filter = SpatialQueryFilter::from_mask(GameLayer::Building)
+        .with_excluded_entities(boundaries.iter());
+    let target = spatial
+        .cast_shape(
+            &Collider::sphere(CAM_PROBE_RADIUS),
+            orbit.focus,
+            Quat::IDENTITY,
+            Dir3::new(dir).unwrap_or(Dir3::Z),
+            &ShapeCastConfig::from_max_distance(orbit.dist),
+            &filter,
+        )
+        .map_or(orbit.dist, |hit| {
+            (hit.distance - CAM_WALL_MARGIN).clamp(CAM_MIN_DIST, orbit.dist)
+        });
+    orbit.boom = spring_dist(orbit.boom, target, CAM_OUT_RATE, dt);
+    cam.translation = orbit.focus + dir * orbit.boom;
     cam.look_at(orbit.focus, Vec3::Y);
 }
 

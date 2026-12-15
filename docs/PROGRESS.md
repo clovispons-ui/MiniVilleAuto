@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P08).
+Dernière mise à jour : 15/12/2026 (P09).
 
 ## Prompts
 
@@ -14,7 +14,7 @@ Dernière mise à jour : 15/12/2026 (P08).
 | P06 | Colliders et voiture arcade | mergé (15/12/2026) |
 | P07 | Joueur à pied, monter/descendre, caméra 3e personne | mergé (15/12/2026) |
 | P08 | Performance, éclairage, qualité | mergé (15/12/2026) |
-| P09 | Caméra anti-murs, bords de la map, déblocage | à faire |
+| P09 | Caméra anti-murs, bords de la map, déblocage | fait, en attente du « OK merge » |
 | P10 | Graphe routier | à faire |
 | P11 | Voitures garées et vol | à faire |
 | P12 | Niveau de recherche et HUD | à faire |
@@ -35,6 +35,43 @@ Dernière mise à jour : 15/12/2026 (P08).
 Prompts mergés sur `main` : 8/25 (Avancement — projet : 32 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
+
+## P09 — Caméra anti-murs, bords de la map, déblocage
+
+**Statut : fait sur la branche `p09-camera-bords`, en attente du « OK merge ».**
+
+### Fait
+
+- `player/` : caméra à ressort. Une sphère de 0,2 m est lancée (`SpatialQuery::cast_shape`) du point visé vers la position voulue, contre la couche `Building` seulement, en excluant les murs invisibles (`map::Boundary`). La caméra saute devant l'obstacle, puis repart lentement (`logic::spring_dist`, testée).
+- `map/bounds.rs` (nouveau, pur, testé) : décalage d'anneau en onglet, anneaux des bords, intersections route/bord, barrières en rayures, test « point jouable ».
+- `map/` : parois de quai en pierre de y = -1,5 à 0 (face vers l'eau). Un collider trimesh `Boundary` regroupe les 4 côtés de `play_bbox` et les bords d'eau décalés de 0,5 m vers la terre. Des barrières rouge et blanc (2 meshes fusionnés, sans collider) sont posées à chaque route coupée : 45 sur le bord de la zone et 6 sur l'eau.
+- `vehicle/` : touche R (à pied ou en voiture), qui pose sur le point de route jouable le plus proche, orienté selon la route, vitesses à zéro. `control::closest_on_polyline` (testée) remplace la boucle de `nearest_road_dir`.
+
+### Choix
+
+- **Ponts fermés.** Le Pont de Pierre et ses deux tronçons d'accès traversent la Dordogne dans la zone jouable. Le mur d'eau est continu, donc ils sont fermés par une barrière à chaque rive. Pour les rouvrir, il faudrait des parapets et une coupure du mur d'eau : à voir plus tard si besoin.
+- Les murs invisibles sont sur la couche `Building` (voitures, joueur et police s'y cognent, la place de sortie de voiture en tient compte). La caméra les exclut grâce au marqueur `Boundary`. `core.rs` n'a pas changé.
+- R refuse les points à moins de 2,5 m d'un mur invisible : jamais sur un pont fermé, dans l'eau ou contre le bord.
+
+### Réglages choisis
+
+Caméra : sonde 0,2 m, marge 0,1 m, distance min 0,5 m, retour 2 /s (≈ 86 % en 1 s). Bords : retrait 0,5 m, hauteur 4 m. Barrières : rayures de 1 m, épaisseur 0,3 m, hauteur 1,1 m. R : marge 2,5 m.
+
+### Mesuré
+
+`--release --bench --no-vsync`, Medium : place 60,2 fps moyen (min 46,4), quais 60,1 (43,0), bord est 60,0 (48,4). 240 à 355 meshes visibles, soit +3 par rapport à P08.
+
+### À valider par l'humain
+
+- Impossible de sortir de la zone ou d'aller dans l'eau, à pied et en voiture, y compris à pleine vitesse contre un quai.
+- Dans les ruelles étroites, la caméra ne traverse aucun mur et ne clignote pas.
+- R remet sur la route quand on est coincé.
+
+### Limites
+
+- Ponts fermés (voir Choix). Le Pont de Pierre est toujours dessiné à y = 0,02 au-dessus de l'eau, sans tablier.
+- R choisit le point de route le plus proche à vol d'oiseau. Il peut tomber dans la rue voisine, de l'autre côté d'un bâtiment.
+- Les parois de quai existent aussi sur les découpes de l'eau au bord de `data_bbox`, hors zone jouable, dans le brouillard.
 
 ## P08 — Performance, éclairage, qualité
 

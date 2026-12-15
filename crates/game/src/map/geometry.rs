@@ -47,6 +47,11 @@ impl MeshData {
     /// Un quad vertical par arête de l'anneau (de y = 0 à `height`), normales vers l'extérieur.
     /// L'anneau est ouvert et anti-horaire vu de dessus (convention de `mapgen`).
     pub fn add_walls(&mut self, ring: &[[f32; 2]], height: f32) {
+        self.add_walls_between(ring, 0.0, height);
+    }
+
+    /// Comme `add_walls`, mais de `y0` à `y1` (parois de quai sous le sol, par exemple).
+    pub fn add_walls_between(&mut self, ring: &[[f32; 2]], y0: f32, y1: f32) {
         for (i, a) in ring.iter().enumerate() {
             let b = ring[(i + 1) % ring.len()];
             let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
@@ -56,8 +61,8 @@ impl MeshData {
             }
             // Extérieur d'un anneau anti-horaire vu de dessus : à droite de la direction.
             let n = [-dz / len, 0.0, dx / len];
-            let (a0, b0) = ([a[0], 0.0, a[1]], [b[0], 0.0, b[1]]);
-            let (a1, b1) = ([a[0], height, a[1]], [b[0], height, b[1]]);
+            let (a0, b0) = ([a[0], y0, a[1]], [b[0], y0, b[1]]);
+            let (a1, b1) = ([a[0], y1, a[1]], [b[0], y1, b[1]]);
             self.push_triangle([a0, b0, b1], n);
             self.push_triangle([a0, b1, a1], n);
         }

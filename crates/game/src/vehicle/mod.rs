@@ -4,7 +4,9 @@ mod control;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use control::{VehicleTuning, nearest_road_dir, step_lateral, step_speed, yaw_rate};
+use control::{
+    VehicleTuning, nearest_road_dir, nearest_road_point, step_lateral, step_speed, yaw_rate,
+};
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
@@ -13,6 +15,9 @@ use crate::core::{
 
 /// Dimensions de la caisse (m) : largeur × hauteur × longueur. L'avant est vers -Z.
 const CAR_SIZE: Vec3 = Vec3::new(1.8, 1.4, 4.2);
+/// Touche R : distance minimale du point d'arrivée aux murs invisibles (demi-longueur de
+/// voiture + marge), pour ne jamais atterrir sur un pont fermé ou contre le bord.
+const RESCUE_MARGIN: f32 = 2.5;
 pub struct VehiclePlugin;
 
 impl Plugin for VehiclePlugin {
@@ -26,7 +31,7 @@ impl Plugin for VehiclePlugin {
             .add_systems(OnEnter(AppState::Playing), spawn_test_car)
             .add_systems(
                 Update,
-                keyboard_input
+                (keyboard_input, rescue)
                     .in_set(GameSet::Input)
                     .run_if(in_state(AppState::Playing)),
             )
@@ -114,6 +119,55 @@ fn keyboard_input(
         );
         input.handbrake = keys.pressed(KeyCode::Space);
     }
+}
+
+/// Ce que la touche R lit et remet à zéro sur un corps (joueur ou voiture).
+type RescueBody = (
+    Entity,
+    Option<&'static DrivenBy>,
+    &'static mut Transform,
+    &'static mut Position,
+    &'static mut Rotation,
+    &'static mut LinearVelocity,
+    &'static mut AngularVelocity,
+);
+
+/// Pose ce qui bouge (joueur ou voiture conduite) sur le point de route jouable le plus proche,
+/// orienté selon la route, vitesses à zéro. Écrire le `Transform` hors du pas fixe vaut
+/// téléportation pour avian (pas d'interpolation à travers la map) ; on écrit aussi
+/// `Position`/`Rotation` pour que la physique le voie tout de suite.
+fn rescue(
+    keys: Res<ButtonInput<KeyCode>>,
+    map: Res<MapData>,
+    player: Single<Entity, With<Player>>,
+    mut bodies: Query<RescueBody>,
+) {
+    if !keys.just_pressed(KeyCode::KeyR) {
+        return;
+    }
+    // La voiture conduite par le joueur, sinon le joueur à pied.
+    let target = bodies
+        .iter()
+        .find(|b| b.1.is_some_and(|d| d.0 == *player))
+        .map_or(*player, |b| b.0);
+    let Ok((_, driven, mut tf, mut pos, mut rot, mut lin, mut ang)) = bodies.get_mut(target) else {
+        return;
+    };
+    let here = [tf.translation.x, tf.translation.z];
+    let accept = |q| crate::map::is_playable(&map, q, RESCUE_MARGIN);
+    let Some(([x, z], [dx, dz])) = nearest_road_point(&map.roads, here, &accept) else {
+        warn!("R : aucun point de route jouable trouvé");
+        return;
+    };
+    tf.translation = Vec3::new(x, tf.translation.y, z);
+    if driven.is_some() {
+        tf.look_to(Vec3::new(dx, 0.0, dz), Vec3::Y);
+    }
+    pos.0 = tf.translation;
+    *rot = Rotation(tf.rotation);
+    lin.0 = Vec3::ZERO;
+    ang.0 = Vec3::ZERO;
+    info!("R : replacé sur la route en ({x:.1}, {z:.1})");
 }
 
 /// Contrôleur : lit `VehicleInput` et écrit les vitesses du corps rigide (pas fixe).

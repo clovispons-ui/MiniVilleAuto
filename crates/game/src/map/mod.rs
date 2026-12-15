@@ -1,5 +1,6 @@
 //! Chargement de la map et rendu : un mesh fusionné par chunk de 100 m et par matériau.
 
+mod bounds;
 mod geometry;
 mod quality;
 
@@ -18,6 +19,10 @@ use mapgen::types::MapFile;
 
 use crate::core::{AppState, GameLayer, MapData};
 
+/// Marque les murs invisibles des bords : la caméra les ignore (elle ne heurte que les bâtiments).
+#[derive(Component)]
+pub struct Boundary;
+
 /// Fichier de map, lu une fois au démarrage.
 const MAP_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -26,6 +31,13 @@ const MAP_PATH: &str = concat!(
 
 const ROAD_Y: f32 = 0.02;
 const WATER_Y: f32 = -1.5;
+/// Retrait du mur invisible par rapport au bord de l'eau (côté terre), et sa hauteur.
+const WATER_SETBACK: f32 = 0.5;
+const BOUNDARY_H: f32 = 4.0;
+/// Barrières : longueur d'une rayure, épaisseur, hauteur.
+const BARRIER_STRIPE: f32 = 1.0;
+const BARRIER_THICK: f32 = 0.3;
+const BARRIER_H: f32 = 1.1;
 /// Côtés des disques posés à chaque sommet de route (bouchent les joints).
 const DISC_SIDES: u32 = 10;
 
@@ -34,6 +46,15 @@ const ROAD_COLOR: Color = Color::srgb(0.18, 0.18, 0.20);
 const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
 const WALL_COLOR: Color = Color::srgb(0.78, 0.78, 0.76);
 const ROOF_COLOR: Color = Color::srgb(0.28, 0.28, 0.30);
+const QUAY_COLOR: Color = Color::srgb(0.55, 0.50, 0.42);
+const BARRIER_RED: Color = Color::srgb(0.80, 0.08, 0.08);
+const BARRIER_WHITE: Color = Color::srgb(0.92, 0.92, 0.92);
+
+/// Vrai si `p` est un endroit sûr pour poser le joueur ou une voiture : dans la zone jouable,
+/// hors de l'eau, à plus de `margin` m des murs invisibles.
+pub fn is_playable(map: &MapData, p: [f32; 2], margin: f32) -> bool {
+    bounds::is_playable(&map.play_bbox, &map.water, WATER_SETBACK, margin, p)
+}
 
 pub struct MapPlugin;
 
@@ -104,6 +125,7 @@ fn spawn_map(
         mat(WALL_COLOR),
         mat(ROOF_COLOR),
     );
+    let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
 
     // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
     let mut spawn =
@@ -130,6 +152,37 @@ fn spawn_map(
     };
     spawn("Ground", areas(&map.ground, 0.0), &ground, false);
     spawn("Water", areas(&map.water, WATER_Y), &water, false);
+
+    // Parois de quai, de l'eau au sol. Anneaux inversés : la face visible regarde l'eau.
+    let mut quays = MeshData::default();
+    for a in &map.water {
+        for ring in std::iter::once(&a.outer).chain(&a.holes) {
+            let rev: Vec<_> = ring.iter().rev().copied().collect();
+            quays.add_walls_between(&rev, WATER_Y, 0.0);
+        }
+    }
+    spawn("Quays", quays, &quay, false);
+
+    // Bords : murs invisibles (zone jouable + eau en retrait), barrières aux routes coupées.
+    let rings = bounds::boundary_rings(&map.play_bbox, &map.water, WATER_SETBACK);
+    let (mut reds, mut whites) = (MeshData::default(), MeshData::default());
+    for b in bounds::barriers(&map.roads, &rings) {
+        for (i, stripe) in bounds::barrier_stripes(&b, BARRIER_STRIPE, BARRIER_THICK)
+            .iter()
+            .enumerate()
+        {
+            let d = if i % 2 == 0 { &mut reds } else { &mut whites };
+            d.add_walls(stripe, BARRIER_H);
+            d.add_flat_polygon(stripe, &[], BARRIER_H);
+        }
+    }
+    spawn("Barriers red", reds, &red, true);
+    spawn("Barriers white", whites, &white, true);
+    let mut walls = MeshData::default();
+    for ring in &rings {
+        walls.add_walls(ring, BOUNDARY_H);
+    }
+    let boundary = wall_collider(&walls);
 
     // Bâtiments : murs et toits fusionnés par chunk (cours intérieures ignorées).
     let mut buildings: HashMap<(i32, i32), (MeshData, MeshData)> = HashMap::new();
@@ -168,6 +221,20 @@ fn spawn_map(
     }
     for ((cx, cz), data) in roads {
         spawn(&format!("Roads {cx},{cz}"), data, &road, false);
+    }
+
+    // Murs invisibles : couche Building (tout le monde s'y cogne), marqués `Boundary`.
+    if let Some(c) = boundary {
+        commands.spawn((
+            Name::new("Boundary"),
+            Boundary,
+            RigidBody::Static,
+            c,
+            CollisionLayers::new(
+                GameLayer::Building,
+                [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
+            ),
+        ));
     }
 
     // Un collider statique par chunk, murs seulement (les toits ne bloquent personne).

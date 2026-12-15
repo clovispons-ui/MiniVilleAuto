@@ -99,11 +99,15 @@ pub fn yaw_rate(steer: f32, vf: f32, handbrake: bool, t: &VehicleTuning) -> f32 
     -steer.clamp(-1.0, 1.0) * t.max_yaw_rate * mult * speed_factor
 }
 
-/// Direction `[x, z]` (unitaire) de la route la plus proche de `p`, dans le sens des points.
-/// `None` si aucune route.
-pub fn nearest_road_dir(roads: &[mapgen::types::Road], p: [f32; 2]) -> Option<[f32; 2]> {
-    let mut best: Option<(f32, [f32; 2])> = None;
-    for w in roads.iter().flat_map(|r| r.points.windows(2)) {
+/// Point le plus proche de `p` sur la polyligne `points`, parmi les points que `accept` garde.
+/// Renvoie `(distance², point, direction unitaire du segment)`.
+pub fn closest_on_polyline(
+    points: &[[f32; 2]],
+    p: [f32; 2],
+    accept: &impl Fn([f32; 2]) -> bool,
+) -> Option<(f32, [f32; 2], [f32; 2])> {
+    let mut best: Option<(f32, [f32; 2], [f32; 2])> = None;
+    for w in points.windows(2) {
         let (a, b) = (w[0], w[1]);
         let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
         let len2 = dx * dx + dz * dz;
@@ -111,13 +115,32 @@ pub fn nearest_road_dir(roads: &[mapgen::types::Road], p: [f32; 2]) -> Option<[f
             continue;
         }
         let s = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / len2).clamp(0.0, 1.0);
-        let d2 = (a[0] + s * dx - p[0]).powi(2) + (a[1] + s * dz - p[1]).powi(2);
-        if best.is_none_or(|(bd, _)| d2 < bd) {
+        let q = [a[0] + s * dx, a[1] + s * dz];
+        let d2 = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+        if best.is_none_or(|(bd, ..)| d2 < bd) && accept(q) {
             let len = len2.sqrt();
-            best = Some((d2, [dx / len, dz / len]));
+            best = Some((d2, q, [dx / len, dz / len]));
         }
     }
-    best.map(|(_, d)| d)
+    best
+}
+
+/// Point `[x, z]` et direction de la route la plus proche de `p`, parmi les points acceptés.
+pub fn nearest_road_point(
+    roads: &[mapgen::types::Road],
+    p: [f32; 2],
+    accept: &impl Fn([f32; 2]) -> bool,
+) -> Option<([f32; 2], [f32; 2])> {
+    roads
+        .iter()
+        .filter_map(|r| closest_on_polyline(&r.points, p, accept))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, q, d)| (q, d))
+}
+
+/// Direction `[x, z]` de la route la plus proche de `p` (`None` si aucune route).
+pub fn nearest_road_dir(roads: &[mapgen::types::Road], p: [f32; 2]) -> Option<[f32; 2]> {
+    nearest_road_point(roads, p, &|_| true).map(|(_, d)| d)
 }
 
 #[cfg(test)]
@@ -203,5 +226,22 @@ mod tests {
         assert_eq!(nearest_road_dir(&roads, [30.0, 3.0]), Some([1.0, 0.0]));
         assert_eq!(nearest_road_dir(&roads, [52.0, 60.0]), Some([0.0, 1.0]));
         assert_eq!(nearest_road_dir(&[], [0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn closest_point_on_polyline_and_filter() {
+        let line = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
+        let all = |_| true;
+        let (d2, q, dir) = closest_on_polyline(&line, [4.0, 3.0], &all).unwrap();
+        assert_eq!((d2, q, dir), (9.0, [4.0, 0.0], [1.0, 0.0]));
+        // Au-delà du bout : on s'arrête au dernier sommet.
+        let (_, q, dir) = closest_on_polyline(&line, [12.0, 15.0], &all).unwrap();
+        assert_eq!((q, dir), ([10.0, 10.0], [0.0, 1.0]));
+        // Point refusé (ex. dans l'eau) : on prend le meilleur segment restant.
+        let not_first = |q: [f32; 2]| q[1] > 0.5;
+        let (_, q, _) = closest_on_polyline(&line, [4.0, 3.0], &not_first).unwrap();
+        assert_eq!(q, [10.0, 3.0]);
+        assert!(closest_on_polyline(&line, [4.0, 3.0], &|_| false).is_none());
+        assert!(closest_on_polyline(&[[1.0, 1.0]], [0.0, 0.0], &all).is_none());
     }
 }

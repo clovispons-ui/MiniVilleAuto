@@ -23,6 +23,17 @@ pub fn orbit_position(focus: Vec3, yaw: f32, pitch: f32, dist: f32) -> Vec3 {
     focus + Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch) * (Vec3::Z * dist)
 }
 
+/// Distance « à ressort » de la caméra : saute tout de suite vers `target` si un mur la
+/// rapproche, repart lentement (vivacité `out_rate`, 1/s) quand la voie se libère.
+/// Cette asymétrie évite que la caméra clignote dans les ruelles.
+pub fn spring_dist(current: f32, target: f32, out_rate: f32, dt: f32) -> f32 {
+    if target <= current {
+        target
+    } else {
+        current + (target - current) * (1.0 - (-out_rate * dt).exp())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,6 +55,19 @@ mod tests {
         let a = ease_angle(170f32.to_radians(), (-170f32).to_radians(), 5.0, 0.1);
         assert!(a > 170f32.to_radians());
         assert!((ease_angle(1.0, 1.0, 5.0, 0.1) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spring_snaps_in_and_eases_out() {
+        assert_eq!(spring_dist(4.0, 1.5, 2.0, 0.016), 1.5);
+        let d = spring_dist(1.5, 4.0, 2.0, 0.016);
+        assert!(d > 1.5 && d < 1.6, "repart trop vite : {d}");
+        // Une seconde après, on est revenu de plus de 80 % (1 - e^-2).
+        let mut d = 1.5;
+        for _ in 0..60 {
+            d = spring_dist(d, 4.0, 2.0, 1.0 / 60.0);
+        }
+        assert!(d > 3.5 && d < 4.0, "{d}");
     }
 
     #[test]
