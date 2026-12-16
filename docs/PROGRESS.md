@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 15/12/2026 (P18).
+Dernière mise à jour : 16/12/2026 (P19).
 
 ## Prompts
 
@@ -24,7 +24,7 @@ Dernière mise à jour : 15/12/2026 (P18).
 | P16 | Télémétrie, build de playtest, protocole | mergé (15/12/2026) |
 | P17 | Façades | mergé (15/12/2026) |
 | P18 | Toits | mergé (15/12/2026) |
-| P19 | Voitures CC0 | à faire |
+| P19 | Voitures CC0 | mergé (16/12/2026) |
 | P20 | Personnage animé CC0 | à faire |
 | P21 | Repères et noms de rues | à faire |
 | P22 | Audio | à faire |
@@ -32,11 +32,55 @@ Dernière mise à jour : 15/12/2026 (P18).
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 18/25 (Avancement — projet : 72 %).
+Prompts mergés sur `main` : 19/25 (Avancement — projet : 76 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P19 — Voitures CC0
+
+**Statut : mergé (16/12/2026).**
+
+### Fait
+
+- Assets : Kenney Car Kit 3.1 (CC0) dans `assets/models/cars/` : `hatchback-sports.glb`, `sedan.glb`, `suv.glb`, `police.glb`, `License.txt`, et `Textures/colormap.png` (les GLB pointent vers cette texture externe ; absente de la copie fournie, elle a été extraite du `kenney_car-kit.zip` local, dossier `Models/GLB format/Textures/`). Crédit dans `assets/CREDITS.md`.
+- `vehicle/model.rs` (nouveau) : `CarModel` = chemin, boîte englobante du fichier (lue dans les accesseurs glTF), échelle uniforme. `size()` donne le collider cuboïde, `local_transform()` place la scène enfant (demi-tour : l'avant Kenney est +Z, le nôtre -Z ; boîte recentrée ; roues au bas du collider). Testé : la boîte du modèle coïncide avec le collider pour les 4 modèles.
+- `vehicle/parked.rs` : citadine = hatchback, berline = sedan, SUV = suv. Corps physique sans mesh + scène glTF enfant. L'alarme n'échange plus le matériau (la scène a ses propres matériaux) : chaque voiture garée a un enfant caché « feux de détresse » (barres orange émissives avant et arrière) qui clignote 3 s.
+- `police/mod.rs` : police = police.glb (aussi pour F4 en dev), gyrophares émissifs gardés (centre au ras du toit), bandeau « POLICE » sur chaque flanc. `police/livery.rs` (nouveau) : texture du bandeau dessinée en pixels (police bitmap 5 × 7, bleu nuit sur blanc, filtrage au plus proche), aucun logo. Testé.
+- **Hors périmètre, signalé** : `main.rs` règle `AssetPlugin::file_path` : `assets/` à côté du binaire (archive de playtest), sinon celui du dépôt. Sans ça, `cargo run` chercherait dans `crates/game/assets`.
+
+### Réglages choisis
+
+Échelles uniformes (les modèles Kenney sont trapus) et colliders obtenus (largeur × hauteur × longueur) : citadine 1,15 → 1,50 × 1,27 × 3,28 m ; berline 1,3 → 1,95 × 1,69 × 3,32 m ; SUV 1,4 → 2,10 × 1,82 × 3,78 m ; police 1,3 → 1,95 × 1,69 × 4,03 m. Feux de détresse à `HAZARD_HEIGHT` = 0,45 de la hauteur, barres 0,8 × largeur. Bandeau police `LABEL_LEN` = 1,6 m, centre à `LABEL_Y` = 0,05 m au-dessus du centre du corps.
+
+### Mesuré
+
+80 places tirées, **72 voitures garées** (8 retirées). Le banc ne fait pas apparaître de police. `--release --bench --no-vsync`, Medium, 3 passes valides (une 4e, sans la texture, écartée) :
+
+| Lieu | fps moyen | fps min | meshes visibles |
+|---|---|---|---|
+| Place Abel-Surchamp | 158 à 186 | 69 à 89 | 318 à 323 |
+| Quais | 132 à 147 | 47 à 86 | 557 à 562 |
+| Bord est | 60 à 166 | 26 à 94 | 604 |
+
+Acceptation fps atteinte (≥ 45 en Medium). Une passe (avant le passage de la citadine à 1,15) a donné au bord est 60,4 fps moyen et une pire seconde de 26,2 fps, sous le seuil « jamais sous 30 » ; non reproduit sur les 2 passes suivantes (93 et 64 fps min).
+
+### À valider par l'humain
+
+1. `cargo run -p game --release` : voitures garées texturées (3 modèles), roues posées sur la route, ni enfoncées ni en l'air.
+2. Pousser une voiture garée à pied et en voiture : le choc a lieu au contact de la carrosserie visible.
+3. Voler une voiture (E) plusieurs fois : une fois sur deux environ, barres orange clignotantes à l'avant et à l'arrière pendant 3 s.
+4. Avec des étoiles : la police a le modèle Kenney, gyrophares rouge/bleu visibles sur le toit (pas enfoncés), bandeau « POLICE » lisible sur les deux flancs et collé à la carrosserie.
+5. Portée de montée (3 m depuis le centre) : les voitures sont plus courtes, elle dépasse maintenant le pare-chocs d'environ 1,1 à 1,35 m. Dire si ça gêne.
+6. fps ≥ 45 en Medium sur le vrai matériel (F3).
+
+### Limites connues
+
+- **Meshes visibles au-dessus de 500** aux quais (≈ 560) et au bord est (604), contre 395 et 387 en P18 : chaque voiture Kenney compte 5 meshes (carrosserie + 4 roues), la police 6. Ce compteur compte des entités, pas des draw calls : les copies d'un même mesh avec le même matériau sont sans doute regroupées par Bevy, mais ce n'est pas vérifiable ici. À surveiller ; piste si besoin : fusionner roues et carrosserie en un mesh par modèle.
+- Les voitures sont plus courtes qu'avant (3,3 à 4,0 m au lieu de 3,7 à 4,8 m) : proportions Kenney gardées, roues rondes. La berline n'est pas plus longue que la citadine, seulement plus large et plus haute.
+- Bandeau « POLICE » posé à plat à la largeur maximale du modèle : si la carrosserie rentre à cette hauteur, il flotte de quelques centimètres.
+- Les roues ne tournent pas (scène statique).
 
 ## P18 — Toits
 

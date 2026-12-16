@@ -17,7 +17,7 @@ pub const HATCHBACK: CarModel = CarModel {
     path: "models/cars/hatchback-sports.glb",
     min: Vec3::new(-0.65, 0.0, -1.45),
     max: Vec3::new(0.65, 1.1, 1.4),
-    scale: 1.35,
+    scale: 1.15,
 };
 pub const SEDAN: CarModel = CarModel {
     path: "models/cars/sedan.glb",
