@@ -1,4 +1,4 @@
-//! HUD : étoiles de recherche, chrono, butin, garage, écran de fin, fondu et bandeaux (arrêté,
+//! HUD : étoiles de recherche, chrono, butin, garage, nom de rue, écran de fin, fondu et bandeaux (arrêté,
 //! semé, livraison), overlay fps (F3), attribution permanente, et bascule de l'inspecteur (F1,
 //! feature `dev`).
 
@@ -7,6 +7,7 @@ mod bench;
 mod fps;
 mod session;
 mod stars;
+mod street;
 
 pub use bench::BenchPlugin;
 use fps::FpsWindow;
@@ -53,7 +54,11 @@ impl Plugin for HudPlugin {
             .add_systems(Update, (update_fps, toggle_fps, stars::update_stars))
             .add_systems(
                 Update,
-                (banner::update_banner, session::update_session_hud)
+                (
+                    banner::update_banner,
+                    session::update_session_hud,
+                    street::update_street,
+                )
                     .in_set(crate::core::GameSet::Ui)
                     .run_if(in_state(crate::core::AppState::Playing)),
             )
@@ -72,6 +77,7 @@ fn spawn_hud(mut commands: Commands) {
     stars::spawn_stars(&mut commands, MARGIN);
     banner::spawn_banner(&mut commands);
     session::spawn_session_hud(&mut commands, MARGIN);
+    street::spawn_street(&mut commands);
     let font = TextFont {
         font_size: FontSize::Px(FONT_SIZE),
         ..default()
