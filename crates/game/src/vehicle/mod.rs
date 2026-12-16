@@ -1,8 +1,8 @@
 //! Voitures : contrôleur arcade sur un corps rigide avian, voitures garées et vol (`parked`).
 
 mod control;
-mod parked;
 pub mod model;
+mod parked;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;

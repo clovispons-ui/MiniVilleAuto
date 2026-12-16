@@ -3,6 +3,7 @@
 //! devant le joueur et F2 dessine le chemin de chaque police.
 
 pub mod ai;
+mod livery;
 pub mod rules;
 
 use avian3d::prelude::*;
@@ -14,6 +15,10 @@ use crate::core::{
     PlayerBusted, Police, RoadGraph, VehicleInput, WantedLevel,
 };
 use crate::vehicle::VehicleTuning;
+use crate::vehicle::model::POLICE as MODEL;
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 /// Portée de la vue d'une police (m) : témoin d'un vol et « en vue » pour la recherche.
 const SIGHT_RANGE: f32 = 60.0;
@@ -54,8 +59,11 @@ const TELEPORT_AFTER: f32 = 10.0;
 const TELEPORT_MIN_DIST: f32 = 12.0;
 
 /// Voiture de police : dimensions (m), gyrophare (taille d'un feu, fréquence en Hz).
-const POLICE_SIZE: Vec3 = Vec3::new(1.8, 1.5, 4.6);
+const POLICE_SIZE: Vec3 = MODEL.size();
 const LIGHT_SIZE: Vec3 = Vec3::new(0.5, 0.2, 0.3);
+/// Bandeau « POLICE » sur chaque flanc : longueur (m), hauteur du centre (au-dessus du centre du corps).
+const LABEL_LEN: f32 = 1.6;
+const LABEL_Y: f32 = 0.05;
 const LIGHT_BLINK_HZ: f32 = 2.0;
 
 pub struct PolicePlugin;
@@ -125,8 +133,9 @@ struct LightBar(bool);
 /// Mesh et matériaux partagés par toutes les voitures de police.
 #[derive(Resource)]
 struct PoliceAssets {
-    body: Handle<Mesh>,
-    body_mat: Handle<StandardMaterial>,
+    scene: Handle<WorldAsset>,
+    label: Handle<Mesh>,
+    label_mat: Handle<StandardMaterial>,
     light: Handle<Mesh>,
     red: Handle<StandardMaterial>,
     blue: Handle<StandardMaterial>,
@@ -276,9 +285,11 @@ fn update_wanted(
     }
 }
 
-/// Mesh et matériaux de la police, créés une fois. Les feux sont émissifs (pas de vraie lumière).
+/// Modèle, bandeau et matériaux de la police, créés une fois. Les feux sont émissifs (pas de vraie lumière).
 fn setup_police_assets(
     mut commands: Commands,
+    server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -292,12 +303,36 @@ fn setup_police_assets(
     };
     let (red, blue) = (light(LinearRgba::RED), light(LinearRgba::BLUE));
     commands.insert_resource(PoliceAssets {
-        body: meshes.add(Cuboid::from_size(POLICE_SIZE)),
-        body_mat: materials.add(Color::srgb(0.1, 0.25, 0.9)),
+        scene: server.load(GltfAssetLabel::Scene(0).from_asset(MODEL.path)),
+        label: meshes.add(Rectangle::new(
+            LABEL_LEN,
+            LABEL_LEN * livery::HEIGHT as f32 / livery::WIDTH as f32,
+        )),
+        label_mat: materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(label_image())),
+            ..default()
+        }),
         light: meshes.add(Cuboid::from_size(LIGHT_SIZE)),
         red,
         blue,
     });
+}
+
+/// Texture du bandeau « POLICE », en pixels nets (filtrage au plus proche).
+fn label_image() -> Image {
+    let mut image = Image::new(
+        Extent3d {
+            width: livery::WIDTH,
+            height: livery::HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        livery::label_pixels(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::nearest();
+    image
 }
 
 /// Corps rigide d'une voiture de police : comme une voiture du joueur (voir
@@ -406,7 +441,16 @@ fn spawn_police(
                 } else {
                     assets.blue.clone()
                 }),
-                Transform::from_xyz(x, (POLICE_SIZE.y + LIGHT_SIZE.y) / 2.0, 0.0),
+                Transform::from_xyz(x, POLICE_SIZE.y / 2.0, 0.0),
+            )
+        };
+        // Un bandeau par flanc, face vers l'extérieur : vu de côté, le texte se lit à l'endroit.
+        let label = |side: f32| {
+            (
+                Mesh3d(assets.label.clone()),
+                MeshMaterial3d(assets.label_mat.clone()),
+                Transform::from_xyz(side * (POLICE_SIZE.x / 2.0 + 0.01), LABEL_Y, 0.0)
+                    .with_rotation(Quat::from_rotation_y(side * std::f32::consts::FRAC_PI_2)),
             )
         };
         commands.spawn((
@@ -414,11 +458,19 @@ fn spawn_police(
             Police,
             PoliceAi::default(),
             VehicleInput::default(),
-            Mesh3d(assets.body.clone()),
-            MeshMaterial3d(assets.body_mat.clone()),
             Transform::from_translation(at).looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
+            Visibility::default(),
             police_physics(),
-            children![light(true, -0.3), light(false, 0.3)],
+            children![
+                (
+                    WorldAssetRoot(assets.scene.clone()),
+                    MODEL.local_transform()
+                ),
+                light(true, -0.3),
+                light(false, 0.3),
+                label(1.0),
+                label(-1.0),
+            ],
         ));
         info!(
             "police : apparition au nœud {node} ({:.0}, {:.0}), à {:.0} m",
@@ -673,7 +725,7 @@ fn draw_police_paths(
     }
 }
 
-/// F4 (dev) : voiture-boîte bleue « Police », immobile, à 15 m devant la caméra.
+/// F4 (dev) : voiture de police (modèle seul), immobile, à 15 m devant la caméra.
 #[cfg(feature = "dev")]
 fn spawn_test_police(
     keys: Res<ButtonInput<KeyCode>>,
@@ -681,11 +733,10 @@ fn spawn_test_police(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     cam: Single<&Transform, With<Camera3d>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Res<PoliceAssets>,
 ) {
     const AHEAD: f32 = 15.0;
-    const SIZE: Vec3 = Vec3::new(1.8, 1.5, 4.6);
+    const SIZE: Vec3 = POLICE_SIZE;
     if !keys.just_pressed(KeyCode::F4) {
         return;
     }
@@ -694,9 +745,12 @@ fn spawn_test_police(
     commands.spawn((
         Name::new("Police"),
         Police,
-        Mesh3d(meshes.add(Cuboid::new(SIZE.x, SIZE.y, SIZE.z))),
-        MeshMaterial3d(materials.add(Color::srgb(0.1, 0.25, 0.9))),
         Transform::from_translation(pos).looking_to(fwd, Vec3::Y),
+        Visibility::default(),
+        children![(
+            WorldAssetRoot(assets.scene.clone()),
+            MODEL.local_transform()
+        )],
         RigidBody::Static,
         Collider::cuboid(SIZE.x, SIZE.y, SIZE.z),
         CollisionLayers::new(

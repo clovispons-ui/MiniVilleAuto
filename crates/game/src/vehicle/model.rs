@@ -87,7 +87,11 @@ mod tests {
             assert!(a.abs_diff_eq(-half, 1e-4), "{}: {a} != {}", m.path, -half);
             assert!(b.abs_diff_eq(half, 1e-4), "{}: {b} != {half}", m.path);
             let front = tf.transform_point(Vec3::new(0.0, 0.0, m.max.z));
-            assert!(front.z < 0.0 && (front.y + half.y).abs() < 1e-4, "{}", m.path);
+            assert!(
+                front.z < 0.0 && (front.y + half.y).abs() < 1e-4,
+                "{}",
+                m.path
+            );
         }
     }
 }

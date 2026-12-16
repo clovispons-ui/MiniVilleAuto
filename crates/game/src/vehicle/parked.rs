@@ -115,19 +115,20 @@ pub(super) fn spawn_parked(
         }
         let [dx, dz] = spot.dir;
         let y = (HAZARD_HEIGHT - 0.5) * size.y;
-        let hazard = commands
-            .spawn((Transform::default(), Visibility::Hidden))
-            .with_children(|h| {
-                for end in [-0.5, 0.5] {
-                    h.spawn((
-                        Mesh3d(bar.clone()),
-                        MeshMaterial3d(orange.clone()),
-                        Transform::from_xyz(0.0, y, end * (size.z + 0.04))
-                            .with_scale(Vec3::new(size.x * 0.8, 0.12, 0.06)),
-                    ));
-                }
-            })
-            .id();
+        let hazard =
+            commands
+                .spawn((Transform::default(), Visibility::Hidden))
+                .with_children(|h| {
+                    for end in [-0.5, 0.5] {
+                        h.spawn((
+                            Mesh3d(bar.clone()),
+                            MeshMaterial3d(orange.clone()),
+                            Transform::from_xyz(0.0, y, end * (size.z + 0.04))
+                                .with_scale(Vec3::new(size.x * 0.8, 0.12, 0.06)),
+                        ));
+                    }
+                })
+                .id();
         commands
             .spawn((
                 Name::new(m.name),
@@ -136,8 +137,7 @@ pub(super) fn spawn_parked(
                     value: m.value,
                 },
                 Parked,
-                Transform::from_xyz(x, size.y / 2.0, z)
-                    .looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
+                Transform::from_xyz(x, size.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
                 Visibility::default(),
                 car_physics(size),
                 LinearDamping(PARKED_LINEAR_DAMPING),
