@@ -29,10 +29,10 @@ Dernière mise à jour : 16/12/2026 (P23).
 | P21 | Repères et noms de rues | mergé (16/12/2026) |
 | P22 | Audio | mergé (16/12/2026) |
 | P23 | Menus, pause, crédits, options | mergé (16/12/2026) |
-| P24 | Réglages après playtest | à faire |
+| P24 | Réglages après playtest | mergé (16/12/2026) |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
+Prompts mergés sur `main` : 24/25 (Avancement — projet : 96 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -41,6 +41,35 @@ Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
 ## P24 — Réglages après playtest
 
 **Décision de l'humain (16/12/2026), avant le lancement de P24.** Il n'y a ni `notes.md` ni `analyse.md` (R4) dans `playtests/`. L'humain autorise l'agent à choisir lui-même les réglages (5 au maximum) à partir des CSV de `playtests/2026-12-15/` et `playtests/2026-12-16/`, sans attendre de liste validée. Les « 3 bugs les plus fréquents » ne viennent que de ce que les CSV montrent (par exemple les utilisations de R). Chaque réglage est justifié par les chiffres dans cette section. La limite de 400 lignes de diff ne s'applique pas (retirée par l'humain, voir P12).
+
+**Statut : mergé (16/12/2026).** Aucun réglage de jeu changé, faute de données de jeu ; un correctif de télémétrie.
+
+### Ce que montrent les CSV
+
+18 fichiers (7 du 15/12, 11 du 16/12). Comptes d'évènements : 123 `fps_sample`, 18 `session_start`, 18 `quit`, **0** `theft`, `stars_changed`, `pursuit_start`, `pursuit_end`, `delivery`, `delivery_refused`, `unstuck_R`, `session_end`.
+
+Les 18 sont des passes `--bench`, pas des parties : 36 s chacune (3 endroits × (4 s de chauffe + 8 s de mesure)), position figée à (-138,1 ; 12,5) (le joueur, pas la caméra du banc), aucun évènement de jeu.
+
+### Réglages : aucun
+
+La règle de l'humain demande que chaque réglage soit justifié par les chiffres des CSV. Aucun vol, aucune poursuite, aucune livraison, aucun R : rien ne justifie de toucher à la vue de la police, aux étoiles, aux vitesses, aux prix ou au chrono. Les valeurs de P05 à P23 restent en place. Pour la perf, les moyennes vont de 56 à 191 fps (au-dessus de 45 partout) : pas de marge à reprendre ni de coupe à faire sans voir le jeu sur l'Iris Xe pendant une vraie partie.
+
+### Bugs vus dans les CSV
+
+1. **Le banc écrit dans `playtests/` (18/18 fichiers).** Corrigé : `TelemetryPlugin` ne branche rien quand le jeu est lancé avec `--bench` (`session/telemetry.rs`). Vérifié : une passe `--release --bench --no-vsync` depuis le dépôt n'ajoute aucun fichier.
+2. **Accroc au début de chaque session (18/18) : la première fenêtre de 5 s a `min=4` à `min=7`**, soit une image de 140 à 250 ms. Sous le seuil de 0,5 s que le banc écarte comme compilation de shaders : c'est un vrai accroc, pas masqué. Cause probable : les pipelines des voitures et du joueur compilés à `OnEnter(Playing)`. Non corrigé (pas de cause simple sûre) ; à voir à l'œil.
+3. **Fps plafonné à 60 (4/18).** `201233` et `085142` : moyenne 60, `min=30` (vsync actif, une image ratée). `084729` et `090448` : de ≈ 150 à 60 pile au 3e endroit. Le CSV ne dit pas si c'est le compositeur, la perte du focus ou l'alimentation. Pas de changement de code.
+
+### Mesuré
+
+`--release --bench --no-vsync`, Medium, après le correctif : place Abel-Surchamp 79,1 fps moyen (min 56,6), quais 99,1 (64,0), bord est 112,1 (85,7).
+
+### À valider par l'humain
+
+1. Une vraie session de 12 min (`cargo run -p game --release`, sans `--bench`) : un CSV apparaît dans `playtests/<date>/` avec `theft`, `stars_changed`, `pursuit_*`, `delivery` et `session_end`.
+2. Le petit accroc au lancement d'une partie : visible ou non ?
+3. fps ≥ 45 pendant la partie (overlay de la pause).
+4. Pour de vrais réglages : un playtest avec `notes.md`, puis R4, puis relancer un prompt de réglages.
 
 ## P23 — Menus, pause, crédits, options
 
