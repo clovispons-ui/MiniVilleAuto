@@ -63,7 +63,7 @@ Une passe `--release --bench --no-vsync` : place Abel-Surchamp 158,4 fps moyen (
 2. Immobile : animation idle. ZQSD : il marche et se tourne vers sa direction (y compris en marche arrière ou de côté). Maj : il court. Les pieds ne glissent pas trop.
 3. Arrêt et changements d'allure : transitions douces, sans saut.
 4. E près d'une voiture : il s'efface en ~0,15 s. E pour descendre : il réapparaît en fondu à côté de la voiture.
-5. Vérifier que son avant est bien devant (si le modèle marche à reculons : retirer le `+ PI` de `model_transform`).
+5. Vérifier que son visage est devant. L'avant du fichier a été déduit des clips `sit` et `attack-kick-right` (jambes vers -Z) ; s'il marche à reculons, ajouter `+ PI` dans `model_transform`.
 6. fps inchangés (F3).
 
 ### Limites connues

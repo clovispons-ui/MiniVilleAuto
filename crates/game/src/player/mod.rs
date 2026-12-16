@@ -2,7 +2,6 @@
 
 mod logic;
 
-use std::f32::consts::PI;
 use std::time::Duration;
 
 use avian3d::prelude::*;
@@ -229,11 +228,11 @@ fn spawn_player(
         });
 }
 
-/// Modèle posé au bas du collider ; son avant (+Z dans le fichier) tourné vers le lacet `yaw`
-/// (lacet 0 = -Z, comme la caméra).
+/// Modèle posé au bas du collider ; son avant tourné vers le lacet `yaw` (lacet 0 = -Z, comme
+/// la caméra). L'avant du fichier est déjà -Z : assis ou en coup de pied, les jambes y pointent.
 fn model_transform(yaw: f32) -> Transform {
     Transform::from_xyz(0.0, -HEIGHT / 2.0, 0.0)
-        .with_rotation(Quat::from_rotation_y(yaw + PI))
+        .with_rotation(Quat::from_rotation_y(yaw))
         .with_scale(Vec3::splat(MODEL_SCALE))
 }
 
