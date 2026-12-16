@@ -28,11 +28,11 @@ Dernière mise à jour : 16/12/2026 (P23).
 | P20 | Personnage animé CC0 | mergé (16/12/2026) |
 | P21 | Repères et noms de rues | mergé (16/12/2026) |
 | P22 | Audio | mergé (16/12/2026) |
-| P23 | Menus, pause, crédits, options | bloqué : diff de 818 lignes (> 400), en attente d'accord humain |
+| P23 | Menus, pause, crédits, options | mergé (16/12/2026) |
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 22/25 (Avancement — projet : 88 %).
+Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -40,7 +40,7 @@ Prompts mergés sur `main` : 22/25 (Avancement — projet : 88 %).
 
 ## P23 — Menus, pause, crédits, options
 
-**Statut : bloqué (16/12/2026), non mergé.** Le travail est complet (fmt, clippy, tests verts) mais le diff fait 818 lignes, dont ~250 de tests : au-delà de la limite de 400 de l'autopilote. À l'humain : accepter le merge tel quel, ou dire comment découper le prompt. Branche `p23-menus`, à relire commit par commit :
+**Statut : mergé (16/12/2026), diff de 818 lignes accepté par l’humain.** Avant l’accord : Le travail est complet (fmt, clippy, tests verts) mais le diff fait 818 lignes, dont ~250 de tests : au-delà de la limite de 400 de l'autopilote. À l'humain : accepter le merge tel quel, ou dire comment découper le prompt. Branche `p23-menus`, à relire commit par commit :
 
 1. `feat: états MainMenu et Pause, options sauvegardées` (core, map, player, `hud/settings.rs`, bench ; ~220 lignes, le jeu reste au menu à ce stade).
 2. `feat: menu principal, pause, options et crédits` (`hud/menu.rs`, `hud/mod.rs` ; ~470 lignes).
