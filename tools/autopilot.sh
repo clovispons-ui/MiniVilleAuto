@@ -72,7 +72,7 @@ Suis le protocole de CLAUDE.md §11 avec ces exceptions :
 - Dans docs/PROGRESS.md, mets le statut du prompt à « mergé (date) » AVANT de merger, et mets à jour le compteur et la ligne « Avancement ». Les tests humains restent listés comme « à valider par l'humain » dans le résumé.
 - Écris ton message final de 4 parties (CLAUDE.md §11.9) dans .autopilot/summaries/PNN.md, puis réponds-le aussi en fin de session.
 - Fin de prompt, dans cet ordre, seulement si fmt, clippy et tests sont verts et tout est commité : `git checkout main && git merge --ff-only pNN-sujet && git branch -d pNN-sujet`, puis `touch .autopilot/done/PNN`. Jamais `git push`. Si le fast-forward échoue : BLOCKED, ne force rien.
-- Bloqué (même erreur après 3 tentatives, sudo ou apt nécessaire, asset à télécharger, dépendance hors tableau, diff > 400 lignes à découper, accord humain indispensable) : écris la raison en une ou deux phrases dans .autopilot/BLOCKED, commite le travail sain, arrête-toi. Ne contourne jamais une règle de CLAUDE.md pour avancer.
+- Bloqué (même erreur après 3 tentatives, sudo ou apt nécessaire, asset à télécharger, dépendance hors tableau, accord humain indispensable) : écris la raison en une ou deux phrases dans .autopilot/BLOCKED, commite le travail sain, arrête-toi. Ne contourne jamais une règle de CLAUDE.md pour avancer.
 GESTION DU CONTEXTE (ta fenêtre est limitée) :
 - Mets à jour docs/PROGRESS.md et commite après chaque étape qui compile : tout l'état doit survivre à une session coupée.
 - Filtre les sorties longues : `cargo ... 2>&1 | tail -40`, `grep`, `head`. Lis les fichiers par plages (offset/limit), jamais en entier sans besoin.
