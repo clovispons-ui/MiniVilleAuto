@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 16/12/2026 (P23).
+Dernière mise à jour : 16/12/2026 (P25).
 
 ## Prompts
 
@@ -30,13 +30,81 @@ Dernière mise à jour : 16/12/2026 (P23).
 | P22 | Audio | mergé (16/12/2026) |
 | P23 | Menus, pause, crédits, options | mergé (16/12/2026) |
 | P24 | Réglages après playtest | mergé (16/12/2026) |
-| P25 | Livraison | à faire |
+| P25 | Livraison | mergé (16/12/2026) |
 
-Prompts mergés sur `main` : 24/25 (Avancement — projet : 96 %).
+Prompts mergés sur `main` : 25/25 (Avancement — projet : 100 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+**M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P25 — Livraison
+
+**Statut : mergé (16/12/2026).** Mode autopilote : le test à la main de l'archive (menus, une session) et la machine propre restent « à valider par l'humain ».
+
+### Fait
+
+- `Cargo.toml` : version `1.0.0` (les deux crates héritent de `[workspace.package]`), `Cargo.lock` mis à jour (la CI tourne en `--locked`).
+- `README.md` (nouveau) : pitch, capture `docs/screenshot.png`, but du jeu, installation de l'archive (bibliothèques apt d'exécution) et depuis les sources, contrôles, fichiers écrits sur la machine, licences, crédits.
+- `tools/package.sh` : README.txt de l'archive mis à jour (menus, Échap = pause, liste apt, licences) et copie de `LICENSE` dans l'archive (la licence MIT doit accompagner chaque copie).
+- Liste apt d'exécution tirée du binaire, pas devinée : `ldd` (libasound, libudev, libwayland-client, libvulkan) et bibliothèques chargées à la volée trouvées par `strings` (libX11, libX11-xcb, libXcursor, libXi, libxkbcommon, libxkbcommon-x11), plus `mesa-vulkan-drivers` pour le pilote.
+- Tag `v1.0.0` (annoté) posé en local sur `main` après le merge. Pas poussé : l'humain le pousse.
+
+### Vérifié automatiquement
+
+- Archive `dist/minivilleauto-1.0.0-linux-x86_64.tar.gz` (47 Mo) décompressée dans un dossier vierge : ses fichiers `assets/` sont exactement ceux de `git ls-files assets` (le binaire prend `assets/` à côté de lui dès que `assets/models` existe, donc pas de repli sur le dépôt).
+- Lancement 15 s depuis ce dossier : menu principal, Vulkan sur l'Iris Xe, aucune erreur (un seul avertissement bénin `sctk_adwaita` sur les boutons de fenêtre Wayland).
+- `--bench` depuis ce dossier : la ville se charge et se joue sur les 3 endroits, ≈ 60 fps moyen (vsync), min 53,9 fps au bord est. Aucun CSV écrit (correctif de P24).
+- fmt, clippy `-D warnings`, tests, build : tous verts en `--locked` (les commandes de la CI).
+
+### À valider par l'humain
+
+1. Ajouter la capture `docs/screenshot.png` (le README y pointe déjà) et la commiter.
+2. `tools/package.sh`, puis sur une machine propre (seulement la liste apt du README) : décompresser, `./minivilleauto`, parcourir les menus, jouer une session complète.
+3. Pousser `main` et le tag : `git push origin main v1.0.0`, puis vérifier que la CI est verte.
+4. Faire lire le README à quelqu'un qui ne connaît pas le projet.
+
+### Bilan par rapport à PLAN.md §3
+
+**MVP (M2) : tout livré.**
+
+| Prévu | Livré | Prompt |
+|---|---|---|
+| Map BD TOPO extrudée + routes OSM + eau + bords | oui | P03, P04, P05, P09 |
+| Conduite arcade, collisions bâtiments/voitures | oui | P06 |
+| Marche, monter/descendre | oui | P07 |
+| Caméra 3e personne qui ne traverse pas les murs | oui | P09 |
+| Voitures garées volables | oui | P11 |
+| Recherche 0–3 étoiles, police qui poursuit et arrête | oui | P12, P13, P14 |
+| Session 12 min, garage, score, écran de fin | oui | P15 |
+| Attribution OSM/IGN affichée | oui (en jeu et dans les crédits) | P05, P23 |
+
+**Si le temps le permet (M3) :**
+
+| Prévu | Livré | Prompt |
+|---|---|---|
+| Façades texturées, toits à deux pans | oui ; façades en atlas généré au démarrage (pas de texture CC0 téléchargée) | P17, P18 |
+| Modèles CC0 de voitures (Kenney Car Kit) | oui | P19 |
+| Personnage CC0 animé | oui (Kenney Blocky Characters) | P20 |
+| Repères : flèche Saint-Jean-Baptiste, hôtel de ville, gare | oui, plus les noms de rues | P21 |
+| Audio : moteur, sirène, chocs | oui, plus l'alarme ; pas de musique | P22 |
+| Contresens puni, minimap | **coupé** | — |
+| Menu, pause, options de qualité | oui, plus volume et sensibilité de la souris | P23 |
+| Télémétrie de playtest en CSV | oui | P16 |
+
+**Hors scope : respecté** (pas de trafic, piétons, missions, armes, multijoueur, dégâts, jour/nuit, sauvegarde, Windows/macOS).
+
+### Coupé, et pourquoi
+
+- **Contresens puni et minimap** : aucun des 25 prompts ne les prévoyait. La distance du garage affichée en haut de l’écran remplace la minimap pour s'orienter ; le contresens demanderait le sens des voies OSM dans le graphe et une règle de recherche de plus.
+- **Piliers mesurés au playtest n°2** : les 18 CSV de playtest sont des passes `--bench`, pas des parties (P24). Les trois piliers du PLAN §1 (Libourne reconnue, conduite notée ≥ 4/5, 40–70 % d'évasions) restent non mesurés. Les réglages de jeu sont ceux de P05 à P23.
+- **Musique** : facultative en P22, aucun fichier CC0 fourni.
+- **Accents et « ★ » dans le HUD** : la police de Bevy n'a que l'ASCII ; une police CC0 demandait un téléchargement par l'humain. Bandeaux sans accents, étoiles en losanges.
+- **Colliders rétrécis de 0,3 m** (garde-fou du PLAN) : pas fait ; à refaire si des voitures se coincent dans les ruelles.
+- **Télémétrie quand on quitte par « Menu principal »** : le CSV de la session n'est pas écrit (limite de P23, non corrigée).
+- **Accroc de 140 à 250 ms au début de chaque session** (vu en P24) : cause probable, compilation des pipelines ; non corrigé.
 
 ## P24 — Réglages après playtest
 

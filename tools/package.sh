@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Construit la build de playtest : binaire release + assets + README, dans
+# Construit l’archive de livraison : binaire release + assets + README, dans
 # dist/minivilleauto-<version>-linux-x86_64.tar.gz. Usage : tools/package.sh
 set -euo pipefail
 
@@ -14,24 +14,38 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp target/release/game "$STAGE/minivilleauto"
 cp -r assets "$STAGE/assets"
+cp LICENSE "$STAGE/LICENSE"
 cat > "$STAGE/README.txt" <<'EOF'
-MiniVilleAuto - build de playtest (Linux x86_64, Vulkan)
+MiniVilleAuto - Linux x86_64 (Vulkan)
 
-Lancer (depuis ce dossier, pour que les CSV y soient écrits) :
-    ./minivilleauto
+Libourne, la nuit : vole les voitures garées de la bastide et livre-les au
+receleur des quais avant la fin du chrono (12 min), sans te faire arrêter.
+
+Dépendances (Ubuntu 24.04 et plus récent) :
+    sudo apt install libasound2t64 libudev1 libwayland-client0 libxkbcommon0 \
+        libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 \
+        libvulkan1 mesa-vulkan-drivers
+    (Debian 12 / Ubuntu 22.04 : libasound2 au lieu de libasound2t64)
+
+Lancer (depuis ce dossier) :
+    ./minivilleauto            ./minivilleauto --low   (qualité basse)
 
 Contrôles :
+    Menus : flèches ou ZQSD, Entrée pour valider, Échap pour revenir (souris aussi)
     ZQSD (AZERTY) / WASD (QWERTY) ou flèches : marcher, conduire
     Maj : courir            E : monter / descendre d'une voiture
     Espace : frein à main   R : se replacer sur la route si bloqué
-    Souris : caméra (clic pour capturer, Échap pour libérer)
-    F3 : compteur de fps    Entrée : rejouer à la fin du chrono
+    Souris : caméra (clic pour capturer)
+    Échap : pause           F3 : compteur de fps
+    Entrée : rejouer à la fin du chrono
 
+Options : ~/.local/share/minivilleauto/settings.json.
 Télémétrie : un CSV par session dans playtests/<date>/ (dossier de lancement,
 heures UTC). Aucune donnée personnelle, rien n'est envoyé sur le réseau.
 
+Code : licence MIT (fichier LICENSE).
 Carte : © contributeurs OpenStreetMap (ODbL) ; BD TOPO® IGN (Licence Ouverte 2.0).
-Détails des assets : assets/CREDITS.md.
+Assets : CC0, détail dans assets/CREDITS.md.
 EOF
 
 tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"
