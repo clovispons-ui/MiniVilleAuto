@@ -209,6 +209,11 @@ mod tests {
             ok += usize::from(street_name(&map.roads, mid, None) == r.name.as_deref());
         }
         assert!(total > 300, "{total} routes nommées");
+        // Aucune lettre perdue au repli ASCII (un caractère absent de la table disparaîtrait).
+        for n in map.roads.iter().filter_map(|r| r.name.as_deref()) {
+            let f = ascii_fold(n);
+            assert!(f.is_ascii() && f.len() >= n.chars().count(), "{n} -> {f}");
+        }
         assert!(ok * 100 >= total * 97, "{ok}/{total} noms retrouvés");
     }
 }

@@ -1,6 +1,7 @@
 //! Repères : clocher et flèche de l'église Saint-Jean-Baptiste, pierre claire de l'hôtel de
 //! ville et de la gare (teinte appliquée par `spawn_map`), horloge de la gare.
 
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
 use mapgen::types::{Building, MapFile};
 
@@ -14,9 +15,9 @@ const CHURCH_NAME: &str = "Église Saint-Jean-Baptiste";
 /// (C'est `BATIMENT0000000256774259`, nature « Eglise », hauteur 24,9 m, à 33 m du point.)
 const TOWER_SEARCH: f32 = 50.0;
 /// Haut de la flèche (m). La BD TOPO n'a pas `altitude_maximale_toit` pour l'église :
-/// valeur de jeu, à valider par l'humain (60 m : visible au-dessus des toits depuis le nord
-/// de la place Abel-Surchamp).
-const SPIRE_TOP: f32 = 60.0;
+/// valeur de jeu, à valider par l'humain. 78 m : dépasse les toits vus depuis le point
+/// d'apparition (place Abel-Surchamp, œil à 3 m : il faut 76 m).
+const SPIRE_TOP: f32 = 78.0;
 /// Le clocher carré déborde un peu du bâtiment BD TOPO (évite les faces confondues).
 const TOWER_MARGIN: f32 = 0.3;
 /// Pierre claire des repères : clocher, flèche, façades de l'hôtel de ville et de la gare.
@@ -152,6 +153,8 @@ pub(super) fn spawn_landmarks(
                 fog_enabled: false,
                 ..default()
             })),
+            // Projection infinie : seul le tri par `far` (230 m) la cacherait depuis la place.
+            NoFrustumCulling,
         ));
     } else {
         warn!("repère : église « {CHURCH_NAME} » ou clocher introuvable");

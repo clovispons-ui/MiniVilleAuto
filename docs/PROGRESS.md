@@ -44,32 +44,32 @@ Prompts mergés sur `main` : 21/25 (Avancement — projet : 84 %).
 
 ### Fait
 
-- `map/landmarks.rs` (nouveau) : clocher carré + flèche pyramidale de l'église Saint-Jean-Baptiste, en un seul maillage pierre claire, sans brouillard (`fog_enabled: false`) pour rester lisible au loin. Le clocher est posé sur le bâtiment le plus haut à moins de 50 m du point OSM : c'est la tour BD TOPO `BATIMENT0000000256774259` (nature « Eglise », hauteur 24,9 m), à 33 m du point OSM (qui est au milieu de la nef). Il est aligné sur le rectangle minimal de cette tour, un peu plus large (+0,3 m) pour éviter les faces confondues.
+- `map/landmarks.rs` (nouveau) : clocher carré + flèche pyramidale de l'église Saint-Jean-Baptiste, en un seul maillage pierre claire, sans brouillard (`fog_enabled: false`) et sans tri par le champ de vision (`NoFrustumCulling`) : la projection de Bevy 0.20 est infinie (`perspective_infinite_reverse`), `far` = 230 m ne sert qu'au tri, donc la flèche reste dessinée au-delà. Le clocher est posé sur le bâtiment le plus haut à moins de 50 m du point OSM : c'est la tour BD TOPO `BATIMENT0000000256774259` (nature « Eglise », hauteur 24,9 m), à 33 m du point OSM (qui est au milieu de la nef). Il est aligné sur le rectangle minimal de cette tour, un peu plus large (+0,3 m) pour éviter les faces confondues.
 - Hôtel de ville et gare : le bâtiment BD TOPO qui contient le point OSM prend la teinte pierre claire et un toit ardoise (au lieu des tuiles). Horloge de la gare : cadran blanc (cylindre de 1,2 m de rayon) et deux aiguilles, sur la façade la plus proche de la route la plus proche, 1,8 m sous la gouttière.
 - `map/mod.rs` (hors `landmarks.rs`, signalé) : `mod landmarks`, système ajouté à la même transition que `spawn_map`, et remplacement de teinte/tuile pour les deux bâtiments. `map/bounds.rs` : `in_ring` passe en `pub(super)` (réutilisé).
-- `hud/street.rs` (nouveau) : nom de la rue la plus proche, en bas au centre, seulement en voiture. Fondu sortant puis entrant (0,3 s chacun) à chaque changement ; l'ancien nom est gardé tant qu'il est à moins de 3 m de plus que la route la plus proche (pas de clignotement aux carrefours). Accents repliés en ASCII (la police par défaut n'a que l'ASCII). Route sans nom → le texte s'efface.
+- `hud/street.rs` (nouveau) : nom de la rue la plus proche, en bas au centre, seulement en voiture. Fondu sortant puis entrant (0,3 s chacun) à chaque changement ; l'ancien nom est gardé tant qu'il est à moins de 3 m de plus que la route la plus proche (pas de clignotement aux carrefours). Accents repliés en ASCII (la police par défaut n'a que l'ASCII ; testé sur tous les noms de la map : aucune lettre perdue). Route sans nom → le texte s'efface.
 - Tests : murs et flèche à normales sortantes, horloge côté route, repères trouvés sur la vraie map, nom de rue avec hystérésis, repli ASCII, et sur la vraie map le milieu de chaque route nommée redonne son nom (≥ 97 %).
 
 ### Choix et écarts
 
-- **Hauteur de la flèche : 60 m, valeur de jeu.** La BD TOPO n'a pas `altitude_maximale_toit` pour l'église ni pour sa tour (champ vide), et OSM n'a pas de tag `height`. Le prompt demandait de demander à l'humain dans ce cas ; en autopilote, une constante `SPIRE_TOP` est utilisée. Calcul de visibilité (rayon vers la tour, œil à 4 m, toits = `wall_h + roof_h`) : depuis le nord de la place Abel-Surchamp (z ≈ 32), il faut ≥ 56 m pour dépasser les toits ; depuis le centre de la place, il faudrait 72 m et la tour est à 239 m, au-delà du plan lointain (230 m en Medium).
+- **Hauteur de la flèche : 78 m, valeur de jeu.** La BD TOPO n'a pas `altitude_maximale_toit` pour l'église ni pour sa tour (champ vide), et OSM n'a pas de tag `height`. Le prompt demandait de demander à l'humain dans ce cas ; en autopilote, une constante `SPIRE_TOP` est utilisée. Calcul de visibilité (rayon vers la tour, œil à 3 m, toits = `wall_h + roof_h`) : depuis le point d'apparition (centre de la place Abel-Surchamp, tour à 239 m), il faut 76 m pour dépasser les toits ; 5 m plus à l'est, 42 m suffisent, 5 m à l'ouest il en faudrait 222 (façade toute proche). 78 m = 76 m + 2 m de marge.
 - **Noms de rues lus dans `map.roads` et non dans le graphe** : le graphe n'a que 117 noms sur 155 (pas d'impasses ni de rues hors zone jouable). Les routes sont exactement celles que trace le SVG de P04.
 - Diff de 472 lignes ajoutées (dont ~120 de tests) : la limite de 400 lignes a été retirée par l'humain (voir P12).
 
 ### Mesuré
 
-`--release --bench --no-vsync` : place Abel-Surchamp 81,7 fps moyen (min 43,6), quais 78,9 (61,2), bord est 80,3 (52,5). `main` mesuré juste après sur la même machine : 82,5 / 81,0 / 80,8. P21 ne coûte rien ; la machine était plus chargée qu'en P20 (158 fps). +3 meshes visibles.
+`--release --bench --no-vsync` : place Abel-Surchamp 80,5 fps moyen (min 49,5), quais 77,5 (52,3), bord est 77,7 (59,6). `main` mesuré juste après sur la même machine : 82,5 / 81,0 / 80,8. P21 ne coûte rien ; la machine était plus chargée qu'en P20 (158 fps). +4 meshes visibles depuis la place (332 contre 328) : la flèche y est bien dessinée.
 
 ### À valider par l'humain
 
-1. **Hauteur de la flèche (60 m)** : la garder, ou donner la vraie hauteur. Depuis le centre de la place Abel-Surchamp, la flèche n'est pas visible (cachée par les façades et au-delà du plan lointain de 230 m) : il faudrait ≈ 72 m et allonger `FAR_MARGIN` dans `quality.rs`.
-2. Depuis le nord de la place Abel-Surchamp (vers la rue qui monte au nord-ouest), la flèche blanche dépasse des toits.
+1. **Hauteur de la flèche (78 m, constante `SPIRE_TOP`)** : la garder, ou donner la vraie hauteur (plus basse, elle ne se verra plus depuis le point d'apparition).
+2. Au lancement (place Abel-Surchamp), tourner la caméra vers le nord-ouest : la flèche blanche dépasse des toits, nette malgré le brouillard.
 3. Hôtel de ville (place Abel-Surchamp) et gare : façades plus claires, toit gris ardoise ; horloge sur la façade côté rue de la gare.
 4. En voiture : le nom de la rue s'affiche en bas au centre, change avec un fondu, disparaît à pied et sur les routes sans nom ; comparer avec `target/map_debug.svg` (aperçu de P04, `cargo run -p mapgen --release`).
 
 ### Limites
 
-- En qualité Low (brouillard à 150 m), la flèche n'est visible que de près.
+- Flèche sans brouillard : elle peut paraître « collée » devant un ciel brumeux (voulu pour un repère).
 - L'horloge ne donne pas l'heure (aiguilles fixes). Les aiguilles tournent avec le repère du cadran, pas forcément « à l'endroit ».
 - Le nom de rue cherche sur toutes les routes à chaque image (≈ 2 600 segments) : négligeable mesuré.
 
