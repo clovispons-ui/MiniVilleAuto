@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 16/12/2026 (P20).
+Dernière mise à jour : 16/12/2026 (P21).
 
 ## Prompts
 
@@ -26,17 +26,52 @@ Dernière mise à jour : 16/12/2026 (P20).
 | P18 | Toits | mergé (15/12/2026) |
 | P19 | Voitures CC0 | mergé (16/12/2026) |
 | P20 | Personnage animé CC0 | mergé (16/12/2026) |
-| P21 | Repères et noms de rues | à faire |
+| P21 | Repères et noms de rues | mergé (16/12/2026) |
 | P22 | Audio | à faire |
 | P23 | Menus, pause, crédits, options | à faire |
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 20/25 (Avancement — projet : 80 %).
+Prompts mergés sur `main` : 21/25 (Avancement — projet : 84 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P21 — Repères et noms de rues
+
+**Statut : mergé (16/12/2026).** Mode autopilote : la hauteur de la flèche n'a pas pu être demandée à l'humain (voir plus bas).
+
+### Fait
+
+- `map/landmarks.rs` (nouveau) : clocher carré + flèche pyramidale de l'église Saint-Jean-Baptiste, en un seul maillage pierre claire, sans brouillard (`fog_enabled: false`) pour rester lisible au loin. Le clocher est posé sur le bâtiment le plus haut à moins de 50 m du point OSM : c'est la tour BD TOPO `BATIMENT0000000256774259` (nature « Eglise », hauteur 24,9 m), à 33 m du point OSM (qui est au milieu de la nef). Il est aligné sur le rectangle minimal de cette tour, un peu plus large (+0,3 m) pour éviter les faces confondues.
+- Hôtel de ville et gare : le bâtiment BD TOPO qui contient le point OSM prend la teinte pierre claire et un toit ardoise (au lieu des tuiles). Horloge de la gare : cadran blanc (cylindre de 1,2 m de rayon) et deux aiguilles, sur la façade la plus proche de la route la plus proche, 1,8 m sous la gouttière.
+- `map/mod.rs` (hors `landmarks.rs`, signalé) : `mod landmarks`, système ajouté à la même transition que `spawn_map`, et remplacement de teinte/tuile pour les deux bâtiments. `map/bounds.rs` : `in_ring` passe en `pub(super)` (réutilisé).
+- `hud/street.rs` (nouveau) : nom de la rue la plus proche, en bas au centre, seulement en voiture. Fondu sortant puis entrant (0,3 s chacun) à chaque changement ; l'ancien nom est gardé tant qu'il est à moins de 3 m de plus que la route la plus proche (pas de clignotement aux carrefours). Accents repliés en ASCII (la police par défaut n'a que l'ASCII). Route sans nom → le texte s'efface.
+- Tests : murs et flèche à normales sortantes, horloge côté route, repères trouvés sur la vraie map, nom de rue avec hystérésis, repli ASCII, et sur la vraie map le milieu de chaque route nommée redonne son nom (≥ 97 %).
+
+### Choix et écarts
+
+- **Hauteur de la flèche : 60 m, valeur de jeu.** La BD TOPO n'a pas `altitude_maximale_toit` pour l'église ni pour sa tour (champ vide), et OSM n'a pas de tag `height`. Le prompt demandait de demander à l'humain dans ce cas ; en autopilote, une constante `SPIRE_TOP` est utilisée. Calcul de visibilité (rayon vers la tour, œil à 4 m, toits = `wall_h + roof_h`) : depuis le nord de la place Abel-Surchamp (z ≈ 32), il faut ≥ 56 m pour dépasser les toits ; depuis le centre de la place, il faudrait 72 m et la tour est à 239 m, au-delà du plan lointain (230 m en Medium).
+- **Noms de rues lus dans `map.roads` et non dans le graphe** : le graphe n'a que 117 noms sur 155 (pas d'impasses ni de rues hors zone jouable). Les routes sont exactement celles que trace le SVG de P04.
+- Diff de 472 lignes ajoutées (dont ~120 de tests) : la limite de 400 lignes a été retirée par l'humain (voir P12).
+
+### Mesuré
+
+`--release --bench --no-vsync` : place Abel-Surchamp 81,7 fps moyen (min 43,6), quais 78,9 (61,2), bord est 80,3 (52,5). `main` mesuré juste après sur la même machine : 82,5 / 81,0 / 80,8. P21 ne coûte rien ; la machine était plus chargée qu'en P20 (158 fps). +3 meshes visibles.
+
+### À valider par l'humain
+
+1. **Hauteur de la flèche (60 m)** : la garder, ou donner la vraie hauteur. Depuis le centre de la place Abel-Surchamp, la flèche n'est pas visible (cachée par les façades et au-delà du plan lointain de 230 m) : il faudrait ≈ 72 m et allonger `FAR_MARGIN` dans `quality.rs`.
+2. Depuis le nord de la place Abel-Surchamp (vers la rue qui monte au nord-ouest), la flèche blanche dépasse des toits.
+3. Hôtel de ville (place Abel-Surchamp) et gare : façades plus claires, toit gris ardoise ; horloge sur la façade côté rue de la gare.
+4. En voiture : le nom de la rue s'affiche en bas au centre, change avec un fondu, disparaît à pied et sur les routes sans nom ; comparer avec `target/map_debug.svg` (aperçu de P04, `cargo run -p mapgen --release`).
+
+### Limites
+
+- En qualité Low (brouillard à 150 m), la flèche n'est visible que de près.
+- L'horloge ne donne pas l'heure (aiguilles fixes). Les aiguilles tournent avec le repère du cadran, pas forcément « à l'endroit ».
+- Le nom de rue cherche sur toutes les routes à chaque image (≈ 2 600 segments) : négligeable mesuré.
 
 ## P20 — Personnage animé CC0
 
