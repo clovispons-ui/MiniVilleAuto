@@ -46,18 +46,22 @@ Prompts mergés sur `main` : 22/25 (Avancement — projet : 88 %).
 
 - Sons fournis par l'humain dans `assets/sounds/` (freesound, CC0 vérifié, voir `SOURCES.txt` et `assets/CREDITS.md`) : `engine_loop.ogg`, `siren_loop.ogg`, `car_alarm.ogg`, `crash.ogg`. Pas de musique (facultative).
 - `audio/mod.rs` (nouveau, `SoundPlugin`) :
-  - moteur : boucle non spatiale, toujours lancée, muette à pied ou hors partie. Vitesse de lecture (= hauteur) de 0,75 à l'arrêt à 2,0 à 22 m/s, +0,15 à fond d'accélérateur, lissée (6 /s). Volume 0,35 × (0,7 + 0,3 × accélérateur).
-  - sirène : enfant spatial en boucle de chaque voiture de police (`Added<Police>` avec `VehicleInput`), volume 0,45. Disparaît avec la voiture.
-  - écoute : `SpatialListener` (oreilles à 2 m) posé sur la caméra. Échelle spatiale 1/30 : plein volume à moins de 30 m, puis 1/d² (rodio) : -6 dB à 60 m, -12 dB à 120 m.
-  - choc : plus forte impulsion normale des contacts de la voiture du joueur (`Collisions::collisions_with`) divisée par sa masse = variation de vitesse. Son à partir de 3 m/s, plein volume à 10 m/s (0,6), au moins 0,6 s entre deux chocs.
-  - alarme : sur `CrimeCommitted { alarm: true }`, alarme spatiale en boucle 8 s au lieu du vol (volume 0,5).
+  - moteur : boucle non spatiale, toujours lancée, muette à pied ou hors partie. Vitesse de lecture (= hauteur) de 0,75 à l'arrêt à 2,0 à 22 m/s, +0,15 à fond d'accélérateur, lissée (6 /s). Volume 0,25 × (0,7 + 0,3 × accélérateur).
+  - sirène : enfant spatial en boucle de chaque voiture de police (`Added<Police>` avec `VehicleInput`). Volume total 0,35 partagé entre les polices (3 au plus) : 0,35 pour une seule, 0,12 chacune pour trois. Disparaît avec la voiture.
+  - écoute : `SpatialListener` (oreilles à 2 m) posé sur la caméra. Échelle spatiale 1/80 : plein volume à moins de 80 m, puis amplitude en 1/d² (rodio) : -6 dB à 113 m, -12 dB à 160 m, -18 dB à 226 m. La police apparaît entre 120 et 220 m.
+  - choc : plus forte impulsion normale des contacts de la voiture du joueur (`Collisions::collisions_with`) divisée par sa masse = variation de vitesse. Son à partir de 3 m/s, plein volume à 10 m/s (0,45), au moins 0,6 s entre deux chocs.
+  - alarme : sur `CrimeCommitted { alarm: true }`, alarme spatiale en boucle 8 s au lieu du vol (volume 0,3).
   - `AudioSettings { master }` (ressource, inspecteur, défaut 0,8) : recopiée dans `GlobalVolume` (sons qui démarrent) et appliquée aux boucles déjà lancées.
 - `main.rs` : ajout de `mod audio` et de `audio::SoundPlugin` (hors périmètre strict, nécessaire pour brancher le plugin).
-- Tests : hauteur du moteur, seuil et volume du choc, bornage du volume général.
+- Tests : hauteur du moteur, seuil et volume du choc, bornage du volume général, décodage complet des 4 fichiers (Bevy fait `unwrap()` au décodage : un fichier illisible planterait le jeu).
+
+### Saturation (calcul)
+
+Pics mesurés par le test de décodage : moteur 1,00, sirène 0,94, alarme 0,95, choc 0,78. Pire cas au volume général 1,0, pics alignés : moteur 0,25 + sirènes 0,35 × 0,94 + choc 0,45 × 0,78 = 0,95, plus l'alarme (0,29) si elle sonne au même moment : 1,24. Au volume par défaut 0,8 : 0,76 et 0,99. Le mélangeur rodio n'a pas de limiteur.
 
 ### Vérifié automatiquement
 
-fmt, clippy, tests verts. Jeu lancé 30 s en `--release` : aucun avertissement ni erreur audio.
+fmt, clippy, tests verts. Jeu lancé 30 s en `--release` : aucun avertissement ni erreur audio (seul le moteur a joué ; les autres sons sont couverts par le test de décodage).
 
 ### À valider par l'humain
 

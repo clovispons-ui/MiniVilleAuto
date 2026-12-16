@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use crate::core::{AppState, CrimeCommitted, DrivenBy, GameSet, Player, Police, VehicleInput};
 
 /// Volume du moteur (avant le volume général).
-const ENGINE_VOLUME: f32 = 0.35;
+const ENGINE_VOLUME: f32 = 0.25;
 /// Vitesse de lecture du moteur à l'arrêt et à la vitesse maximale (1 = son d'origine).
 const ENGINE_PITCH_IDLE: f32 = 0.75;
 const ENGINE_PITCH_MAX: f32 = 2.0;
@@ -24,20 +24,22 @@ const ENGINE_PITCH_MAX: f32 = 2.0;
 const ENGINE_TOP_SPEED: f32 = 22.0;
 /// Rapidité du lissage de la hauteur du moteur (1/s).
 const ENGINE_SMOOTHING: f32 = 6.0;
-/// Volume d'une sirène, à moins de `1 / SPATIAL_SCALE` mètres.
-const SIREN_VOLUME: f32 = 0.45;
-/// Échelle spatiale : plein volume à moins de 30 m, puis 1/d² (-6 dB à 60 m, -12 dB à 120 m).
-const SPATIAL_SCALE: f32 = 1.0 / 30.0;
+/// Volume de l'ensemble des sirènes, partagé entre les voitures de police (3 au plus) : même
+/// toutes proches, elles ne dépassent pas ce total.
+const SIRENS_TOTAL_VOLUME: f32 = 0.35;
+/// Échelle spatiale : plein volume à moins de 80 m, puis 1/d² en amplitude (-6 dB à 113 m,
+/// -12 dB à 160 m, -18 dB à 226 m). La police apparaît entre 120 et 220 m.
+const SPATIAL_SCALE: f32 = 1.0 / 80.0;
 /// Écart entre les deux oreilles du `SpatialListener` (m).
 const EAR_GAP: f32 = 2.0;
 /// Choc : variation de vitesse minimale (m/s) dans une image (impulsion / masse).
 const CRASH_MIN_DV: f32 = 3.0;
 /// Variation de vitesse (m/s) qui donne le choc au volume maximal.
 const CRASH_FULL_DV: f32 = 10.0;
-const CRASH_VOLUME: f32 = 0.6;
+const CRASH_VOLUME: f32 = 0.45;
 /// Délai minimal entre deux chocs (s) : évite la mitraille contre un mur.
 const CRASH_COOLDOWN: f32 = 0.6;
-const ALARM_VOLUME: f32 = 0.5;
+const ALARM_VOLUME: f32 = 0.3;
 /// Durée de l'alarme d'une voiture volée (s).
 const ALARM_SECONDS: f32 = 8.0;
 
@@ -149,8 +151,7 @@ fn add_sirens(
         commands.entity(cop).with_child((
             Siren,
             AudioPlayer::new(sounds.siren.clone()),
-            // `GlobalVolume` (= volume général) s'ajoute au démarrage.
-            spatial().with_volume(Volume::Linear(SIREN_VOLUME)),
+            spatial().with_volume(Volume::SILENT), // réglé par `siren_volume`
             Transform::default(),
         ));
     }
@@ -160,10 +161,9 @@ fn siren_volume(
     settings: Res<AudioSettings>,
     mut sirens: Query<&mut SpatialAudioSink, With<Siren>>,
 ) {
-    if settings.is_changed() {
-        for mut sink in &mut sirens {
-            sink.set_volume(settings.volume(SIREN_VOLUME));
-        }
+    let n = sirens.iter().count().max(1) as f32;
+    for mut sink in &mut sirens {
+        sink.set_volume(settings.volume(SIRENS_TOTAL_VOLUME / n));
     }
 }
 
@@ -288,5 +288,27 @@ mod tests {
     fn master_volume_is_clamped() {
         let s = AudioSettings { master: 2.0 };
         assert!(matches!(s.volume(0.5), Volume::Linear(v) if v == 0.5));
+    }
+
+    /// Chaque son se décode en entier (Bevy fait `unwrap()` au premier `play` : un fichier
+    /// illisible planterait le jeu à la première sirène). Les pics servent au calcul de saturation.
+    #[test]
+    fn every_sound_decodes() {
+        use bevy::audio::Decodable;
+        for name in ["engine_loop", "siren_loop", "car_alarm", "crash"] {
+            let path = format!(
+                "{}/../../assets/sounds/{name}.ogg",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let bytes = std::fs::read(&path).expect("son présent dans assets/sounds");
+            let source = AudioSource {
+                bytes: bytes.into(),
+            };
+            let (n, peak) = source
+                .decoder()
+                .fold((0usize, 0f32), |(n, p), x| (n + 1, p.max(x.abs())));
+            println!("{name}: {n} échantillons, pic {peak:.2}");
+            assert!(n > 10_000 && peak > 0.0, "{name}");
+        }
     }
 }
