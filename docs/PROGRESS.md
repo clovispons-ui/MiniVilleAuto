@@ -28,11 +28,11 @@ Dernière mise à jour : 16/12/2026 (P23).
 | P20 | Personnage animé CC0 | mergé (16/12/2026) |
 | P21 | Repères et noms de rues | mergé (16/12/2026) |
 | P22 | Audio | mergé (16/12/2026) |
-| P23 | Menus, pause, crédits, options | mergé (16/12/2026) |
+| P23 | Menus, pause, crédits, options | bloqué : diff de 818 lignes (> 400), en attente d'accord humain |
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
+Prompts mergés sur `main` : 22/25 (Avancement — projet : 88 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -40,7 +40,14 @@ Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
 
 ## P23 — Menus, pause, crédits, options
 
-**Statut : mergé (16/12/2026).** Mode autopilote : le parcours à l'écran reste « à valider par l'humain ». Playtest n°2 puis R4 : à faire par l'humain.
+**Statut : bloqué (16/12/2026), non mergé.** Le travail est complet (fmt, clippy, tests verts) mais le diff fait 818 lignes, dont ~250 de tests : au-delà de la limite de 400 de l'autopilote. À l'humain : accepter le merge tel quel, ou dire comment découper le prompt. Branche `p23-menus`, à relire commit par commit :
+
+1. `feat: états MainMenu et Pause, options sauvegardées` (core, map, player, `hud/settings.rs`, bench ; ~220 lignes, le jeu reste au menu à ce stade).
+2. `feat: menu principal, pause, options et crédits` (`hud/menu.rs`, `hud/mod.rs` ; ~470 lignes).
+3. `test: parcours … au clavier seul` (~130 lignes).
+4. `docs` (ce fichier) et `fix: overlay fps en temps réel` (le temps virtuel est figé en pause).
+
+Le parcours à l'écran reste « à valider par l'humain ». Playtest n°2 puis R4 : à faire par l'humain.
 
 ### Fait
 
@@ -55,7 +62,7 @@ Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
 - Attribution permanente : cachée quand un menu est ouvert, visible en jeu et sur l'écran de fin. Texte passé en ASCII (« (c) », « (R) », « - ») : la police n'a ni « © » ni « · ».
 - Hors périmètre, signalé : `map/mod.rs` (chargement → `MainMenu`, map construite à cette transition), `player/mod.rs` (ressource `MouseSensitivity`, multiplicateur de `CAM_SENSITIVITY`), `hud/bench.rs` (`--bench` saute le menu).
 - Tests : options (défauts, bornes, aller-retour fichier, pas), sélection en boucle, crédits complets et ASCII, et deux parcours au clavier seul dans une `App` minimale : menu → jouer → pause (temps figé) → reprendre → pause → menu principal → crédits → retour → quitter ; options réglées aux flèches.
-- Le jeu lancé 10 s (`target/debug/game`) reste au menu sans erreur.
+- Le jeu lancé 10 s (`target/debug/game`) reste au menu sans erreur. `cargo check --features dev` passe.
 
 ### À valider par l'humain
 
@@ -71,7 +78,6 @@ Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
 - Une alarme de voiture en cours reprend quelques secondes au retour au menu.
 - Pas d'Échap sur l'écran de fin (Entrée rejoue) ; pour quitter, passer par une nouvelle partie puis la pause.
 - `tools/package.sh` (README de l'archive) ne mentionne pas encore le menu.
-- Le diff du prompt (~800 lignes, dont ~250 de tests) est découpé en 3 commits qui compilent chacun.
 
 ## P22 — Audio
 
