@@ -2,6 +2,7 @@
 
 mod control;
 mod parked;
+pub mod model;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;

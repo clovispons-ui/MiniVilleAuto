@@ -5,19 +5,18 @@ use bevy::prelude::*;
 use mapgen::parking::{self, overlaps_building, parking_spots};
 
 use super::car_physics;
+use super::model::{self, CarModel};
 use crate::core::{
     CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Parked, RoadGraph, Stolen,
     Vehicle, VehicleInput, VehicleKind, XorShift64,
 };
 
-/// Un modèle de voiture-boîte.
+/// Un type de voiture garée et son modèle glTF.
 struct Model {
     kind: VehicleKind,
     name: &'static str,
     value: u32,
-    /// Largeur × hauteur × longueur (m).
-    size: Vec3,
-    color: Color,
+    model: CarModel,
     /// Part de ce modèle parmi les voitures garées.
     share: f32,
 }
@@ -27,24 +26,21 @@ const MODELS: [Model; 3] = [
         kind: VehicleKind::City,
         name: "Citadine",
         value: 800,
-        size: Vec3::new(1.65, 1.45, 3.7),
-        color: Color::srgb(0.95, 0.80, 0.20),
+        model: model::HATCHBACK,
         share: 0.45,
     },
     Model {
         kind: VehicleKind::Sedan,
         name: "Berline",
         value: 1500,
-        size: Vec3::new(1.8, 1.4, 4.5),
-        color: Color::srgb(0.25, 0.30, 0.45),
+        model: model::SEDAN,
         share: 0.35,
     },
     Model {
         kind: VehicleKind::Suv,
         name: "SUV",
         value: 2500,
-        size: Vec3::new(2.0, 1.8, 4.8),
-        color: Color::srgb(0.15, 0.40, 0.25),
+        model: model::SUV,
         share: 0.20,
     },
 ];
@@ -62,36 +58,34 @@ const ALARM_CHANCE: f32 = 0.5;
 const ALARM_SECS: f32 = 3.0;
 const ALARM_BLINK_HZ: f32 = 4.0;
 const ALARM_COLOR: Color = Color::srgb(1.0, 0.45, 0.0);
+/// Feux de détresse : barre orange à l'avant et à l'arrière, à cette hauteur (part de la carrosserie).
+const HAZARD_HEIGHT: f32 = 0.45;
 
-/// Matériau orange partagé par toutes les alarmes.
-#[derive(Resource)]
-pub(super) struct AlarmMaterial(Handle<StandardMaterial>);
-
-/// Alarme en cours : temps restant et matériau normal de la voiture.
+/// Alarme en cours : temps restant.
 #[derive(Component)]
 pub(super) struct Alarm {
     left: f32,
-    base: Handle<StandardMaterial>,
 }
 
-/// Une voiture-boîte par place libre. Un mesh et un matériau par modèle, partagés.
+/// Feux de détresse cachés d'une voiture garée (entité enfant, affichée pendant l'alarme).
+#[derive(Component)]
+pub(super) struct Hazard(Entity);
+
+/// Une voiture glTF par place libre. Les scènes et la barre des feux sont partagées par modèle.
 pub(super) fn spawn_parked(
     mut commands: Commands,
     map: Res<MapData>,
     graph: Res<RoadGraph>,
+    assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let looks: Vec<_> = MODELS
-        .iter()
-        .map(|m| {
-            (
-                meshes.add(Cuboid::new(m.size.x, m.size.y, m.size.z)),
-                materials.add(m.color),
-            )
-        })
-        .collect();
-    commands.insert_resource(AlarmMaterial(materials.add(ALARM_COLOR)));
+    let bar = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let orange = materials.add(StandardMaterial {
+        base_color: ALARM_COLOR,
+        emissive: ALARM_COLOR.to_linear() * 4.0,
+        ..default()
+    });
 
     // Modèles tirés avec une graine fixe : la même ville à chaque partie.
     let mut rng = XorShift64::new(parking::SEED ^ 0xCA75);
@@ -109,7 +103,8 @@ pub(super) fn spawn_parked(
             })
             .unwrap_or(MODELS.len() - 1);
         let m = &MODELS[i];
-        let half = [m.size.x / 2.0, m.size.z / 2.0];
+        let size = m.model.size();
+        let half = [size.x / 2.0, size.z / 2.0];
         let [x, z] = spot.pos;
         let near_spawn = Vec2::from(spot.pos).distance(Vec2::from(map.spawn)) < SPAWN_CLEARANCE;
         if near_spawn
@@ -119,20 +114,38 @@ pub(super) fn spawn_parked(
             continue;
         }
         let [dx, dz] = spot.dir;
-        commands.spawn((
-            Name::new(m.name),
-            Vehicle {
-                kind: m.kind,
-                value: m.value,
-            },
-            Parked,
-            Mesh3d(looks[i].0.clone()),
-            MeshMaterial3d(looks[i].1.clone()),
-            Transform::from_xyz(x, m.size.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
-            car_physics(m.size),
-            LinearDamping(PARKED_LINEAR_DAMPING),
-            AngularDamping(PARKED_ANGULAR_DAMPING),
-        ));
+        let y = (HAZARD_HEIGHT - 0.5) * size.y;
+        let hazard = commands
+            .spawn((Transform::default(), Visibility::Hidden))
+            .with_children(|h| {
+                for end in [-0.5, 0.5] {
+                    h.spawn((
+                        Mesh3d(bar.clone()),
+                        MeshMaterial3d(orange.clone()),
+                        Transform::from_xyz(0.0, y, end * (size.z + 0.04))
+                            .with_scale(Vec3::new(size.x * 0.8, 0.12, 0.06)),
+                    ));
+                }
+            })
+            .id();
+        commands
+            .spawn((
+                Name::new(m.name),
+                Vehicle {
+                    kind: m.kind,
+                    value: m.value,
+                },
+                Parked,
+                Transform::from_xyz(x, size.y / 2.0, z)
+                    .looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
+                Visibility::default(),
+                car_physics(size),
+                LinearDamping(PARKED_LINEAR_DAMPING),
+                AngularDamping(PARKED_ANGULAR_DAMPING),
+                Hazard(hazard),
+            ))
+            .add_child(hazard)
+            .with_child(m.model.scene(&assets));
         spawned += 1;
     }
     info!(
@@ -146,12 +159,12 @@ pub(super) fn spawn_parked(
 pub(super) fn steal(
     mut commands: Commands,
     mut requests: MessageReader<EnterVehicleRequest>,
-    cars: Query<(&Transform, &MeshMaterial3d<StandardMaterial>), With<Parked>>,
+    cars: Query<&Transform, With<Parked>>,
     mut rng: ResMut<GameRng>,
     mut crimes: MessageWriter<CrimeCommitted>,
 ) {
     for req in requests.read() {
-        let Ok((tf, material)) = cars.get(req.vehicle) else {
+        let Ok(tf) = cars.get(req.vehicle) else {
             continue; // déjà volée : pas de nouveau crime
         };
         let alarm = rng.chance(ALARM_CHANCE);
@@ -159,10 +172,7 @@ pub(super) fn steal(
         car.remove::<(Parked, LinearDamping, AngularDamping)>()
             .insert((Stolen, VehicleInput::default()));
         if alarm {
-            car.insert(Alarm {
-                left: ALARM_SECS,
-                base: material.0.clone(),
-            });
+            car.insert(Alarm { left: ALARM_SECS });
         }
         crimes.write(CrimeCommitted {
             kind: CrimeKind::CarTheft,
@@ -173,19 +183,22 @@ pub(super) fn steal(
     }
 }
 
-/// Clignotement orange pendant `ALARM_SECS`, puis la voiture reprend sa couleur.
+/// Feux de détresse clignotants pendant `ALARM_SECS`, puis éteints.
 pub(super) fn blink_alarm(
     mut commands: Commands,
     time: Res<Time>,
-    orange: Res<AlarmMaterial>,
-    mut cars: Query<(Entity, &mut Alarm, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut cars: Query<(Entity, &mut Alarm, &Hazard)>,
+    mut lights: Query<&mut Visibility>,
 ) {
-    for (car, mut alarm, mut material) in &mut cars {
+    for (car, mut alarm, hazard) in &mut cars {
         alarm.left -= time.delta_secs();
         let lit = alarm.left > 0.0 && (alarm.left * ALARM_BLINK_HZ * 2.0) as u32 % 2 == 1;
-        let wanted = if lit { &orange.0 } else { &alarm.base };
-        if material.0 != *wanted {
-            material.0 = wanted.clone();
+        if let Ok(mut vis) = lights.get_mut(hazard.0) {
+            vis.set_if_neq(if lit {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
         }
         if alarm.left <= 0.0 {
             commands.entity(car).remove::<Alarm>();
@@ -211,7 +224,6 @@ mod tests {
             .spawn((
                 Parked,
                 Transform::from_xyz(3.0, 0.7, -4.0),
-                MeshMaterial3d::<StandardMaterial>(Handle::default()),
                 LinearDamping(PARKED_LINEAR_DAMPING),
             ))
             .id();

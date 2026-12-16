@@ -13,6 +13,17 @@ use bevy::diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowPlugin};
 
+/// Dossier `assets/` : à côté du binaire (archive de playtest), sinon celui du dépôt (`cargo run`,
+/// où Bevy chercherait par défaut dans `crates/game/assets`).
+fn asset_root() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("assets")))
+        .filter(|p| p.join("models").is_dir())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into())
+}
+
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (3 endroits).
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -25,13 +36,18 @@ fn main() {
 
     let mut app = App::new();
     app.add_plugins((
-        DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                present_mode,
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    present_mode,
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(AssetPlugin {
+                file_path: asset_root(),
                 ..default()
             }),
-            ..default()
-        }),
         FrameTimeDiagnosticsPlugin::default(),
         LogDiagnosticsPlugin::default(),
         core::CorePlugin,
