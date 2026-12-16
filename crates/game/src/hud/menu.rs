@@ -438,3 +438,132 @@ fn refresh(
         bg.set_if_neq(BackgroundColor(back));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_wraps_both_ways() {
+        assert_eq!(wrap_index(0, 4, -1), 3);
+        assert_eq!(wrap_index(3, 4, 1), 0);
+        assert_eq!(wrap_index(1, 4, 1), 2);
+        assert_eq!(wrap_index(0, 1, 1), 0);
+    }
+
+    #[test]
+    fn every_screen_has_a_way_out() {
+        for s in [
+            Screen::Main,
+            Screen::Pause,
+            Screen::Options,
+            Screen::Credits,
+        ] {
+            let a = actions(s);
+            assert!(!a.is_empty());
+            assert!(
+                a.iter()
+                    .any(|x| matches!(x, Action::Back | Action::Quit | Action::MainMenu)),
+                "{s:?}"
+            );
+        }
+    }
+
+    /// App minimale (sans fenêtre ni rendu) avec le menu branché, ouverte sur le menu principal.
+    fn menu_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Quality>()
+            .init_resource::<AudioSettings>()
+            .init_resource::<MouseSensitivity>()
+            .init_state::<AppState>()
+            .add_sub_state::<Pause>();
+        plugin(&mut app);
+        app.world_mut().spawn(CursorOptions::default());
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::MainMenu);
+        app.update();
+        app
+    }
+
+    /// Appuie sur une touche pendant une image, puis laisse passer une image (changement d'état).
+    fn press(app: &mut App, key: KeyCode) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(key);
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release_all();
+        keys.clear();
+        app.update();
+    }
+
+    fn top(app: &App) -> Option<Screen> {
+        app.world().resource::<Menu>().stack.last().copied()
+    }
+
+    #[test]
+    fn keyboard_only_path_menu_game_pause_credits_quit() {
+        let mut app = menu_app();
+        assert_eq!(top(&app), Some(Screen::Main));
+        press(&mut app, KeyCode::Enter); // Jouer
+        assert_eq!(
+            *app.world().resource::<State<AppState>>(),
+            AppState::Playing
+        );
+        assert_eq!(top(&app), None);
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(*app.world().resource::<State<Pause>>(), Pause::Paused);
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        assert_eq!(top(&app), Some(Screen::Pause));
+        press(&mut app, KeyCode::Escape); // Échap reprend
+        assert_eq!(*app.world().resource::<State<Pause>>(), Pause::Running);
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        press(&mut app, KeyCode::Escape);
+        press(&mut app, KeyCode::ArrowUp); // boucle sur « Menu principal »
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>(),
+            AppState::MainMenu
+        );
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(top(&app), Some(Screen::Credits));
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(top(&app), Some(Screen::Main));
+        assert_eq!(app.world().resource::<Menu>().selected, 2); // retour sur « Crédits »
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.should_exit().is_some());
+    }
+
+    #[test]
+    fn options_are_adjusted_with_arrows() {
+        let mut app = menu_app();
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(top(&app), Some(Screen::Options));
+        press(&mut app, KeyCode::ArrowRight);
+        assert_eq!(*app.world().resource::<Quality>(), Quality::Low);
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::ArrowLeft);
+        let master = app.world().resource::<AudioSettings>().master;
+        assert!((master - 0.7).abs() < 1e-5, "{master}");
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<MouseSensitivity>().0, 1.25);
+    }
+
+    #[test]
+    fn credits_list_every_asset_in_ascii() {
+        let md = include_str!("../../../../assets/CREDITS.md");
+        let lines = credit_lines(md);
+        let rows = md.lines().filter(|l| l.contains("| CC0")).count();
+        assert_eq!(lines.len(), rows);
+        assert!(lines.iter().all(|l| l.is_ascii()), "{lines:?}");
+        assert!(lines[0].starts_with("Car Kit 3.1"), "{}", lines[0]);
+    }
+}
