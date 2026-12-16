@@ -146,9 +146,9 @@ fn show_attribution(menu: Res<menu::Menu>, mut roots: Query<&mut Visibility, Wit
     }
 }
 
-/// Met à jour le texte une fois par seconde.
+/// Met à jour le texte une fois par seconde (temps réel : le temps virtuel est figé en pause).
 fn update_fps(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     mut stats: ResMut<FpsStats>,
     mut texts: Query<&mut Text, With<FpsText>>,
 ) {
