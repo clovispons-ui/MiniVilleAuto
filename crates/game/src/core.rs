@@ -6,16 +6,29 @@ use bevy::prelude::*;
 pub use mapgen::rng::XorShift64;
 use mapgen::types::MapFile;
 
-/// États de l'application. P05 : on charge la map, puis on joue.
+/// États de l'application : chargement, menu principal, partie, écran de fin.
 #[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppState {
     /// Chargement de `libourne.json`.
     #[default]
     Loading,
+    /// Menu principal (P23) : la map est chargée, aucune session en cours.
+    MainMenu,
     /// La map est prête, le jeu tourne. Chaque entrée dans cet état démarre une session.
     Playing,
     /// Chrono écoulé : écran de fin (Entrée relance une session).
     SessionEnd,
+}
+
+/// Pause (P23), sous-état de `Playing` : reprendre ne redémarre pas la session (les
+/// `OnEnter(Playing)` ne sont pas rejoués). En pause, le temps virtuel est figé (physique comprise)
+/// et les ensembles `Input`, `Simulation` et `Ai` ne tournent plus.
+#[derive(SubStates, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[source(AppState = AppState::Playing)]
+pub enum Pause {
+    #[default]
+    Running,
+    Paused,
 }
 
 /// Ordre d'exécution des systèmes de jeu dans `Update` : entrées, simulation, IA, interface.
@@ -45,6 +58,7 @@ pub struct CorePlugin;
 impl Plugin for CorePlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<AppState>()
+            .add_sub_state::<Pause>()
             .init_state::<PlayerMode>()
             .add_message::<EnterVehicleRequest>()
             .add_message::<ExitVehicleRequest>()
@@ -59,9 +73,9 @@ impl Plugin for CorePlugin {
             .configure_sets(
                 Update,
                 (
-                    GameSet::Input,
-                    GameSet::Simulation,
-                    GameSet::Ai,
+                    (GameSet::Input, GameSet::Simulation, GameSet::Ai)
+                        .chain()
+                        .run_if(in_state(Pause::Running)),
                     GameSet::Ui,
                 )
                     .chain(),

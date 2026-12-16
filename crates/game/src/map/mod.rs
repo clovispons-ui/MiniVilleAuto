@@ -91,11 +91,11 @@ impl Plugin for MapPlugin {
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
             .add_systems(Update, apply_quality)
-            // Une seule fois : revenir dans `Playing` (nouvelle session, P15) garde la map.
+            // Une seule fois : revenir au menu ou dans `Playing` (nouvelle session) garde la map.
             .add_systems(
                 OnTransition {
                     exited: AppState::Loading,
-                    entered: AppState::Playing,
+                    entered: AppState::MainMenu,
                 },
                 (spawn_map, landmarks::spawn_landmarks),
             );
@@ -107,7 +107,7 @@ impl Plugin for MapPlugin {
     }
 }
 
-/// Lit le fichier de map, l'insère comme ressource, puis passe en `Playing`.
+/// Lit le fichier de map, l'insère comme ressource, puis passe au menu principal.
 fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
     // Archive de playtest : `assets/` à côté du binaire ; sinon le dépôt (`cargo run`).
     let packaged = std::env::current_exe()
@@ -131,7 +131,7 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
     );
     commands.insert_resource(RoadGraph(map.graph.clone()));
     commands.insert_resource(MapData(map));
-    next.set(AppState::Playing);
+    next.set(AppState::MainMenu);
 }
 
 /// Convertit un `MeshData` en `Mesh` Bevy.

@@ -1,11 +1,12 @@
 //! HUD : étoiles de recherche, chrono, butin, garage, nom de rue, écran de fin, fondu et bandeaux (arrêté,
 //! semé, livraison), overlay fps (F3), attribution permanente, et bascule de l'inspecteur (F1,
-//! feature `dev`).
+//! feature `dev`), menus et options (P23).
 
 mod banner;
 mod bench;
 mod fps;
 mod session;
+mod settings;
 mod stars;
 mod street;
 
@@ -14,9 +15,10 @@ use fps::FpsWindow;
 
 use bevy::prelude::*;
 
-/// Attribution obligatoire (ODbL, Licence Ouverte 2.0), affichée en permanence.
+/// Attribution obligatoire (ODbL, Licence Ouverte 2.0), affichée en permanence en jeu (cachée
+/// dans les menus, dont l'écran de crédits la détaille). ASCII : la police n'a pas « © ».
 const ATTRIBUTION: &str =
-    "© OpenStreetMap contributors (ODbL) · BD TOPO® IGN (Licence Ouverte 2.0)";
+    "(c) OpenStreetMap contributors (ODbL) - BD TOPO(R) IGN (Licence Ouverte 2.0)";
 const FONT_SIZE: f32 = 14.0;
 const MARGIN: f32 = 10.0;
 
@@ -49,6 +51,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
+        settings::insert(app);
         app.init_resource::<FpsStats>()
             .add_systems(Startup, spawn_hud)
             .add_systems(Update, (update_fps, toggle_fps, stars::update_stars))

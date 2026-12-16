@@ -40,7 +40,14 @@ impl Plugin for BenchPlugin {
             min_fps: f32::INFINITY,
             ..default()
         })
-        .add_systems(PostUpdate, run_bench.before(TransformSystems::Propagate));
+        .add_systems(PostUpdate, run_bench.before(TransformSystems::Propagate))
+        // Pas de menu en mesure : on part directement en partie.
+        .add_systems(
+            OnEnter(crate::core::AppState::MainMenu),
+            |mut next: ResMut<NextState<crate::core::AppState>>| {
+                next.set(crate::core::AppState::Playing)
+            },
+        );
     }
 }
 

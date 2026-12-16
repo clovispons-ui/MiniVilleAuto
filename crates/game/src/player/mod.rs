@@ -119,11 +119,24 @@ struct PlayerModel {
 #[derive(Component)]
 struct PlayerAnimator;
 
+/// Multiplicateur de la sensibilité de la souris (menu d'options, P23) : 1 = réglage d'origine.
+#[derive(Resource, Debug, Clone, Copy, Reflect)]
+#[reflect(Resource)]
+pub struct MouseSensitivity(pub f32);
+
+impl Default for MouseSensitivity {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OrbitCamera>()
+            .init_resource::<MouseSensitivity>()
+            .register_type::<MouseSensitivity>()
             .register_type::<OrbitCamera>()
             .register_type::<Player>()
             .add_systems(Startup, spawn_camera)
@@ -348,7 +361,7 @@ fn capture_cursor(mut cursor: Single<&mut CursorOptions>) {
     cursor.grab_mode = CursorGrabMode::Locked;
 }
 
-/// Échap libère le curseur ; un clic gauche le recapture.
+/// Échap libère le curseur (et ouvre la pause, voir `hud::menu`) ; un clic gauche le recapture.
 fn cursor_toggle(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -526,6 +539,7 @@ fn on_busted(
 fn orbit_camera(
     time: Res<Time>,
     mouse: Res<AccumulatedMouseMotion>,
+    sensitivity: Res<MouseSensitivity>,
     cursor: Single<&CursorOptions>,
     mut orbit: ResMut<OrbitCamera>,
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
@@ -537,8 +551,9 @@ fn orbit_camera(
     let dt = time.delta_secs();
     let captured = cursor.grab_mode != CursorGrabMode::None;
     let delta = if captured { mouse.delta } else { Vec2::ZERO };
-    orbit.yaw -= delta.x * CAM_SENSITIVITY;
-    orbit.pitch = (orbit.pitch + delta.y * CAM_SENSITIVITY).clamp(PITCH_MIN, PITCH_MAX);
+    let k = CAM_SENSITIVITY * sensitivity.0;
+    orbit.yaw -= delta.x * k;
+    orbit.pitch = (orbit.pitch + delta.y * k).clamp(PITCH_MIN, PITCH_MAX);
 
     let (target, dist) = match car.single() {
         Ok(c) => {
