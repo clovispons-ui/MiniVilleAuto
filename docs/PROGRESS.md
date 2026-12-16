@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 16/12/2026 (P21).
+Dernière mise à jour : 16/12/2026 (P22).
 
 ## Prompts
 
@@ -27,12 +27,12 @@ Dernière mise à jour : 16/12/2026 (P21).
 | P19 | Voitures CC0 | mergé (16/12/2026) |
 | P20 | Personnage animé CC0 | mergé (16/12/2026) |
 | P21 | Repères et noms de rues | mergé (16/12/2026) |
-| P22 | Audio | bloqué : attente des sons CC0 (16/12/2026) |
+| P22 | Audio | mergé (16/12/2026) |
 | P23 | Menus, pause, crédits, options | à faire |
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 21/25 (Avancement — projet : 84 %).
+Prompts mergés sur `main` : 22/25 (Avancement — projet : 88 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -40,27 +40,36 @@ Prompts mergés sur `main` : 21/25 (Avancement — projet : 84 %).
 
 ## P22 — Audio
 
-**Statut : bloqué (16/12/2026).** L'étape 1 du prompt demande d'attendre la confirmation de l'humain sur les sons. Aucun son n'est présent (ni `assets/sounds/`, ni archive dans `~/Téléchargements`). Rien n'a été téléchargé, aucun code n'a été écrit.
+**Statut : mergé (16/12/2026).** Mode autopilote : l'écoute en jeu reste « à valider par l'humain ».
 
-### Sons à récupérer (CC0 uniquement), à poser dans `assets/sounds/`
+### Fait
 
-Format : **OGG Vorbis** (`.ogg`). C'est le seul format activé par les features par défaut de Bevy 0.20.1 (`audio` = `vorbis`). Pour du WAV, il faudrait ajouter la feature `wav` de bevy (ce n'est pas une nouvelle dépendance).
+- Sons fournis par l'humain dans `assets/sounds/` (freesound, CC0 vérifié, voir `SOURCES.txt` et `assets/CREDITS.md`) : `engine_loop.ogg`, `siren_loop.ogg`, `car_alarm.ogg`, `crash.ogg`. Pas de musique (facultative).
+- `audio/mod.rs` (nouveau, `SoundPlugin`) :
+  - moteur : boucle non spatiale, toujours lancée, muette à pied ou hors partie. Vitesse de lecture (= hauteur) de 0,75 à l'arrêt à 2,0 à 22 m/s, +0,15 à fond d'accélérateur, lissée (6 /s). Volume 0,35 × (0,7 + 0,3 × accélérateur).
+  - sirène : enfant spatial en boucle de chaque voiture de police (`Added<Police>` avec `VehicleInput`), volume 0,45. Disparaît avec la voiture.
+  - écoute : `SpatialListener` (oreilles à 2 m) posé sur la caméra. Échelle spatiale 1/30 : plein volume à moins de 30 m, puis 1/d² (rodio) : -6 dB à 60 m, -12 dB à 120 m.
+  - choc : plus forte impulsion normale des contacts de la voiture du joueur (`Collisions::collisions_with`) divisée par sa masse = variation de vitesse. Son à partir de 3 m/s, plein volume à 10 m/s (0,6), au moins 0,6 s entre deux chocs.
+  - alarme : sur `CrimeCommitted { alarm: true }`, alarme spatiale en boucle 8 s au lieu du vol (volume 0,5).
+  - `AudioSettings { master }` (ressource, inspecteur, défaut 0,8) : recopiée dans `GlobalVolume` (sons qui démarrent) et appliquée aux boucles déjà lancées.
+- `main.rs` : ajout de `mod audio` et de `audio::SoundPlugin` (hors périmètre strict, nécessaire pour brancher le plugin).
+- Tests : hauteur du moteur, seuil et volume du choc, bornage du volume général.
 
-| Fichier attendu | Rôle | Où chercher |
-|---|---|---|
-| `engine_loop.ogg` | moteur au ralenti, boucle sans clic, 1 à 3 s | freesound filtré CC0 : https://freesound.org/search/?q=car+engine+idle+loop&f=license:%22Creative+Commons+0%22 , ou OpenGameArt (filtre licence CC0) : https://opengameart.org/art-search-advanced?keys=engine+loop (cocher la licence CC0) |
-| `siren_loop.ogg` | sirène deux tons, boucle | https://freesound.org/search/?q=police+siren+loop&f=license:%22Creative+Commons+0%22 |
-| `crash.ogg` (1 à 3 variantes) | choc tôle | Kenney *Impact Sounds* (CC0, fichiers `impactMetal_heavy_*.ogg`) : https://kenney.nl/assets/impact-sounds |
-| `car_alarm.ogg` | alarme de voiture, boucle ou ≈ 3 s | https://freesound.org/search/?q=car+alarm&f=license:%22Creative+Commons+0%22 |
-| `music.ogg` (facultatif) | ambiance calme en boucle | Kenney *Music Jingles* (courts) : https://kenney.nl/assets/music-jingles , ou OpenGameArt filtré CC0 (catégorie Music) |
+### Vérifié automatiquement
 
-Sur freesound, vérifie que la page du son affiche bien « Creative Commons 0 », et note l'auteur et l'URL pour `assets/CREDITS.md`. Le zip Kenney suffit tel quel (comme pour P19 : je l'extrais depuis `~/Téléchargements`).
+fmt, clippy, tests verts. Jeu lancé 30 s en `--release` : aucun avertissement ni erreur audio.
 
-**Alternative sans téléchargement** : synthétiser les sons dans le code (moteur = oscillateur en dents de scie, sirène = deux tons alternés, choc = bruit filtré). Le rendu serait moins réaliste, mais il n'y aurait aucun asset tiers. À confirmer par l'humain.
+### À valider par l'humain
 
-### Reste à faire après confirmation
-- Plugin `src/audio/` : boucle moteur dont la vitesse de lecture suit la vitesse, sirène spatialisée par voiture de police, choc au-dessus d'un seuil d'impulsion, alarme sur vol avec `alarm = true`.
-- Ressource de volume général, à vérifier dans la source de `bevy_audio` 0.20.1 (vitesse de lecture, `SpatialListener`).
+- On entend la sirène approcher avant de voir la police (sinon augmenter `SIREN_VOLUME` ou baisser `SPATIAL_SCALE`).
+- Le moteur monte dans les tours en accélérant, redescend au ralenti.
+- Choc audible sur un mur à vitesse moyenne, rien en frôlant. Rien ne sature avec plusieurs polices proches.
+
+### Limites connues
+
+- Pas de musique. Pas de réglage du volume au clavier (prévu dans le menu d'options, P23).
+- Le choc ne concerne que la voiture du joueur (pas les chocs entre polices).
+- La sirène sonne dès qu'une voiture de police existe (elles n'existent que pendant une recherche).
 
 ## P21 — Repères et noms de rues
 

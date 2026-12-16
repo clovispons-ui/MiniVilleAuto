@@ -1,5 +1,6 @@
 //! MiniVilleAuto : point d'entrée du jeu.
 
+mod audio;
 mod core;
 mod hud;
 mod map;
@@ -58,6 +59,7 @@ fn main() {
         police::PolicePlugin,
         session::SessionPlugin,
         hud::HudPlugin,
+        audio::SoundPlugin,
     ));
     if has("--low") {
         app.insert_resource(map::Quality::Low);

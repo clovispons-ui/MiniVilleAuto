@@ -1,0 +1,10 @@
+Sons téléchargés depuis freesound.org, licence Creative Commons 0 (CC0) vérifiée sur chaque page (16/12/2026).
+Fichiers = aperçus OGG « hq » servis par freesound (cdn.freesound.org/previews), sans conversion.
+
+engine_loop.ogg  « car idle » par seth-m                         https://freesound.org/people/seth-m/sounds/269771/
+siren_loop.ogg   « Parisian fire truck siren » par Mxsmanic      https://freesound.org/people/Mxsmanic/sounds/139324/
+car_alarm.ogg    « Car Alarm in Parking Structure » par erkanozan https://freesound.org/people/erkanozan/sounds/51747/
+crash.ogg        « Car Crash » par squareal                      https://freesound.org/people/squareal/sounds/237375/
+
+Pas de musique (facultative dans P22).
+Choix confirmé par l'humain le 16/12/2026 : étape 1 de P22 validée, passer à l'étape 2.
