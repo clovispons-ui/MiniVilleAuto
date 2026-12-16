@@ -38,6 +38,10 @@ Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
+## P24 — Réglages après playtest
+
+**Décision de l'humain (16/12/2026), avant le lancement de P24.** Il n'y a ni `notes.md` ni `analyse.md` (R4) dans `playtests/`. L'humain autorise l'agent à choisir lui-même les réglages (5 au maximum) à partir des CSV de `playtests/2026-12-15/` et `playtests/2026-12-16/`, sans attendre de liste validée. Les « 3 bugs les plus fréquents » ne viennent que de ce que les CSV montrent (par exemple les utilisations de R). Chaque réglage est justifié par les chiffres dans cette section. La limite de 400 lignes de diff ne s'applique pas (retirée par l'humain, voir P12).
+
 ## P23 — Menus, pause, crédits, options
 
 **Statut : mergé (16/12/2026), diff de 818 lignes accepté par l’humain.** Avant l’accord : Le travail est complet (fmt, clippy, tests verts) mais le diff fait 818 lignes, dont ~250 de tests : au-delà de la limite de 400 de l'autopilote. À l'humain : accepter le merge tel quel, ou dire comment découper le prompt. Branche `p23-menus`, à relire commit par commit :
