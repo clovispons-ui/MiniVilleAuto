@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 16/12/2026 (P22).
+Dernière mise à jour : 16/12/2026 (P23).
 
 ## Prompts
 
@@ -28,15 +28,50 @@ Dernière mise à jour : 16/12/2026 (P22).
 | P20 | Personnage animé CC0 | mergé (16/12/2026) |
 | P21 | Repères et noms de rues | mergé (16/12/2026) |
 | P22 | Audio | mergé (16/12/2026) |
-| P23 | Menus, pause, crédits, options | à faire |
+| P23 | Menus, pause, crédits, options | mergé (16/12/2026) |
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 22/25 (Avancement — projet : 88 %).
+Prompts mergés sur `main` : 23/25 (Avancement — projet : 92 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P23 — Menus, pause, crédits, options
+
+**Statut : mergé (16/12/2026).** Mode autopilote : le parcours à l'écran reste « à valider par l'humain ». Playtest n°2 puis R4 : à faire par l'humain.
+
+### Fait
+
+- `core.rs` : `AppState::MainMenu` (après le chargement) et **sous-état** `Pause { Running, Paused }` de `Playing`, au lieu d'une variante `AppState::Paused` : reprendre ne rejoue pas les `OnEnter(Playing)` (qui démarrent une session) et ne déclenche pas les `DespawnOnExit(Playing)`. `GameSet::Input`, `Simulation` et `Ai` ne tournent qu'en `Pause::Running` (donc aussi seulement en jeu : le clic dans un menu ne recapture plus le curseur).
+- Pause (Échap en jeu) : `Time<Virtual>` figé, donc `FixedUpdate` et la physique avian (`FixedPostUpdate`), le chrono et les animations s'arrêtent. Tous les sons (`AudioSink`, `SpatialAudioSink`) sont suspendus puis relancés. Curseur libéré, recapturé à la reprise.
+- `hud/menu.rs` : une seule mécanique de liste pour les 4 écrans. Clavier : flèches ou ZQSD (touches physiques W/S/A/D), Entrée/Espace valide, gauche/droite règle une option, Échap revient (ou reprend depuis la pause). Souris : survol = sélection, clic gauche = valider (évènements de picking `PointerOver`/`PointerClick` : `Button` et `Interaction` sont dépréciés en Bevy 0.20). L'écran n'est reconstruit qu'au changement d'écran, pas de ligne (sinon la souris immobile contredirait le clavier).
+  - Menu principal : Jouer, Options, Crédits, Quitter. Y entrer vide joueur, voitures et police de la session quittée.
+  - Pause : Reprendre, Options, Menu principal.
+  - Options : qualité Low/Medium, volume (pas de 10 %), sensibilité de la souris (×0,25 à ×3, pas de 0,25). Entrée ou clic font boucler la valeur, gauche/droite la bornent.
+  - Crédits : OSM (ODbL, lien https://www.openstreetmap.org/copyright en texte), BD TOPO® IGN (Licence Ouverte 2.0), chaque ligne du tableau de `assets/CREDITS.md` (lu à la compilation), auteurs.
+- `hud/settings.rs` : options dans `$HOME/.local/share/minivilleauto/settings.json` (`quality`, `volume`, `mouse_sensitivity`), lues au lancement (`--low` garde la priorité), écrites en quittant l'écran d'options. Fichier absent ou abîmé : valeurs par défaut ; chaque valeur bornée.
+- Attribution permanente : cachée quand un menu est ouvert, visible en jeu et sur l'écran de fin. Texte passé en ASCII (« (c) », « (R) », « - ») : la police n'a ni « © » ni « · ».
+- Hors périmètre, signalé : `map/mod.rs` (chargement → `MainMenu`, map construite à cette transition), `player/mod.rs` (ressource `MouseSensitivity`, multiplicateur de `CAM_SENSITIVITY`), `hud/bench.rs` (`--bench` saute le menu).
+- Tests : options (défauts, bornes, aller-retour fichier, pas), sélection en boucle, crédits complets et ASCII, et deux parcours au clavier seul dans une `App` minimale : menu → jouer → pause (temps figé) → reprendre → pause → menu principal → crédits → retour → quitter ; options réglées aux flèches.
+- Le jeu lancé 10 s (`target/debug/game`) reste au menu sans erreur.
+
+### À valider par l'humain
+
+1. `cargo run -p game --release` : le menu principal s'affiche sur la ville, l'attribution du bas est cachée.
+2. Sans souris : flèches + Entrée sur Jouer ; en jeu l'attribution est visible ; Échap fige tout (voiture, police, chrono, sons) ; Options, régler, Échap ; Menu principal ; Crédits ; Échap ; Quitter.
+3. Relancer : les options sont conservées (`cat ~/.local/share/minivilleauto/settings.json`).
+4. Souris : survol et clic sur chaque ligne ; le clic dans un menu ne capture pas le curseur.
+5. Playtest n°2 avec de nouveaux testeurs, puis R4.
+
+### Limites connues
+
+- Quitter une session par « Menu principal » n'écrit pas son CSV de télémétrie (ni `session_end`, ni `AppExit`).
+- Une alarme de voiture en cours reprend quelques secondes au retour au menu.
+- Pas d'Échap sur l'écran de fin (Entrée rejoue) ; pour quitter, passer par une nouvelle partie puis la pause.
+- `tools/package.sh` (README de l'archive) ne mentionne pas encore le menu.
+- Le diff du prompt (~800 lignes, dont ~250 de tests) est découpé en 3 commits qui compilent chacun.
 
 ## P22 — Audio
 
