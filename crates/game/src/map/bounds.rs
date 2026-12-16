@@ -129,7 +129,7 @@ pub fn barrier_stripes(b: &Barrier, stripe: f32, thick: f32) -> Vec<Vec<[f32; 2]
 }
 
 /// Vrai si `p` est à l'intérieur de l'anneau (lancer de rayon).
-fn in_ring(ring: &[[f32; 2]], p: [f32; 2]) -> bool {
+pub(super) fn in_ring(ring: &[[f32; 2]], p: [f32; 2]) -> bool {
     let mut inside = false;
     for i in 0..ring.len() {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);

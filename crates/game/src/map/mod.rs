@@ -6,6 +6,7 @@ mod bounds;
 mod debug;
 mod facade;
 mod geometry;
+mod landmarks;
 mod quality;
 mod roof;
 
@@ -96,7 +97,7 @@ impl Plugin for MapPlugin {
                     exited: AppState::Loading,
                     entered: AppState::Playing,
                 },
-                spawn_map,
+                (spawn_map, landmarks::spawn_landmarks),
             );
         #[cfg(feature = "dev")]
         app.init_resource::<debug::ShowGraph>().add_systems(
@@ -277,19 +278,32 @@ fn spawn_map(
     let light = linear(Color::WHITE);
     let mut buildings: HashMap<(i32, i32), [MeshData; 3]> = HashMap::new();
     let mut gabled = 0;
+    let stone: Vec<&str> = landmarks::stone_buildings(&map)
+        .iter()
+        .map(|b| b.id.as_str())
+        .collect();
     for b in &map.buildings {
         let [walls, plain, roofs] = buildings
             .entry(chunk_of(ring_centroid(&b.outer)))
             .or_default();
         let h = facade::building_hash(&b.id);
-        let tint = linear(FACADE_TINTS[(h % FACADE_TINTS.len() as u64) as usize]);
+        let landmark = stone.contains(&b.id.as_str());
+        let tint = linear(if landmark {
+            landmarks::STONE
+        } else {
+            FACADE_TINTS[(h % FACADE_TINTS.len() as u64) as usize]
+        });
         let cornice = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * CORNICE_LIGHTEN);
         let offset = ((h >> 8) % facade::ATLAS_COLS as u64) as f32;
         for ring in std::iter::once(&b.outer).chain(&b.holes) {
             walls.add_facade(ring, b.wall_h, offset, tint, cornice);
             plain.add_walls(ring, b.wall_h);
         }
-        let tile = linear(TILE_COLORS[((h >> 16) % TILE_COLORS.len() as u64) as usize]);
+        let tile = linear(if landmark {
+            landmarks::SLATE
+        } else {
+            TILE_COLORS[((h >> 16) % TILE_COLORS.len() as u64) as usize]
+        });
         let colors = roof::RoofColors {
             tint,
             cornice,
