@@ -34,9 +34,48 @@ pub fn spring_dist(current: f32, target: f32, out_rate: f32, dt: f32) -> f32 {
     }
 }
 
+/// Allure du personnage, choisie d'après sa vitesse au sol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gait {
+    Idle,
+    Walk,
+    Run,
+}
+
+/// Allure pour une vitesse (m/s) : arrêt sous `idle_below`, course au-delà de `run_above`.
+pub fn gait_for_speed(speed: f32, idle_below: f32, run_above: f32) -> Gait {
+    if speed < idle_below {
+        Gait::Idle
+    } else if speed > run_above {
+        Gait::Run
+    } else {
+        Gait::Walk
+    }
+}
+
+/// Vitesse de lecture de l'animation pour que les pieds ne glissent pas : vitesse réelle
+/// divisée par la vitesse « naturelle » du cycle, bornée pour rester crédible.
+pub fn playback_rate(speed: f32, clip_speed: f32) -> f32 {
+    (speed / clip_speed).clamp(0.5, 2.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gait_thresholds() {
+        assert_eq!(gait_for_speed(0.1, 0.2, 5.5), Gait::Idle);
+        assert_eq!(gait_for_speed(4.0, 0.2, 5.5), Gait::Walk);
+        assert_eq!(gait_for_speed(7.0, 0.2, 5.5), Gait::Run);
+    }
+
+    #[test]
+    fn playback_follows_speed() {
+        assert!((playback_rate(3.0, 3.0) - 1.0).abs() < 1e-6);
+        assert_eq!(playback_rate(0.3, 3.0), 0.5);
+        assert_eq!(playback_rate(30.0, 3.0), 2.0);
+    }
 
     #[test]
     fn walks_relative_to_camera() {

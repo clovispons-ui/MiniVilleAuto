@@ -1,12 +1,18 @@
-//! Joueur à pied : capsule, monter/descendre d'un véhicule, caméra 3e personne à la souris.
+//! Joueur à pied : capsule (modèle Kenney animé), monter/descendre d'un véhicule, caméra 3e personne à la souris.
 
 mod logic;
+
+use std::f32::consts::PI;
+use std::time::Duration;
 
 use avian3d::prelude::*;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
-use logic::{ease_angle, orbit_position, spring_dist, walk_velocity};
+use bevy::world_serialization::WorldInstanceReady;
+use logic::{
+    Gait, ease_angle, gait_for_speed, orbit_position, playback_rate, spring_dist, walk_velocity,
+};
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
@@ -39,6 +45,28 @@ const CAM_PROBE_RADIUS: f32 = 0.2;
 const CAM_WALL_MARGIN: f32 = 0.1;
 const CAM_MIN_DIST: f32 = 0.5;
 const CAM_OUT_RATE: f32 = 2.0;
+// Personnage (Kenney Blocky Characters, CC0).
+const MODEL_PATH: &str = "models/character/character.glb";
+/// Indices des clips dans le fichier (vérifiés par un test).
+const CLIP_IDLE: usize = 1;
+const CLIP_WALK: usize = 2;
+const CLIP_RUN: usize = 3;
+/// Le modèle mesure 2,7 unités (pieds à 0, haut de la tête à 2,7) : mis à la hauteur du collider.
+const MODEL_SCALE: f32 = HEIGHT / 2.7;
+/// Vitesse « naturelle » d'un cycle (m/s) : un pied posé balaie 2·L·sin(θ) par demi-cycle,
+/// avec L = jambe (1 unité × échelle), θ = amplitude, T = durée du cycle → 4·L·sin(θ)/T.
+/// Marche : θ = 60°, T = 0,667 s (≈ 3,5 m/s) ; sprint : θ = 90°, T = 0,5 s (≈ 5,3 m/s).
+const WALK_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE * 0.866 / 0.667;
+const RUN_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE / 0.5;
+/// Sous cette vitesse : immobile ; au-dessus du milieu marche/sprint : course.
+const IDLE_BELOW: f32 = 0.2;
+const RUN_ABOVE: f32 = (WALK_SPEED + SPRINT_SPEED) / 2.0;
+/// Durée du fondu entre deux animations.
+const ANIM_BLEND: Duration = Duration::from_millis(200);
+/// Vivacité de la rotation du modèle vers sa direction de déplacement (1/s).
+const TURN_RATE: f32 = 12.0;
+/// Durée du fondu (transparence) en montant et en descendant d'un véhicule.
+const FADE_TIME: f32 = 0.15;
 
 /// Filtre : la voiture conduite (ni caméra ni joueur, pour ne pas chevaucher leurs `Transform`).
 type DrivenCar = (With<DrivenBy>, Without<Camera3d>, Without<Player>);
@@ -66,6 +94,31 @@ impl Default for OrbitCamera {
         }
     }
 }
+
+/// Graphe d'animation du personnage : clips idle, walk, run (dans l'ordre de `Gait`).
+#[derive(Resource)]
+struct PlayerAnims {
+    graph: Handle<AnimationGraph>,
+    nodes: [AnimationNodeIndex; 3],
+}
+
+impl PlayerAnims {
+    fn node(&self, gait: Gait) -> AnimationNodeIndex {
+        self.nodes[gait as usize]
+    }
+}
+
+/// Le modèle visuel, enfant du corps physique : orientation, allure jouée, opacité.
+#[derive(Component)]
+struct PlayerModel {
+    yaw: f32,
+    gait: Gait,
+    alpha: f32,
+}
+
+/// Marque l'entité de la scène qui porte l'`AnimationPlayer` du personnage.
+#[derive(Component)]
+struct PlayerAnimator;
 
 pub struct PlayerPlugin;
 
@@ -99,6 +152,12 @@ impl Plugin for PlayerPlugin {
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
+                Update,
+                (animate_player, fade_player)
+                    .after(GameSet::Simulation)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
                 FixedUpdate,
                 walk.run_if(in_state(AppState::Playing))
                     .run_if(in_state(PlayerMode::OnFoot)),
@@ -118,8 +177,8 @@ fn spawn_camera(mut commands: Commands) {
 fn spawn_player(
     mut commands: Commands,
     map: Res<MapData>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Res<AssetServer>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
     mut cam: ResMut<OrbitCamera>,
 ) {
     let [x, z] = map.spawn;
@@ -128,25 +187,161 @@ fn spawn_player(
     // La caméra regarde dans le sens de la route (lacet de -Z vers (dx, dz)).
     cam.yaw = (-dx).atan2(-dz);
     cam.focus = pos;
-    commands.spawn((
-        Name::new("Player"),
-        Player,
-        Mesh3d(meshes.add(Capsule3d::new(RADIUS, HEIGHT - 2.0 * RADIUS))),
-        MeshMaterial3d(materials.add(Color::srgb(0.2, 0.4, 0.9))),
-        Transform::from_translation(pos),
-        RigidBody::Dynamic,
-        Collider::capsule(RADIUS, HEIGHT - 2.0 * RADIUS),
-        CollisionLayers::new(
-            GameLayer::Player,
-            [GameLayer::Building, GameLayer::Vehicle, GameLayer::Police],
-        ),
-        LockedAxes::ROTATION_LOCKED.lock_translation_y(),
-        GravityScale(0.0),
-        Friction::ZERO,
-        Restitution::ZERO,
-        SweptCcd::default(),
-        TransformInterpolation,
-    ));
+    let clip = |i| assets.load(GltfAssetLabel::Animation(i).from_asset(MODEL_PATH));
+    let (graph, nodes) =
+        AnimationGraph::from_clips([clip(CLIP_IDLE), clip(CLIP_WALK), clip(CLIP_RUN)]);
+    commands.insert_resource(PlayerAnims {
+        graph: graphs.add(graph),
+        nodes: [nodes[0], nodes[1], nodes[2]],
+    });
+    let yaw = cam.yaw;
+    let model = (
+        Name::new("PlayerModel"),
+        PlayerModel {
+            yaw,
+            gait: Gait::Idle,
+            alpha: 1.0,
+        },
+        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL_PATH))),
+        model_transform(yaw),
+    );
+    commands
+        .spawn((
+            Name::new("Player"),
+            Player,
+            Visibility::Inherited,
+            Transform::from_translation(pos),
+            RigidBody::Dynamic,
+            Collider::capsule(RADIUS, HEIGHT - 2.0 * RADIUS),
+            CollisionLayers::new(
+                GameLayer::Player,
+                [GameLayer::Building, GameLayer::Vehicle, GameLayer::Police],
+            ),
+            LockedAxes::ROTATION_LOCKED.lock_translation_y(),
+            GravityScale(0.0),
+            Friction::ZERO,
+            Restitution::ZERO,
+            SweptCcd::default(),
+            TransformInterpolation,
+        ))
+        .with_children(|p| {
+            p.spawn(model).observe(start_animation);
+        });
+}
+
+/// Modèle posé au bas du collider ; son avant (+Z dans le fichier) tourné vers le lacet `yaw`
+/// (lacet 0 = -Z, comme la caméra).
+fn model_transform(yaw: f32) -> Transform {
+    Transform::from_xyz(0.0, -HEIGHT / 2.0, 0.0)
+        .with_rotation(Quat::from_rotation_y(yaw + PI))
+        .with_scale(Vec3::splat(MODEL_SCALE))
+}
+
+/// Scène chargée : branche le graphe sur l'`AnimationPlayer` créé par le loader glTF.
+fn start_animation(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    mut players: Query<&mut AnimationPlayer>,
+    anims: Res<PlayerAnims>,
+) {
+    for e in children.iter_descendants(ready.entity) {
+        if let Ok(mut player) = players.get_mut(e) {
+            let mut transitions = AnimationTransitions::new();
+            transitions
+                .play(&mut player, anims.node(Gait::Idle), Duration::ZERO)
+                .repeat();
+            commands.entity(e).insert((
+                AnimationGraphHandle(anims.graph.clone()),
+                transitions,
+                PlayerAnimator,
+            ));
+        }
+    }
+}
+
+/// Allure selon la vitesse réelle (fondu de `ANIM_BLEND`), lecture calée sur la vitesse pour
+/// ne pas glisser, et rotation du modèle vers sa direction de déplacement.
+fn animate_player(
+    time: Res<Time>,
+    mode: Res<State<PlayerMode>>,
+    anims: Option<Res<PlayerAnims>>,
+    body: Single<&LinearVelocity, With<Player>>,
+    model: Single<(&mut Transform, &mut PlayerModel)>,
+    mut animators: Query<(&mut AnimationPlayer, &mut AnimationTransitions), With<PlayerAnimator>>,
+) {
+    let Some(anims) = anims else { return };
+    let (mut tf, mut model) = model.into_inner();
+    // En voiture, le corps désactivé garde sa dernière vitesse : on la compte nulle.
+    let v = if *mode.get() == PlayerMode::OnFoot {
+        body.0.with_y(0.0)
+    } else {
+        Vec3::ZERO
+    };
+    let speed = v.length();
+    let gait = gait_for_speed(speed, IDLE_BELOW, RUN_ABOVE);
+    if speed >= IDLE_BELOW {
+        let target = (-v.x).atan2(-v.z);
+        model.yaw = ease_angle(model.yaw, target, TURN_RATE, time.delta_secs());
+        tf.rotation = model_transform(model.yaw).rotation;
+    }
+    let rate = match gait {
+        Gait::Idle => 1.0,
+        Gait::Walk => playback_rate(speed, WALK_CLIP_SPEED),
+        Gait::Run => playback_rate(speed, RUN_CLIP_SPEED),
+    };
+    for (mut player, mut transitions) in &mut animators {
+        if gait != model.gait {
+            transitions
+                .play(&mut player, anims.node(gait), ANIM_BLEND)
+                .repeat();
+        }
+        if let Some(active) = player.animation_mut(anims.node(gait)) {
+            active.set_speed(rate);
+        }
+    }
+    model.gait = gait;
+}
+
+/// Fondu rapide : le modèle devient transparent en montant, réapparaît en descendant.
+/// Opaque hors fondu (rendu moins cher, ombres normales).
+fn fade_player(
+    time: Res<Time>,
+    mode: Res<State<PlayerMode>>,
+    model: Single<(Entity, &mut PlayerModel, &mut Visibility)>,
+    children: Query<&Children>,
+    handles: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let (entity, mut model, mut vis) = model.into_inner();
+    let target = if *mode.get() == PlayerMode::OnFoot {
+        1.0
+    } else {
+        0.0
+    };
+    if model.alpha == target {
+        return;
+    }
+    let step = time.delta_secs() / FADE_TIME;
+    model.alpha = (model.alpha + (target - model.alpha).clamp(-step, step)).clamp(0.0, 1.0);
+    // shortcut: modifie le matériau partagé du fichier glTF, utilisé par le seul joueur.
+    for e in children.iter_descendants(entity) {
+        if let Ok(h) = handles.get(e)
+            && let Some(mut m) = materials.get_mut(&h.0)
+        {
+            m.base_color.set_alpha(model.alpha);
+            m.alpha_mode = if model.alpha < 1.0 {
+                AlphaMode::Blend
+            } else {
+                AlphaMode::Opaque
+            };
+        }
+    }
+    *vis = if model.alpha <= 0.0 {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
 }
 
 fn capture_cursor(mut cursor: Single<&mut CursorOptions>) {
@@ -256,7 +451,7 @@ fn request_exit(
     info!("Sortie refusée : pas de place libre à gauche ni à droite");
 }
 
-/// Monter : le joueur disparaît et sort de la simulation (corps désactivé).
+/// Monter : le joueur sort de la simulation (corps désactivé) ; `fade_player` l'efface.
 fn on_enter_request(
     mut commands: Commands,
     mut requests: MessageReader<EnterVehicleRequest>,
@@ -264,9 +459,7 @@ fn on_enter_request(
     mut next: ResMut<NextState<PlayerMode>>,
 ) {
     if requests.read().next().is_some() {
-        commands
-            .entity(*player)
-            .insert((Visibility::Hidden, RigidBodyDisabled));
+        commands.entity(*player).insert(RigidBodyDisabled);
         next.set(PlayerMode::Driving);
     }
 }
@@ -389,6 +582,21 @@ mod tests {
     use bevy::state::app::StatesPlugin;
 
     use super::*;
+
+    /// Les indices `CLIP_*` désignent bien idle, walk et sprint dans le GLB (lu dans son
+    /// bloc JSON : en-tête de 12 octets, puis longueur du bloc sur 4 octets, type, données).
+    #[test]
+    fn clip_indices_match_file() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/");
+        let glb = std::fs::read(format!("{path}{MODEL_PATH}")).expect("GLB du personnage");
+        let len = u32::from_le_bytes(glb[12..16].try_into().expect("en-tête GLB")) as usize;
+        let json: serde_json::Value =
+            serde_json::from_slice(&glb[20..20 + len]).expect("JSON du GLB");
+        let name = |i: usize| json["animations"][i]["name"].as_str().map(str::to_owned);
+        assert_eq!(name(CLIP_IDLE).as_deref(), Some("idle"));
+        assert_eq!(name(CLIP_WALK).as_deref(), Some("walk"));
+        assert_eq!(name(CLIP_RUN).as_deref(), Some("sprint"));
+    }
 
     fn press_e(app: &mut App) {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();

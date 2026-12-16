@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 16/12/2026 (P19).
+Dernière mise à jour : 16/12/2026 (P20).
 
 ## Prompts
 
@@ -25,18 +25,52 @@ Dernière mise à jour : 16/12/2026 (P19).
 | P17 | Façades | mergé (15/12/2026) |
 | P18 | Toits | mergé (15/12/2026) |
 | P19 | Voitures CC0 | mergé (16/12/2026) |
-| P20 | Personnage animé CC0 | à faire |
+| P20 | Personnage animé CC0 | mergé (16/12/2026) |
 | P21 | Repères et noms de rues | à faire |
 | P22 | Audio | à faire |
 | P23 | Menus, pause, crédits, options | à faire |
 | P24 | Réglages après playtest | à faire |
 | P25 | Livraison | à faire |
 
-Prompts mergés sur `main` : 19/25 (Avancement — projet : 76 %).
+Prompts mergés sur `main` : 20/25 (Avancement — projet : 80 %).
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
+
+## P20 — Personnage animé CC0
+
+**Statut : mergé (16/12/2026).** Mode autopilote : le pack a été choisi par l'humain (déposé dans `assets/models/character/`), aucune proposition à valider.
+
+### Fait
+
+- Asset : Kenney Blocky Characters 2.0 (CC0), `character.glb` + `Textures/texture-a.png` + `License.txt`. Crédit dans `assets/CREDITS.md`. Pas de squelette : les animations bougent directement les nœuds (jambes, bras, torse). Matériau sans éclairage (`KHR_materials_unlit`) : rendu plat voulu par Kenney.
+- `player/mod.rs` : la capsule visible est remplacée par la scène glTF, enfant du corps (le collider reste la capsule). Graphe d'animation à 3 clips (idle = 1, walk = 2, sprint = 3, indices vérifiés par un test qui lit le GLB). `AnimationTransitions` fait le fondu entre allures. Le modèle tourne vers sa direction de déplacement (le corps, lui, a ses rotations verrouillées).
+- Monter / descendre : fondu de transparence de 0,15 s du modèle (matériau en `AlphaMode::Blend` pendant le fondu, `Opaque` sinon). Le joueur n'est plus caché d'un coup à la montée : c'est le modèle qui s'efface puis passe en `Visibility::Hidden`. L'opacité suit `PlayerMode`, donc la livraison au garage et l'arrestation (qui remettent à pied) déclenchent aussi le fondu d'apparition.
+- `player/logic.rs` : `Gait`, `gait_for_speed`, `playback_rate`, testés.
+
+### Réglages choisis
+
+Échelle du modèle `HEIGHT / 2,7` ≈ 0,667 (2,7 unités pieds → haut de tête). Allure : immobile sous 0,2 m/s, course au-dessus de 5,5 m/s (milieu de 4 et 7). Vitesse « naturelle » des cycles, calculée sur l'amplitude des jambes (4·L·sin θ / T) : marche ≈ 3,46 m/s (θ 60°, T 0,667 s), sprint ≈ 5,33 m/s (θ 90°, T 0,5 s). Vitesse de lecture = vitesse réelle / vitesse naturelle, bornée à [0,5 ; 2] : ×1,16 en marche, ×1,31 en course. Fondu d'animation 0,2 s, rotation vivacité 12 /s, fondu de montée 0,15 s.
+
+### Mesuré
+
+Une passe `--release --bench --no-vsync` : place Abel-Surchamp 158,4 fps moyen (min 94,5), quais 129,3 (min 86,9), même ordre qu'en P19. Pas d'erreur au chargement ; l'`AnimationPlayer` du modèle est bien trouvé (vérifié par un log temporaire).
+
+### À valider par l'humain
+
+1. `cargo run -p game --release` : le personnage Kenney remplace la capsule bleue, pieds au sol, à la bonne taille par rapport aux voitures.
+2. Immobile : animation idle. ZQSD : il marche et se tourne vers sa direction (y compris en marche arrière ou de côté). Maj : il court. Les pieds ne glissent pas trop.
+3. Arrêt et changements d'allure : transitions douces, sans saut.
+4. E près d'une voiture : il s'efface en ~0,15 s. E pour descendre : il réapparaît en fondu à côté de la voiture.
+5. Vérifier que son avant est bien devant (si le modèle marche à reculons : retirer le `+ PI` de `model_transform`).
+6. fps inchangés (F3).
+
+### Limites connues
+
+- L'animation de sprint a des jambes à 90° (style Kenney) : cartoon plutôt que réaliste.
+- Le fondu modifie le matériau partagé du fichier glTF : sans effet tant que seul le joueur utilise ce modèle (commentaire `shortcut:` dans le code).
+- Contre un mur, la vitesse réelle baisse et l'allure suit (marche lente ou idle) : voulu, pour ne pas courir sur place.
 
 ## P19 — Voitures CC0
 
@@ -543,7 +577,7 @@ Parcours M1 complet à la main : apparaître, monter (E), rouler dans une rue, s
 ### Limites
 
 - Portée d'entrée mesurée au centre de la voiture (3 m ≈ 0,9 m devant le pare-chocs) ; à revoir avec les vrais modèles (P19).
-- Pas d'anti-murs pour la caméra (P09). Capsule bleue provisoire, sans orientation visible (P20).
+- Pas d'anti-murs pour la caméra (P09). Capsule bleue provisoire remplacée par le personnage Kenney en P20.
 - Le joueur désactivé reste à son ancien emplacement pendant la conduite (sans effet : corps désactivé, caché).
 - Sortie testée par recouvrement de la capsule et non par shape cast : même résultat, plus simple.
 - Un clic gauche recapture le curseur : il peut aussi cliquer dans l'inspecteur en `dev`.

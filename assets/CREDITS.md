@@ -5,3 +5,4 @@ Tous les assets tiers sont sous licence CC0. Chaque asset ajouté au dépôt est
 | Asset | Auteur | Source (URL) | Licence | Fichiers |
 |---|---|---|---|---|
 | Car Kit 3.1 (voitures citadine, berline, SUV, police) | Kenney | https://kenney.nl/assets/car-kit | CC0 1.0 | `models/cars/hatchback-sports.glb`, `models/cars/sedan.glb`, `models/cars/suv.glb`, `models/cars/police.glb`, `models/cars/Textures/colormap.png`, `models/cars/License.txt` |
+| Blocky Characters 2.0 (personnage du joueur, animations idle, walk, sprint) | Kenney | https://kenney.nl/assets/blocky-characters | CC0 1.0 | `models/character/character.glb`, `models/character/Textures/texture-a.png`, `models/character/License.txt` |
