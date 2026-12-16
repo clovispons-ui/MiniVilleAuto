@@ -5,6 +5,7 @@
 mod banner;
 mod bench;
 mod fps;
+mod menu;
 mod session;
 mod settings;
 mod stars;
@@ -29,6 +30,9 @@ struct FpsRoot;
 #[derive(Component)]
 struct FpsText;
 
+#[derive(Component)]
+struct Attribution;
+
 /// Fenêtre de mesure des fps (la moyenne et le minimum sont écrits dans le texte).
 #[derive(Resource, Default)]
 struct FpsStats {
@@ -52,9 +56,18 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         settings::insert(app);
+        menu::plugin(app);
         app.init_resource::<FpsStats>()
             .add_systems(Startup, spawn_hud)
-            .add_systems(Update, (update_fps, toggle_fps, stars::update_stars))
+            .add_systems(
+                Update,
+                (
+                    update_fps,
+                    toggle_fps,
+                    stars::update_stars,
+                    show_attribution,
+                ),
+            )
             .add_systems(
                 Update,
                 (
@@ -103,6 +116,7 @@ fn spawn_hud(mut commands: Commands) {
     ));
     commands.spawn((
         Name::new("Attribution"),
+        Attribution,
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(MARGIN),
@@ -118,6 +132,18 @@ fn spawn_hud(mut commands: Commands) {
             TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6)),
         )],
     ));
+}
+
+/// Attribution visible hors des menus.
+fn show_attribution(menu: Res<menu::Menu>, mut roots: Query<&mut Visibility, With<Attribution>>) {
+    let wanted = if menu.is_open() {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut vis in &mut roots {
+        vis.set_if_neq(wanted);
+    }
 }
 
 /// Met à jour le texte une fois par seconde.
