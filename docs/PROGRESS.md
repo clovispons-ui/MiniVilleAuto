@@ -73,7 +73,7 @@ Prompts mergés sur `main` : 25/50 (Avancement — projet : 50 %). Phase 1 (P01 
 ### Fait
 
 - `types.rs` : `MAP_VERSION` 3 → 4. Nouveaux champs de `MapFile` : `hospital`, `pois`, `trees`, `tree_rows`, `benches`, `bus_stops`, `crossings`, `traffic_signals`, `footways`, `green`. Nouveaux types `Poi { kind, category, pos }` et `GraphPoint { pos, node }`.
-- `osm.rs` : `pois` (magasins, pharmacies, banques, distributeurs, restaurants/cafés/fast-foods, bars/pubs ; catégorie seule, jamais le nom ; `shop=vacant|no|yes` jetés), `tagged_nodes` (arbres, bancs, arrêts de bus, passages piétons, feux), `lines` (alignements d'arbres, chemins piétons, coupés sur la zone comme les routes), `is_footway`, `green_areas` (ways fermés, sens anti-horaire).
+- `osm.rs` : `pois` (magasins, pharmacies, banques, distributeurs, restaurants/cafés/fast-foods, bars/pubs ; catégorie seule, jamais le nom ; `shop=vacant|no` jetés, l'unique `shop=yes` gardé avec la catégorie `yes`), `tagged_nodes` (arbres, bancs, arrêts de bus, passages piétons, feux), `lines` (alignements d'arbres, chemins piétons, coupés sur la zone comme les routes), `is_footway`, `green_areas` (ways fermés, sens anti-horaire).
 - `graph.rs` : `RoadGraph::attach` rattache un point au nœud du graphe le plus proche, ou le jette au-delà d'une distance.
 - `main.rs` : point « hôpital » placé à la main, statistiques des nouvelles données.
 - `svg.rs` : espaces verts, chemins piétons (blanc pointillé), alignements d'arbres, points (arbres, bancs, arrêts, passages piétons, feux en jaune, magasins en bleu, banques en or, restaurants et bars en rose), étiquette HÔPITAL.
@@ -84,7 +84,7 @@ Prompts mergés sur `main` : 25/50 (Avancement — projet : 50 %). Phase 1 (P01 
 
 | Donnée | Nombre |
 |---|---|
-| Points d'intérêt | 299 magasins (dont pharmacies), 13 banques, 6 distributeurs, 58 restaurants/cafés/fast-foods, 10 bars |
+| Points d'intérêt | 300 magasins (dont pharmacies), 13 banques, 6 distributeurs, 58 restaurants/cafés/fast-foods, 10 bars |
 | Arbres | 357 isolés, 14 alignements |
 | Bancs, arrêts de bus | 259, 40 |
 | Passages piétons | 279 rattachés sur 327 dans la zone des données |

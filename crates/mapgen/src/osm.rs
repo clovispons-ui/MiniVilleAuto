@@ -235,8 +235,9 @@ pub fn pois(elements: &[Element], bbox: &Rect) -> Vec<Poi> {
                 let value = e.tag(k)?;
                 (*v == "*" || value == *v).then_some((*k, *kind, value))
             })?;
-            // Un `shop=no` ou `shop=vacant` n'est pas un magasin ouvert.
-            if key == "shop" && matches!(category, "no" | "vacant" | "yes") {
+            // Un `shop=no` ou `shop=vacant` n'est pas un magasin ouvert (`shop=yes` l'est, de
+            // type inconnu : il garde la catégorie `yes`, enseigne générique).
+            if key == "shop" && matches!(category, "no" | "vacant") {
                 return None;
             }
             let p = element_pos(e, &pos)?;
@@ -484,6 +485,7 @@ mod tests {
                 r#""amenity":"cafe""#,
                 r#""amenity":"pub""#,
                 r#""shop":"vacant""#,
+                r#""shop":"yes""#,
                 r#""amenity":"bench""#,
             ]),
             &BIG,
@@ -501,6 +503,7 @@ mod tests {
                 ("atm", "atm"),
                 ("food", "cafe"),
                 ("bar", "pub"),
+                ("shop", "yes"),
             ]
         );
     }
