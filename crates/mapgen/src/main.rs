@@ -16,6 +16,12 @@ const DATA_BBOX: [f64; 4] = [-0.2520, 44.9087, -0.2340, 44.9213];
 /// Garage de recel `[lat, lon]` (attention : latitude d'abord). Nœud OSM 2504109387 du quai
 /// du Général d'Amade, au bord de la Dordogne, à environ 300 m à l'ouest du point d'apparition.
 const GARAGE_LATLON: [f64; 2] = [44.913_644_7, -0.248_234_2];
+/// « Hôpital » `[lat, lon]` : il n'y en a pas dans la zone OSM. Nœud 12322225503 (centre de
+/// radiologie, rue Montesquieu), puis ramené au nœud du graphe le plus proche pour que le
+/// joueur réapparaisse sur la chaussée, jamais dans un bâtiment.
+const HOSPITAL_LATLON: [f64; 2] = [44.918_024_5, -0.241_155_5];
+/// Distance maximale (m) entre un passage piéton ou un feu et son nœud du graphe.
+const ATTACH_MAX: f32 = 40.0;
 
 fn rect([west, south, east, north]: [f64; 4]) -> Rect {
     let [x0, z0] = project(west, north);
@@ -50,6 +56,20 @@ fn main() {
         play_bbox.contains(garage),
         "GARAGE_LATLON hors zone jouable"
     );
+    let [lat, lon] = HOSPITAL_LATLON;
+    let hospital_osm = project(lon, lat).map(|v| v as f32);
+    let hospital_node = graph
+        .nearest_node(hospital_osm)
+        .expect("graphe routier vide");
+    let hospital = graph.nodes[hospital_node as usize];
+    assert!(
+        play_bbox.contains(hospital_osm),
+        "HOSPITAL_LATLON hors zone jouable"
+    );
+    let crossing_pts = osm::tagged_nodes(&elements, &data_bbox, "highway", "crossing");
+    let signal_pts = osm::tagged_nodes(&elements, &data_bbox, "highway", "traffic_signals");
+    let crossings = graph.attach(&crossing_pts, ATTACH_MAX);
+    let traffic_signals = graph.attach(&signal_pts, ATTACH_MAX);
     let label = |l: &Landmark| format!("{:?} {:?}", l.name.as_deref().unwrap_or("?"), l.pos);
     let (spawn_label, police_label) = (label(spawn), label(police));
     let (spawn, police_station) = (spawn.pos, police.pos);
@@ -68,6 +88,16 @@ fn main() {
         spawn,
         police_station,
         garage,
+        hospital,
+        pois: osm::pois(&elements, &data_bbox),
+        trees: osm::tagged_nodes(&elements, &data_bbox, "natural", "tree"),
+        tree_rows: osm::lines(&elements, &data_bbox, |e| e.has("natural", "tree_row")),
+        benches: osm::tagged_nodes(&elements, &data_bbox, "amenity", "bench"),
+        bus_stops: osm::tagged_nodes(&elements, &data_bbox, "highway", "bus_stop"),
+        crossings,
+        traffic_signals,
+        footways: osm::lines(&elements, &data_bbox, osm::is_footway),
+        green: osm::green_areas(&elements, &data_bbox),
     };
 
     let json = serde_json::to_vec(&map).expect("sérialisation de la map");
@@ -170,6 +200,41 @@ fn main() {
     println!("Spawn : {spawn_label}");
     println!("Police : {police_label}");
     println!("Garage : {:?}", map.garage);
+    println!(
+        "Hôpital : {:?} (nœud OSM à {:.1} m)",
+        map.hospital,
+        (map.hospital[0] - hospital_osm[0]).hypot(map.hospital[1] - hospital_osm[1])
+    );
+    let mut pois = BTreeMap::new();
+    for p in &map.pois {
+        *pois.entry(p.kind.as_str()).or_insert(0) += 1;
+    }
+    println!("Points d'intérêt : {pois:?}");
+    println!(
+        "Arbres : {} isolés, {} alignements ; bancs : {} ; arrêts de bus : {}",
+        map.trees.len(),
+        map.tree_rows.len(),
+        map.benches.len(),
+        map.bus_stops.len()
+    );
+    println!(
+        "Passages piétons : {} rattachés sur {} ; feux : {} rattachés sur {} (≤ {ATTACH_MAX} m)",
+        map.crossings.len(),
+        crossing_pts.len(),
+        map.traffic_signals.len(),
+        signal_pts.len()
+    );
+    println!(
+        "Chemins piétons : {} polylignes, {:.1} km ; espaces verts : {}",
+        map.footways.len(),
+        map.footways
+            .iter()
+            .flat_map(|l| l.windows(2))
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum::<f32>()
+            / 1000.0,
+        map.green.len()
+    );
 
     let svg = svg::render(&map);
     fs::write(root.join("target/map_debug.svg"), &svg).expect("écriture de target/map_debug.svg");

@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 17/12/2026 (plan de la phase 2).
+Dernière mise à jour : 17/12/2026 (P26 sur sa branche).
 
 ## Prompts
 
@@ -32,7 +32,7 @@ Dernière mise à jour : 17/12/2026 (plan de la phase 2).
 | P24 | Réglages après playtest | mergé (16/12/2026) |
 | P25 | Livraison | mergé (16/12/2026) |
 | Étape 0 | Une vraie session de 12 min jouée par l'humain, 3 frustrations notées | à faire (humain) |
-| P26 | mapgen v4 : données urbaines OSM | à faire |
+| P26 | mapgen v4 : données urbaines OSM | fait, en attente du « OK merge » |
 | P27 | Routes réalistes | à faire |
 | P28 | Végétation et mobilier | à faire |
 | P29 | Vitrines, enseignes, police de caractères | à faire |
@@ -65,6 +65,44 @@ Prompts mergés sur `main` : 25/50 (Avancement — projet : 50 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P26 — mapgen v4 : données urbaines OSM
+
+**Statut : fait sur la branche `p26-donnees-urbaines`, en attente du « OK merge ».** L'Étape 0 (session jouée par l'humain) n'est pas faite : elle ne sert qu'à P32 et P37.
+
+### Fait
+
+- `types.rs` : `MAP_VERSION` 3 → 4. Nouveaux champs de `MapFile` : `hospital`, `pois`, `trees`, `tree_rows`, `benches`, `bus_stops`, `crossings`, `traffic_signals`, `footways`, `green`. Nouveaux types `Poi { kind, category, pos }` et `GraphPoint { pos, node }`.
+- `osm.rs` : `pois` (magasins, pharmacies, banques, distributeurs, restaurants/cafés/fast-foods, bars/pubs ; catégorie seule, jamais le nom ; `shop=vacant|no|yes` jetés), `tagged_nodes` (arbres, bancs, arrêts de bus, passages piétons, feux), `lines` (alignements d'arbres, chemins piétons, coupés sur la zone comme les routes), `is_footway`, `green_areas` (ways fermés, sens anti-horaire).
+- `graph.rs` : `RoadGraph::attach` rattache un point au nœud du graphe le plus proche, ou le jette au-delà d'une distance.
+- `main.rs` : point « hôpital » placé à la main, statistiques des nouvelles données.
+- `svg.rs` : espaces verts, chemins piétons (blanc pointillé), alignements d'arbres, points (arbres, bancs, arrêts, passages piétons, feux en jaune, magasins en bleu, banques en or, restaurants et bars en rose), étiquette HÔPITAL.
+- Map régénérée : 1,56 Mo (1,48 Mo en v3). Les champs de la v3 sont identiques octet pour octet (vérifié par comparaison JSON) : aucun changement visible en jeu.
+- Tests : 6 nouveaux (filtres de points d'intérêt, way → centroïde, nœuds tagués et zone, chemins piétons et découpe, espaces verts, rattachement au graphe).
+
+### Chiffres de la map v4
+
+| Donnée | Nombre |
+|---|---|
+| Points d'intérêt | 299 magasins (dont pharmacies), 13 banques, 6 distributeurs, 58 restaurants/cafés/fast-foods, 10 bars |
+| Arbres | 357 isolés, 14 alignements |
+| Bancs, arrêts de bus | 259, 40 |
+| Passages piétons | 279 rattachés sur 327 dans la zone des données |
+| Feux | 8 rattachés sur 12 ; les 4 jetés sont hors zone jouable (à plus de 200 m du graphe) |
+| Chemins piétons | 205 polylignes, 9,1 km |
+| Espaces verts | 50 |
+
+### Réglages choisis
+
+- `HOSPITAL_LATLON` = nœud OSM 12322225503 (centre de radiologie, au nord-est du centre), ramené au nœud du graphe le plus proche (11,4 m) : le joueur réapparaîtra sur la chaussée, pas dans un bâtiment. Position : `[134.7, -332.0]`.
+- `ATTACH_MAX` = 40 m entre un passage piéton ou un feu et son nœud du graphe.
+- Banc de perf (`--release -- --bench --no-vsync`) : place Abel-Surchamp 77,4 fps moyen (min 47,2), quais 60,2 (min 44,0), bord est 60,0 (min 43,2). Inchangé : le jeu ne lit pas encore les nouvelles données.
+
+### Problèmes connus
+
+- Un feu ou un passage piéton est rattaché à un nœud du graphe (un carrefour ou un bout de rue). Un passage au milieu d'un pâté de maisons pointe donc vers le carrefour le plus proche, pas vers la rue elle-même. Pour les zébras (P27), utiliser `pos`.
+- Les espaces verts en relation (multipolygone OSM) sont ignorés, et un parc qui déborde de la zone n'est pas découpé.
+- Les surfaces piétonnes (`highway=pedestrian` + `area=yes`) ne sont pas dans `footways` : elles restent des places (`landmarks`).
 
 ## P25 — Livraison
 

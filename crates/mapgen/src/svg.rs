@@ -7,8 +7,8 @@ use std::fmt::Write;
 
 use crate::types::{Area, MapFile};
 
-/// Rend la map : sol, eau, bâtiments, routes (sens uniques en rouge), zone jouable, repères
-/// et points de jeu.
+/// Rend la map : sol, eau, espaces verts, bâtiments, routes (sens uniques en rouge), chemins
+/// piétons, données urbaines (arbres, magasins, feux…), zone jouable, repères et points de jeu.
 pub fn render(map: &MapFile) -> String {
     let [x0, z0] = map.data_bbox.min;
     let [w, h] = [map.data_bbox.max[0] - x0, map.data_bbox.max[1] - z0];
@@ -30,6 +30,7 @@ pub fn render(map: &MapFile) -> String {
     for (rings, fill) in [
         (areas(&map.ground), "#e8dcc0"),
         (areas(&map.water), "#6fa8dc"),
+        (areas(&map.green), "#a8d08d"),
         (buildings, "#9a9a9a"),
     ] {
         let mut d = String::new();
@@ -56,6 +57,40 @@ pub fn render(map: &MapFile) -> String {
             road.width
         );
     }
+    for (lines, color, width, dash) in [
+        (&map.footways, "#ffffff", 1.5, "3 2"),
+        (&map.tree_rows, "#2e7d32", 2.0, "1 4"),
+    ] {
+        for line in lines {
+            let pts: Vec<String> = line.iter().map(|[x, z]| format!("{x:.1},{z:.1}")).collect();
+            let _ = write!(
+                s,
+                r#"<polyline points="{}" fill="none" stroke="{color}" stroke-width="{width}" stroke-dasharray="{dash}"/>"#,
+                pts.join(" ")
+            );
+        }
+    }
+    // Petits points sans texte : arbres, mobilier, passages piétons, feux, magasins.
+    let mut dots: Vec<([f32; 2], &str, f32)> = Vec::new();
+    dots.extend(map.trees.iter().map(|&p| (p, "#2e7d32", 1.8)));
+    dots.extend(map.benches.iter().map(|&p| (p, "#8d6e63", 1.0)));
+    dots.extend(map.bus_stops.iter().map(|&p| (p, "#00838f", 2.0)));
+    dots.extend(map.crossings.iter().map(|c| (c.pos, "#ffffff", 1.5)));
+    dots.extend(map.traffic_signals.iter().map(|c| (c.pos, "#ffeb3b", 4.0)));
+    dots.extend(map.pois.iter().map(|p| {
+        let color = match p.kind.as_str() {
+            "bank" | "atm" => "#f9a825",
+            "food" | "bar" => "#d81b60",
+            _ => "#1e88e5",
+        };
+        (p.pos, color, 2.5)
+    }));
+    for ([x, z], color, r) in dots {
+        let _ = write!(
+            s,
+            r##"<circle cx="{x:.1}" cy="{z:.1}" r="{r}" fill="{color}" stroke="#000" stroke-width="0.3"/>"##
+        );
+    }
     let p = map.play_bbox;
     let _ = write!(
         s,
@@ -74,6 +109,7 @@ pub fn render(map: &MapFile) -> String {
         (map.spawn, "#00a000", 10.0, "SPAWN"),
         (map.police_station, "#0030c0", 10.0, "POLICE"),
         (map.garage, "#ff8000", 10.0, "GARAGE"),
+        (map.hospital, "#e53935", 10.0, "HÔPITAL"),
     ]);
     for ([x, z], color, r, label) in points {
         let _ = write!(

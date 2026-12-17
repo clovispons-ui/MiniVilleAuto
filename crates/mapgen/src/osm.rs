@@ -1,13 +1,15 @@
-//! OSM (JSON de l'API, `data/raw/osm_*.json`) : routes carrossables et repères.
+//! OSM (JSON de l'API, `data/raw/osm_*.json`) : routes carrossables, repères et données
+//! urbaines (magasins, arbres, mobilier, passages piétons, feux, chemins, espaces verts).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::buildings::{is_ccw_from_above, orient};
 use crate::projection::project;
 use crate::read_pages;
-use crate::types::{Landmark, Rect, Road};
+use crate::types::{Area, Landmark, Poi, Rect, Road};
 
 /// Valeurs de `highway` gardées (les chemins, trottoirs, pistes cyclables et escaliers non).
 pub const DRIVABLE: [&str; 12] = [
@@ -44,6 +46,32 @@ const LANDMARK_TAGS: [(&str, &str, &str); 5] = [
     ("place", "square", "square"),
 ];
 
+/// Points d'intérêt : tag OSM `(clé, valeur)` → type. `*` accepte toute valeur.
+/// Les pharmacies sont `amenity=pharmacy` dans OSM, mais ce sont des magasins pour le jeu.
+const POI_TAGS: [(&str, &str, &str); 9] = [
+    ("shop", "*", "shop"),
+    ("amenity", "pharmacy", "shop"),
+    ("amenity", "bank", "bank"),
+    ("amenity", "atm", "atm"),
+    ("amenity", "restaurant", "food"),
+    ("amenity", "cafe", "food"),
+    ("amenity", "fast_food", "food"),
+    ("amenity", "bar", "bar"),
+    ("amenity", "pub", "bar"),
+];
+
+/// Espaces verts : tag OSM `(clé, valeur)`.
+const GREEN_TAGS: [(&str, &str); 8] = [
+    ("landuse", "grass"),
+    ("landuse", "village_green"),
+    ("landuse", "meadow"),
+    ("landuse", "recreation_ground"),
+    ("landuse", "forest"),
+    ("leisure", "park"),
+    ("leisure", "garden"),
+    ("leisure", "playground"),
+];
+
 #[derive(Deserialize)]
 struct OsmFile {
     elements: Vec<Element>,
@@ -66,6 +94,11 @@ pub struct Element {
 impl Element {
     fn tag(&self, key: &str) -> Option<&str> {
         self.tags.get(key).map(String::as_str)
+    }
+
+    /// Vrai si l'élément porte le tag `key=value`.
+    pub fn has(&self, key: &str, value: &str) -> bool {
+        self.tag(key) == Some(value)
     }
 }
 
@@ -172,17 +205,107 @@ pub fn landmarks(elements: &[Element], bbox: &Rect) -> Vec<Landmark> {
                 && e.tag("area") == Some("yes")
                 && e.tags.contains_key("name");
             let kind = tagged.or(pedestrian_square.then_some("square"))?;
-            let p = match e.kind.as_str() {
-                "node" => pos.get(&e.id).copied(),
-                "way" => centroid(&e.nodes, &pos),
-                _ => None,
-            }?;
+            let p = element_pos(e, &pos)?;
             bbox.contains(p).then(|| Landmark {
                 kind: kind.to_string(),
                 name: e.tag("name").map(str::to_string),
                 pos: p,
             })
         })
+        .collect()
+}
+
+/// Position d'un élément : le nœud, ou le centroïde d'un way (`None` pour une relation).
+fn element_pos(e: &Element, pos: &HashMap<u64, [f32; 2]>) -> Option<[f32; 2]> {
+    match e.kind.as_str() {
+        "node" => pos.get(&e.id).copied(),
+        "way" => centroid(&e.nodes, pos),
+        _ => None,
+    }
+}
+
+/// Magasins, banques, distributeurs, restaurants et bars situés dans `bbox` (nœuds ou ways).
+/// Seule la catégorie est gardée, jamais le nom : les enseignes du jeu sont génériques.
+pub fn pois(elements: &[Element], bbox: &Rect) -> Vec<Poi> {
+    let pos = node_positions(elements);
+    elements
+        .iter()
+        .filter_map(|e| {
+            let (key, kind, category) = POI_TAGS.iter().find_map(|(k, v, kind)| {
+                let value = e.tag(k)?;
+                (*v == "*" || value == *v).then_some((*k, *kind, value))
+            })?;
+            // Un `shop=no` ou `shop=vacant` n'est pas un magasin ouvert.
+            if key == "shop" && matches!(category, "no" | "vacant" | "yes") {
+                return None;
+            }
+            let p = element_pos(e, &pos)?;
+            bbox.contains(p).then(|| Poi {
+                kind: kind.to_string(),
+                category: category.to_string(),
+                pos: p,
+            })
+        })
+        .collect()
+}
+
+/// Nœuds portant le tag `key=value`, situés dans `bbox`.
+pub fn tagged_nodes(elements: &[Element], bbox: &Rect, key: &str, value: &str) -> Vec<[f32; 2]> {
+    let pos = node_positions(elements);
+    elements
+        .iter()
+        .filter(|e| e.kind == "node" && e.has(key, value))
+        .filter_map(|e| pos.get(&e.id).copied())
+        .filter(|p| bbox.contains(*p))
+        .collect()
+}
+
+/// Ways ouverts choisis par `keep`, en polylignes coupées sur `bbox` (comme `roads`).
+/// Un nœud absent des données compte comme hors zone.
+pub fn lines(
+    elements: &[Element],
+    bbox: &Rect,
+    keep: impl Fn(&Element) -> bool,
+) -> Vec<Vec<[f32; 2]>> {
+    let pos = node_positions(elements);
+    let mut out = Vec::new();
+    for way in elements.iter().filter(|e| e.kind == "way" && keep(e)) {
+        let pts: Vec<Option<[f32; 2]>> = way.nodes.iter().map(|id| pos.get(id).copied()).collect();
+        for run in pts.split(|p| p.is_none_or(|p| !bbox.contains(p))) {
+            if run.len() >= 2 {
+                out.push(run.iter().flatten().copied().collect());
+            }
+        }
+    }
+    out
+}
+
+/// Vrai pour un chemin piéton linéaire : `footway` ou `pedestrian`, sauf les surfaces
+/// (`area=yes`, déjà comptées comme places).
+pub fn is_footway(e: &Element) -> bool {
+    matches!(e.tag("highway"), Some("footway" | "pedestrian")) && !e.has("area", "yes")
+}
+
+/// Espaces verts : ways fermés tagués comme dans `GREEN_TAGS`, de centroïde dans `bbox`.
+/// Pas de découpe : un parc qui déborde reste entier. Anneau ouvert, sens anti-horaire vu
+/// de dessus. Les relations (multipolygones) sont ignorées.
+pub fn green_areas(elements: &[Element], bbox: &Rect) -> Vec<Area> {
+    let pos = node_positions(elements);
+    elements
+        .iter()
+        .filter(|e| e.kind == "way" && GREEN_TAGS.iter().any(|(k, v)| e.has(k, v)))
+        .filter(|e| e.nodes.len() >= 4 && e.nodes.first() == e.nodes.last())
+        .filter_map(|e| {
+            let ring: Vec<[f32; 2]> = e.nodes[1..]
+                .iter()
+                .map(|id| pos.get(id).copied())
+                .collect::<Option<_>>()?;
+            bbox.contains(centroid(&e.nodes, &pos)?).then(|| Area {
+                outer: orient(ring, true),
+                holes: vec![],
+            })
+        })
+        .filter(|a| is_ccw_from_above(&a.outer)) // anneau d'aire nulle : pas de sens, rejeté
         .collect()
 }
 
@@ -332,5 +455,111 @@ mod tests {
             {"highway":"pedestrian","area":"yes","name":"Place Abel Surchamp"}}"#;
         let ls = landmarks(&elements(way), &BIG);
         assert_eq!(find_spawn(&ls).map(|l| l.kind.as_str()), Some("square"));
+    }
+
+    /// Trois nœuds de base (voir `elements`) plus `extra` nœuds tagués à l'origine.
+    fn tagged(extra: &[&str]) -> Vec<Element> {
+        let (lon, lat) = (ORIGIN_LON, ORIGIN_LAT);
+        let nodes: Vec<String> = extra
+            .iter()
+            .enumerate()
+            .map(|(i, tags)| {
+                format!(
+                    r#"{{"type":"node","id":{},"lon":{lon},"lat":{lat},"tags":{{{tags}}}}}"#,
+                    100 + i
+                )
+            })
+            .collect();
+        elements(&nodes.join(","))
+    }
+
+    #[test]
+    fn poi_filter_keeps_category_not_name() {
+        let ps = pois(
+            &tagged(&[
+                r#""shop":"bakery","name":"Boulangerie Réelle""#,
+                r#""amenity":"pharmacy","name":"Pharmacie Réelle""#,
+                r#""amenity":"bank""#,
+                r#""amenity":"atm""#,
+                r#""amenity":"cafe""#,
+                r#""amenity":"pub""#,
+                r#""shop":"vacant""#,
+                r#""amenity":"bench""#,
+            ]),
+            &BIG,
+        );
+        let got: Vec<_> = ps
+            .iter()
+            .map(|p| (p.kind.as_str(), p.category.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("shop", "bakery"),
+                ("shop", "pharmacy"),
+                ("bank", "bank"),
+                ("atm", "atm"),
+                ("food", "cafe"),
+                ("bar", "pub"),
+            ]
+        );
+    }
+
+    #[test]
+    fn poi_way_uses_centroid() {
+        let way = r#"{"type":"way","id":40,"nodes":[1,2,3,1],"tags":{"shop":"clothes"}}"#;
+        let p = &pois(&elements(way), &BIG)[0];
+        assert_eq!(p.category, "clothes");
+        assert!(p.pos[0] > 1.0, "{:?}", p.pos);
+    }
+
+    #[test]
+    fn tagged_nodes_filter_and_bbox() {
+        let els = tagged(&[
+            r#""natural":"tree""#,
+            r#""natural":"tree_row""#,
+            r#""amenity":"bench""#,
+        ]);
+        assert_eq!(tagged_nodes(&els, &BIG, "natural", "tree"), [[0.0, 0.0]]);
+        assert_eq!(tagged_nodes(&els, &BIG, "amenity", "bench").len(), 1);
+        let far = Rect {
+            min: [500.0, 500.0],
+            max: [600.0, 600.0],
+        };
+        assert!(tagged_nodes(&els, &far, "natural", "tree").is_empty());
+    }
+
+    #[test]
+    fn footway_lines_and_clip() {
+        let ways = r#"
+            {"type":"way","id":50,"nodes":[1,2,3],"tags":{"highway":"footway"}},
+            {"type":"way","id":51,"nodes":[1,2],"tags":{"highway":"pedestrian"}},
+            {"type":"way","id":52,"nodes":[1,2,3,1],"tags":{"highway":"pedestrian","area":"yes"}},
+            {"type":"way","id":53,"nodes":[1,2],"tags":{"highway":"residential"}},
+            {"type":"way","id":54,"nodes":[1,2,99],"tags":{"highway":"footway"}}"#;
+        let ls = lines(&elements(ways), &BIG, is_footway);
+        // 50 entier, 51, et 54 sans son nœud absent (99) ; ni la surface 52 ni la route 53.
+        assert_eq!(ls.iter().map(Vec::len).collect::<Vec<_>>(), [3, 2, 2]);
+        let south = Rect {
+            min: [-1000.0, -50.0],
+            max: [1000.0, 50.0],
+        };
+        assert_eq!(lines(&elements(ways), &south, is_footway)[0].len(), 2);
+    }
+
+    #[test]
+    fn green_areas_closed_and_ccw() {
+        let ways = r#"
+            {"type":"way","id":60,"nodes":[1,2,3,1],"tags":{"leisure":"park"}},
+            {"type":"way","id":61,"nodes":[1,3,2,1],"tags":{"landuse":"grass"}},
+            {"type":"way","id":62,"nodes":[1,2,3],"tags":{"landuse":"grass"}},
+            {"type":"way","id":63,"nodes":[1,2,3,1],"tags":{"landuse":"retail"}}"#;
+        let g = green_areas(&elements(ways), &BIG);
+        // 60 et 61 (sens opposés, remis dans le même sens) ; 62 n'est pas fermé, 63 pas vert.
+        assert_eq!(g.len(), 2);
+        assert!(
+            g.iter()
+                .all(|a| a.outer.len() == 3 && is_ccw_from_above(&a.outer))
+        );
     }
 }

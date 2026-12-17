@@ -9,7 +9,7 @@ use geo::{Intersects, Line, LineString, Polygon, coord};
 use petgraph::graph::{NodeIndex, UnGraph};
 use petgraph::unionfind::UnionFind;
 
-use crate::types::{Area, Rect, Road, RoadEdge, RoadGraph};
+use crate::types::{Area, GraphPoint, Rect, Road, RoadEdge, RoadGraph};
 
 /// Morceau praticable d'une route : la route et ses `(id OSM, point)`.
 type Run<'a> = (&'a Road, Vec<(u64, [f32; 2])>);
@@ -108,6 +108,19 @@ impl RoadGraph {
         (0..self.nodes.len() as u32).min_by(|&i, &j| {
             dist(self.nodes[i as usize], pos).total_cmp(&dist(self.nodes[j as usize], pos))
         })
+    }
+
+    /// Rattache chaque point à son nœud le plus proche. Les points à plus de `max_dist` mètres
+    /// de tout nœud (hors de la zone jouable, de l'autre côté de l'eau…) sont jetés.
+    pub fn attach(&self, points: &[[f32; 2]], max_dist: f32) -> Vec<GraphPoint> {
+        points
+            .iter()
+            .filter_map(|&pos| {
+                let node = self.nearest_node(pos)?;
+                (dist(self.nodes[node as usize], pos) <= max_dist)
+                    .then_some(GraphPoint { pos, node })
+            })
+            .collect()
     }
 
     /// Plus court chemin de `from` à `to` (liste de nœuds, extrémités comprises), sens uniques
@@ -338,5 +351,15 @@ mod tests {
         let ratio = length / dist(map.spawn, map.police_station);
         println!("Apparition → commissariat : {length:.0} m, {ratio:.2} × la ligne droite");
         assert!(ratio < 2.5, "chemin trop long : {ratio:.2}");
+    }
+
+    #[test]
+    fn attach_to_nearest_node_within_range() {
+        let g = build(&[road(&[1, 2], &[[0.0, 0.0], [100.0, 0.0]])], ALL);
+        let near_b = g.nearest_node([100.0, 0.0]);
+        let got = g.attach(&[[90.0, 5.0], [10.0, -3.0], [50.0, 200.0]], 40.0);
+        assert_eq!(got.len(), 2, "le point à 200 m est jeté");
+        assert_eq!(Some(got[0].node), near_b);
+        assert_eq!(got[1].pos, [10.0, -3.0]);
     }
 }

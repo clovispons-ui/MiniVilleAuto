@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Version du format. À incrémenter à chaque changement de structure.
-pub const MAP_VERSION: u32 = 3;
+pub const MAP_VERSION: u32 = 4;
 
 /// Contenu complet du fichier de map.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -34,6 +34,46 @@ pub struct MapFile {
     pub police_station: [f32; 2],
     /// Garage de recel `[x, z]`.
     pub garage: [f32; 2],
+    /// Point « hôpital » `[x, z]` placé à la main (aucun hôpital dans la zone OSM).
+    pub hospital: [f32; 2],
+    /// Magasins, banques, distributeurs, restaurants et bars de `data_bbox` (sans leur nom).
+    pub pois: Vec<Poi>,
+    /// Arbres isolés (`natural=tree`) `[x, z]`.
+    pub trees: Vec<[f32; 2]>,
+    /// Alignements d'arbres (`natural=tree_row`), polylignes coupées sur `data_bbox`.
+    pub tree_rows: Vec<Vec<[f32; 2]>>,
+    /// Bancs `[x, z]`.
+    pub benches: Vec<[f32; 2]>,
+    /// Arrêts de bus `[x, z]`.
+    pub bus_stops: Vec<[f32; 2]>,
+    /// Passages piétons, rattachés au nœud du graphe le plus proche.
+    pub crossings: Vec<GraphPoint>,
+    /// Feux tricolores, rattachés au nœud du graphe le plus proche.
+    pub traffic_signals: Vec<GraphPoint>,
+    /// Chemins piétons (`footway`, `pedestrian`), polylignes coupées sur `data_bbox`.
+    pub footways: Vec<Vec<[f32; 2]>>,
+    /// Espaces verts (pelouses, parcs, jardins…), anneaux ouverts comme `Building`.
+    pub green: Vec<Area>,
+}
+
+/// Un point d'intérêt OSM. Le nom n'est jamais exporté (enseignes réelles).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Poi {
+    /// `shop`, `bank`, `atm`, `food` ou `bar`.
+    pub kind: String,
+    /// Valeur du tag OSM d'origine : `bakery`, `pharmacy`, `cafe`, `bank`…
+    pub category: String,
+    /// Position `[x, z]` : le nœud, ou le centroïde des nœuds d'un way.
+    pub pos: [f32; 2],
+}
+
+/// Un point OSM rattaché au graphe routier.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct GraphPoint {
+    /// Position `[x, z]` du nœud OSM.
+    pub pos: [f32; 2],
+    /// Nœud le plus proche dans `RoadGraph::nodes`.
+    pub node: u32,
 }
 
 /// Rectangle aligné sur les axes, en mètres.
