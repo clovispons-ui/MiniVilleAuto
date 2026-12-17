@@ -8,16 +8,20 @@ mod facade;
 mod geometry;
 mod landmarks;
 mod quality;
+mod roads;
 mod roof;
 
 pub use quality::Quality;
 use quality::{apply_quality, spawn_lights};
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use avian3d::prelude::{Collider, CollisionLayers, RigidBody};
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{
+    CompressedImageFormats, ImageAddressMode, ImageSampler, ImageSamplerDescriptor, ImageType,
+};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -31,13 +35,9 @@ use crate::core::{AppState, GameLayer, MapData, RoadGraph};
 #[derive(Component)]
 pub struct Boundary;
 
-/// Fichier de map, lu une fois au démarrage.
-const MAP_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/map/libourne.json"
-);
+/// Dossier `assets/` du dépôt (utilisé par `cargo run`).
+const REPO_ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
 
-const ROAD_Y: f32 = 0.02;
 const WATER_Y: f32 = -1.5;
 /// Retrait du mur invisible par rapport au bord de l'eau (côté terre), et sa hauteur.
 const WATER_SETBACK: f32 = 0.5;
@@ -46,11 +46,13 @@ const BOUNDARY_H: f32 = 4.0;
 const BARRIER_STRIPE: f32 = 1.0;
 const BARRIER_THICK: f32 = 0.3;
 const BARRIER_H: f32 = 1.1;
-/// Côtés des disques posés à chaque sommet de route (bouchent les joints).
-const DISC_SIDES: u32 = 10;
 
 const GROUND_COLOR: Color = Color::srgb(0.76, 0.70, 0.58);
-const ROAD_COLOR: Color = Color::srgb(0.18, 0.18, 0.20);
+/// Teintes multipliées aux textures : asphalte un peu assombri, dalles de trottoir.
+const ASPHALT_TINT: Color = Color::srgb(0.55, 0.55, 0.57);
+const SIDEWALK_TINT: Color = Color::srgb(0.85, 0.83, 0.80);
+const CURB_COLOR: Color = Color::srgb(0.72, 0.71, 0.68);
+const MARKING_COLOR: Color = Color::srgb(0.92, 0.92, 0.90);
 const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
 /// Teintes des façades (une par bâtiment, choisie par hash de l'id) : crème, ocres, gris clair.
 const FACADE_TINTS: [Color; 5] = [
@@ -107,14 +109,19 @@ impl Plugin for MapPlugin {
     }
 }
 
+/// Chemin d'un fichier d'assets lu sans l'`AssetServer` : `assets/` à côté du binaire
+/// (archive de playtest), sinon celui du dépôt (`cargo run`).
+fn asset_file(rel: &str) -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("assets").join(rel)))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(REPO_ASSETS).join(rel))
+}
+
 /// Lit le fichier de map, l'insère comme ressource, puis passe au menu principal.
 fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
-    // Archive de playtest : `assets/` à côté du binaire ; sinon le dépôt (`cargo run`).
-    let packaged = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("assets/map/libourne.json")))
-        .filter(|p| p.is_file());
-    let path = packaged.unwrap_or_else(|| MAP_PATH.into());
+    let path = asset_file("map/libourne.json");
     info!("Map lue dans {}", path.display());
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
@@ -177,6 +184,42 @@ fn facade_image() -> Image {
     image
 }
 
+/// Texture PNG répétée (sol), lue au démarrage avec ses mipmaps calculées sur CPU :
+/// l'`AssetServer` n'en génère pas, et un asphalte sans mipmaps scintille au loin.
+fn tiled_texture(rel: &str) -> Image {
+    let path = asset_file(rel);
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("texture introuvable ({}) : {e}", path.display()));
+    let mut image = Image::from_buffer(
+        &bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::Default,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .expect("texture PNG illisible")
+    .convert(TextureFormat::Rgba8UnormSrgb)
+    .expect("texture PNG non convertible en RGBA 8 bits");
+    let size = image.width();
+    assert!(
+        size.is_power_of_two() && image.height() == size,
+        "{rel} : texture carrée en puissance de 2 attendue"
+    );
+    let level0 = image.data.take().expect("texture PNG sans pixels");
+    let (data, levels) = facade::mip_chain(level0, size as usize);
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    let mut sampler = ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    };
+    sampler.set_anisotropic_filter(FACADE_ANISOTROPY);
+    image.sampler = ImageSampler::Descriptor(sampler);
+    image
+}
+
 /// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
 fn wall_collider(d: &MeshData) -> Option<Collider> {
     let vertices = d.positions.iter().map(|&p| Vec3::from(p)).collect();
@@ -207,13 +250,23 @@ fn spawn_map(
             ..default()
         })
     };
-    let (ground, road, water, roof) = (
+    let (ground, water, roof) = (
         mat(GROUND_COLOR),
-        mat(ROAD_COLOR),
         mat(WATER_COLOR),
         mat(Color::WHITE), // toits : couleur de sommet (tuile)
     );
     let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
+    let (curb, marking) = (mat(CURB_COLOR), mat(MARKING_COLOR));
+    let mut textured = |rel: &str, tint| {
+        materials.add(StandardMaterial {
+            base_color: tint,
+            base_color_texture: Some(images.add(tiled_texture(rel))),
+            perceptual_roughness: 0.95,
+            ..default()
+        })
+    };
+    let asphalt = textured("textures/asphalt.png", ASPHALT_TINT);
+    let sidewalk = textured("textures/sidewalk.png", SIDEWALK_TINT);
 
     // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
     let mut spawn =
@@ -322,26 +375,45 @@ fn spawn_map(
         spawn(&format!("Roofs {cx},{cz}"), roofs, &roof, true);
     }
 
-    // Routes : un quad par segment, un disque par sommet, fusionnés par chunk.
-    let mut roads: HashMap<(i32, i32), MeshData> = HashMap::new();
-    for r in &map.roads {
-        for w in r.points.windows(2) {
-            let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
-            roads
-                .entry(chunk_of(mid))
-                .or_default()
-                .add_road_segment(w[0], w[1], r.width, ROAD_Y);
-        }
-        for p in &r.points {
-            roads
-                .entry(chunk_of(*p))
-                .or_default()
-                .add_disc(*p, r.width / 2.0, DISC_SIDES, ROAD_Y);
-        }
+    // Routes (P27) : chaussée, trottoirs surélevés avec bordure, marquages. Par chunk.
+    let started = std::time::Instant::now();
+    for ((cx, cz), (road, side)) in roads::areas_by_chunk(&map.roads, &map.footways, &map.water) {
+        let (mut flat, mut top, mut curbs) = Default::default();
+        roads::add_area(&mut flat, &road, roads::ROAD_Y);
+        roads::planar_uvs(&mut flat, roads::ASPHALT_TILE);
+        roads::add_area(&mut top, &side, roads::CURB_H);
+        roads::planar_uvs(&mut top, roads::SIDEWALK_TILE);
+        roads::add_curbs(&mut curbs, &side, roads::CURB_H);
+        spawn(&format!("Asphalt {cx},{cz}"), flat, &asphalt, false);
+        spawn(&format!("Sidewalk {cx},{cz}"), top, &sidewalk, false);
+        spawn(&format!("Curb {cx},{cz}"), curbs, &curb, false);
     }
-    for ((cx, cz), data) in roads {
-        spawn(&format!("Roads {cx},{cz}"), data, &road, false);
+    let junctions = roads::junctions(&map.graph);
+    let mut quads = roads::road_lines(&map.roads, &junctions);
+    let lines = quads.len();
+    for c in &map.crossings {
+        quads.extend(roads::zebra(&map.roads, c.pos));
     }
+    let stripes = quads.len() - lines;
+    quads.extend(roads::stop_lines(&map.graph, &map.traffic_signals));
+    let mut marks: HashMap<(i32, i32), MeshData> = HashMap::new();
+    for q in &quads {
+        roads::add_quad(
+            marks
+                .entry(roads::road_chunk_of(roads::quad_center(q)))
+                .or_default(),
+            q,
+            roads::MARK_Y,
+        );
+    }
+    for ((cx, cz), d) in marks {
+        spawn(&format!("Markings {cx},{cz}"), d, &marking, false);
+    }
+    info!(
+        "routes : {lines} morceaux de ligne, {stripes} bandes de zébra, {} lignes d'arrêt, {:.0} ms",
+        quads.len() - lines - stripes,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
 
     // Murs invisibles : couche Building (tout le monde s'y cogne), marqués `Boundary`.
     if let Some(c) = boundary {

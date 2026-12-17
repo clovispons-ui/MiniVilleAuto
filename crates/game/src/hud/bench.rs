@@ -1,7 +1,23 @@
 //! Mesure de performance (`--bench`) : la caméra va à 3 endroits, on relève fps moyen et minimum.
-//! Sortie : lignes `BENCH ...` dans le log. Non utilisé en jeu normal.
+//! Sortie : lignes `BENCH ...` dans le log, et une capture d'écran par endroit dans
+//! `target/bench/`. Non utilisé en jeu normal.
+//!
+//! Draw calls : Bevy 0.20.1 n'a pas de compteur, sauf ses traces `detailed_trace` (feature
+//! qui recompile tout Bevy). Le `RenderDiagnosticsPlugin` ne mesure que des temps et des
+//! statistiques de shaders. On compte donc, dans le monde de rendu, les commandes de dessin
+//! préparées dans les phases 3D (opaque, alpha mask, transparent, ombres) : un appel par lot
+//! multidraw, par bin regroupable et par entité non regroupable, comme `BinnedRenderPhase::render`.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
+use bevy::light::NotShadowCaster;
+use bevy::pbr::Shadow;
 use bevy::prelude::*;
+use bevy::render::render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases, ViewSortedRenderPhases};
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::transform::TransformSystems;
 
 use super::fps::FpsWindow;
@@ -10,6 +26,10 @@ use super::fps::FpsWindow;
 const WARMUP: f32 = 4.0;
 /// Temps de mesure à chaque endroit (s).
 const MEASURE: f32 = 8.0;
+/// Attente avant de quitter, le temps d'écrire la dernière capture (s).
+const EXIT_DELAY: f32 = 1.0;
+/// Dossier des captures d'écran du banc.
+const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench");
 
 /// Endroits : nom, position de l'œil (1,8 m), point visé (centre de la bastide).
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
@@ -35,6 +55,14 @@ pub struct BenchPlugin;
 
 impl Plugin for BenchPlugin {
     fn build(&self, app: &mut App) {
+        // Compteur partagé entre le monde de rendu (écrit) et le monde principal (lu).
+        let draws = DrawCalls::default();
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render
+                .insert_resource(draws.clone())
+                .add_systems(Render, count_draws.in_set(RenderSystems::Prepare));
+        }
+        app.insert_resource(draws);
         // `min_fps` part de l'infini : le `Default` mettrait 0 et fausserait le minimum.
         app.insert_resource(Bench {
             min_fps: f32::INFINITY,
@@ -49,6 +77,44 @@ impl Plugin for BenchPlugin {
             },
         );
     }
+}
+
+/// Commandes de dessin de la dernière frame préparée (toutes vues : caméra et ombres).
+#[derive(Resource, Clone, Default)]
+struct DrawCalls(Arc<AtomicUsize>);
+
+/// Commandes de dessin d'une phase « binned », toutes vues confondues.
+fn binned<B: BinnedPhaseItem>(phases: &ViewBinnedRenderPhases<B>) -> usize {
+    phases
+        .values()
+        .map(|p| {
+            p.multidrawable_meshes.len()
+                + p.batchable_meshes.len()
+                + p.unbatchable_meshes
+                    .values()
+                    .map(|u| u.entities.len())
+                    .sum::<usize>()
+                + p.non_mesh_items
+                    .values()
+                    .map(|n| n.entities.len())
+                    .sum::<usize>()
+        })
+        .sum()
+}
+
+/// Monde de rendu, après le tri des phases : compte les commandes de dessin de la frame.
+fn count_draws(
+    draws: Res<DrawCalls>,
+    opaque: Option<Res<ViewBinnedRenderPhases<Opaque3d>>>,
+    mask: Option<Res<ViewBinnedRenderPhases<AlphaMask3d>>>,
+    shadow: Option<Res<ViewBinnedRenderPhases<Shadow>>>,
+    transparent: Option<Res<ViewSortedRenderPhases<Transparent3d>>>,
+) {
+    let n = opaque.map_or(0, |p| binned(&p))
+        + mask.map_or(0, |p| binned(&p))
+        + shadow.map_or(0, |p| binned(&p))
+        + transparent.map_or(0, |p| p.values().map(|v| v.items.len()).sum());
+    draws.0.store(n, Ordering::Relaxed);
 }
 
 #[derive(Resource, Default)]
@@ -68,11 +134,16 @@ fn run_bench(
     mut bench: ResMut<Bench>,
     time: Res<Time>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
-    meshes: Query<&ViewVisibility, With<Mesh3d>>,
+    meshes: Query<(&ViewVisibility, Has<NotShadowCaster>), With<Mesh3d>>,
+    draws: Res<DrawCalls>,
+    mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(&(name, eye, target)) = SPOTS.get(bench.spot) else {
-        exit.write(AppExit::Success);
+        bench.t += time.delta_secs();
+        if bench.t > EXIT_DELAY {
+            exit.write(AppExit::Success);
+        }
         return;
     };
     for mut cam in &mut cameras {
@@ -100,11 +171,28 @@ fn run_bench(
         return;
     }
     let avg = bench.frames as f32 / measured;
-    let visible = meshes.iter().filter(|v| v.get()).count();
+    let (mut visible, mut casters) = (0, 0);
+    for (v, no_shadow) in &meshes {
+        if v.get() {
+            visible += 1;
+            casters += usize::from(!no_shadow);
+        }
+    }
     info!(
-        "BENCH {name} : moyen {avg:.1} fps, min {:.1} fps, meshes visibles {visible}",
-        bench.min_fps
+        "BENCH {name} : moyen {avg:.1} fps, min {:.1} fps, meshes visibles {visible}, \
+         draw calls {} (borne haute {} = {visible} + {casters} ombres)",
+        bench.min_fps,
+        draws.0.load(Ordering::Relaxed),
+        visible + casters
     );
+    let file = format!("{SHOTS_DIR}/{}.png", bench.spot + 1);
+    if let Err(e) = std::fs::create_dir_all(SHOTS_DIR) {
+        warn!("capture du banc impossible ({SHOTS_DIR}) : {e}");
+    } else {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(file));
+    }
     bench.spot += 1;
     bench.t = 0.0;
     bench.frames = 0;

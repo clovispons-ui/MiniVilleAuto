@@ -97,8 +97,14 @@ pub fn facade_atlas() -> (Vec<u8>, u32) {
             level.push(255);
         }
     }
+    mip_chain(level, s)
+}
+
+/// Ajoute à une image RGBA carrée `size` × `size` (côté en puissance de 2) ses niveaux de
+/// mipmap à la suite (moyenne 2 × 2), jusqu'à 1 × 1. Renvoie `(données, nombre de niveaux)`.
+pub fn mip_chain(mut level: Vec<u8>, size: usize) -> (Vec<u8>, u32) {
     let mut data = level.clone();
-    let (mut size, mut levels) = (s, 1);
+    let (mut size, mut levels) = (size, 1);
     while size > 1 {
         let half = size / 2;
         let mut next = Vec::with_capacity(half * half * 4);
@@ -308,6 +314,16 @@ mod tests {
             .map(|i| building_hash(&format!("BATIMENT{i:04}")) % 5)
             .collect();
         assert_eq!(tints.len(), 5);
+    }
+
+    #[test]
+    fn mip_chain_averages_2x2() {
+        // 2 × 2 : noir, blanc, blanc, noir → niveau 1 gris moyen.
+        let px = |v: u8| [v, v, v, 255];
+        let level: Vec<u8> = [0, 255, 255, 0].into_iter().flat_map(px).collect();
+        let (data, levels) = mip_chain(level, 2);
+        assert_eq!(levels, 2);
+        assert_eq!(&data[16..], &[128, 128, 128, 255]);
     }
 
     #[test]

@@ -1,8 +1,6 @@
-//! Géométrie pure du rendu de la map (sans Bevy) : murs, polygones, routes, disques.
+//! Géométrie pure du rendu de la map (sans Bevy) : murs, façades, polygones.
 //!
 //! Repère : Y vers le haut, X vers l'est, Z vers le sud. Les points 2D sont `[x, z]`.
-
-use std::f32::consts::TAU;
 
 use super::facade::{facade_bands, facade_u};
 
@@ -159,41 +157,6 @@ impl MeshData {
             self.push_triangle([p(t[0]), p(t[1]), p(t[2])], [0.0, 1.0, 0.0]);
         }
     }
-
-    /// Un quad de largeur `width` le long du segment `a` → `b`, à la hauteur `y`.
-    pub fn add_road_segment(&mut self, a: [f32; 2], b: [f32; 2], width: f32, y: f32) {
-        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
-        let len = dx.hypot(dz);
-        if len < 1e-4 {
-            return;
-        }
-        let h = width / 2.0;
-        let (nx, nz) = (-dz / len * h, dx / len * h);
-        let p = |x: f32, z: f32| [x, y, z];
-        let (a0, a1) = (p(a[0] + nx, a[1] + nz), p(a[0] - nx, a[1] - nz));
-        let (b0, b1) = (p(b[0] + nx, b[1] + nz), p(b[0] - nx, b[1] - nz));
-        let up = [0.0, 1.0, 0.0];
-        self.push_triangle([a0, a1, b1], up);
-        self.push_triangle([a0, b1, b0], up);
-    }
-
-    /// Disque (polygone régulier à `sides` côtés) à plat, normale vers le haut.
-    pub fn add_disc(&mut self, center: [f32; 2], radius: f32, sides: u32, y: f32) {
-        let pt = |i: u32| {
-            let t = TAU * i as f32 / sides as f32;
-            [
-                center[0] + radius * t.cos(),
-                y,
-                center[1] + radius * t.sin(),
-            ]
-        };
-        for i in 0..sides {
-            self.push_triangle(
-                [[center[0], y, center[1]], pt(i), pt(i + 1)],
-                [0.0, 1.0, 0.0],
-            );
-        }
-    }
 }
 
 /// Chunk `(cx, cz)` qui contient le point `[x, z]`.
@@ -241,8 +204,6 @@ mod tests {
         let mut m = MeshData::default();
         m.add_walls(&SQUARE, 5.0);
         m.add_flat_polygon(&SQUARE, &[], 5.0);
-        m.add_road_segment([0.0, 0.0], [10.0, 0.0], 4.0, 0.02);
-        m.add_disc([0.0, 0.0], 2.0, 10, 0.02);
         for (t, n) in m.indices.chunks(3).zip(m.normals.chunks(3)) {
             let [a, b, c] = [0, 1, 2].map(|i| m.positions[t[i] as usize]);
             let (u, v) = (

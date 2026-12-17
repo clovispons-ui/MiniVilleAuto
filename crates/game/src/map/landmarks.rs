@@ -222,7 +222,8 @@ mod tests {
 
     #[test]
     fn real_map_landmarks_are_found() {
-        let text = std::fs::read_to_string(super::super::MAP_PATH).expect("map générée");
+        let text = std::fs::read_to_string(super::super::asset_file("map/libourne.json"))
+            .expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
         assert_eq!(stone_buildings(&map).len(), 2, "hôtel de ville et gare");
         let d = church_mesh(&map).expect("clocher");
