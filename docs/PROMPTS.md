@@ -443,3 +443,278 @@ Prompt P25 — release. Périmètre : README.md, tools/package.sh, Cargo.toml (v
 4. Tag v1.0.0 en local. Je pousserai le tag moi-même.
 Acceptation : l'archive se lance sur une machine propre (seulement les dépendances apt). La CI est verte. Le README suffit à un inconnu pour jouer.
 ```
+
+---
+
+# Phase 2 — vers un monde libre (P26 à P50)
+
+Plan détaillé : `docs/PLAN2.md`. Mêmes règles que la phase 1 : une session par prompt, R1 à R5 réutilisables.
+Chaque prompt se termine par le banc de perf : `cargo run -p game --release -- --bench --no-vsync` doit donner ≥ 45 fps de moyenne, jamais < 30, et < 500 draw calls (mesure ajoutée en P27).
+Marques, enseignes et noms : toujours inventés par nous. Ni vraie marque ou enseigne, ni nom repris de GTA.
+
+**Étape 0 (humain, avant P26).** Joue une vraie session de 12 min en `--release` et note tes 3 frustrations principales dans `playtests/<date>/notes.md`.
+
+## M4 — Une ville qui ressemble à une ville
+
+### P26 — mapgen v4 : données urbaines OSM
+
+```text
+Prompt P26 — données urbaines. Périmètre : crates/mapgen/, assets/map/, la vérification de version dans src/map/mod.rs.
+1. Exporte de data/raw/osm_000.json (sans rien retélécharger) : magasins (catégorie `shop` seule, jamais le nom), banques, distributeurs, restaurants et bars ; arbres et alignements d'arbres ; bancs ; arrêts de bus ; passages piétons et feux, rattachés au nœud du graphe le plus proche ; footway/pedestrian ; espaces verts (landuse=grass, leisure=park…).
+2. Place à la main un point « hôpital » (il n'y en a pas dans OSM), comme le garage de recel.
+3. MAP_VERSION 3 → 4, map régénérée dans ce prompt. Le SVG d'aperçu montre les nouveaux éléments.
+4. Tests des filtres de tags, sur le modèle des tests existants de osm.rs.
+Acceptation : le SVG montre arbres, magasins et feux. Le jeu se charge sans changement visible.
+```
+
+### P27 — Routes réalistes
+
+```text
+Prompt P27 — routes. Périmètre : src/map/ (nouveau roads.rs), src/hud/bench.rs (draw calls), assets/textures/, assets/CREDITS.md.
+1. Ne télécharge rien. Indique-moi les textures ambientCG CC0 (asphalte, pavés de trottoir, en 1K) et où les mettre. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Asphalte avec UV en mètres. Trottoirs : bande visuelle surélevée de 0,15 m avec bordure (pas de collider, le terrain reste plat).
+3. Marquages : axe discontinu selon la largeur et la classe, lignes de rive, zébras aux passages OSM, ligne d'arrêt aux feux. Tout est fusionné par chunk (MeshData, chunk_of).
+4. Lis dans la source de Bevy 0.20.1 comment compter les draw calls (diagnostics de rendu), puis affiche le compte dans la sortie de --bench.
+Acceptation : cours Tourny, place Joffre et les quais sont reconnaissables. < 500 draw calls.
+```
+
+### P28 — Végétation et mobilier
+
+```text
+Prompt P28 — props. Périmètre : src/map/ (nouveau props.rs), src/core.rs (ressource des feux), assets/models/props/, assets/CREDITS.md.
+1. Ne télécharge rien. Propose les modèles CC0 (Kenney City Kit Roads : lampadaire, feu, banc, abribus ; Kenney Nature Kit ou Quaternius : 2-3 arbres) et où les mettre. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Arbres OSM et alignements, lampadaires tous les ~25 m le long des routes, feux tricolores aux 14 nœuds OSM, bancs et abribus.
+3. Cycle des feux (rouge/orange/vert par carrefour) dans une ressource de core.rs, que le trafic lira en P34. La logique du cycle est une fonction pure testée.
+4. Vérifie que Bevy regroupe bien les instances (même mesh et même matériau) dans le compte des draw calls. Sinon, fusionne par chunk.
+Acceptation : les rues bordées d'arbres de la carte en ont en jeu. Les feux changent de couleur. < 500 draw calls.
+```
+
+### P29 — Vitrines, enseignes, police de caractères
+
+```text
+Prompt P29 — vitrines. Périmètre : src/map/facade.rs, src/map/mod.rs, src/hud/, assets/fonts/, assets/CREDITS.md.
+1. Ne télécharge rien. Propose une police CC0 qui a les accents français et « ★ » (vérifie d'abord dans Kenney Fonts) et où la mettre. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Le rez-de-chaussée des bâtiments qui portent un magasin (P26) reçoit une vitrine et une enseigne : un pictogramme par catégorie dans l'atlas, plus un texte générique (« BOULANGERIE ») rastérisé sur CPU comme facade_atlas(). Banques : façade distincte, nom inventé.
+3. HUD : la nouvelle police rend les accents et les étoiles « ★ ».
+Acceptation : depuis la rue, on repère une pharmacie, une boulangerie, une banque. fps inchangés.
+```
+
+### P30 — Jour/nuit et météo
+
+```text
+Prompt P30 — ambiance. Périmètre : nouveau plugin src/world/, src/map/quality.rs, src/core.rs (TimeOfDay), src/vehicle/ (phares).
+1. TimeOfDay : journée de 24 min, réglable dans l'inspecteur. Le soleil tourne et reste la seule lumière à ombre. Le ciel, le brouillard et l'ambiante sont interpolés par une fonction pure testée.
+2. Nuit : fenêtres, vitrines et lampadaires émissifs ; phares de la voiture du joueur en deux spots sans ombre.
+3. Pluie aléatoire : traits instanciés autour de la caméra, sol moins rugueux pour l'effet mouillé.
+Acceptation : un cycle complet aube → nuit est crédible. ≥ 45 fps de nuit sous la pluie.
+```
+
+### P31 — Catalogue de véhicules et marques inventées
+
+```text
+Prompt P31 — véhicules. Périmètre : src/vehicle/, src/police/ (Handling), src/core.rs (VehicleKind, Handling), assets/models/cars/, assets/CREDITS.md.
+1. Ne télécharge rien. Le dépôt n'a que 4 .glb du Car Kit Kenney. Demande-moi de retélécharger le pack et de te lister ses .glb, puis choisissons ensemble : sportive, SUV de luxe, voiture de course, taxi, camionnette, camion, ambulance (et une moto CC0 si j'en trouve une). ARRÊTE-TOI jusqu'à ma confirmation.
+2. 5 à 6 marques fictives inventées, avec un nom et une couleur signature. Peintures : copies recolorées de colormap.png au démarrage (vérifie d'abord la zone de carrosserie de l'atlas).
+3. VehicleTuning devient un composant Handling par modèle. La valeur de recel dépend de la rareté.
+4. Voitures garées tirées selon le quartier : plus de luxe près des quais et de la place.
+Acceptation : on reconnaît une supercar d'une camionnette à l'œil et au volant. fps ≥ 45 avec 80 voitures.
+```
+
+### P32 — Sensations de conduite et dégâts
+
+```text
+Prompt P32 — sensations. Périmètre : src/vehicle/, src/player/ (caméra), src/audio/, src/core.rs (VehicleHealth).
+Lis playtests/<date>/notes.md (Étape 0) avant de régler la conduite.
+1. Roues qui tournent et braquent (nœuds wheel-* des .glb). Roulis et tangage visuels de la scène enfant : la physique reste verrouillée.
+2. Traces de pneus et fumée au frein à main. Caméra : champ de vision qui suit la vitesse, tremblement aux chocs. Klaxon.
+3. VehicleHealth : fumée, puis feu, puis voiture inutilisable. La perte de santé est une fonction pure testée.
+Acceptation : la conduite est notée ≥ 4/5 par l'humain. fps inchangés.
+```
+
+## M5 — Une ville vivante
+
+### P33 — Minimap, carte, GPS
+
+```text
+Prompt P33 — minimap. Périmètre : src/hud/ (nouveau minimap.rs).
+1. Carte (routes, eau, bâtiments) rastérisée sur CPU au démarrage dans une Image, comme facade_atlas(). Pas de seconde caméra.
+2. Minimap ronde qui tourne avec le joueur : icônes garage, banques, magasins, commissariat, objectif, polices proches.
+3. Touche M : carte plein écran, clic pour poser un point de passage. Itinéraire A* sur RoadGraph, tracé sur la minimap.
+4. La distance du garage affichée en texte disparaît.
+Acceptation : on trouve le garage et un point choisi avec la seule minimap. fps inchangés.
+```
+
+### P34 — Trafic
+
+```text
+Prompt P34 — trafic. Périmètre : nouveau plugin src/traffic/, src/core.rs (marqueur Traffic), src/vehicle/ (car-jacking).
+1. 25 à 40 voitures civiles dans un anneau autour du joueur, qui apparaissent et disparaissent hors de vue (constantes en haut du plugin).
+2. Conduite à droite (décalage d'un quart de largeur), sens uniques respectés, arrêt au rouge (ressource de P28), distance gardée avec la voiture de devant (lancer de rayon avian, lis l'API 0.8.0). Elles conduisent via VehicleInput et les fonctions pures de police/ai.rs.
+3. Car-jacking : E près d'une voiture arrêtée sort le conducteur, crime CarJack.
+4. Tests purs : voie choisie à un carrefour, règle d'arrêt.
+Acceptation : un carrefour à feux fonctionne. Pas de bouchon permanent ni de voiture coincée sur 5 min. ≥ 45 fps.
+```
+
+### P35 — Piétons
+
+```text
+Prompt P35 — piétons. Périmètre : nouveau plugin src/npc/, assets/models/character/, assets/CREDITS.md.
+1. Ne télécharge rien. Le dépôt n'a que texture-a.png. Indique-moi quelles autres textures ou quels personnages du pack Blocky Characters (CC0) récupérer. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Environ 40 piétons sur les trottoirs (bords de route décalés) et les footway de P26. Ils réutilisent le modèle animé de player/.
+3. Ils fuient un véhicule rapide. Un piéton renversé est projeté et tombe : crime.
+Acceptation : les rues du centre paraissent habitées. ≥ 45 fps.
+```
+
+### P36 — Audio vivant et radio
+
+```text
+Prompt P36 — audio. Périmètre : src/audio/, assets/sounds/, assets/music/, assets/CREDITS.md.
+1. Ne télécharge rien. Indique-moi les sons CC0 (ambiance de ville jour et nuit, klaxon, pas, pluie) et 6 à 9 morceaux CC0 (OpenGameArt filtré CC0) pour 2 ou 3 stations de radio. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Ambiance selon TimeOfDay et la météo. Klaxons du trafic. Pas du joueur.
+3. Radio en voiture, changement de station avec une touche, nom de la station affiché.
+Acceptation : la ville s'entend sans la regarder. Rien ne sature.
+```
+
+## M6 — Monde libre, argent, lieux
+
+### P37 — Monde libre et sauvegarde
+
+```text
+Prompt P37 — monde libre. Périmètre : src/session/, src/core.rs, src/hud/ (y compris le test de parcours des menus de hud/menu.rs).
+La suppression dans core.rs est autorisée par PLAN2.md (architecture).
+1. Retire le chrono, AppState::SessionEnd, SessionClock et le meilleur score. Mets à jour le test de parcours des menus.
+2. Money persistant. Sauvegarde JSON (position, argent, heure, propriétés, véhicules du garage) sur le modèle de hud/settings.rs (parse, to_json), avec tests. Menu : Continuer, Nouvelle partie.
+3. Le receleur passe des commandes : un modèle précis, avec une prime. Arrestation : perte d'un pourcentage de l'argent.
+4. Télémétrie : session_end devient un échantillon périodique. Mets PLAYTEST.md à jour.
+Acceptation : je quitte, je relance, « Continuer » me remet au même endroit avec le même argent.
+```
+
+### P38 — Intérieurs
+
+```text
+Prompt P38 — intérieurs. Périmètre : nouveau plugin src/interior/, assets/models/furniture/, assets/CREDITS.md.
+1. Ne télécharge rien. Indique-moi les modèles du Kenney Furniture Kit (CC0) utiles et où les mettre. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Porte marquée sur la façade côté rue des lieux choisis. E → fondu → intérieur générique par type (magasin, banque, maison, garage), construit hors de la carte. Ressortir ramène devant la porte.
+3. Le niveau de recherche continue à l'intérieur. Seuls les lieux marqués ont un intérieur.
+Acceptation : j'entre et je sors d'un magasin et d'une banque sans bug de caméra ni de collision.
+```
+
+### P39 — Maison et garage du joueur
+
+```text
+Prompt P39 — propriétés. Périmètre : src/interior/, src/session/, src/hud/.
+1. Planques à acheter, avec icônes sur la minimap. Dormir fait avancer l'heure et sauvegarde.
+2. Le garage stocke N véhicules (modèle et peinture sauvegardés) et les fait réapparaître devant la porte.
+Acceptation : j'achète une planque, j'y gare une supercar, je relance le jeu : elle est toujours là.
+```
+
+### P40 — Magasins, concession, carrosserie
+
+```text
+Prompt P40 — achats. Périmètre : src/interior/, src/session/, src/hud/ (menus d'achat), src/player/ (tenue).
+1. Supérette (soins), vêtements (texture du personnage), concession (acheter une voiture fictive), carrosserie (repeindre fait retomber les étoiles si aucune police ne voit), armurerie fictive placée à la main (achats activés en P42).
+2. Prix dans des constantes, logique d'achat pure et testée.
+Acceptation : chaque magasin vend quelque chose. L'argent baisse et la sauvegarde le garde.
+```
+
+## M7 — Combat et police complète
+
+### P41 — Santé, corps à corps, mort
+
+```text
+Prompt P41 — corps à corps. Périmètre : nouveau plugin src/combat/, src/core.rs (Health, Damage, CrimeKind), src/player/, src/npc/, src/hud/.
+1. Health du joueur et des piétons, barre de vie au HUD.
+2. Coups de poing et de pied avec les clips attack-melee-* et attack-kick-* de character.glb.
+3. À 0 PV : clip die, bandeau « Hors service », fondu, réapparition à l'hôpital (point de P26), perte d'argent.
+4. Frapper quelqu'un est un crime (Assault). Règles de dégâts pures et testées.
+Acceptation : je frappe un piéton, il tombe, j'ai une étoile. Je meurs et je réapparais à l'hôpital.
+```
+
+### P42 — Armes à feu et visée
+
+```text
+Prompt P42 — armes. Périmètre : src/combat/, src/player/ (caméra par-dessus l'épaule), src/interior/ (armurerie), assets/models/weapons/, assets/sounds/, assets/CREDITS.md.
+1. Ne télécharge rien. Propose les armes CC0 (Quaternius Ultimate Guns : pistolet, pistolet-mitrailleur, fusil à pompe) et les sons de tir CC0. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Clic droit pour viser (caméra épaule), clic gauche pour tirer, clips holding-*-shoot. Tir instantané par SpatialQuery : lis l'API d'avian 0.8.0 avant.
+3. Éclair de bouche, impacts, munitions, roue des armes, tir depuis la voiture. Achat à l'armurerie.
+Acceptation : je vise et je touche une cible à 20 m. Les munitions s'épuisent. ≥ 45 fps en fusillade.
+```
+
+### P43 — IA de combat
+
+```text
+Prompt P43 — IA de combat. Périmètre : src/npc/, src/police/, src/combat/, src/vehicle/.
+1. Les piétons fuient les coups de feu.
+2. À 3 étoiles ou plus, la police descend de voiture et tire (précision et cadence en constantes).
+3. Une voiture à 0 PV (P32) explose : dégâts de zone, carcasse.
+Acceptation : une fusillade avec la police est tendue mais gagnable. Les explosions blessent ce qui est proche.
+```
+
+### P44 — Police 5 étoiles
+
+```text
+Prompt P44 — 5 étoiles. Périmètre : src/police/ (dont rules.rs), src/core.rs (WantedLevel), src/hud/, assets/models/.
+1. Ne télécharge rien. Propose un hélicoptère CC0 s'il en existe un. Sinon, on le génère (boîtes et rotor). ARRÊTE-TOI jusqu'à ma confirmation.
+2. MAX_STARS = 5, règles pures étendues avec leurs tests.
+3. Barrages sur le chemin A* à 3 étoiles. Hélicoptère avec projecteur (spot sans ombre) à 4 étoiles. Unités d'élite à 5 étoiles.
+4. Zone de recherche tracée sur la minimap.
+Acceptation : 5 étoiles sont très dures à semer, mais pas impossibles. ≥ 45 fps à 5 étoiles.
+```
+
+## M8 — Braquages et missions
+
+### P45 — Braquage de magasin
+
+```text
+Prompt P45 — braquage de magasin. Périmètre : nouveau plugin src/mission/, src/interior/, src/combat/.
+1. Viser le caissier : la caisse se remplit sur un chrono. L'alarme part après un délai aléatoire. Les étoiles dépendent du temps passé.
+2. Fonctionne dans tous les magasins à intérieur. Règles pures testées (butin, alarme, étoiles).
+Acceptation : un braquage dure 20 à 40 s et finit par une fuite.
+```
+
+### P46 — Braquage de banque
+
+```text
+Prompt P46 — braquage de banque. Périmètre : src/mission/, src/interior/, src/police/.
+1. Plusieurs phases : entrée, otages maîtrisés, coffre percé sur un chrono, alarme, fuite à 3 étoiles minimum, gros butin.
+2. Un braquage par banque et par jour de jeu. Phases en machine à états pure et testée.
+Acceptation : le braquage complet se joue en 3 à 5 min, et l'échec est possible.
+```
+
+### P47 — Moteur de missions
+
+```text
+Prompt P47 — missions. Périmètre : src/mission/, assets/missions/*.json, src/hud/.
+1. Étapes décrites en JSON : aller à, voler tel modèle, livrer, éliminer, semer la police, chrono. Lecteur testé.
+2. Un PNJ donneur de mission, des marqueurs sur la minimap, des textes à l'écran.
+3. 3 missions jouables, aux noms et personnages inventés.
+Acceptation : les 3 missions se finissent. L'échec relance l'étape.
+```
+
+### P48 — Missions et mise en scène
+
+```text
+Prompt P48 — histoire. Périmètre : src/mission/, assets/missions/, src/player/ (caméra scriptée).
+1. 3 missions de plus, qui forment un petit arc narratif à Libourne.
+2. Caméra scriptée et sous-titres au début et à la fin des missions.
+Acceptation : les 6 missions s'enchaînent et racontent une histoire.
+```
+
+### P49 — Activités annexes
+
+```text
+Prompt P49 — activités. Périmètre : src/mission/, src/hud/ (téléphone).
+1. Courses de rue chronométrées dans la bastide (record sauvegardé), livraisons et taxi.
+2. Téléphone simplifié : des contacts qui proposent les missions et les activités.
+Acceptation : 3 activités rejouables, chacune payée selon la performance.
+```
+
+### P50 — Perf, playtest n°3, v2.0.0
+
+```text
+Prompt P50 — livraison 2.0. Périmètre : constantes de réglage, docs/, README.md, tools/package.sh, Cargo.toml (version).
+1. Passe de perf sur l'Iris Xe avec trafic, piétons, nuit et pluie. Coupe dans Quality::Low si besoin.
+2. Après le playtest n°3 (PLAYTEST.md adapté au monde libre) et R4 : applique les réglages que je valide.
+3. Version 2.0.0, README à jour, archive testée dans un dossier vierge. Bilan dans PROGRESS.md par rapport à PLAN2.md.
+Acceptation : ≥ 45 fps de moyenne en partie réelle. L'archive se lance sur une machine propre.
+```

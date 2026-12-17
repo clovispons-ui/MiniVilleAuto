@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 16/12/2026 (P25).
+Dernière mise à jour : 17/12/2026 (plan de la phase 2).
 
 ## Prompts
 
@@ -31,8 +31,34 @@ Dernière mise à jour : 16/12/2026 (P25).
 | P23 | Menus, pause, crédits, options | mergé (16/12/2026) |
 | P24 | Réglages après playtest | mergé (16/12/2026) |
 | P25 | Livraison | mergé (16/12/2026) |
+| Étape 0 | Une vraie session de 12 min jouée par l'humain, 3 frustrations notées | à faire (humain) |
+| P26 | mapgen v4 : données urbaines OSM | à faire |
+| P27 | Routes réalistes | à faire |
+| P28 | Végétation et mobilier | à faire |
+| P29 | Vitrines, enseignes, police de caractères | à faire |
+| P30 | Jour/nuit et météo | à faire |
+| P31 | Catalogue de véhicules et marques inventées | à faire |
+| P32 | Sensations de conduite et dégâts | à faire |
+| P33 | Minimap, carte, GPS | à faire |
+| P34 | Trafic | à faire |
+| P35 | Piétons | à faire |
+| P36 | Audio vivant et radio | à faire |
+| P37 | Monde libre et sauvegarde | à faire |
+| P38 | Intérieurs | à faire |
+| P39 | Maison et garage du joueur | à faire |
+| P40 | Magasins, concession, carrosserie | à faire |
+| P41 | Santé, corps à corps, mort | à faire |
+| P42 | Armes à feu et visée | à faire |
+| P43 | IA de combat | à faire |
+| P44 | Police 5 étoiles | à faire |
+| P45 | Braquage de magasin | à faire |
+| P46 | Braquage de banque | à faire |
+| P47 | Moteur de missions | à faire |
+| P48 | Missions et mise en scène | à faire |
+| P49 | Activités annexes | à faire |
+| P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 25/25 (Avancement — projet : 100 %).
+Prompts mergés sur `main` : 25/50 (Avancement — projet : 50 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 

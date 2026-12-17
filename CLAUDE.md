@@ -1,7 +1,7 @@
 # CLAUDE.md — MiniVilleAuto
 
 Jeu solo en monde ouvert, inspiré de GTA et simplifié, sur la carte réelle de la bastide de Libourne (Gironde).
-Rust + Bevy, Linux x86_64 (Vulkan). Le plan complet est dans `docs/PLAN.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
+Rust + Bevy, Linux x86_64 (Vulkan). Le plan de la phase 1 (P01 à P25, livrée en v1.0.0) est dans `docs/PLAN.md`, celui de la phase 2 (P26 à P50, monde libre) dans `docs/PLAN2.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
 
 Le développeur humain débute en Rust. Il relit et teste tout. Tu écris le code. Explique toujours tes changements simplement, en français.
 
@@ -17,6 +17,8 @@ Le développeur humain débute en Rust. Il relit et teste tout. Tu écris le cod
 | geo | 0.34.x | géométrie 2D (simplification, aire, union, clipping) |
 | earcut ou earcutr | 0.4.x / 0.5.x | triangulation des toits |
 | serde, serde_json | 1.x | lecture des données et du fichier de map |
+
+Assets CC0 prévus en phase 2 (téléchargés par l'humain, voir `docs/PLAN2.md`) : textures ambientCG, Kenney City Kit, Nature Kit, Furniture Kit, Fonts, Car Kit complet, Blocky Characters, Quaternius Ultimate Guns.
 
 Ne change jamais la version de Bevy ni celle d'avian3d. N'ajoute aucune dépendance absente de ce tableau sans l'annoncer, la justifier et attendre l'accord de l'humain.
 
@@ -75,6 +77,12 @@ crates/game/     binaire Bevy. Un plugin par dossier :
   src/hud/         HUD, menus, crédits
   src/session/     timer, score, garage de recel, télémétrie
   src/audio/       sons (ajouté en P22)
+  src/world/       heure, soleil, ciel, météo (P30)
+  src/traffic/     voitures civiles sur le graphe (P34)
+  src/npc/         piétons (P35)
+  src/combat/      santé, corps à corps, armes (P41 à P43)
+  src/interior/    intérieurs, propriétés, magasins (P38 à P40)
+  src/mission/     braquages, missions, activités (P45 à P49)
 data/raw/        snapshots bruts (OSM via Overpass, BD TOPO via WFS IGN), commités
 assets/          map générée, modèles CC0, sons CC0
 tools/           scripts de récupération des données
@@ -139,7 +147,7 @@ Moins de 500 draw calls : les bâtiments sont fusionnés par chunk de 100 m. Bro
 9. Ne merge pas. Attends le « OK merge » de l'humain. Ensuite : merge sur `main` en fast-forward, puis `git push`.
 
 **Avancement, toujours affiché.** Chaque message à l'humain (points d'étape comme message final) commence par une ligne :
-`Avancement — prompt PNN : X % · projet : Y % (N/25 prompts mergés)`.
+`Avancement — prompt PNN : X % · projet : Y % (N/50 prompts mergés)`.
 - X % : part faite du prompt en cours, estimée sur ses tâches et sur les étapes 1 à 10 ci-dessus.
-- Y % : prompts mergés sur `main` divisés par 25 (P01 à P25 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
+- Y % : prompts mergés sur `main` divisés par 50 (P01 à P50 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
 - Sans prompt en cours, écris `prompt : aucun`.
