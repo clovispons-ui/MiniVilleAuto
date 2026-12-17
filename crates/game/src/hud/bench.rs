@@ -1,4 +1,4 @@
-//! Mesure de performance (`--bench`) : la caméra va à 3 endroits, on relève fps moyen et minimum.
+//! Mesure de performance (`--bench`) : la caméra va à 4 endroits, on relève fps moyen et minimum.
 //! Sortie : lignes `BENCH ...` dans le log, et une capture d'écran par endroit dans
 //! `target/bench/`. Non utilisé en jeu normal.
 //!
@@ -33,7 +33,9 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 
 /// Endroits : nom, position de l'œil (1,8 m), point visé (centre de la bastide).
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
-const SPOTS: [(&str, Vec3, Vec3); 3] = [
+/// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
+/// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
+const SPOTS: [(&str, Vec3, Vec3); 4] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -48,6 +50,11 @@ const SPOTS: [(&str, Vec3, Vec3); 3] = [
         "Bord est",
         Vec3::new(540.0, 1.8, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
+    ),
+    (
+        "Cours Tourny (vue haute)",
+        Vec3::new(235.0, 28.0, -15.0),
+        Vec3::new(272.0, 0.0, -62.0),
     ),
 ];
 

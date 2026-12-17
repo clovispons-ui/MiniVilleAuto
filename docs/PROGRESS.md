@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 17/12/2026 (P26 mergé).
+Dernière mise à jour : 17/12/2026 (P27 mergé).
 
 ## Prompts
 
@@ -33,7 +33,7 @@ Dernière mise à jour : 17/12/2026 (P26 mergé).
 | P25 | Livraison | mergé (16/12/2026) |
 | Étape 0 | Une vraie session de 12 min jouée par l'humain, 3 frustrations notées | à faire (humain) |
 | P26 | mapgen v4 : données urbaines OSM | mergé (17/12/2026) |
-| P27 | Routes réalistes | à faire |
+| P27 | Routes réalistes | mergé (17/12/2026) |
 | P28 | Végétation et mobilier | à faire |
 | P29 | Vitrines, enseignes, police de caractères | à faire |
 | P30 | Jour/nuit et météo | à faire |
@@ -58,13 +58,68 @@ Dernière mise à jour : 17/12/2026 (P26 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 26/50 (Avancement — projet : 52 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 27/50 (Avancement — projet : 54 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P27 — Routes réalistes
+
+**Statut : mergé (17/12/2026).** L'humain a autorisé les téléchargements pour cette session (« tu télécharges ce que tu veux ») : l'étape 1 du prompt (« ARRÊTE-TOI ») est sautée. Merge local selon les règles de l'autopilote, sans push.
+
+### Fait
+
+- `assets/textures/` : 3 textures ambientCG CC0, carte de couleur 1K convertie en PNG (le décodeur JPEG de Bevy n'est pas activé) : `asphalt.png` (Asphalt031), `sidewalk.png` (PavingStones037, pavés gris en chevrons), `ground.png` (PavingStones126A, dalles de pierre). Listées dans `assets/CREDITS.md`.
+- `map/roads.rs` (nouveau, géométrie pure, 7 tests) :
+  - chaussée = union des routes élargies de leur demi-largeur (`geo::Buffer`, joints arrondis) ;
+  - trottoirs = bande de 2 m autour des routes (sauf `service`) + chemins piétons OSM de 2,5 m, moins la chaussée et l'eau ; surélevés de 0,15 m, avec une bordure verticale ; visuels seulement (pas de collider) ;
+  - calcul par chunk de route de 200 m, avec les seules routes proches (marge 12 m), puis découpe au carré du chunk ;
+  - marquages : axe discontinu 3 m / 5 m (double sens, largeur ≥ 6 m), lignes de rive (primary, secondary, tertiary de 8 m et plus), coupés dans les carrefours (nœuds de degré ≥ 3, rayon = demi-largeur max + 1 m) ; zébras aux passages OSM (`pos`, bandes de 0,5 m parallèles à la rue la plus proche) ; ligne d'arrêt aux feux, sur les voies entrantes (à droite du sens de circulation).
+- `map/mod.rs` : chaussée, trottoirs, bordures et marquages remplacent les rubans gris et les disques ; sol en dalles texturées ; espaces verts OSM (P26) en herbe unie. Les textures sont lues au démarrage (`Image::from_buffer`) avec leurs mipmaps calculées sur CPU : `asset_file()` trouve le fichier (archive ou dépôt), comme la map.
+- `map/facade.rs` : la boucle de mipmaps devient `mip_chain()`, partagée avec les textures du sol (test ajouté).
+- `map/geometry.rs` : `add_road_segment` et `add_disc` supprimés (plus utilisés).
+- `hud/bench.rs` : compte des draw calls, 4e endroit (vue haute sur le carrefour à feux du cours Tourny), une capture d'écran par endroit dans `target/bench/N.png`.
+- `crates/game/Cargo.toml` : `geo = "0.34"` (dans le tableau de CLAUDE.md, déjà compilé pour mapgen).
+
+### Compte des draw calls
+
+Bevy 0.20.1 n'a pas de compteur de draw calls : le `RenderDiagnosticsPlugin` ne donne que des temps et des statistiques de shaders, et les traces de `TrackedRenderPass` demandent la feature `detailed_trace` (recompilation de tout Bevy). Le banc compte donc, dans le monde de rendu (`RenderSystems::Prepare`), les commandes de dessin des phases `Opaque3d`, `AlphaMask3d`, `Transparent3d` et `Shadow` : un appel par lot multidraw, par bin regroupable et par entité non regroupable (comme `BinnedRenderPhase::render`). Il affiche aussi l'ancienne borne haute (meshes visibles + meshes visibles qui projettent une ombre).
+
+Résultat : **8 à 11 draw calls** (le multidraw indirect de Bevy regroupe tous les meshes d'un même pipeline), pour une borne haute de 283 à 1 143. Le budget de 500 est très loin.
+
+### Réglages choisis
+
+- Chunk de route 200 m (4 meshes par chunk : asphalte, trottoir, bordure, marquages). Avec 100 m, les meshes visibles montaient à ≈ 900 aux quais. Calcul des routes au démarrage : ≈ 270 ms en release (3,4 s avec une union de toute la ville découpée ensuite).
+- Répétition des textures : asphalte 5 m, trottoir 2 m, sol 4 m. Teintes multipliées : asphalte 0,55, trottoir 0,85, sol 0,80.
+- Pas de filtrage anisotrope sur les textures du sol. Avec ×4 (comme les façades), le minimum du banc tombait à ≈ 27 fps ; sans, il revient à ≈ 50.
+- 56 400 triangles de chaussée, trottoirs et bordures ; 7 242 morceaux de ligne, 1 435 bandes de zébra, 12 lignes d'arrêt.
+
+### Banc (`--release -- --bench --no-vsync`, Medium)
+
+| Lieu | fps moyen | fps min | meshes visibles | draw calls |
+|---|---|---|---|---|
+| Place Abel-Surchamp | 82,1 | 61,1 | 358 | 10 |
+| Quais | 79,2 | 56,5 | 600 | 11 |
+| Bord est | 79,5 | 47,9 | 648 | 10 |
+| Cours Tourny (vue haute) | 78,9 | 60,2 | 167 | 8 |
+
+`main` mesuré juste avant sur la même machine : 83,3 / 79,5 / 80,2 fps moyens. La machine était chargée (charge ≈ 4) et le compositeur plafonne parfois à 60 fps même avec `--no-vsync` (vu aussi sur `main`). Sur 5 passes, le minimum a varié de 26 à 61 fps selon l'endroit et la passe, `main` de 37 à 60 : à remesurer sur une machine au repos.
+
+### À valider par l'humain
+
+- Cours Tourny, place Joffre et quais reconnaissables en jeu (la capture `target/bench/4.png` montre le carrefour à feux du cours Tourny : asphalte, trottoirs et bordures, zébras, lignes de rive, esplanade en herbe).
+
+### Problèmes connus
+
+- Le terrain physique reste plat : les pieds du joueur et les roues s'enfoncent de 0,15 m quand on monte sur un trottoir.
+- Les trottoirs passent sous les murs des bâtiments (caché par les murs). Une rue piétonne OSM (`pedestrian`) n'est pas une route : elle devient un chemin dallé de 2,5 m, pas une rue entière.
+- Un passage piéton est orienté selon le segment de route le plus proche : à un carrefour, il peut se poser sur la mauvaise branche.
+- Les lignes de rive suivent la polyligne décalée : petits jours dans les virages serrés.
+- Les bordures non éclairées par le soleil couchant paraissent bleu nuit (lumière ambiante seule).
+- Pas de carte normale ni de rugosité texturée : couleur seule (coût de remplissage sur l'Iris Xe).
 
 ## P26 — mapgen v4 : données urbaines OSM
 

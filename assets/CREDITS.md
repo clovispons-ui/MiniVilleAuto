@@ -10,3 +10,6 @@ Tous les assets tiers sont sous licence CC0. Chaque asset ajouté au dépôt est
 | « Parisian fire truck siren » (sirène de police) | Mxsmanic (freesound) | https://freesound.org/people/Mxsmanic/sounds/139324/ | CC0 1.0 | `sounds/siren_loop.ogg` |
 | « Car Alarm in Parking Structure » (alarme de voiture) | erkanozan (freesound) | https://freesound.org/people/erkanozan/sounds/51747/ | CC0 1.0 | `sounds/car_alarm.ogg` |
 | « Car Crash » (choc) | squareal (freesound) | https://freesound.org/people/squareal/sounds/237375/ | CC0 1.0 | `sounds/crash.ogg` |
+| Asphalt 031 (chaussée), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Asphalt031 | CC0 1.0 | `textures/asphalt.png` |
+| Paving Stones 037 (trottoirs), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones037 | CC0 1.0 | `textures/sidewalk.png` |
+| Paving Stones 126 A (sol, places), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones126A | CC0 1.0 | `textures/ground.png` |

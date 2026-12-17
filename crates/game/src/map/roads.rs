@@ -592,4 +592,32 @@ mod tests {
             assert!((uv[0] * 5.0 - p[0]).abs() < 1e-4 && (uv[1] * 5.0 - p[2]).abs() < 1e-4);
         }
     }
+
+    #[test]
+    fn real_map_has_sidewalks_lines_and_zebras() {
+        let text = std::fs::read_to_string(super::super::asset_file("map/libourne.json"))
+            .expect("map générée");
+        let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map lisible");
+        let parts = areas_by_chunk(&map.roads, &map.footways, &map.water);
+        let (road, side): (f64, f64) = parts
+            .values()
+            .map(|(a, s)| (a.unsigned_area(), s.unsigned_area()))
+            .fold((0.0, 0.0), |t, x| (t.0 + x.0, t.1 + x.1));
+        assert!(
+            road > 50_000.0 && side > 30_000.0,
+            "chaussée {road} m², trottoirs {side} m²"
+        );
+        // Pas de trottoir sur la chaussée, même d'un chunk à l'autre.
+        for (a, s) in parts.values() {
+            assert!(a.intersection(s).unsigned_area() < 1.0);
+        }
+        let zebras = map
+            .crossings
+            .iter()
+            .filter(|c| !zebra(&map.roads, c.pos).is_empty())
+            .count();
+        assert!(zebras * 2 > map.crossings.len(), "{zebras} zébras posés");
+        assert!(!road_lines(&map.roads, &junctions(&map.graph)).is_empty());
+        assert!(!stop_lines(&map.graph, &map.traffic_signals).is_empty());
+    }
 }

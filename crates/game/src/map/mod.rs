@@ -47,7 +47,12 @@ const BARRIER_STRIPE: f32 = 1.0;
 const BARRIER_THICK: f32 = 0.3;
 const BARRIER_H: f32 = 1.1;
 
-const GROUND_COLOR: Color = Color::srgb(0.76, 0.70, 0.58);
+/// Sol (dalles de pierre, teinte multipliée à la texture), côté d'une répétition (m).
+const GROUND_TINT: Color = Color::srgb(0.80, 0.78, 0.74);
+const GROUND_TILE: f32 = 4.0;
+/// Espaces verts OSM : herbe unie, juste au-dessus du sol (sous l'asphalte).
+const GRASS_COLOR: Color = Color::srgb(0.30, 0.45, 0.20);
+const GRASS_Y: f32 = 0.01;
 /// Teintes multipliées aux textures : asphalte un peu assombri, dalles de trottoir.
 const ASPHALT_TINT: Color = Color::srgb(0.55, 0.55, 0.57);
 const SIDEWALK_TINT: Color = Color::srgb(0.85, 0.83, 0.80);
@@ -210,13 +215,13 @@ fn tiled_texture(rel: &str) -> Image {
     let (data, levels) = facade::mip_chain(level0, size as usize);
     image.data = Some(data);
     image.texture_descriptor.mip_level_count = levels;
-    let mut sampler = ImageSamplerDescriptor {
+    // Pas de filtrage anisotrope ici (contrairement aux façades) : sur le sol, qui couvre
+    // la moitié de l'écran, il faisait tomber le minimum du banc de ≈ 50 à ≈ 27 fps (Iris Xe).
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         ..ImageSamplerDescriptor::linear()
-    };
-    sampler.set_anisotropic_filter(FACADE_ANISOTROPY);
-    image.sampler = ImageSampler::Descriptor(sampler);
+    });
     image
 }
 
@@ -250,8 +255,8 @@ fn spawn_map(
             ..default()
         })
     };
-    let (ground, water, roof) = (
-        mat(GROUND_COLOR),
+    let (grass, water, roof) = (
+        mat(GRASS_COLOR),
         mat(WATER_COLOR),
         mat(Color::WHITE), // toits : couleur de sommet (tuile)
     );
@@ -267,6 +272,7 @@ fn spawn_map(
     };
     let asphalt = textured("textures/asphalt.png", ASPHALT_TINT);
     let sidewalk = textured("textures/sidewalk.png", SIDEWALK_TINT);
+    let ground = textured("textures/ground.png", GROUND_TINT);
 
     // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
     let mut spawn =
@@ -291,7 +297,10 @@ fn spawn_map(
         }
         d
     };
-    spawn("Ground", areas(&map.ground, 0.0), &ground, false);
+    let mut floor = areas(&map.ground, 0.0);
+    roads::planar_uvs(&mut floor, GROUND_TILE);
+    spawn("Ground", floor, &ground, false);
+    spawn("Green", areas(&map.green, GRASS_Y), &grass, false);
     spawn("Water", areas(&map.water, WATER_Y), &water, false);
 
     // Parois de quai, de l'eau au sol. Anneaux inversés : la face visible regarde l'eau.
@@ -377,6 +386,7 @@ fn spawn_map(
 
     // Routes (P27) : chaussée, trottoirs surélevés avec bordure, marquages. Par chunk.
     let started = std::time::Instant::now();
+    let mut road_tris = 0;
     for ((cx, cz), (road, side)) in roads::areas_by_chunk(&map.roads, &map.footways, &map.water) {
         let (mut flat, mut top, mut curbs) = Default::default();
         roads::add_area(&mut flat, &road, roads::ROAD_Y);
@@ -384,6 +394,7 @@ fn spawn_map(
         roads::add_area(&mut top, &side, roads::CURB_H);
         roads::planar_uvs(&mut top, roads::SIDEWALK_TILE);
         roads::add_curbs(&mut curbs, &side, roads::CURB_H);
+        road_tris += (flat.indices.len() + top.indices.len() + curbs.indices.len()) / 3;
         spawn(&format!("Asphalt {cx},{cz}"), flat, &asphalt, false);
         spawn(&format!("Sidewalk {cx},{cz}"), top, &sidewalk, false);
         spawn(&format!("Curb {cx},{cz}"), curbs, &curb, false);
@@ -410,7 +421,8 @@ fn spawn_map(
         spawn(&format!("Markings {cx},{cz}"), d, &marking, false);
     }
     info!(
-        "routes : {lines} morceaux de ligne, {stripes} bandes de zébra, {} lignes d'arrêt, {:.0} ms",
+        "routes : {road_tris} triangles, {lines} morceaux de ligne, {stripes} bandes de zébra, \
+         {} lignes d'arrêt, {:.0} ms",
         quads.len() - lines - stripes,
         started.elapsed().as_secs_f64() * 1000.0
     );
