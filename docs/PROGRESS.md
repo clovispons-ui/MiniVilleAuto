@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 17/12/2026 (P26 sur sa branche).
+Dernière mise à jour : 17/12/2026 (P26 mergé).
 
 ## Prompts
 
@@ -32,7 +32,7 @@ Dernière mise à jour : 17/12/2026 (P26 sur sa branche).
 | P24 | Réglages après playtest | mergé (16/12/2026) |
 | P25 | Livraison | mergé (16/12/2026) |
 | Étape 0 | Une vraie session de 12 min jouée par l'humain, 3 frustrations notées | à faire (humain) |
-| P26 | mapgen v4 : données urbaines OSM | fait, en attente du « OK merge » |
+| P26 | mapgen v4 : données urbaines OSM | mergé (17/12/2026) |
 | P27 | Routes réalistes | à faire |
 | P28 | Végétation et mobilier | à faire |
 | P29 | Vitrines, enseignes, police de caractères | à faire |
@@ -58,7 +58,7 @@ Dernière mise à jour : 17/12/2026 (P26 sur sa branche).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 25/50 (Avancement — projet : 50 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 26/50 (Avancement — projet : 52 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -68,7 +68,7 @@ Prompts mergés sur `main` : 25/50 (Avancement — projet : 50 %). Phase 1 (P01 
 
 ## P26 — mapgen v4 : données urbaines OSM
 
-**Statut : fait sur la branche `p26-donnees-urbaines`, en attente du « OK merge ».** L'Étape 0 (session jouée par l'humain) n'est pas faite : elle ne sert qu'à P32 et P37.
+**Statut : mergé (17/12/2026).** L'Étape 0 (session jouée par l'humain) n'est pas faite : elle ne sert qu'à P32 et P37.
 
 ### Fait
 
