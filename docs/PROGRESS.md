@@ -68,7 +68,7 @@ Prompts mergés sur `main` : 27/50 (Avancement — projet : 54 %). Phase 1 (P01 
 
 ## P27 — Routes réalistes
 
-**Statut : mergé (17/12/2026).** L'humain a autorisé les téléchargements pour cette session (« tu télécharges ce que tu veux ») : l'étape 1 du prompt (« ARRÊTE-TOI ») est sautée. Merge local selon les règles de l'autopilote, sans push.
+**Statut : mergé (17/12/2026).** L'humain a autorisé les téléchargements pour cette session (« tu télécharges ce que tu veux ») : l'étape 1 du prompt (« ARRÊTE-TOI ») est sautée. Merge local, voir la décision de l'humain en fin de prompt.
 
 ### Fait
 
@@ -94,19 +94,21 @@ Résultat : **8 à 11 draw calls** (le multidraw indirect de Bevy regroupe tous 
 
 - Chunk de route 200 m (4 meshes par chunk : asphalte, trottoir, bordure, marquages). Avec 100 m, les meshes visibles montaient à ≈ 900 aux quais. Calcul des routes au démarrage : ≈ 270 ms en release (3,4 s avec une union de toute la ville découpée ensuite).
 - Répétition des textures : asphalte 5 m, trottoir 2 m, sol 4 m. Teintes multipliées : asphalte 0,55, trottoir 0,85, sol 0,80.
-- Pas de filtrage anisotrope sur les textures du sol. Avec ×4 (comme les façades), le minimum du banc tombait à ≈ 27 fps ; sans, il revient à ≈ 50.
+- Filtrage anisotrope ×4 sur les textures du sol (comme les façades). Un premier essai laissait croire à un coût (min ≈ 27 fps) ; l'A/B entrelacé (2 passes chacun) n'a montré aucun écart : minima de 35 à 63 fps avec et sans, c'est du bruit de machine.
 - 56 400 triangles de chaussée, trottoirs et bordures ; 7 242 morceaux de ligne, 1 435 bandes de zébra, 12 lignes d'arrêt.
 
 ### Banc (`--release -- --bench --no-vsync`, Medium)
 
-| Lieu | fps moyen | fps min | meshes visibles | draw calls |
-|---|---|---|---|---|
-| Place Abel-Surchamp | 82,1 | 61,1 | 358 | 10 |
-| Quais | 79,2 | 56,5 | 600 | 11 |
-| Bord est | 79,5 | 47,9 | 648 | 10 |
-| Cours Tourny (vue haute) | 78,9 | 60,2 | 167 | 8 |
+A/B entrelacé main / P27, 3 passes chacun (moyenne min–max, minimum le pire des 3) :
 
-`main` mesuré juste avant sur la même machine : 83,3 / 79,5 / 80,2 fps moyens. La machine était chargée (charge ≈ 4) et le compositeur plafonne parfois à 60 fps même avec `--no-vsync` (vu aussi sur `main`). Sur 5 passes, le minimum a varié de 26 à 61 fps selon l'endroit et la passe, `main` de 37 à 60 : à remesurer sur une machine au repos.
+| Lieu | main : moyen | main : pire min | P27 : moyen | P27 : pire min | meshes visibles P27 | draw calls P27 |
+|---|---|---|---|---|---|---|
+| Place Abel-Surchamp | 76–79 | 46,5 | 77–81 | 32,5 | 358 | 10 |
+| Quais | 76–77 | 39,9 | 76–78 | 57,1 | 600 | 11 |
+| Bord est | 78–79 | 48,8 | 77–81 | 36,4 | 648 | 10 |
+| Cours Tourny (vue haute) | pas de point sur `main` | — | 77–78 | 46,0 | 167 | 8 |
+
+Les moyennes sont identiques. Les minima oscillent de 32 à 62 fps dans les deux branches, sans lien avec le code (charge de la machine ≈ 4, compositeur à 60 fps) ; un minimum sous 30 est apparu une fois sur une passe isolée (26,6 aux quais de Tourny), non reproduit en A/B. À remesurer sur machine au repos.
 
 ### À valider par l'humain
 
@@ -114,6 +116,7 @@ Résultat : **8 à 11 draw calls** (le multidraw indirect de Bevy regroupe tous 
 
 ### Problèmes connus
 
+- Les voitures garées (mapgen : `largeur/2 − 1,1 m`) restent sur l'asphalte, pas sur un trottoir. Les points garage, hôpital, police et apparition n'ont pas été recoupés avec les trottoirs.
 - Le terrain physique reste plat : les pieds du joueur et les roues s'enfoncent de 0,15 m quand on monte sur un trottoir.
 - Les trottoirs passent sous les murs des bâtiments (caché par les murs). Une rue piétonne OSM (`pedestrian`) n'est pas une route : elle devient un chemin dallé de 2,5 m, pas une rue entière.
 - Un passage piéton est orienté selon le segment de route le plus proche : à un carrefour, il peut se poser sur la mauvaise branche.

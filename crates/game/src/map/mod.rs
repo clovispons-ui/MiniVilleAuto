@@ -215,13 +215,15 @@ fn tiled_texture(rel: &str) -> Image {
     let (data, levels) = facade::mip_chain(level0, size as usize);
     image.data = Some(data);
     image.texture_descriptor.mip_level_count = levels;
-    // Pas de filtrage anisotrope ici (contrairement aux façades) : sur le sol, qui couvre
-    // la moitié de l'écran, il faisait tomber le minimum du banc de ≈ 50 à ≈ 27 fps (Iris Xe).
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+    // Anisotropie comme les façades : le sol est vu en biais. Mesuré à l'A/B (PROGRESS, P27) :
+    // aucun écart de fps mesurable sur cette machine.
+    let mut sampler = ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         ..ImageSamplerDescriptor::linear()
-    });
+    };
+    sampler.set_anisotropic_filter(FACADE_ANISOTROPY);
+    image.sampler = ImageSampler::Descriptor(sampler);
     image
 }
 
