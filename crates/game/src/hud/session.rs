@@ -1,9 +1,9 @@
-//! HUD de la session : chrono en haut au centre, distance du garage dessous (en voiture volée),
+//! HUD de la session : chrono en haut au centre (le garage est sur la minimap, voir `minimap`),
 //! butin en haut à droite sous les étoiles, écran de fin. Police Kenney : accents et « € ».
 
 use bevy::prelude::*;
 
-use crate::core::{AppState, DrivenBy, MapData, Player, SessionClock, SessionScore, Stolen};
+use crate::core::{AppState, SessionClock, SessionScore};
 use crate::session::BestScore;
 use crate::session::logic::{format_clock, format_money};
 
@@ -13,16 +13,12 @@ const END_TITLE_PX: f32 = 56.0;
 const END_LINE_PX: f32 = 30.0;
 /// Le butin est sous les étoiles (en px depuis le haut).
 const LOOT_TOP: f32 = 52.0;
-const GARAGE_COLOR: Color = Color::srgb(0.3, 0.95, 0.5);
 
 #[derive(Component)]
 pub(super) struct ClockText;
 
 #[derive(Component)]
 pub(super) struct LootText;
-
-#[derive(Component)]
-pub(super) struct GarageText;
 
 fn font(px: f32) -> TextFont {
     TextFont {
@@ -42,21 +38,12 @@ pub(super) fn spawn_session_hud(commands: &mut Commands, margin: f32) {
             align_items: AlignItems::Center,
             ..default()
         },
-        children![
-            (
-                ClockText,
-                Text::new(""),
-                font(CLOCK_PX),
-                TextColor(Color::WHITE)
-            ),
-            (
-                GarageText,
-                Text::new(""),
-                font(INFO_PX),
-                TextColor(GARAGE_COLOR),
-                Visibility::Hidden,
-            ),
-        ],
+        children![(
+            ClockText,
+            Text::new(""),
+            font(CLOCK_PX),
+            TextColor(Color::WHITE)
+        ),],
     ));
     commands.spawn((
         Name::new("Loot"),
@@ -75,31 +62,15 @@ pub(super) fn spawn_session_hud(commands: &mut Commands, margin: f32) {
     ));
 }
 
-/// Chrono, butin, et distance du garage quand le joueur conduit une voiture volée.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : filtres des requêtes
+/// Chrono et butin.
 pub(super) fn update_session_hud(
     clock: Res<SessionClock>,
     score: Res<SessionScore>,
-    map: Res<MapData>,
-    player: Single<Entity, With<Player>>,
-    cars: Query<(&DrivenBy, &Transform), With<Stolen>>,
-    mut clock_text: Single<&mut Text, (With<ClockText>, Without<LootText>, Without<GarageText>)>,
-    mut loot_text: Single<&mut Text, (With<LootText>, Without<GarageText>)>,
-    mut garage: Single<(&mut Text, &mut Visibility), With<GarageText>>,
+    mut clock_text: Single<&mut Text, (With<ClockText>, Without<LootText>)>,
+    mut loot_text: Single<&mut Text, With<LootText>>,
 ) {
     clock_text.0 = format_clock(clock.remaining);
     loot_text.0 = format!("{} €", format_money(score.loot));
-    let car = cars.iter().find(|(d, _)| d.0 == *player);
-    match car {
-        Some((_, tf)) => {
-            let dist = tf.translation.xz().distance(Vec2::from(map.garage));
-            garage.0.0 = format!("Garage : {dist:.0} m");
-            garage.1.set_if_neq(Visibility::Inherited);
-        }
-        None => {
-            garage.1.set_if_neq(Visibility::Hidden);
-        }
-    }
 }
 
 /// Écran de fin : bilan de la session et meilleur score. Supprimé en quittant `SessionEnd`.

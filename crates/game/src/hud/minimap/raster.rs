@@ -1,0 +1,540 @@
+//! Carte de la ville dessinée sur CPU (P33) : sol, eau, bâtiments, routes et repères dans une
+//! grille de pixels (1 pixel = `MPP` mètres), puis vues (minimap ronde qui tourne, carte entière)
+//! rendues depuis cette grille. Fonctions pures, sans Bevy.
+
+use mapgen::types::{MapFile, Road};
+
+/// Mètres par pixel de la grille de base.
+pub const MPP: f32 = 1.0;
+/// Marge autour de la zone jouable (m).
+const MARGIN: f32 = 12.0;
+
+pub type Rgba = [u8; 4];
+
+const GROUND: Rgba = [232, 228, 214, 255];
+const WATER: Rgba = [122, 176, 214, 255];
+const BUILDING: Rgba = [204, 191, 166, 255];
+const CASING: Rgba = [150, 146, 136, 255];
+const ROAD_MAJOR: Rgba = [250, 205, 115, 255];
+const ROAD_MEDIUM: Rgba = [255, 238, 175, 255];
+const ROAD_MINOR: Rgba = [255, 255, 255, 255];
+pub const GARAGE: Rgba = [40, 200, 90, 255];
+pub const STATION: Rgba = [60, 100, 230, 255];
+const BANK: Rgba = [235, 180, 30, 255];
+const SHOP: Rgba = [226, 120, 150, 255];
+const DARK: Rgba = [30, 30, 36, 255];
+
+/// Grille de pixels couvrant `[min, min + taille]` (x, z en mètres).
+pub struct Grid {
+    pub w: usize,
+    pub h: usize,
+    pub min: [f32; 2],
+    pub mpp: f32,
+    pub px: Vec<Rgba>,
+}
+
+impl Grid {
+    pub fn new(min: [f32; 2], max: [f32; 2], mpp: f32, fill: Rgba) -> Self {
+        let w = ((max[0] - min[0]) / mpp).ceil().max(1.0) as usize;
+        let h = ((max[1] - min[1]) / mpp).ceil().max(1.0) as usize;
+        Self {
+            w,
+            h,
+            min,
+            mpp,
+            px: vec![fill; w * h],
+        }
+    }
+
+    pub fn max(&self) -> [f32; 2] {
+        [
+            self.min[0] + self.w as f32 * self.mpp,
+            self.min[1] + self.h as f32 * self.mpp,
+        ]
+    }
+
+    /// Coordonnées pixel (flottantes) d'un point du monde.
+    fn to_px(&self, p: [f32; 2]) -> (f32, f32) {
+        (
+            (p[0] - self.min[0]) / self.mpp,
+            (p[1] - self.min[1]) / self.mpp,
+        )
+    }
+
+    fn set(&mut self, x: i32, y: i32, c: Rgba) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            self.px[y as usize * self.w + x as usize] = c;
+        }
+    }
+
+    /// Couleur au point du monde `p` (le sol hors de la grille).
+    pub fn sample(&self, p: [f32; 2]) -> Rgba {
+        let (x, y) = self.to_px(p);
+        if x < 0.0 || y < 0.0 {
+            return GROUND;
+        }
+        let (x, y) = (x as usize, y as usize);
+        if x >= self.w || y >= self.h {
+            return GROUND;
+        }
+        self.px[y * self.w + x]
+    }
+
+    /// Remplit un polygone (anneau extérieur + trous, règle pair-impair) : lignes de balayage
+    /// aux centres des pixels.
+    pub fn fill_polygon(&mut self, rings: &[&[[f32; 2]]], c: Rgba) {
+        let pts: Vec<Vec<(f32, f32)>> = rings
+            .iter()
+            .map(|r| r.iter().map(|&p| self.to_px(p)).collect())
+            .collect();
+        let (mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY);
+        for &(_, y) in pts.iter().flatten() {
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        if !y0.is_finite() {
+            return;
+        }
+        let first = (y0 - 0.5).ceil().max(0.0) as i32;
+        let last = ((y1 - 0.5).floor() as i32).min(self.h as i32 - 1);
+        let mut xs: Vec<f32> = Vec::new();
+        for row in first..=last {
+            let yc = row as f32 + 0.5;
+            xs.clear();
+            for ring in &pts {
+                for i in 0..ring.len() {
+                    let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                    if (a.1 <= yc) != (b.1 <= yc) {
+                        xs.push(a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0));
+                    }
+                }
+            }
+            xs.sort_by(f32::total_cmp);
+            for &[x_in, x_out] in xs.as_chunks::<2>().0 {
+                let from = (x_in - 0.5).ceil() as i32;
+                let to = (x_out - 0.5).floor() as i32;
+                for x in from..=to {
+                    self.set(x, row, c);
+                }
+            }
+        }
+    }
+
+    /// Trait épais de `width` mètres (bouts arrondis) entre deux points du monde.
+    pub fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32, c: Rgba) {
+        let (a, b) = (self.to_px(a), self.to_px(b));
+        let r = (width / self.mpp / 2.0).max(0.5);
+        let (x0, x1) = (a.0.min(b.0) - r, a.0.max(b.0) + r);
+        let (y0, y1) = (a.1.min(b.1) - r, a.1.max(b.1) + r);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len2 = dx * dx + dy * dy;
+        for y in y0.floor().max(0.0) as i32..=(y1.ceil() as i32).min(self.h as i32 - 1) {
+            for x in x0.floor().max(0.0) as i32..=(x1.ceil() as i32).min(self.w as i32 - 1) {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let t = if len2 < 1e-9 {
+                    0.0
+                } else {
+                    (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0)
+                };
+                let d = (px - a.0 - t * dx).hypot(py - a.1 - t * dy);
+                if d <= r {
+                    self.set(x, y, c);
+                }
+            }
+        }
+    }
+
+    /// Disque de rayon `r` mètres.
+    pub fn disc(&mut self, p: [f32; 2], r: f32, c: Rgba) {
+        self.line(p, p, r * 2.0, c);
+    }
+}
+
+fn road_style(class: &str) -> (Rgba, f32) {
+    match class {
+        "motorway" | "trunk" | "primary" | "secondary" => (ROAD_MAJOR, 3.0),
+        "tertiary" => (ROAD_MEDIUM, 2.0),
+        _ => (ROAD_MINOR, 1.0),
+    }
+}
+
+/// Dessine toute la ville : sol, eau, bâtiments, routes (liseré gris, puis remplissage), puis les
+/// repères fixes (commerces, banques, commissariat, garage).
+pub fn build(map: &MapFile) -> Grid {
+    let lo = [map.play_bbox.min[0] - MARGIN, map.play_bbox.min[1] - MARGIN];
+    let hi = [map.play_bbox.max[0] + MARGIN, map.play_bbox.max[1] + MARGIN];
+    let mut g = Grid::new(lo, hi, MPP, GROUND);
+    for a in &map.water {
+        let rings: Vec<&[[f32; 2]]> = std::iter::once(a.outer.as_slice())
+            .chain(a.holes.iter().map(Vec::as_slice))
+            .collect();
+        g.fill_polygon(&rings, WATER);
+    }
+    for b in &map.buildings {
+        let rings: Vec<&[[f32; 2]]> = std::iter::once(b.outer.as_slice())
+            .chain(b.holes.iter().map(Vec::as_slice))
+            .collect();
+        g.fill_polygon(&rings, BUILDING);
+    }
+    // Routes mineures d'abord, majeures par-dessus.
+    let mut roads: Vec<&Road> = map.roads.iter().collect();
+    roads.sort_by(|a, b| road_style(&a.class).1.total_cmp(&road_style(&b.class).1));
+    for pass in 0..2 {
+        for r in &roads {
+            let (color, extra) = road_style(&r.class);
+            let width = (r.width.max(3.0) + extra).min(14.0);
+            for w in r.points.windows(2) {
+                if pass == 0 {
+                    g.line(w[0], w[1], width + 1.6, CASING);
+                } else {
+                    g.line(w[0], w[1], width, color);
+                }
+            }
+        }
+    }
+    for p in &map.pois {
+        match p.kind.as_str() {
+            "bank" => g.disc(p.pos, 4.0, BANK),
+            "shop" => g.disc(p.pos, 2.0, SHOP),
+            _ => {}
+        }
+    }
+    g.disc(map.police_station, 7.5, DARK);
+    g.disc(map.police_station, 6.0, STATION);
+    g.disc(map.garage, 8.0, DARK);
+    g.disc(map.garage, 6.5, GARAGE);
+    g
+}
+
+/// Cadre de dessin RGBA (la sortie d'une vue), avec les primitives des surcouches.
+pub struct Canvas<'a> {
+    pub w: usize,
+    pub px: &'a mut [u8],
+}
+
+impl Canvas<'_> {
+    pub fn set(&mut self, x: i32, y: i32, c: Rgba) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.px.len() / 4 / self.w {
+            let i = (y as usize * self.w + x as usize) * 4;
+            // Ne dessine pas hors du disque de la minimap (pixels transparents).
+            if self.px[i + 3] != 0 {
+                self.px[i..i + 4].copy_from_slice(&c);
+            }
+        }
+    }
+
+    pub fn disc(&mut self, p: (f32, f32), r: f32, c: Rgba) {
+        for y in (p.1 - r).floor() as i32..=(p.1 + r).ceil() as i32 {
+            for x in (p.0 - r).floor() as i32..=(p.0 + r).ceil() as i32 {
+                if (x as f32 + 0.5 - p.0).hypot(y as f32 + 0.5 - p.1) <= r {
+                    self.set(x, y, c);
+                }
+            }
+        }
+    }
+
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), width: f32, c: Rgba) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let steps = (dx.hypot(dy) / (width * 0.4).max(0.5)).ceil().max(1.0) as i32;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            self.disc((a.0 + dx * t, a.1 + dy * t), width / 2.0, c);
+        }
+    }
+}
+
+/// Une vue de la grille : centre du monde, direction « vers le haut » de l'écran, échelle.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub center: [f32; 2],
+    /// Direction du monde (unitaire, `[x, z]`) qui pointe vers le haut de l'image.
+    pub up: [f32; 2],
+    /// Mètres par pixel de l'image produite.
+    pub mpp: f32,
+    /// Côté de l'image carrée (pixels).
+    pub size: usize,
+}
+
+impl View {
+    fn right(self) -> [f32; 2] {
+        [-self.up[1], self.up[0]]
+    }
+
+    /// Position (en pixels de l'image, origine en haut à gauche) d'un point du monde.
+    pub fn to_view(self, p: [f32; 2]) -> (f32, f32) {
+        let (rel, right) = ([p[0] - self.center[0], p[1] - self.center[1]], self.right());
+        let half = self.size as f32 / 2.0;
+        (
+            half + (rel[0] * right[0] + rel[1] * right[1]) / self.mpp,
+            half - (rel[0] * self.up[0] + rel[1] * self.up[1]) / self.mpp,
+        )
+    }
+
+    /// Point du monde sous un pixel de l'image (inverse de `to_view`).
+    pub fn to_world(self, v: (f32, f32)) -> [f32; 2] {
+        let half = self.size as f32 / 2.0;
+        let (dx, dy) = ((v.0 - half) * self.mpp, -(v.1 - half) * self.mpp);
+        let right = self.right();
+        [
+            self.center[0] + right[0] * dx + self.up[0] * dy,
+            self.center[1] + right[1] * dx + self.up[1] * dy,
+        ]
+    }
+}
+
+/// Dessine la vue dans `out` (RGBA, `size` × `size`). Ronde : hors du disque, transparent, avec
+/// un liseré sombre. Carrée sinon (carte entière).
+pub fn render_view(grid: &Grid, v: &View, round: bool, out: &mut [u8]) {
+    let s = v.size;
+    assert_eq!(out.len(), s * s * 4, "image de la vue mal dimensionnée");
+    let half = s as f32 / 2.0;
+    for y in 0..s {
+        for x in 0..s {
+            let i = (y * s + x) * 4;
+            let (dx, dy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
+            let c = if round {
+                let d = dx.hypot(dy);
+                if d > half {
+                    [0, 0, 0, 0]
+                } else if d > half - 3.0 {
+                    DARK
+                } else {
+                    grid.sample(v.to_world((x as f32 + 0.5, y as f32 + 0.5)))
+                }
+            } else {
+                grid.sample(v.to_world((x as f32 + 0.5, y as f32 + 0.5)))
+            };
+            out[i..i + 4].copy_from_slice(&c);
+        }
+    }
+}
+
+impl Canvas<'_> {
+    /// Triangle plein (coordonnées pixel), par coordonnées barycentriques.
+    pub fn triangle(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: Rgba) {
+        let (x0, x1) = (
+            a.0.min(b.0).min(c.0).floor() as i32,
+            a.0.max(b.0).max(c.0).ceil() as i32,
+        );
+        let (y0, y1) = (
+            a.1.min(b.1).min(c.1).floor() as i32,
+            a.1.max(b.1).max(c.1).ceil() as i32,
+        );
+        let edge = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| {
+            (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+        };
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = (x as f32 + 0.5, y as f32 + 0.5);
+                let (w0, w1, w2) = (edge(b, c, p), edge(c, a, p), edge(a, b, p));
+                if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0) {
+                    self.set(x, y, color);
+                }
+            }
+        }
+    }
+}
+
+/// Ce qui se dessine par-dessus la carte.
+pub struct Overlay<'a> {
+    /// Itinéraire (points du monde) et sa couleur.
+    pub route: &'a [[f32; 2]],
+    pub route_color: Rgba,
+    /// Destination : un point, sa couleur.
+    pub marker: Option<([f32; 2], Rgba)>,
+    /// Repère permanent (le garage), plus discret que la destination.
+    pub beacon: Option<([f32; 2], Rgba)>,
+    /// Voitures de police.
+    pub cops: &'a [[f32; 2]],
+    /// Le joueur : position et direction (unitaire, `[x, z]`).
+    pub me: [f32; 2],
+    pub forward: [f32; 2],
+    /// Épaisseur de l'itinéraire (pixels de l'image).
+    pub line_px: f32,
+    /// Alterne le rouge et le bleu des gyrophares.
+    pub blink: bool,
+}
+
+const ROUTE_CASING: Rgba = [30, 30, 36, 255];
+const COP_RED: Rgba = [235, 50, 50, 255];
+const COP_BLUE: Rgba = [60, 110, 255, 255];
+const ME: Rgba = [255, 255, 255, 255];
+
+/// Dessine l'itinéraire, la destination, les policiers et le joueur dans l'image de la vue.
+pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
+    let half = v.size as f32 / 2.0;
+    let pts: Vec<(f32, f32)> = o.route.iter().map(|&p| v.to_view(p)).collect();
+    for w in pts.windows(2) {
+        c.line(w[0], w[1], o.line_px + 2.0, ROUTE_CASING);
+    }
+    for w in pts.windows(2) {
+        c.line(w[0], w[1], o.line_px, o.route_color);
+    }
+    // Le garage reste visible en bord de minimap même loin ; la destination par-dessus.
+    for (marker, r) in [(o.beacon, 5.0), (o.marker, 7.0)] {
+        let Some((p, color)) = marker else { continue };
+        let mut m = v.to_view(p);
+        if round {
+            // Hors de la minimap : le repère reste collé au bord, du côté de la destination.
+            let (dx, dy) = (m.0 - half, m.1 - half);
+            let d = dx.hypot(dy);
+            let limit = half - 9.0;
+            if d > limit {
+                m = (half + dx / d * limit, half + dy / d * limit);
+            }
+        }
+        c.disc(m, r, ROUTE_CASING);
+        c.disc(m, r - 2.0, color);
+    }
+    for (i, &p) in o.cops.iter().enumerate() {
+        let m = v.to_view(p);
+        let red = (i % 2 == 0) == o.blink;
+        c.disc(m, 4.5, ROUTE_CASING);
+        c.disc(m, 3.2, if red { COP_RED } else { COP_BLUE });
+    }
+    let me = v.to_view(o.me);
+    let tip = v.to_view([o.me[0] + o.forward[0], o.me[1] + o.forward[1]]);
+    let (dx, dy) = (tip.0 - me.0, tip.1 - me.1);
+    let n = dx.hypot(dy).max(1e-4);
+    let (dir, perp) = ((dx / n, dy / n), (-dy / n, dx / n));
+    let at = |f: f32, s: f32| (me.0 + dir.0 * f + perp.0 * s, me.1 + dir.1 * f + perp.1 * s);
+    c.triangle(at(10.0, 0.0), at(-6.5, 6.5), at(-6.5, -6.5), ROUTE_CASING);
+    c.triangle(at(8.0, 0.0), at(-4.5, 4.5), at(-4.5, -4.5), ME);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(x0: f32, z0: f32, x1: f32, z1: f32) -> Vec<[f32; 2]> {
+        vec![[x0, z0], [x1, z0], [x1, z1], [x0, z1]]
+    }
+
+    #[test]
+    fn polygon_fill_respects_holes() {
+        let mut g = Grid::new([0.0, 0.0], [20.0, 20.0], 1.0, GROUND);
+        let (outer, hole) = (square(2.0, 2.0, 18.0, 18.0), square(8.0, 8.0, 12.0, 12.0));
+        g.fill_polygon(&[&outer, &hole], WATER);
+        assert_eq!(g.sample([5.0, 5.0]), WATER);
+        assert_eq!(g.sample([10.0, 10.0]), GROUND, "trou");
+        assert_eq!(g.sample([1.0, 10.0]), GROUND, "hors du polygone");
+        let filled = g.px.iter().filter(|&&p| p == WATER).count();
+        assert!((filled as i32 - (16 * 16 - 4 * 4)).abs() <= 8, "{filled}");
+    }
+
+    #[test]
+    fn thick_line_covers_its_width_only() {
+        let mut g = Grid::new([0.0, 0.0], [30.0, 30.0], 1.0, GROUND);
+        g.line([5.0, 15.0], [25.0, 15.0], 6.0, ROAD_MINOR);
+        assert_eq!(g.sample([15.0, 15.0]), ROAD_MINOR);
+        assert_eq!(g.sample([15.0, 17.5]), ROAD_MINOR);
+        assert_eq!(g.sample([15.0, 19.5]), GROUND);
+        assert_eq!(g.sample([29.0, 15.0]), GROUND);
+    }
+
+    #[test]
+    fn view_maps_forward_up_and_round_trips() {
+        // Orienté vers l'est (+X) : un point à l'est est au-dessus du centre.
+        let v = View {
+            center: [100.0, 50.0],
+            up: [1.0, 0.0],
+            mpp: 2.0,
+            size: 100,
+        };
+        let (x, y) = v.to_view([120.0, 50.0]);
+        assert!(
+            (x - 50.0).abs() < 1e-3 && (y - 40.0).abs() < 1e-3,
+            "{x} {y}"
+        );
+        // Vers l'est, la droite de l'écran est le sud (+Z).
+        let (x, _) = v.to_view([100.0, 60.0]);
+        assert!(x > 50.0);
+        for p in [[93.0, 71.0], [-20.0, 4.0]] {
+            let back = v.to_world(v.to_view(p));
+            assert!((back[0] - p[0]).abs() < 1e-3 && (back[1] - p[1]).abs() < 1e-3);
+        }
+        // Vers le nord (-Z) : le nord est en haut, l'est à droite.
+        let n = View {
+            up: [0.0, -1.0],
+            ..v
+        };
+        let (x, y) = n.to_view([110.0, 40.0]);
+        assert!(x > 50.0 && y < 50.0);
+    }
+
+    #[test]
+    fn round_view_is_transparent_outside_the_disc() {
+        let g = Grid::new([0.0, 0.0], [50.0, 50.0], 1.0, WATER);
+        let v = View {
+            center: [25.0, 25.0],
+            up: [0.0, -1.0],
+            mpp: 1.0,
+            size: 40,
+        };
+        let mut out = vec![0u8; 40 * 40 * 4];
+        render_view(&g, &v, true, &mut out);
+        let at = |x: usize, y: usize| out[(y * 40 + x) * 4..(y * 40 + x) * 4 + 4].to_vec();
+        assert_eq!(at(0, 0), vec![0, 0, 0, 0]);
+        assert_eq!(at(20, 20), WATER.to_vec());
+        assert_eq!(at(20, 0), DARK.to_vec(), "liseré en haut du disque");
+        let mut square_out = vec![0u8; 40 * 40 * 4];
+        render_view(&g, &v, false, &mut square_out);
+        assert_eq!(&square_out[0..4], &WATER);
+    }
+
+    #[test]
+    fn overlay_draws_player_route_and_clamps_marker() {
+        let g = Grid::new([0.0, 0.0], [100.0, 100.0], 1.0, GROUND);
+        let v = View {
+            center: [50.0, 50.0],
+            up: [0.0, -1.0],
+            mpp: 1.0,
+            size: 60,
+        };
+        let mut out = vec![0u8; 60 * 60 * 4];
+        render_view(&g, &v, true, &mut out);
+        let mut canvas = Canvas {
+            w: 60,
+            px: &mut out,
+        };
+        let o = Overlay {
+            route: &[[50.0, 50.0], [50.0, 30.0]],
+            route_color: [1, 2, 3, 255],
+            marker: Some(([50.0, -500.0], [9, 8, 7, 255])),
+            beacon: None,
+            cops: &[],
+            me: [50.0, 50.0],
+            forward: [0.0, -1.0],
+            line_px: 3.0,
+            blink: true,
+        };
+        draw_overlay(&mut canvas, &v, true, &o);
+        let at = |x: usize, y: usize| out[(y * 60 + x) * 4..(y * 60 + x) * 4 + 3].to_vec();
+        assert_eq!(
+            at(30, 28),
+            vec![255, 255, 255],
+            "pointe de la flèche, vers le haut"
+        );
+        assert_eq!(at(30, 18), vec![1, 2, 3], "itinéraire devant le joueur");
+        // Destination très loin au nord : collée en haut du disque.
+        assert_eq!(at(30, 6), vec![9, 8, 7]);
+    }
+
+    /// La vraie ville : le garage et le commissariat sont dessinés, il y a des routes et des bâtiments.
+    #[test]
+    fn real_map_has_landmarks_roads_and_buildings() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/map/libourne.json"
+        );
+        let map: MapFile = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let g = build(&map);
+        assert_eq!(g.sample(map.garage), GARAGE);
+        assert_eq!(g.sample(map.police_station), STATION);
+        let count = |c: Rgba| g.px.iter().filter(|&&p| p == c).count();
+        assert!(count(BUILDING) > 20_000, "bâtiments : {}", count(BUILDING));
+        assert!(count(WATER) > 20_000, "eau : {}", count(WATER));
+        assert!(count(ROAD_MINOR) > 10_000, "rues : {}", count(ROAD_MINOR));
+        assert!(g.w > 1000 && g.w < 1300, "{}", g.w);
+    }
+}

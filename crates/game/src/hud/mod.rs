@@ -6,6 +6,7 @@ mod banner;
 mod bench;
 mod fps;
 mod menu;
+mod minimap;
 mod session;
 mod settings;
 mod stars;
@@ -73,6 +74,7 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         settings::insert(app);
         menu::plugin(app);
+        minimap::plugin(app);
         app.init_resource::<FpsStats>()
             .add_systems(Startup, (set_ui_font, spawn_hud).chain())
             .add_systems(

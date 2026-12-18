@@ -1,0 +1,494 @@
+//! Minimap, carte plein écran et GPS (P33). La ville est dessinée une fois sur CPU
+//! (`raster::build`) ; chaque image de la minimap est rendue sur CPU depuis cette grille dans une
+//! `Image` affichée par un `ImageNode` (pas de seconde caméra). Touche M : carte entière, clic
+//! gauche pour poser une destination, clic droit pour l'effacer. L'itinéraire suit les rues (A*).
+
+pub mod raster;
+pub mod route;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::ui::RelativeCursorPosition;
+use bevy::window::{CursorGrabMode, CursorOptions};
+
+use crate::core::{AppState, DrivenBy, GameSet, MapData, Player, Police, RoadGraph, Stolen};
+use raster::{Canvas, Grid, Overlay, Rgba, View};
+use route::Route;
+
+/// Côté de la minimap (px) et mètres par pixel : rayon visible ≈ 115 m.
+const MINI_PX: usize = 208;
+const MINI_MPP: f32 = 1.1;
+/// Carte entière : côté de l'image (px) et de son affichage (% du plus petit côté de la fenêtre).
+const FULL_PX: usize = 768;
+const FULL_VMIN: f32 = 86.0;
+const MARGIN: f32 = 10.0;
+const TEXT_PX: f32 = 18.0;
+/// Gyrophares : alternance rouge / bleu (Hz).
+const BLINK_HZ: f32 = 3.0;
+const WAYPOINT_COLOR: Rgba = [255, 205, 0, 255];
+const GARAGE_COLOR: Rgba = raster::GARAGE;
+
+/// La ville dessinée, une fois pour toutes.
+#[derive(Resource)]
+struct CityGrid(Grid);
+
+/// Destination posée par le joueur sur la carte entière.
+#[derive(Resource, Default)]
+pub struct Waypoint(pub Option<[f32; 2]>);
+
+/// La carte entière est ouverte.
+#[derive(Resource, Default)]
+struct MapOpen(bool);
+
+/// Itinéraire courant, recalculé quand le carrefour de départ ou la destination change.
+#[derive(Resource, Default)]
+struct Nav {
+    start: Option<u32>,
+    target: Option<[f32; 2]>,
+    route: Option<Route>,
+    color: Rgba,
+}
+
+#[derive(Resource)]
+struct MapImages {
+    mini: Handle<Image>,
+    full: Handle<Image>,
+}
+
+#[derive(Component)]
+struct RouteText;
+
+#[derive(Component)]
+struct FullMapRoot;
+
+#[derive(Component)]
+struct FullMapImage;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Waypoint>()
+        .init_resource::<MapOpen>()
+        .init_resource::<Nav>()
+        .add_systems(Startup, setup_images)
+        .add_systems(OnEnter(AppState::MainMenu), build_grid)
+        .add_systems(OnEnter(AppState::Playing), spawn_minimap)
+        .add_systems(
+            Update,
+            (toggle_map, navigate, click_map, draw_minimap, draw_full_map)
+                .chain()
+                .in_set(GameSet::Ui)
+                .run_if(in_state(AppState::Playing)),
+        );
+}
+
+fn blank_image(size: usize) -> Image {
+    let mut image = Image::new_fill(
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[0, 0, 0, 0],
+        TextureFormat::Rgba8UnormSrgb,
+        // Données gardées côté CPU : l'image est réécrite à chaque image.
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+fn setup_images(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands.insert_resource(MapImages {
+        mini: images.add(blank_image(MINI_PX)),
+        full: images.add(blank_image(FULL_PX)),
+    });
+}
+
+/// Dessine la ville dès que la map est chargée (au menu principal), pas pendant la partie.
+fn build_grid(mut commands: Commands, map: Res<MapData>, grid: Option<Res<CityGrid>>) {
+    if grid.is_some() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let grid = raster::build(&map.0);
+    info!(
+        "minimap : carte {}×{} dessinée en {} ms",
+        grid.w,
+        grid.h,
+        start.elapsed().as_millis()
+    );
+    commands.insert_resource(CityGrid(grid));
+}
+
+fn spawn_minimap(mut commands: Commands, images: Res<MapImages>) {
+    commands.spawn((
+        Name::new("Minimap"),
+        DespawnOnExit(AppState::Playing),
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(MARGIN),
+            bottom: Val::Px(MARGIN),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(2.0),
+            ..default()
+        },
+        children![
+            (
+                ImageNode::new(images.mini.clone()),
+                Node {
+                    width: Val::Px(MINI_PX as f32),
+                    height: Val::Px(MINI_PX as f32),
+                    ..default()
+                },
+            ),
+            (
+                RouteText,
+                Text::new("M : carte"),
+                TextFont {
+                    font_size: FontSize::Px(TEXT_PX),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ),
+        ],
+    ));
+}
+
+// --- Logique pure ---------------------------------------------------------------------------
+
+/// Destination à suivre : celle que le joueur a posée, sinon le garage quand il conduit une
+/// voiture volée.
+fn pick_target(
+    waypoint: Option<[f32; 2]>,
+    garage: [f32; 2],
+    stolen_car: bool,
+) -> Option<([f32; 2], Rgba)> {
+    waypoint
+        .map(|p| (p, WAYPOINT_COLOR))
+        .or_else(|| stolen_car.then_some((garage, GARAGE_COLOR)))
+}
+
+/// Point du monde sous un clic sur la carte entière : `normalized` va de (-0.5, -0.5) en haut à
+/// gauche à (0.5, 0.5) en bas à droite de l'image.
+fn click_to_world(view: &View, normalized: Vec2) -> [f32; 2] {
+    let s = view.size as f32;
+    view.to_world(((normalized.x + 0.5) * s, (normalized.y + 0.5) * s))
+}
+
+fn full_view(grid: &Grid) -> View {
+    let extent = grid.max();
+    View {
+        center: [
+            (grid.min[0] + extent[0]) / 2.0,
+            (grid.min[1] + extent[1]) / 2.0,
+        ],
+        up: [0.0, -1.0],
+        mpp: (extent[0] - grid.min[0]).max(extent[1] - grid.min[1]) / FULL_PX as f32,
+        size: FULL_PX,
+    }
+}
+
+// --- Systèmes -------------------------------------------------------------------------------
+
+/// Où est le joueur (sa voiture s'il conduit) et vers où il regarde (la caméra).
+struct Me {
+    pos: [f32; 2],
+    forward: [f32; 2],
+    stolen_car: bool,
+}
+
+type PlayerQuery<'w, 's> =
+    Query<'w, 's, (Entity, &'static Transform), (With<Player>, Without<Camera3d>)>;
+
+type DrivenQuery<'w, 's> =
+    Query<'w, 's, (&'static DrivenBy, &'static Transform, Has<Stolen>), Without<Camera3d>>;
+
+fn locate(
+    player: &PlayerQuery,
+    cars: &DrivenQuery,
+    cam: &Query<&Transform, With<Camera3d>>,
+) -> Option<Me> {
+    let (me, on_foot) = player.single().ok()?;
+    let car = cars.iter().find(|(d, _, _)| d.0 == me);
+    let tf = car.map_or(on_foot, |(_, t, _)| t);
+    let f = cam.single().map_or(Vec3::NEG_Z, |c| *c.forward());
+    let forward = Vec2::new(f.x, f.z).normalize_or(Vec2::NEG_Y);
+    Some(Me {
+        pos: [tf.translation.x, tf.translation.z],
+        forward: [forward.x, forward.y],
+        stolen_car: car.is_some_and(|(_, _, s)| s),
+    })
+}
+
+/// M ouvre et ferme la carte entière (Échap la ferme). Ouverte, le curseur reste libre.
+fn toggle_map(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut open: ResMut<MapOpen>,
+    images: Res<MapImages>,
+    root: Query<Entity, With<FullMapRoot>>,
+    mut cursor: Single<&mut CursorOptions>,
+) {
+    let want = if keys.just_pressed(KeyCode::KeyM) {
+        !open.0
+    } else if keys.just_pressed(KeyCode::Escape) {
+        false
+    } else {
+        open.0
+    };
+    if want && !open.0 {
+        commands
+            .spawn((
+                Name::new("Full map"),
+                FullMapRoot,
+                GlobalZIndex(1),
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(6.0),
+                    ..default()
+                },
+                BackgroundColor(Color::BLACK.with_alpha(0.7)),
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    FullMapImage,
+                    RelativeCursorPosition::default(),
+                    ImageNode::new(images.full.clone()),
+                    Node {
+                        width: Val::VMin(FULL_VMIN),
+                        height: Val::VMin(FULL_VMIN),
+                        ..default()
+                    },
+                ));
+                p.spawn((
+                    Text::new("Clic gauche : destination · Clic droit : l'effacer · M : fermer"),
+                    TextFont {
+                        font_size: FontSize::Px(TEXT_PX),
+                        ..default()
+                    },
+                    TextColor(Color::WHITE),
+                ));
+            });
+    } else if !want && open.0 {
+        for e in &root {
+            commands.entity(e).despawn();
+        }
+        cursor.visible = false;
+        cursor.grab_mode = CursorGrabMode::Locked;
+    }
+    open.0 = want;
+    if want {
+        // Le clic gauche du joueur recapture le curseur : ici il sert à poser la destination.
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+    }
+}
+
+/// Recalcule l'itinéraire quand le carrefour le plus proche du joueur ou la destination change.
+fn navigate(
+    map: Res<MapData>,
+    graph: Res<RoadGraph>,
+    waypoint: Res<Waypoint>,
+    mut nav: ResMut<Nav>,
+    player: PlayerQuery,
+    cars: DrivenQuery,
+    cam: Query<&Transform, With<Camera3d>>,
+) {
+    let Some(me) = locate(&player, &cars, &cam) else {
+        return;
+    };
+    let target = pick_target(waypoint.0, map.garage, me.stolen_car);
+    let start = graph.nearest_node(me.pos);
+    let target_pos = target.map(|(p, _)| p);
+    if start == nav.start && target_pos == nav.target {
+        return;
+    }
+    nav.start = start;
+    nav.target = target_pos;
+    nav.color = target.map_or(WAYPOINT_COLOR, |(_, c)| c);
+    nav.route = target_pos.and_then(|to| route::plan(&graph, me.pos, to));
+}
+
+/// Clic gauche sur la carte entière : destination ; clic droit : effacer.
+fn click_map(
+    mouse: Res<ButtonInput<MouseButton>>,
+    grid: Option<Res<CityGrid>>,
+    open: Res<MapOpen>,
+    image: Query<&RelativeCursorPosition, With<FullMapImage>>,
+    mut waypoint: ResMut<Waypoint>,
+) {
+    if !open.0 {
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Right) {
+        waypoint.0 = None;
+    }
+    let (Some(grid), Ok(rel)) = (grid, image.single()) else {
+        return;
+    };
+    if mouse.just_pressed(MouseButton::Left)
+        && rel.cursor_over
+        && let Some(n) = rel.normalized
+    {
+        waypoint.0 = Some(click_to_world(&full_view(&grid.0), n));
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn draw_minimap(
+    time: Res<Time>,
+    map: Res<MapData>,
+    grid: Option<Res<CityGrid>>,
+    nav: Res<Nav>,
+    images: Res<MapImages>,
+    mut assets: ResMut<Assets<Image>>,
+    player: PlayerQuery,
+    cars: DrivenQuery,
+    cam: Query<&Transform, With<Camera3d>>,
+    police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
+    mut text: Single<&mut Text, With<RouteText>>,
+) {
+    let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
+        return;
+    };
+    text.0 = match (&nav.route, nav.target) {
+        (Some(r), _) => format!("Itinéraire : {:.0} m", r.length),
+        (None, Some(_)) => "Aucun itinéraire".to_string(),
+        (None, None) => "M : carte".to_string(),
+    };
+    let view = View {
+        center: me.pos,
+        up: me.forward,
+        mpp: MINI_MPP,
+        size: MINI_PX,
+    };
+    let cops: Vec<[f32; 2]> = police
+        .iter()
+        .map(|t| [t.translation.x, t.translation.z])
+        .collect();
+    let overlay = overlay_for(map.garage, &nav, &cops, &me, 3.0, time.elapsed_secs());
+    if let Some(mut image) = assets.get_mut(&images.mini) {
+        draw(&grid.0, &mut image, &view, true, &overlay);
+    }
+}
+
+/// Carte entière (si ouverte) : redessinée à chaque image, puisque le joueur et la police bougent.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn draw_full_map(
+    time: Res<Time>,
+    map: Res<MapData>,
+    open: Res<MapOpen>,
+    grid: Option<Res<CityGrid>>,
+    nav: Res<Nav>,
+    images: Res<MapImages>,
+    mut assets: ResMut<Assets<Image>>,
+    player: PlayerQuery,
+    cars: DrivenQuery,
+    cam: Query<&Transform, With<Camera3d>>,
+    police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
+    mut base: Local<Option<Vec<u8>>>,
+) {
+    if !open.0 {
+        *base = None;
+        return;
+    }
+    let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
+        return;
+    };
+    let cops: Vec<[f32; 2]> = police
+        .iter()
+        .map(|t| [t.translation.x, t.translation.z])
+        .collect();
+    let overlay = overlay_for(map.garage, &nav, &cops, &me, 4.0, time.elapsed_secs());
+    if let Some(mut image) = assets.get_mut(&images.full)
+        && let Some(data) = image.data.as_mut()
+    {
+        // La carte seule est rendue une fois par ouverture ; chaque image n'ajoute que les surcouches.
+        let view = full_view(&grid.0);
+        let base = base.get_or_insert_with(|| {
+            let mut px = vec![0u8; FULL_PX * FULL_PX * 4];
+            raster::render_view(&grid.0, &view, false, &mut px);
+            px
+        });
+        data.copy_from_slice(base);
+        let mut canvas = Canvas {
+            w: FULL_PX,
+            px: data,
+        };
+        raster::draw_overlay(&mut canvas, &view, false, &overlay);
+    }
+}
+
+fn overlay_for<'a>(
+    garage: [f32; 2],
+    nav: &'a Nav,
+    cops: &'a [[f32; 2]],
+    me: &Me,
+    line_px: f32,
+    t: f32,
+) -> Overlay<'a> {
+    Overlay {
+        route: nav.route.as_ref().map_or(&[], |r| r.points.as_slice()),
+        route_color: nav.color,
+        marker: nav.target.map(|p| (p, nav.color)),
+        beacon: Some((garage, GARAGE_COLOR)),
+        cops,
+        me: me.pos,
+        forward: me.forward,
+        line_px,
+        blink: ((t * BLINK_HZ * 2.0) as u32).is_multiple_of(2),
+    }
+}
+
+fn draw(grid: &Grid, image: &mut Image, view: &View, round: bool, overlay: &Overlay) {
+    let Some(data) = image.data.as_mut() else {
+        return;
+    };
+    raster::render_view(grid, view, round, data);
+    let mut canvas = Canvas {
+        w: view.size,
+        px: data,
+    };
+    raster::draw_overlay(&mut canvas, view, round, overlay);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waypoint_wins_over_garage_and_garage_needs_a_stolen_car() {
+        let garage = [10.0, 20.0];
+        let wp = Some([1.0, 2.0]);
+        assert_eq!(pick_target(wp, garage, true).map(|t| t.0), wp);
+        assert_eq!(pick_target(wp, garage, false).map(|t| t.0), wp);
+        assert_eq!(pick_target(None, garage, true).map(|t| t.0), Some(garage));
+        assert_eq!(pick_target(None, garage, false), None);
+    }
+
+    #[test]
+    fn clicking_the_image_center_gives_the_view_center_and_corners_the_corners() {
+        let g = Grid::new([-100.0, -200.0], [300.0, 200.0], 1.0, [0, 0, 0, 255]);
+        let v = full_view(&g);
+        let c = click_to_world(&v, Vec2::ZERO);
+        assert!((c[0] - 100.0).abs() < 0.5 && c[1].abs() < 0.5, "{c:?}");
+        let tl = click_to_world(&v, Vec2::splat(-0.5));
+        assert!(
+            (tl[0] + 100.0).abs() < 0.5 && (tl[1] + 200.0).abs() < 0.5,
+            "{tl:?}"
+        );
+        let br = click_to_world(&v, Vec2::splat(0.5));
+        assert!(
+            (br[0] - 300.0).abs() < 0.5 && (br[1] - 200.0).abs() < 0.5,
+            "{br:?}"
+        );
+    }
+}

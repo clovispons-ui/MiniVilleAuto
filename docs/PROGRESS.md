@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P32 mergé).
+Dernière mise à jour : 18/12/2026 (P33 mergé).
 
 ## Prompts
 
@@ -39,7 +39,7 @@ Dernière mise à jour : 18/12/2026 (P32 mergé).
 | P30 | Jour/nuit et météo | mergé (18/12/2026) |
 | P31 | Catalogue de véhicules et marques inventées | mergé (18/12/2026) |
 | P32 | Sensations de conduite et dégâts | mergé (18/12/2026) |
-| P33 | Minimap, carte, GPS | à faire |
+| P33 | Minimap, carte, GPS | mergé (18/12/2026) |
 | P34 | Trafic | à faire |
 | P35 | Piétons | à faire |
 | P36 | Audio vivant et radio | à faire |
@@ -65,6 +65,39 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P33 — Minimap, carte, GPS
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+### Fait
+
+- `hud/minimap/raster.rs` (pur, 6 tests, dont un sur la vraie ville) : la ville est dessinée sur CPU dans une grille de 1127 × 1136 pixels (1 m par pixel, zone jouable + 12 m) : sol, eau (polygones avec trous, balayage pair-impair), bâtiments, routes (liseré gris puis remplissage, jaune pour les grands axes, clair pour les rues), commerces (points roses), banques (points dorés), commissariat (bleu) et garage (vert). 79 ms de dessin, une fois au menu principal (`OnEnter(MainMenu)`), pas pendant la partie.
+- Vues : `View` (centre, direction « vers le haut », mètres par pixel) convertit monde ↔ pixels dans les deux sens (testé) ; `render_view` produit une image ronde (hors du disque : transparent, liseré sombre) ou carrée. `draw_overlay` ajoute l'itinéraire (liseré sombre + couleur), la destination (collée au bord de la minimap quand elle est hors vue), le garage (repère permanent, en bord de minimap quand il est loin), les voitures de police (points qui clignotent rouge/bleu) et la flèche du joueur.
+- `hud/minimap/route.rs` (pur, 2 tests) : `plan(graph, de, vers)` = tronçon droit jusqu'au carrefour le plus proche, `RoadGraph::astar` (déjà dans mapgen, sens uniques ignorés comme la police), `path_polyline`, tronçon droit final ; longueur totale.
+- `hud/minimap/mod.rs` : minimap ronde de 208 px en bas à droite (rayon visible ≈ 115 m), qui tourne avec la direction de la caméra (le haut de l'image = ce qu'on voit devant). Rendue sur CPU chaque image dans une `Image` (`RenderAssetUsages` principal + rendu, `get_mut` + réécriture) affichée par un `ImageNode` : aucune seconde caméra. Texte sous la minimap : « Itinéraire : N m », « Aucun itinéraire » ou « M : carte ».
+- Touche M : carte entière (image de 768 px, 86 % du plus petit côté de la fenêtre), curseur libéré ; clic gauche = destination (`Waypoint`, ressource publique), clic droit = l'effacer, M ou Échap = fermer (le curseur est recapturé). La carte de fond n'est rendue qu'une fois par ouverture, chaque image ne refait que les surcouches.
+- Itinéraire : destination posée sinon, en conduisant une voiture volée, le garage (vert). Recalculé quand le carrefour le plus proche du joueur ou la destination change.
+- Le texte « Garage : N m » est supprimé de `hud/session.rs`.
+- `hud/bench.rs` : destination posée dès le départ (visible sur toutes les captures) ; 9e endroit « Carte entière » (touche M simulée).
+
+### Banc
+
+Minimap seule : 69 à 77 fps moyens (la machine alterne plafond 60 / libre), draw calls inchangés (8 à 11). Carte entière ouverte : 54 à 57 fps (31 fps avant la mise en cache du fond). Aucun A/B entrelacé n'a été fait.
+
+### À valider par l'humain (acceptation : trouver le garage et un point choisi avec la seule minimap)
+
+- Minimap lisible (rues, bâtiments, flèche) ; orientation : le haut de la minimap est bien devant la caméra.
+- M, clic sur la carte : l'itinéraire jaune apparaît sur la minimap et le texte donne la distance.
+- Voler une voiture : le garage devient la destination (itinéraire vert) sans rien poser.
+
+### Problèmes connus
+
+- Le joueur peut conduire pendant que la carte entière est ouverte (pas de pause : la pause est réservée au menu).
+- L'itinéraire ignore les sens uniques (comme la police) : il peut faire prendre une rue à contresens.
+- Le clic gauche pour poser la destination déclenche aussi la recapture du curseur par le joueur (`cursor_toggle`) : la minimap la corrige à chaque image tant que la carte est ouverte.
+- Les pixels de la carte sont figés au dessin : pas de nouveaux bâtiments ni d'eau animée ; pas de zoom.
+- La destination à un point d'eau ou hors graphe : « Aucun itinéraire » si le carrefour le plus proche n'est pas relié.
 
 ## P32 — Sensations de conduite et dégâts
 
