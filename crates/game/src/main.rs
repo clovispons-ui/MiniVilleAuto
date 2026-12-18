@@ -25,7 +25,7 @@ fn asset_root() -> String {
         .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into())
 }
 
-/// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (4 endroits).
+/// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits).
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);

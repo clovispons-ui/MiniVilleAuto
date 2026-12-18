@@ -1,5 +1,5 @@
 //! HUD de la session : chrono en haut au centre, distance du garage dessous (en voiture volée),
-//! butin en haut à droite sous les étoiles, écran de fin. Police ASCII : « EUR », pas d'accents.
+//! butin en haut à droite sous les étoiles, écran de fin. Police Kenney : accents et « € ».
 
 use bevy::prelude::*;
 
@@ -88,7 +88,7 @@ pub(super) fn update_session_hud(
     mut garage: Single<(&mut Text, &mut Visibility), With<GarageText>>,
 ) {
     clock_text.0 = format_clock(clock.remaining);
-    loot_text.0 = format!("{} EUR", format_money(score.loot));
+    loot_text.0 = format!("{} €", format_money(score.loot));
     let car = cars.iter().find(|(d, _)| d.0 == *player);
     match car {
         Some((_, tf)) => {
@@ -109,13 +109,13 @@ pub(super) fn spawn_end_screen(
     best: Res<BestScore>,
 ) {
     let lines = [
-        format!("Butin : {} EUR", format_money(score.loot)),
+        format!("Butin : {} €", format_money(score.loot)),
         format!("Livraisons : {}", score.deliveries),
         format!("Arrestations : {}", score.busts),
-        format!("Evasions : {}", score.escapes),
-        format!("Meilleur score : {} EUR", format_money(best.0)),
+        format!("Évasions : {}", score.escapes),
+        format!("Meilleur score : {} €", format_money(best.0)),
         String::new(),
-        "Entree : rejouer".to_string(),
+        "Entrée : rejouer".to_string(),
     ];
     commands
         .spawn((

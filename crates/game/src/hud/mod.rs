@@ -53,12 +53,28 @@ impl Default for ShowInspector {
 
 pub struct HudPlugin;
 
+/// Police du jeu (Kenney, CC0), embarquée dans le binaire.
+const UI_FONT: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/fonts/kenney_future_narrow.ttf"
+));
+
+/// Remplace la police par défaut de Bevy (ASCII seulement) : tout le HUD s'en sert, accents compris.
+fn set_ui_font(mut fonts: ResMut<Assets<Font>>) {
+    if fonts
+        .insert(AssetId::default(), Font::from_bytes(UI_FONT.to_vec()))
+        .is_err()
+    {
+        warn!("police du HUD non remplacée");
+    }
+}
+
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         settings::insert(app);
         menu::plugin(app);
         app.init_resource::<FpsStats>()
-            .add_systems(Startup, spawn_hud)
+            .add_systems(Startup, (set_ui_font, spawn_hud).chain())
             .add_systems(
                 Update,
                 (

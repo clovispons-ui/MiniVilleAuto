@@ -11,6 +11,7 @@ mod props;
 mod quality;
 mod roads;
 mod roof;
+mod shops;
 
 pub use quality::Quality;
 use quality::{apply_quality, spawn_lights};
@@ -81,6 +82,8 @@ const TILE_COLORS: [Color; 4] = [
 ];
 /// Toits plats : tuile foncée.
 const FLAT_ROOF_COLOR: Color = Color::srgb(0.36, 0.22, 0.17);
+/// Banques : façade de pierre claire un peu froide, qui les distingue des autres bâtiments.
+const BANK_TINT: Color = Color::srgb(0.86, 0.88, 0.92);
 const QUAY_COLOR: Color = Color::srgb(0.55, 0.50, 0.42);
 const BARRIER_RED: Color = Color::srgb(0.80, 0.08, 0.08);
 const BARRIER_WHITE: Color = Color::srgb(0.92, 0.92, 0.92);
@@ -261,6 +264,28 @@ fn tiled_texture(rel: &str) -> Image {
     image
 }
 
+/// Atlas des vitrines et enseignes (généré dans le code, avec ses mipmaps).
+fn shops_image() -> Image {
+    let (data, levels) = shops::atlas();
+    let size = Extent3d {
+        width: shops::ATLAS_SIZE,
+        height: shops::ATLAS_SIZE,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new_uninit(
+        size,
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    let mut sampler = ImageSamplerDescriptor::linear();
+    sampler.set_anisotropic_filter(FACADE_ANISOTROPY);
+    image.sampler = ImageSampler::Descriptor(sampler);
+    image
+}
+
 /// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
 fn wall_collider(d: &MeshData) -> Option<Collider> {
     let vertices = d.positions.iter().map(|&p| Vec3::from(p)).collect();
@@ -377,6 +402,13 @@ fn spawn_map(
     let light = linear(Color::WHITE);
     let mut buildings: HashMap<(i32, i32), [MeshData; 3]> = HashMap::new();
     let mut gabled = 0;
+    // Commerces (P29) : enseignes et vitrines ; les bâtiments de banque changent de teinte.
+    let placed = shops::place(&map);
+    let banks: Vec<&str> = placed
+        .iter()
+        .filter(|p| p.bank)
+        .map(|p| p.building.as_str())
+        .collect();
     let stone: Vec<&str> = landmarks::stone_buildings(&map)
         .iter()
         .map(|b| b.id.as_str())
@@ -389,6 +421,8 @@ fn spawn_map(
         let landmark = stone.contains(&b.id.as_str());
         let tint = linear(if landmark {
             landmarks::STONE
+        } else if banks.contains(&b.id.as_str()) {
+            BANK_TINT
         } else {
             FACADE_TINTS[(h % FACADE_TINTS.len() as u64) as usize]
         });
@@ -463,6 +497,17 @@ fn spawn_map(
         quads.len() - lines - stripes,
         started.elapsed().as_secs_f64() * 1000.0
     );
+
+    let shop_material = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(shops_image())),
+        perceptual_roughness: 0.6,
+        ..default()
+    });
+    let signs = placed.len();
+    for ((cx, cz), d) in shops::meshes(&placed) {
+        spawn(&format!("Shopfronts {cx},{cz}"), d, &shop_material, false);
+    }
+    info!("commerces : {signs} enseignes");
 
     // Décor (P28) : arbres, lampadaires, bancs, abribus, mâts de feux, fusionnés par chunk
     // (couleurs de sommet, un seul matériau). Les lentilles des feux sont des entités à part.

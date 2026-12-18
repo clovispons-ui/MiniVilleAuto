@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::settings::{self, SENSITIVITY_MAX, SENSITIVITY_MIN, SENSITIVITY_STEP, VOLUME_STEP};
-use super::street::ascii_fold;
+use super::street::fix_glyphs;
 use crate::audio::AudioSettings;
 use crate::core::{AppState, Pause, Player, Police, Vehicle};
 use crate::map::Quality;
@@ -22,7 +22,7 @@ const OSM_LINE: &str = "Donnees cartographiques (c) contributeurs OpenStreetMap,
                         https://www.openstreetmap.org/copyright";
 const IGN_LINE: &str = "Batiments et cours d'eau : BD TOPO(R) IGN, Licence Ouverte 2.0";
 const AUTHORS_LINE: &str = "Auteurs : Clovis Pons (conception, tests) avec Claude (code)";
-const HINT: &str = "Fleches : choisir - Entree : valider - Gauche/Droite : regler - Echap : retour";
+const HINT: &str = "Flèches : choisir · Entrée : valider · Gauche/Droite : régler · Échap : retour";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
@@ -120,7 +120,7 @@ pub fn credit_lines(md: &str) -> Vec<String> {
             let [_, asset, author, url, licence, ..] = cells.as_slice() else {
                 return None;
             };
-            Some(ascii_fold(&format!(
+            Some(fix_glyphs(&format!(
                 "{asset} - {author} - {licence} - {url}"
             )))
         })
@@ -366,7 +366,7 @@ fn rebuild(
     ));
     root.with_children(|r| {
         r.spawn((
-            Text::new(ascii_fold(title(screen))),
+            Text::new(fix_glyphs(title(screen))),
             font(TITLE_PX),
             TextColor(SELECTED_BG),
         ));
@@ -424,7 +424,7 @@ fn refresh(
         let Some(&action) = actions(screen).get(item.0) else {
             continue;
         };
-        let wanted = ascii_fold(&label(action, &s));
+        let wanted = fix_glyphs(&label(action, &s));
         if text.0 != wanted {
             text.0 = wanted;
         }

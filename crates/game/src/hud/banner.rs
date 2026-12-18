@@ -1,6 +1,5 @@
-//! Fondu au noir de l'arrestation et bandeaux au centre de l'écran : « ARRETE » (arrêté),
-//! « SEME ! » (police semée), « +1 500 EUR » (livraison) et refus du receleur. La police par
-//! défaut de Bevy n'a que l'ASCII : pas d'accents ni de « € ».
+//! Fondu au noir de l'arrestation et bandeaux au centre de l'écran : « ARRÊTÉ »,
+//! « SEMÉ ! » (police semée), « +1 500 € » (livraison) et refus du receleur.
 
 use bevy::prelude::*;
 
@@ -69,7 +68,7 @@ pub(super) fn spawn_banner(commands: &mut Commands) {
 }
 
 /// Arrêté (`PlayerBusted`) : « ARRETE » et l'écran revient du noir. Une évasion de plus dans le
-/// score : « SEME ! ». Livraison : le prix ; refus : le message du receleur. Pendant
+/// score : « SEMÉ ! ». Livraison : le prix ; refus : le message du receleur. Pendant
 /// l'arrestation, l'écran s'assombrit (`police::Arrest`).
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 pub(super) fn update_banner(
@@ -86,16 +85,16 @@ pub(super) fn update_banner(
     let dt = time.delta_secs();
     let shown = if busted.read().count() > 0 {
         state.fade_in = FADE_IN_SECS;
-        Some(("ARRETE".to_string(), BUSTED_COLOR))
+        Some(("ARRÊTÉ".to_string(), BUSTED_COLOR))
     } else if let Some(d) = delivered.read().last() {
-        Some((format!("+{} EUR", format_money(d.value)), LOOT_COLOR))
+        Some((format!("+{} €", format_money(d.value)), LOOT_COLOR))
     } else if refused.read().count() > 0 {
         Some((
-            "Le receleur refuse : seme la police".to_string(),
+            "Le receleur refuse : sème la police".to_string(),
             REFUSED_COLOR,
         ))
     } else if score.escapes > state.escapes {
-        Some(("SEME !".to_string(), ESCAPED_COLOR))
+        Some(("SEMÉ !".to_string(), ESCAPED_COLOR))
     } else {
         None
     };

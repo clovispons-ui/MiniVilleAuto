@@ -80,32 +80,9 @@ pub fn street_name<'a>(roads: &'a [Road], p: [f32; 2], current: Option<&str>) ->
     }
 }
 
-/// Remplace les lettres accentuées par leur base : la police par défaut n'a que l'ASCII.
-pub fn ascii_fold(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c.is_ascii() {
-            out.push(c);
-            continue;
-        }
-        out.push_str(match c {
-            'à' | 'â' | 'ä' => "a",
-            'é' | 'è' | 'ê' | 'ë' => "e",
-            'î' | 'ï' => "i",
-            'ô' | 'ö' => "o",
-            'ù' | 'û' | 'ü' => "u",
-            'ç' => "c",
-            'œ' => "oe",
-            'À' | 'Â' => "A",
-            'É' | 'È' | 'Ê' => "E",
-            'Î' => "I",
-            'Ô' => "O",
-            'Ç' => "C",
-            '’' => "'",
-            _ => "",
-        });
-    }
-    out
+/// Police du jeu (Kenney Future Narrow) : accents français présents, sauf « œ » et « Œ ».
+pub fn fix_glyphs(s: &str) -> String {
+    s.replace('œ', "oe").replace('Œ', "OE")
 }
 
 /// Suit la voiture du joueur : nom de rue, fondu sortant puis entrant à chaque changement.
@@ -130,7 +107,7 @@ pub(super) fn update_street(
     if want != state.name {
         state.alpha = (state.alpha - step).max(0.0);
         if state.alpha == 0.0 {
-            text.0.0 = want.as_deref().map(ascii_fold).unwrap_or_default();
+            text.0.0 = want.as_deref().map(fix_glyphs).unwrap_or_default();
             state.name = want;
         }
     } else if state.name.is_some() {
@@ -180,10 +157,10 @@ mod tests {
     }
 
     #[test]
-    fn accents_are_folded_to_ascii() {
+    fn missing_ligatures_are_spelled_out() {
         assert_eq!(
-            ascii_fold("Rue de l’Église Saint-Émilion à Côté, ça"),
-            "Rue de l'Eglise Saint-Emilion a Cote, ca"
+            fix_glyphs("Rue de l’Église, bœuf, Œuvre"),
+            "Rue de l’Église, boeuf, OEuvre"
         );
     }
 
@@ -209,11 +186,6 @@ mod tests {
             ok += usize::from(street_name(&map.roads, mid, None) == r.name.as_deref());
         }
         assert!(total > 300, "{total} routes nommées");
-        // Aucune lettre perdue au repli ASCII (un caractère absent de la table disparaîtrait).
-        for n in map.roads.iter().filter_map(|r| r.name.as_deref()) {
-            let f = ascii_fold(n);
-            assert!(f.is_ascii() && f.len() >= n.chars().count(), "{n} -> {f}");
-        }
         assert!(ok * 100 >= total * 97, "{ok}/{total} noms retrouvés");
     }
 }
