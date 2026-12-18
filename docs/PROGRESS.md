@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 17/12/2026 (P27 mergé).
+Dernière mise à jour : 18/12/2026 (P28 mergé).
 
 ## Prompts
 
@@ -34,7 +34,7 @@ Dernière mise à jour : 17/12/2026 (P27 mergé).
 | Étape 0 | Une vraie session de 12 min jouée par l'humain, 3 frustrations notées | à faire (humain) |
 | P26 | mapgen v4 : données urbaines OSM | mergé (17/12/2026) |
 | P27 | Routes réalistes | mergé (17/12/2026) |
-| P28 | Végétation et mobilier | à faire |
+| P28 | Végétation et mobilier | mergé (18/12/2026) |
 | P29 | Vitrines, enseignes, police de caractères | à faire |
 | P30 | Jour/nuit et météo | à faire |
 | P31 | Catalogue de véhicules et marques inventées | à faire |
@@ -58,13 +58,47 @@ Dernière mise à jour : 17/12/2026 (P27 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 27/50 (Avancement — projet : 54 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 28/50 (Avancement — projet : 56 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P28 — Végétation et mobilier
+
+**Statut : mergé (18/12/2026)**, merge local sans push (règle de l'humain du 18/12).
+
+### Fait
+
+- **Aucun asset téléchargé.** kenney.nl répond 403 aux téléchargements automatiques ; je ne contourne pas. Le repli prévu par PLAN2 (« formes générées ») est appliqué : tout le décor est généré dans le code, en couleurs de sommet. Si l'humain veut de vrais modèles Kenney ou Quaternius plus tard, il les met dans `assets/models/props/` et on remplace `add_tree`, `add_lamp`, etc. Rien à ajouter à `CREDITS.md`.
+- `map/props.rs` (nouveau, 7 tests) : arbres (tronc + 2 étages de cônes, taille et teinte par hash de position), lampadaires tous les 25 m en alternant les côtés (pas dans un carrefour, pas sur les voies `service`), bancs et abribus orientés vers la rue la plus proche (à moins de 15 m), mâts de feux. Les arbres, lampadaires, bancs et abribus dans un bâtiment sont écartés ; les arbres sur la chaussée aussi.
+- Un mesh de décor par chunk de route de 200 m, un seul matériau, ombres projetées.
+- Feux tricolores : un mât par bras entrant (à droite de la voie, après la ligne d'arrêt) et une lentille colorée par mât (entité `SignalLens`, matériau rouge, orange ou vert sans éclairage, changé par `update_lenses`). Deux groupes de bras (parité de l'angle : bras opposés = même groupe).
+- `core.rs` (**changement signalé**, ajout seulement) : `SignalPhase`, constantes du cycle (vert 16 s, orange 3 s, tout rouge 1 s, période 40 s), fonction pure `signal_phase(t, groupe)` testée (jamais deux groupes verts ensemble), ressource `TrafficLights { time }` avec `phase(node, groupe)` (décalage de 7,3 s par nœud), horloge avancée dans `CorePlugin`. P34 lira `TrafficLights::phase`.
+- `map/roads.rs` : `project`, `point_at` et `dist` passent en `pub(super)`.
+
+### Chiffres
+
+66 300 triangles de décor, 12 lentilles (8 nœuds à feux de la map, dont certains à bras à sens unique). Draw calls : 8 à 11 (inchangé, le multidraw regroupe).
+
+### Banc (A/B entrelacé main / P28, 3 passes)
+
+La machine change d'état d'une passe à l'autre (143 fps non plafonnés, puis plafonné à 60). À état égal (passe 1, non plafonnée) : main 143 / 140 / 150 fps, P28 128 / 125 / 140, soit environ −10 %, minima 83 à 85 fps. Passes plafonnées à 60 fps : moyennes identiques, minima de 31 à 48 fps des deux côtés (main 44 à 48, P28 31 à 46). Aucun creux sous 30 en A/B. Un creux isolé à 21,8 fps (place Abel-Surchamp) est apparu sur une passe hors A/B, non reproduit. Meshes visibles : 390 / 641 / 697 / 186.
+
+### À valider par l'humain
+
+- Rues bordées d'arbres, lampadaires et bancs vus depuis le sol ; les feux changent de couleur (compter 40 s) ; abribus orientés vers la rue.
+
+### Problèmes connus
+
+- Les lentilles ne sont pas encore émissives la nuit (jour/nuit en P30) ; les lampadaires ne s'allument pas.
+- Un feu = une seule lentille qui change de couleur (pas trois feux superposés) : simple, lisible de loin.
+- Les feux de la map sont peu nombreux (8 nœuds rattachés sur 12 dans les données OSM, voir P26).
+- Pas de repli `Quality::Low` (moins de props) : à ajouter si le banc `--low` le demande.
+- Les arbres OSM sont posés tels quels : un arbre sur un trottoir étroit peut toucher une façade.
+- Décor sans collider : on traverse arbres, lampadaires et bancs.
 
 ## P27 — Routes réalistes
 
