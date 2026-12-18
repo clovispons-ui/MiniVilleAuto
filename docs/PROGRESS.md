@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P29 mergé).
+Dernière mise à jour : 18/12/2026 (P30 mergé).
 
 ## Prompts
 
@@ -36,7 +36,7 @@ Dernière mise à jour : 18/12/2026 (P29 mergé).
 | P27 | Routes réalistes | mergé (17/12/2026) |
 | P28 | Végétation et mobilier | mergé (18/12/2026) |
 | P29 | Vitrines, enseignes, police de caractères | mergé (18/12/2026) |
-| P30 | Jour/nuit et météo | à faire |
+| P30 | Jour/nuit et météo | mergé (18/12/2026) |
 | P31 | Catalogue de véhicules et marques inventées | à faire |
 | P32 | Sensations de conduite et dégâts | à faire |
 | P33 | Minimap, carte, GPS | à faire |
@@ -58,13 +58,50 @@ Dernière mise à jour : 18/12/2026 (P29 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 29/50 (Avancement — projet : 58 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P30 — Jour/nuit et météo
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+### Fait
+
+- `core.rs` (**changement signalé**, ajout seulement) : ressource `TimeOfDay { hours, speed }` (reflect, éditable dans l'inspecteur). `speed` = 1/60 h par seconde réelle : journée de 24 min ; 0 fige l'heure. Départ à 8 h. Test d'enroulement et de durée.
+- `world/` (nouveau plugin) :
+  - `sky.rs` (pur, 5 tests) : `sun_dir(h)` (lever plein est à 6 h, midi au sud à 53°, coucher plein ouest à 18 h), `sky_at(h, pluie)` interpole entre 8 repères selon la hauteur du soleil : couleur du ciel (= brouillard = `ClearColor`), couleur et éclairement de la lumière, ambiante, niveau de nuit. Testé : continu sur 24 h et à minuit, midi bleu et lumineux, nuit sombre, crépuscule orangé, lumière toujours au-dessus de l'horizon, la pluie assombrit, grise et raccourcit la vue.
+  - Le soleil reste **la seule lumière à ombre** ; sous l'horizon (hauteur < −0,10) c'est la lune, du côté opposé du ciel, bleutée, 450 lux. Hauteur minimale de la lumière : 0,05.
+  - `weather.rs` (pur, 2 tests) : pluie aléatoire. Toutes les 90 à 240 s, 30 % de chances de pluie (intensité 0,5 à 1), sinon beau temps ; l'intensité glisse de 0,05 par seconde.
+  - Nuit : fenêtres allumées (atlas émissif des façades : seules les vitres, un carreau sur deux, `facade::emissive_atlas`), enseignes et vitrines (le même atlas sert d'émissif), têtes de lampadaires (mesh à part, matériau émissif). Les lumières s'allument quand la nuit dépasse 0,3.
+  - Phares : deux `SpotLight` sans ombre devant la voiture que conduit le joueur, allumés quand la nuit dépasse 0,25 (cachés sinon, donc hors du calcul d'éclairage).
+  - Pluie : 500 traits (250 en Low), un seul mesh et un seul matériau (un lot instancié), qui tombent autour de la caméra ; leur nombre suit l'intensité. Sol mouillé : couleur de l'asphalte, des trottoirs, du sol et des bordures assombrie de 40 % et rugosité 0,95 → 0,3.
+  - Options de lancement : `--hour=22` (heure figée), `--rain` (pluie forte et stable).
+- `map/` : `NightLit` (matériaux animés), `Sun`, `fog_end` et `Quality` exportés ; `props.rs` sépare les têtes de lampadaires (`Props::heads`).
+
+### Banc (`--release`, Medium)
+
+Nuit sous la pluie (`--hour=22 --rain`) : 68 / 60 / 73 / 70 / 60 fps moyens aux 5 endroits, minima 36 à 42 fps. Nuit sans pluie : 77 / 60 / 60 / 60 / 60, min 31 à 45. Jour : 60 à 140 fps. Critère « ≥ 45 fps de nuit sous la pluie » atteint en moyenne.
+A/B entrelacé main / P30 (3 passes, `--hour=12`) : la machine est plafonnée à 60 fps la plupart du temps ; à état égal (passe 3, place Abel-Surchamp, non plafonnée) 149 → 130 fps (−12 %). Minima de 24 à 49 fps des deux côtés, bruit habituel de la machine.
+
+### À valider par l'humain
+
+- Un cycle complet (24 min) : aube, jour, crépuscule, nuit crédibles. Captures du banc à 6 h 30, 12 h, 18 h 20 et 22 h (avec et sans pluie) examinées : le cycle est cohérent.
+- Conduire de nuit : **les phares n'ont pas été vus en jeu** (le banc ne conduit pas). À vérifier : deux faisceaux devant la voiture, orientés vers l'avant.
+- Pluie : traits visibles, sol plus sombre.
+
+### Problèmes connus
+
+- Les fenêtres allumées le sont par blocs : certaines baies de rez-de-chaussée forment de larges rectangles jaunes. Aucune variation d'un bâtiment à l'autre (même atlas) ; pas de bâtiments éteints.
+- Les lampadaires brillent mais n'éclairent pas le sol (pas de lumière ponctuelle : budget de rendu).
+- Pas d'éclairs, ni de son de pluie (P36), ni d'étoiles ou de lune visible dans le ciel (ciel uni).
+- L'horloge du HUD reste le chrono de session ; l'heure du jeu n'est pas affichée (P37 remplace le chrono).
+- Un jour dure toujours 12 h de soleil (équinoxe).
+- La lune éclaire du côté opposé au soleil et projette des ombres comme lui, avec un saut de direction vers le coucher (la lumière est faible à ce moment).
 
 ## P29 — Vitrines, enseignes, police de caractères
 
