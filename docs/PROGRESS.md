@@ -68,6 +68,8 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 
 ## P34 — Trafic
 
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
 Des voitures civiles roulent sur le graphe routier, respectent les feux, se suivent sans se rentrer dedans, et le joueur peut les voler.
 
 - `traffic/rules.rs` (pur, testé) : vitesse par classe de route, voie à droite (décalage `lane_offset`), sorties d'un nœud (sens uniques respectés), choix de virage (tout droit favorisé, demi-tour très rare), arrêt avant un feu rouge, distance de suivi, `spawn_ok` (apparition hors de vue), et `WallGrid` / `lane_rule` : une route trop proche des murs est interdite (< 1,4 m de marge), ou à sens imposé si elle est trop étroite pour croiser (< 2,9 m), sinon la voiture s'y coinçait.
