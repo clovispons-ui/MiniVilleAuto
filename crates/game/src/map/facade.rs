@@ -100,6 +100,28 @@ pub fn facade_atlas() -> (Vec<u8>, u32) {
     mip_chain(level, s)
 }
 
+/// Atlas émissif (nuit) : seules les vitres de `facade_atlas` brillent, d'une lumière chaude.
+/// Par blocs de 40 × 48 px (à peu près un carreau), une vitre sur deux est allumée.
+pub fn emissive_atlas() -> (Vec<u8>, u32) {
+    let (data, _) = facade_atlas();
+    let s = ATLAS_SIZE as usize;
+    let mut out = vec![0u8; s * s * 4];
+    for py in 0..s {
+        for px in 0..s {
+            let i = (py * s + px) * 4;
+            let (r, g, b) = (data[i], data[i + 1], data[i + 2]);
+            // Les vitres sont le seul gris-bleu sombre de l'atlas (b > g > r, b < 90).
+            let glass = b > g && g > r && b >= r + 8 && b < 90;
+            let lit = noise((px / 40) as u32 + 1000, (py / 48) as u32) > 0.5;
+            if glass && lit {
+                out[i..i + 3].copy_from_slice(&[255, 196, 110]);
+            }
+            out[i + 3] = 255;
+        }
+    }
+    mip_chain(out, s)
+}
+
 /// Ajoute à une image RGBA carrée `size` × `size` (côté en puissance de 2) ses niveaux de
 /// mipmap à la suite (moyenne 2 × 2), jusqu'à 1 × 1. Renvoie `(données, nombre de niveaux)`.
 pub fn mip_chain(mut level: Vec<u8>, size: usize) -> (Vec<u8>, u32) {
@@ -314,6 +336,18 @@ mod tests {
             .map(|i| building_hash(&format!("BATIMENT{i:04}")) % 5)
             .collect();
         assert_eq!(tints.len(), 5);
+    }
+
+    #[test]
+    fn emissive_atlas_lights_some_windows_only() {
+        let (data, levels) = emissive_atlas();
+        assert_eq!(levels, 10);
+        let s = ATLAS_SIZE as usize;
+        let lit = data[..s * s * 4].chunks(4).filter(|p| p[0] > 200).count();
+        assert!(lit > 1500 && lit < s * s / 4, "{lit} px allumés");
+        // Pierre claire de la façade : jamais émissive.
+        let stone = (64, 256 + 5);
+        assert_eq!(data[(stone.1 * s + stone.0) * 4], 0);
     }
 
     #[test]

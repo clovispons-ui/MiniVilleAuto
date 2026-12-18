@@ -69,6 +69,8 @@ impl Plugin for CorePlugin {
             .init_resource::<SessionScore>()
             .init_resource::<WantedLevel>()
             .init_resource::<TrafficLights>()
+            .init_resource::<TimeOfDay>()
+            .register_type::<TimeOfDay>()
             .add_systems(Update, |time: Res<Time>, mut l: ResMut<TrafficLights>| {
                 l.time += time.delta_secs();
             })
@@ -84,6 +86,31 @@ impl Plugin for CorePlugin {
                 )
                     .chain(),
             );
+    }
+}
+
+/// Heure de la journée. Avance dans `world/` ; lue par le ciel, la nuit et (plus tard) le trafic.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct TimeOfDay {
+    /// Heure, de 0 (minuit) à 24 exclu.
+    pub hours: f32,
+    /// Heures de jeu par seconde réelle : 1/60 donne une journée de 24 minutes. 0 fige l'heure.
+    pub speed: f32,
+}
+
+impl Default for TimeOfDay {
+    fn default() -> Self {
+        Self {
+            hours: 8.0,
+            speed: 1.0 / 60.0,
+        }
+    }
+}
+
+impl TimeOfDay {
+    pub fn advance(&mut self, dt: f32) {
+        self.hours = (self.hours + self.speed * dt).rem_euclid(24.0);
     }
 }
 
@@ -286,6 +313,25 @@ pub struct CarDelivered {
 #[cfg(test)]
 mod signal_tests {
     use super::*;
+
+    #[test]
+    fn time_of_day_wraps_and_a_day_lasts_24_minutes() {
+        let mut t = TimeOfDay {
+            hours: 23.9,
+            ..default()
+        };
+        t.advance(12.0); // 12 s = 0,2 h
+        assert!((t.hours - 0.1).abs() < 1e-3, "{}", t.hours);
+        let mut day = TimeOfDay::default();
+        let start = day.hours;
+        for _ in 0..1440 {
+            day.advance(1.0);
+        }
+        assert!((day.hours - start).abs() < 1e-2);
+        day.speed = 0.0;
+        day.advance(100.0);
+        assert!((day.hours - start).abs() < 1e-2);
+    }
 
     #[test]
     fn signal_cycle_is_exclusive_and_periodic() {

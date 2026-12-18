@@ -13,7 +13,7 @@ mod roads;
 mod roof;
 mod shops;
 
-pub use quality::Quality;
+pub use quality::{Quality, Sun, fog_end};
 use quality::{apply_quality, spawn_lights};
 
 use std::collections::HashMap;
@@ -116,6 +116,16 @@ impl Plugin for MapPlugin {
             (debug::toggle_graph, debug::draw_graph).run_if(in_state(AppState::Playing)),
         );
     }
+}
+
+/// Matériaux que `world/` fait varier : émissifs de nuit (fenêtres, enseignes, lampadaires) et
+/// matériaux du sol qui se mouillent sous la pluie (avec leur couleur sèche).
+#[derive(Resource)]
+pub struct NightLit {
+    pub walls: Handle<StandardMaterial>,
+    pub shops: Handle<StandardMaterial>,
+    pub lamps: Handle<StandardMaterial>,
+    pub wet: Vec<(Handle<StandardMaterial>, Color)>,
 }
 
 /// Lentille d'un feu tricolore : sa couleur suit `TrafficLights` (nœud et groupe d'approches).
@@ -264,6 +274,31 @@ fn tiled_texture(rel: &str) -> Image {
     image
 }
 
+/// Atlas émissif des façades : seules les vitres allumées brillent la nuit.
+fn facade_emissive_image() -> Image {
+    let (data, levels) = facade::emissive_atlas();
+    let size = Extent3d {
+        width: facade::ATLAS_SIZE,
+        height: facade::ATLAS_SIZE,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new_uninit(
+        size,
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    let mut sampler = ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    };
+    sampler.set_anisotropic_filter(FACADE_ANISOTROPY);
+    image.sampler = ImageSampler::Descriptor(sampler);
+    image
+}
+
 /// Atlas des vitrines et enseignes (généré dans le code, avec ses mipmaps).
 fn shops_image() -> Image {
     let (data, levels) = shops::atlas();
@@ -306,6 +341,8 @@ fn spawn_map(
     // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche.
     let wall = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(facade_image())),
+        emissive_texture: Some(images.add(facade_emissive_image())),
+        emissive: LinearRgba::BLACK, // `world/` l'allume la nuit
         perceptual_roughness: 0.95,
         ..default()
     });
@@ -498,8 +535,11 @@ fn spawn_map(
         started.elapsed().as_secs_f64() * 1000.0
     );
 
+    let shop_image = images.add(shops_image());
     let shop_material = materials.add(StandardMaterial {
-        base_color_texture: Some(images.add(shops_image())),
+        base_color_texture: Some(shop_image.clone()),
+        emissive_texture: Some(shop_image),
+        emissive: LinearRgba::BLACK,
         perceptual_roughness: 0.6,
         ..default()
     });
@@ -515,6 +555,13 @@ fn spawn_map(
     let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();
     for ((cx, cz), d) in props.chunks {
         spawn(&format!("Props {cx},{cz}"), d, &decor, true);
+    }
+    let lamp_material = materials.add(StandardMaterial {
+        emissive: LinearRgba::BLACK,
+        ..default()
+    });
+    for ((cx, cz), d) in props.heads {
+        spawn(&format!("Lamp heads {cx},{cz}"), d, &lamp_material, false);
     }
     let lens_mats = ["#e02020", "#f0a000", "#20d040"].map(|hex| {
         let c = Srgba::hex(hex).expect("couleur de feu");
@@ -541,6 +588,17 @@ fn spawn_map(
         ));
     }
     commands.insert_resource(LensMaterials(lens_mats));
+    commands.insert_resource(NightLit {
+        walls: wall.clone(),
+        shops: shop_material.clone(),
+        lamps: lamp_material.clone(),
+        wet: vec![
+            (asphalt.clone(), ASPHALT_TINT),
+            (sidewalk.clone(), SIDEWALK_TINT),
+            (ground.clone(), GROUND_TINT),
+            (curb.clone(), CURB_COLOR),
+        ],
+    });
     info!("décor : {tris} triangles, {} feux", props.lenses.len());
 
     // Murs invisibles : couche Building (tout le monde s'y cogne), marqués `Boundary`.

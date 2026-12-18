@@ -57,6 +57,8 @@ pub struct Lens {
 #[derive(Default)]
 pub struct Props {
     pub chunks: HashMap<(i32, i32), MeshData>,
+    /// Têtes des lampadaires, à part : leur matériau est émissif la nuit.
+    pub heads: HashMap<(i32, i32), MeshData>,
     pub lenses: Vec<Lens>,
 }
 
@@ -191,15 +193,25 @@ fn add_tree(d: &mut MeshData, p: [f32; 2], h: u64) {
     add_frustum(d, p, 3.2 * s, (1.2 * s, 0.0, 2.0 * s), 8, leaves);
 }
 
-/// Lampadaire : mât, bras vers la rue (`toward` : direction unitaire) et tête.
-fn add_lamp(d: &mut MeshData, p: [f32; 2], toward: [f32; 2]) {
-    add_frustum(d, p, 0.0, (0.08, 0.05, LAMP_H), 6, METAL);
-    let f = Frame {
+/// Repère d'un lampadaire : `z` vers la rue (`toward` : direction unitaire).
+fn lamp_frame(p: [f32; 2], toward: [f32; 2]) -> Frame {
+    Frame {
         origin: p,
         x: [-toward[1], toward[0]],
         z: toward,
-    };
+    }
+}
+
+/// Lampadaire : mât et bras vers la rue.
+fn add_lamp_pole(d: &mut MeshData, p: [f32; 2], toward: [f32; 2]) {
+    add_frustum(d, p, 0.0, (0.08, 0.05, LAMP_H), 6, METAL);
+    let f = lamp_frame(p, toward);
     add_box(d, f, (0.0, 0.7), LAMP_H - 0.1, (0.08, 0.08, 1.5), METAL);
+}
+
+/// Tête du lampadaire (la partie qui brille la nuit).
+fn add_lamp_head(d: &mut MeshData, p: [f32; 2], toward: [f32; 2]) {
+    let f = lamp_frame(p, toward);
     add_box(
         d,
         f,
@@ -380,7 +392,8 @@ pub fn build(map: &MapFile) -> Props {
     }
     for (p, toward) in lamp_spots(&map.roads, &junctions(&map.graph)) {
         if !blocked.in_building(p) {
-            put(p, &|d| add_lamp(d, p, toward));
+            put(p, &|d| add_lamp_pole(d, p, toward));
+            add_lamp_head(props.heads.entry(road_chunk_of(p)).or_default(), p, toward);
         }
     }
     for &p in &map.benches {
@@ -607,7 +620,7 @@ mod tests {
         let p = build(&map);
         let tris: usize = p.chunks.values().map(|d| d.indices.len() / 3).sum();
         assert!(tris > 20_000 && tris < 400_000, "{tris} triangles");
-        assert!(!p.lenses.is_empty());
+        assert!(!p.lenses.is_empty() && !p.heads.is_empty());
         assert!(p.chunks.len() < 100, "{} chunks", p.chunks.len());
     }
 }
