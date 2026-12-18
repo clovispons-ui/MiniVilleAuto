@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P28 mergé).
+Dernière mise à jour : 18/12/2026 (P29 mergé).
 
 ## Prompts
 
@@ -35,7 +35,7 @@ Dernière mise à jour : 18/12/2026 (P28 mergé).
 | P26 | mapgen v4 : données urbaines OSM | mergé (17/12/2026) |
 | P27 | Routes réalistes | mergé (17/12/2026) |
 | P28 | Végétation et mobilier | mergé (18/12/2026) |
-| P29 | Vitrines, enseignes, police de caractères | à faire |
+| P29 | Vitrines, enseignes, police de caractères | mergé (18/12/2026) |
 | P30 | Jour/nuit et météo | à faire |
 | P31 | Catalogue de véhicules et marques inventées | à faire |
 | P32 | Sensations de conduite et dégâts | à faire |
@@ -58,13 +58,50 @@ Dernière mise à jour : 18/12/2026 (P28 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 28/50 (Avancement — projet : 56 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 29/50 (Avancement — projet : 58 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P29 — Vitrines, enseignes, police de caractères
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+### Fait
+
+- **Police** : l'humain a téléchargé Kenney Fonts (CC0). Les 12 polices ont les accents français et « € », aucune n'a « ★ » ni « œ ». Choix : Kenney Future Narrow (`assets/fonts/kenney_future_narrow.ttf` + `License.txt`), embarquée dans le binaire (`include_bytes!`) et installée à la place de la police par défaut de Bevy (`Assets<Font>` en `AssetId::default()`, `hud::set_ui_font`) : tout le HUD en profite sans changer chaque `TextFont`.
+- HUD : `ascii_fold` supprimé, remplacé par `fix_glyphs` (« œ » → « oe », seul glyphe manquant dans les noms de rues et crédits, vérifié avec fontTools). Les accents reviennent (Flèches, Entrée, Échap, ARRÊTÉ, SEMÉ, Évasions), « EUR » devient « € ».
+- Les étoiles du HUD restent dessinées en formes (`hud/stars.rs`, losanges) : pas besoin de « ★ ».
+- `map/shops.rs` (nouveau, 7 tests) : pour chaque commerce OSM (P26), le mur de bâtiment le plus proche (à moins de 7 m, hauteur de mur ≥ 3,4 m, longueur ≥ 2,6 m) reçoit une enseigne de 4 × 0,5 m (pictogramme + texte) et, si le mur fait 3,6 m ou plus, une vitrine de 3,2 × 2,1 m. Pas deux enseignes qui se recouvrent sur un même mur. Distributeurs : rien.
+- Atlas 512 × 512 généré dans le code (comme `facade_atlas`) : 21 enseignes de 256 × 32 px (13 pictogrammes dessinés au pixel, texte en police pixel 5 × 7 écrite dans le code, échelle 3, 2 ou 1 selon la longueur), deux vitrines (commerce, banque), mipmaps par `mip_chain`.
+- Banques : 3 noms inventés (BANQUE BASTIDE, CREDIT DES QUAIS, CAISSE DORDOGNE), enseigne or sur fond sombre, vitrine à cadre doré, bâtiment teinté en pierre claire froide (`BANK_TINT`).
+- Enseignes génériques par catégorie : PHARMACIE, BOULANGERIE, RESTAURANT, CAFE, BAR, BOUCHERIE, COIFFURE, BEAUTE, BOUTIQUE, CHAUSSURES, EPICERIE, OPTICIEN, BIJOUTERIE, FLEURISTE, PRESSE, ELECTRONIQUE, LIBRAIRIE, COMMERCE (le reste). Aucun nom réel.
+- `hud/bench.rs` : 5e endroit « Vitrines (place Abel-Surchamp) », capture `target/bench/5.png` (on y lit « CHAUSSURES »).
+- `geometry.rs` : `push_quad` en `pub(super)`.
+
+### Chiffres
+
+373 enseignes posées (≈ 400 commerces OSM). Un mesh d'enseignes par chunk de 200 m, un matériau. Draw calls : 9 à 11.
+
+### Banc (A/B entrelacé main / P29, 3 passes)
+
+Passe 2 (non plafonnée) : main 140 / 127 / 140 fps, P29 147 / 128 / 137, minima 78 à 94 : identique. Passes plafonnées à 60 fps : moyennes identiques, minima de 24 à 44 fps des deux côtés (main 24,1 aux quais, P29 27,1 à la place) : bruit de machine, comme en P27 et P28. Aucun creux propre à P29.
+
+### À valider par l'humain
+
+- Depuis la rue, repérer une pharmacie (croix verte), une boulangerie (pain), une banque (colonnes, or) ; texte lisible à 10 à 20 m.
+- Le HUD est lisible avec la police Kenney (le petit texte « fps » et l'attribution en bas sont petits et très stylisés).
+
+### Problèmes connus
+
+- Un commerce sans mur de bâtiment à moins de 7 m n'a pas d'enseigne ; un bâtiment avec plusieurs commerces ne montre que ceux dont le mur a la place.
+- L'enseigne et la vitrine sont des quads collés au mur : elles ne s'éclairent pas la nuit (P30).
+- L'enseigne est posée au-dessus de la porte ou de la baie existante de l'atlas de façade : la vitrine cache la baie, mais l'arche d'une porte cochère peut dépasser autour.
+- La police pixel des enseignes n'a que A à Z (pas de chiffres ni d'accents) : les noms inventés n'en ont pas.
+- « œ » et « ★ » ne sont pas dans la police du HUD.
 
 ## P28 — Végétation et mobilier
 
