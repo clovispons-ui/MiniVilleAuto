@@ -346,6 +346,8 @@ pub struct Overlay<'a> {
     pub beacon: Option<([f32; 2], Rgba)>,
     /// Voitures de police.
     pub cops: &'a [[f32; 2]],
+    /// Planques (P39) : position et couleur (or à vendre, vert à soi), dessinées en maisons.
+    pub homes: &'a [([f32; 2], Rgba)],
     /// Le joueur : position et direction (unitaire, `[x, z]`).
     pub me: [f32; 2],
     pub forward: [f32; 2],
@@ -385,6 +387,28 @@ pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
         }
         c.disc(m, r, ROUTE_CASING);
         c.disc(m, r - 2.0, color);
+    }
+    for &(p, color) in o.homes {
+        let (m, r) = (v.to_view(p), 5.5);
+        let (dx, dy) = (m.0 - half, m.1 - half);
+        let d = dx.hypot(dy);
+        let limit = half - 9.0;
+        let m = if round && d > limit {
+            (half + dx / d * limit, half + dy / d * limit)
+        } else {
+            m
+        };
+        // Maison : un toit triangulaire sur un corps carré, cerclés de sombre.
+        let at = |x: f32, y: f32| (m.0 + x * r, m.1 + y * r);
+        c.triangle(
+            at(-1.35, -0.05),
+            at(1.35, -0.05),
+            at(0.0, -1.35),
+            ROUTE_CASING,
+        );
+        c.triangle(at(-1.0, -0.15), at(1.0, -0.15), at(0.0, -1.0), color);
+        c.disc(at(0.0, 0.6), r * 0.8, ROUTE_CASING);
+        c.disc(at(0.0, 0.6), r * 0.55, color);
     }
     for (i, &p) in o.cops.iter().enumerate() {
         let m = v.to_view(p);
@@ -503,6 +527,7 @@ mod tests {
             marker: Some(([50.0, -500.0], [9, 8, 7, 255])),
             beacon: None,
             cops: &[],
+            homes: &[],
             me: [50.0, 50.0],
             forward: [0.0, -1.0],
             line_px: 3.0,

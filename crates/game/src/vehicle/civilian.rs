@@ -4,9 +4,9 @@ use bevy::prelude::*;
 
 use super::car_physics;
 pub use super::catalog::Chic;
-use super::catalog::{self, SPECS, Spec};
+use super::catalog::{self, SPECS};
 use super::paint::Paint;
-use crate::core::{MapData, Vehicle, VehicleHealth, VehicleInput, XorShift64};
+use crate::core::{MapData, Model, Vehicle, VehicleHealth, VehicleInput, XorShift64};
 
 /// Chic des quartiers : place, mairie, banques et quais (bords de l'eau, hors bords de zone).
 pub fn chic(map: &MapData) -> Chic {
@@ -40,26 +40,28 @@ pub fn chic(map: &MapData) -> Chic {
     chic
 }
 
-/// Modèle et peinture tirés selon le chic du quartier de `pos`.
-pub fn random_car(chic: &Chic, pos: [f32; 2], rng: &mut XorShift64) -> (&'static Spec, usize) {
-    let spec = &SPECS[catalog::pick_spec(&SPECS, chic.at(pos), rng.next_f32())];
+/// Modèle (indice dans `SPECS`) et peinture tirés selon le chic du quartier de `pos`.
+pub fn random_car(chic: &Chic, pos: [f32; 2], rng: &mut XorShift64) -> (usize, usize) {
+    let spec = catalog::pick_spec(&SPECS, chic.at(pos), rng.next_f32());
     (
         spec,
-        catalog::pick_paint(spec.brand, rng.next_f32(), rng.next_f32()),
+        catalog::pick_paint(SPECS[spec].brand, rng.next_f32(), rng.next_f32()),
     )
 }
 
-/// Crée la voiture `spec` en `pos` (plan `[x, z]`), tournée vers `dir`. Elle a sa physique, sa
+/// Crée la voiture `spec` (indice dans `SPECS`) en `pos` (plan `[x, z]`), tournée vers `dir`. Elle a sa physique, sa
 /// santé, son comportement et sa scène peinte ; à l'appelant d'ajouter ce qui la rend
 /// « trafic », « garée »…
 pub fn spawn(
     commands: &mut Commands,
     assets: &AssetServer,
-    spec: &Spec,
+    spec: usize,
     paint: usize,
     pos: Vec2,
     dir: Vec2,
 ) -> Entity {
+    let model = Model { spec, paint };
+    let spec = &SPECS[spec];
     let size = spec.model.size();
     let mut car = commands.spawn((
         Name::new(spec.full_name()),
@@ -68,6 +70,7 @@ pub fn spawn(
             value: spec.value,
         },
         spec.handling,
+        model,
         VehicleHealth::default(),
         VehicleInput::default(),
         Transform::from_xyz(pos.x, size.y / 2.0, pos.y)

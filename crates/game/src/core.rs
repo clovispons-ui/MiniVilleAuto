@@ -268,6 +268,14 @@ pub struct ExitVehicleRequest;
 #[reflect(Component)]
 pub struct Parked;
 
+/// Modèle et peinture d'une voiture du catalogue : indices dans `SPECS` et dans la palette.
+/// Sert à ranger la voiture au garage d'une planque et à la refaire apparaître à l'identique.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Model {
+    pub spec: usize,
+    pub paint: usize,
+}
+
 /// Voiture volée par le joueur (à livrer au garage, P15).
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component)]

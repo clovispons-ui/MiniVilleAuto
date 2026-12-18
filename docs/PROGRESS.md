@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P38 mergé).
+Dernière mise à jour : 18/12/2026 (P39 mergé).
 
 ## Prompts
 
@@ -45,7 +45,7 @@ Dernière mise à jour : 18/12/2026 (P38 mergé).
 | P36 | Audio vivant et radio | mergé (18/12/2026) |
 | P37 | Monde libre et sauvegarde | mergé (18/12/2026) |
 | P38 | Intérieurs | mergé (18/12/2026) |
-| P39 | Maison et garage du joueur | à faire |
+| P39 | Maison et garage du joueur | mergé (18/12/2026) |
 | P40 | Magasins, concession, carrosserie | à faire |
 | P41 | Santé, corps à corps, mort | à faire |
 | P42 | Armes à feu et visée | à faire |
@@ -58,13 +58,29 @@ Dernière mise à jour : 18/12/2026 (P38 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 39/50 (Avancement — projet : 78 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P39 — Maison et garage du joueur
+
+**Statut : mergé (18/12/2026)**, merge local sans push (décision de l'humain).
+
+- `interior/props.rs` (pur, 4 tests) : trois planques à acheter, `flat_tourny` (studio, 2 500 €, 1 voiture), `loft_bastide` (loft, 4 000 €, 2 voitures) et `garage_quais` (garage, 6 000 €, 4 voitures), chacune avec un point cible choisi à la main. `find_site` prend la façade la plus proche : milieu d'une arête de 4,5 m ou plus, mur de 3,4 m ou plus, rien devant la porte, à 6 m au moins d'une autre porte. Le test sur la vraie map vérifie que les trois portes existent, sont distinctes et libres devant.
+- `interior/mod.rs` : les portes de planque s'ajoutent aux 302 portes de commerces (305 au total ; porte brune pour une maison, grise pour un garage). Invite « E : acheter · Studio du cours Tourny (2 500 €) » ; sans assez d'argent, un message le dit et rien n'est débité. Une fois achetée : « E : entrer ». Dans une maison, près du lit : « E : dormir jusqu'à 8 h » (fondu, l'heure passe à 8 h, sauvegarde immédiate, refusé si on est recherché).
+- `interior/garage.rs` : touche **G**. Au volant, à moins de 9 m de la porte d'une planque achetée, vitesse sous 4 m/s, pas recherché et garage pas plein : « G : ranger · modèle ». La voiture disparaît et le joueur est à pied. À pied, à moins de 9 m : « G : sortir · modèle (n au garage) » ; la dernière voiture rangée réapparaît devant la porte, avec le même modèle et la même peinture. Si une voiture bloque la place, le jeu le dit.
+- `session/estate.rs` (pur, 5 tests) : `Estate { owned, garage }`, stocké dans `save.json` (`properties` = identifiants, `garage` = `planque:modèle:peinture`). Une entrée illisible, une planque inconnue ou une voiture dans une planque non achetée est ignorée. « Nouvelle partie » remet tout à zéro ; « Continuer » relit le patrimoine. Nouveau message `SaveNow` : l'achat, le sommeil, le rangement et la sortie d'une voiture déclenchent une sauvegarde immédiate (jamais en `--bench`).
+- Minimap et carte : une petite maison par planque, **or** à vendre, **verte** si elle est à toi (`hud/minimap/raster.rs`, `Overlay.homes`).
+- **Corrigé au passage** : `build_doors` (P38) bâtissait chaque porte deux fois (bloc dupliqué), ce qui doublait les entités de porte.
+- **Changements hors périmètre, signalés** : `core.rs` (nouveau composant `Model { spec, paint }`), `vehicle/civilian.rs` et `vehicle/parked.rs` (le posent sur chaque voiture du catalogue ; `civilian::spawn` et `random_car` manipulent maintenant un indice dans `SPECS` au lieu d'une référence), `traffic/mod.rs` (appel adapté), `hud/minimap/*` (icônes), `interior/layout.rs` (`BED`, `SLEEP_RANGE`).
+- Tests : 219 au total (`buy_sleep_and_garage_round_trip` rejoue achat refusé, achat, entrée, sommeil, rangement et sortie de voiture ; le test « Continuer » vérifie le patrimoine).
+- Bench `--bench --no-vsync --hour=12` : pas de panique, 42 à 64 fps moyens, 30 fps minimum ; la carte entière montre les icônes.
+- Réglages : sommeil jusqu'à 8 h ; portée de G 9 m ; vitesse de rangement 4 m/s ; sortie à 4,5 m devant la porte.
+- Limites : le garage intérieur ne montre pas les voitures rangées (elles sont dans la sauvegarde, pas dans la pièce) ; une voiture volée rangée puis ressortie n'est plus « volée » (le receleur ne la rachète pas) ; pas de soins en dormant (la santé arrive en P41) ; les modèles sont retrouvés par leur indice dans le catalogue, donc réordonner `SPECS` changerait les voitures d'anciennes sauvegardes.
 
 ## P38 — Intérieurs
 

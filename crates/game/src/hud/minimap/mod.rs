@@ -14,6 +14,7 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::core::{AppState, DrivenBy, GameSet, MapData, Player, Police, RoadGraph, Stolen};
+use crate::interior::PropertyMarks;
 use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
 
@@ -29,6 +30,8 @@ const TEXT_PX: f32 = 18.0;
 const BLINK_HZ: f32 = 3.0;
 const WAYPOINT_COLOR: Rgba = [255, 205, 0, 255];
 const GARAGE_COLOR: Rgba = raster::GARAGE;
+const HOME_OWNED: Rgba = [70, 220, 120, 255];
+const HOME_FOR_SALE: Rgba = [255, 200, 40, 255];
 
 /// La ville dessinée, une fois pour toutes.
 #[derive(Resource)]
@@ -354,6 +357,7 @@ fn draw_minimap(
     cars: DrivenQuery,
     cam: Query<&Transform, With<Camera3d>>,
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
+    marks: Res<PropertyMarks>,
     mut text: Single<&mut Text, With<RouteText>>,
 ) {
     let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
@@ -374,7 +378,16 @@ fn draw_minimap(
         .iter()
         .map(|t| [t.translation.x, t.translation.z])
         .collect();
-    let overlay = overlay_for(map.garage, &nav, &cops, &me, 3.0, time.elapsed_secs());
+    let homes = home_icons(&marks);
+    let overlay = overlay_for(
+        map.garage,
+        &nav,
+        &cops,
+        &homes,
+        &me,
+        3.0,
+        time.elapsed_secs(),
+    );
     if let Some(mut image) = assets.get_mut(&images.mini) {
         draw(&grid.0, &mut image, &view, true, &overlay);
     }
@@ -394,6 +407,7 @@ fn draw_full_map(
     cars: DrivenQuery,
     cam: Query<&Transform, With<Camera3d>>,
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
+    marks: Res<PropertyMarks>,
     mut base: Local<Option<Vec<u8>>>,
 ) {
     if !open.0 {
@@ -407,7 +421,16 @@ fn draw_full_map(
         .iter()
         .map(|t| [t.translation.x, t.translation.z])
         .collect();
-    let overlay = overlay_for(map.garage, &nav, &cops, &me, 4.0, time.elapsed_secs());
+    let homes = home_icons(&marks);
+    let overlay = overlay_for(
+        map.garage,
+        &nav,
+        &cops,
+        &homes,
+        &me,
+        4.0,
+        time.elapsed_secs(),
+    );
     if let Some(mut image) = assets.get_mut(&images.full)
         && let Some(data) = image.data.as_mut()
     {
@@ -427,10 +450,20 @@ fn draw_full_map(
     }
 }
 
+/// Une icône par planque : or si elle est à vendre, vert si elle est au joueur.
+fn home_icons(marks: &PropertyMarks) -> Vec<([f32; 2], Rgba)> {
+    marks
+        .0
+        .iter()
+        .map(|&(p, owned)| (p, if owned { HOME_OWNED } else { HOME_FOR_SALE }))
+        .collect()
+}
+
 fn overlay_for<'a>(
     garage: [f32; 2],
     nav: &'a Nav,
     cops: &'a [[f32; 2]],
+    homes: &'a [([f32; 2], Rgba)],
     me: &Me,
     line_px: f32,
     t: f32,
@@ -441,6 +474,7 @@ fn overlay_for<'a>(
         marker: nav.target.map(|p| (p, nav.color)),
         beacon: Some((garage, GARAGE_COLOR)),
         cops,
+        homes,
         me: me.pos,
         forward: me.forward,
         line_px,

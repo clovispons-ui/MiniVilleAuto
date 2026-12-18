@@ -5,7 +5,6 @@
 
 /// Les quatre types d'intérieur. Maison et garage servent à P39 ; P38 ne marque que des commerces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // Home et Garage : construits par P39
 pub enum Kind {
     Shop,
     Bank,
@@ -14,7 +13,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    #[allow(dead_code)] // utilisé par les tests
+    #[cfg(test)]
     pub const ALL: [Kind; 4] = [Kind::Shop, Kind::Bank, Kind::Home, Kind::Garage];
 
     pub fn label(self) -> &'static str {
@@ -56,6 +55,9 @@ pub struct Room {
 /// Distance de la porte (mur sud) à laquelle on apparaît, et à laquelle on peut ressortir.
 pub const ARRIVE_FROM_DOOR: f32 = 1.5;
 pub const EXIT_RANGE: f32 = 2.2;
+/// Le lit de la maison : son centre, et la distance à laquelle on peut y dormir (P39).
+pub const BED: [f32; 2] = [-2.8, -2.4];
+pub const SLEEP_RANGE: f32 = 2.6;
 
 impl Room {
     /// Où le joueur apparaît : devant la porte, dans l'axe.
@@ -194,6 +196,18 @@ pub fn blocked(room: &Room, p: [f32; 2], r: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bed_is_where_the_home_has_its_bed() {
+        let home = room(Kind::Home);
+        let bed = &home.items[0];
+        assert!(BED[0] > bed.min[0] && BED[0] < bed.max[0]);
+        assert!(BED[1] > bed.min[2] && BED[1] < bed.max[2]);
+        // On peut s'en approcher à pied sans être dans un meuble.
+        let near = [BED[0] + SLEEP_RANGE * 0.5, BED[1] + 1.8];
+        assert!(!blocked(&home, near, 0.3), "{near:?}");
+        assert!(((near[0] - BED[0]).powi(2) + (near[1] - BED[1]).powi(2)).sqrt() <= SLEEP_RANGE);
+    }
 
     #[test]
     fn every_item_stays_inside_its_room() {

@@ -5,6 +5,7 @@
 //! « Continuer » relit `save.json` (argent, heure, position). Il n'y a plus de chrono : la partie
 //! s'enregistre toute seule (toutes les 30 s, à chaque gain ou amende, en quittant) .
 
+pub mod estate;
 pub mod logic;
 pub mod save;
 mod telemetry;
@@ -19,6 +20,7 @@ use crate::core::{
 };
 use crate::interior::Inside;
 use crate::police::Arrest;
+use estate::Estate;
 use logic::{GARAGE_RADIUS, Order, after_fine, escaped, in_garage, payout, pick_order};
 use save::SaveData;
 
@@ -27,6 +29,10 @@ const GARAGE_HEIGHT: f32 = 4.0;
 const GARAGE_COLOR: Color = Color::srgba(0.2, 1.0, 0.45, 0.25);
 /// Sauvegarde automatique périodique (s).
 const AUTOSAVE_SECS: f32 = 30.0;
+
+/// Demande une sauvegarde immédiate (achat, sommeil, véhicule rangé ou sorti).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct SaveNow;
 
 /// Le receleur refuse la voiture : le joueur est encore recherché.
 #[derive(Message, Debug, Clone, Copy)]
@@ -63,6 +69,8 @@ pub struct SessionPlugin;
 impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<DeliveryRefused>()
+            .add_message::<SaveNow>()
+            .init_resource::<Estate>()
             .add_plugins(telemetry::TelemetryPlugin)
             .init_resource::<StartMode>()
             .init_resource::<FenceOrder>()
@@ -95,6 +103,7 @@ fn start_session(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mode: Res<StartMode>,
     mut money: ResMut<Money>,
+    mut estate: ResMut<Estate>,
     mut time_of_day: ResMut<TimeOfDay>,
     mut score: ResMut<SessionScore>,
     mut wanted: ResMut<WantedLevel>,
@@ -109,9 +118,13 @@ fn start_session(
     *arrest = Arrest::default();
     *tracker = Tracker::default();
     match &*mode {
-        StartMode::New => money.0 = 0,
+        StartMode::New => {
+            money.0 = 0;
+            *estate = Estate::default();
+        }
         StartMode::Continue(save) => {
             money.0 = save.money;
+            *estate = Estate::from_save(save);
             time_of_day.hours = save.hours;
             tracker.resume = Some(save.pos);
         }
@@ -258,18 +271,19 @@ fn current_pos(
     Some([at.x, at.z])
 }
 
-fn write_save(money: u32, hours: f32, pos: [f32; 2]) {
+fn write_save(money: u32, hours: f32, pos: [f32; 2], estate: &Estate) {
     let Some(path) = save::path() else {
         warn!("HOME absent : partie non enregistrée");
         return;
     };
-    let data = SaveData {
+    let mut data = SaveData {
         money,
         pos,
         hours,
         properties: Vec::new(),
         garage: Vec::new(),
     };
+    estate.write_into(&mut data);
     if let Err(e) = save::write(&path, &data) {
         warn!("Partie non enregistrée dans {} : {e}", path.display());
     }
@@ -282,22 +296,25 @@ fn autosave(
     time: Res<Time<Real>>,
     money: Res<Money>,
     tod: Res<TimeOfDay>,
+    estate: Res<Estate>,
+    mut now: MessageReader<SaveNow>,
     mut tracker: ResMut<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
     inside: Res<Inside>,
     mut left: Local<f32>,
 ) {
+    let asked = now.read().count() > 0;
     if tracker.resume.is_some() || std::env::args().any(|a| a == "--bench") {
         return;
     }
     *left -= time.delta_secs();
-    if *left > 0.0 && money.0 == tracker.saved_money {
+    if *left > 0.0 && money.0 == tracker.saved_money && !asked {
         return;
     }
     *left = AUTOSAVE_SECS;
     if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos);
+        write_save(money.0, tod.hours, pos, &estate);
         tracker.saved_money = money.0;
     }
 }
@@ -306,6 +323,7 @@ fn autosave(
 fn save_on_leave(
     money: Res<Money>,
     tod: Res<TimeOfDay>,
+    estate: Res<Estate>,
     tracker: Res<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
@@ -315,7 +333,7 @@ fn save_on_leave(
         return;
     }
     if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos);
+        write_save(money.0, tod.hours, pos, &estate);
     }
 }
 
@@ -326,6 +344,7 @@ fn save_on_exit(
     state: Res<State<AppState>>,
     money: Res<Money>,
     tod: Res<TimeOfDay>,
+    estate: Res<Estate>,
     tracker: Res<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
@@ -339,7 +358,7 @@ fn save_on_exit(
         return;
     }
     if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos);
+        write_save(money.0, tod.hours, pos, &estate);
     }
 }
 
@@ -367,8 +386,8 @@ mod tests {
             money: 4200,
             pos: [-138.0, 12.0],
             hours: 17.5,
-            properties: Vec::new(),
-            garage: Vec::new(),
+            properties: vec!["flat_tourny".into()],
+            garage: vec!["flat_tourny:1:0".into()],
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -384,6 +403,7 @@ mod tests {
             .init_resource::<WantedLevel>()
             .init_resource::<Arrest>()
             .init_resource::<Tracker>()
+            .init_resource::<Estate>()
             .init_resource::<FenceOrder>()
             .init_resource::<NextState<PlayerMode>>()
             .add_systems(Update, (start_session, resume_position).chain());
@@ -400,6 +420,9 @@ mod tests {
         assert_eq!(app.world().resource::<Money>().0, 4200);
         assert_eq!(app.world().resource::<TimeOfDay>().hours, 17.5);
         assert!(app.world().resource::<FenceOrder>().0.is_some());
+        let estate = app.world().resource::<Estate>();
+        assert!(estate.owns("flat_tourny"), "planque retrouvée");
+        assert_eq!(estate.garage.len(), 1, "voiture rangée retrouvée");
         let tf = app.world().get::<Transform>(player).expect("joueur");
         assert_eq!((tf.translation.x, tf.translation.z), (-138.0, 12.0));
         assert_eq!(tf.translation.y, 0.9, "la hauteur ne change pas");
@@ -417,5 +440,6 @@ mod tests {
             .expect("démarrage");
         assert_eq!(app.world().resource::<Money>().0, 0);
         assert!(app.world().resource::<Tracker>().resume.is_none());
+        assert_eq!(*app.world().resource::<Estate>(), Estate::default());
     }
 }

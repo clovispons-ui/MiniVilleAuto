@@ -1,0 +1,202 @@
+//! Patrimoine du joueur (P39) : planques achetées et véhicules rangés dans leurs garages.
+//! Tout est pur : le format texte `planque:modèle:peinture` va dans `save.json`, et une entrée
+//! illisible (planque ou modèle inconnu, peinture hors palette) est simplement ignorée.
+
+use bevy::prelude::*;
+
+use super::save::SaveData;
+use crate::interior::props::{PROPERTIES, index_of};
+use crate::vehicle::catalog::{SPECS, palette};
+
+/// Une voiture rangée : où, quel modèle (indice dans `SPECS`), quelle peinture (dans la palette).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    pub prop: String,
+    pub spec: usize,
+    pub paint: usize,
+}
+
+impl Stored {
+    pub fn encode(&self) -> String {
+        format!("{}:{}:{}", self.prop, self.spec, self.paint)
+    }
+
+    pub fn decode(text: &str) -> Option<Stored> {
+        let mut parts = text.split(':');
+        let (prop, spec, paint) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        let (spec, paint) = (spec.parse::<usize>().ok()?, paint.parse::<usize>().ok()?);
+        (index_of(prop).is_some() && spec < SPECS.len() && paint < palette().len()).then(|| {
+            Stored {
+                prop: prop.to_owned(),
+                spec,
+                paint,
+            }
+        })
+    }
+}
+
+/// Ce que le joueur possède. Rempli au démarrage de la partie, écrit dans la sauvegarde.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct Estate {
+    /// Identifiants des planques achetées.
+    pub owned: Vec<String>,
+    pub garage: Vec<Stored>,
+}
+
+impl Estate {
+    pub fn from_save(save: &SaveData) -> Estate {
+        let owned: Vec<String> = save
+            .properties
+            .iter()
+            .filter(|id| index_of(id).is_some())
+            .fold(Vec::new(), |mut acc, id| {
+                if !acc.contains(id) {
+                    acc.push(id.clone());
+                }
+                acc
+            });
+        let garage = save
+            .garage
+            .iter()
+            .filter_map(|s| Stored::decode(s))
+            .filter(|s| owned.contains(&s.prop))
+            .collect();
+        Estate { owned, garage }
+    }
+
+    pub fn owns(&self, id: &str) -> bool {
+        self.owned.iter().any(|o| o == id)
+    }
+
+    /// Voitures rangées dans la planque `id`.
+    pub fn stored_in(&self, id: &str) -> usize {
+        self.garage.iter().filter(|s| s.prop == id).count()
+    }
+
+    /// Reste-t-il de la place dans la planque `id` (propriété achetée, garage pas plein) ?
+    pub fn has_room(&self, id: &str) -> bool {
+        self.owns(id) && index_of(id).is_some_and(|i| self.stored_in(id) < PROPERTIES[i].capacity)
+    }
+
+    /// Rend l'achat si l'argent suffit : débite et ajoute la planque.
+    pub fn buy(&mut self, id: &str, money: u32) -> Option<u32> {
+        let price = PROPERTIES[index_of(id)?].price;
+        (!self.owns(id) && money >= price).then(|| {
+            self.owned.push(id.to_owned());
+            money - price
+        })
+    }
+
+    pub fn store(&mut self, prop: &str, spec: usize, paint: usize) -> bool {
+        if !self.has_room(prop) {
+            return false;
+        }
+        self.garage.push(Stored {
+            prop: prop.to_owned(),
+            spec,
+            paint,
+        });
+        true
+    }
+
+    /// Sort la dernière voiture rangée dans `prop`.
+    pub fn take(&mut self, prop: &str) -> Option<Stored> {
+        let i = self.garage.iter().rposition(|s| s.prop == prop)?;
+        Some(self.garage.remove(i))
+    }
+
+    pub fn write_into(&self, save: &mut SaveData) {
+        save.properties.clone_from(&self.owned);
+        save.garage = self.garage.iter().map(Stored::encode).collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn save(properties: &[&str], garage: &[&str]) -> SaveData {
+        SaveData {
+            money: 0,
+            pos: [0.0, 0.0],
+            hours: 8.0,
+            properties: properties.iter().map(|s| (*s).to_owned()).collect(),
+            garage: garage.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn stored_codec_roundtrip_and_rejects_garbage() {
+        let s = Stored {
+            prop: "loft_bastide".into(),
+            spec: SPECS.len() - 1,
+            paint: palette().len() - 1,
+        };
+        assert_eq!(Stored::decode(&s.encode()), Some(s));
+        for bad in [
+            "",
+            "loft_bastide",
+            "loft_bastide:1",
+            "loft_bastide:1:2:3",
+            "inconnu:1:2",
+            "loft_bastide:99:0",
+            "loft_bastide:0:99",
+            "loft_bastide:-1:0",
+            "loft_bastide:a:0",
+        ] {
+            assert_eq!(Stored::decode(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn save_roundtrip_through_estate() {
+        let mut e = Estate::default();
+        assert_eq!(e.buy("loft_bastide", 5000), Some(1000));
+        assert!(e.store("loft_bastide", 3, 1));
+        let mut out = save(&[], &[]);
+        e.write_into(&mut out);
+        assert_eq!(Estate::from_save(&out), e);
+    }
+
+    #[test]
+    fn unknown_or_orphan_entries_are_dropped() {
+        let e = Estate::from_save(&save(
+            &["flat_tourny", "flat_tourny", "chateau"],
+            &[
+                "flat_tourny:0:0",
+                "loft_bastide:0:0", // planque non achetée
+                "n'importe quoi",
+            ],
+        ));
+        assert_eq!(e.owned, vec!["flat_tourny"]);
+        assert_eq!(e.garage.len(), 1);
+    }
+
+    #[test]
+    fn buying_needs_money_and_only_once() {
+        let mut e = Estate::default();
+        assert_eq!(e.buy("garage_quais", 5999), None);
+        assert_eq!(e.buy("garage_quais", 6000), Some(0));
+        assert_eq!(e.buy("garage_quais", 9999), None, "déjà achetée");
+        assert_eq!(e.buy("inconnue", 9999), None);
+    }
+
+    #[test]
+    fn garage_capacity_is_enforced_and_take_is_lifo() {
+        let mut e = Estate::default();
+        assert!(!e.store("flat_tourny", 0, 0), "pas achetée");
+        e.buy("flat_tourny", 9999);
+        assert!(e.store("flat_tourny", 1, 0));
+        assert!(!e.store("flat_tourny", 2, 0), "capacité 1");
+        e.buy("loft_bastide", 9999);
+        assert!(e.store("loft_bastide", 4, 0));
+        assert!(e.store("loft_bastide", 5, 0));
+        assert!(!e.store("loft_bastide", 6, 0), "capacité 2");
+        assert_eq!(e.take("loft_bastide").map(|s| s.spec), Some(5));
+        assert_eq!(e.stored_in("loft_bastide"), 1);
+        assert_eq!(e.take("garage_quais"), None);
+    }
+}

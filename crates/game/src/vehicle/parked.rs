@@ -8,8 +8,8 @@ use super::car_physics;
 use super::catalog::{self, SPECS};
 use super::paint::Paint;
 use crate::core::{
-    CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Parked, RoadGraph, Stolen,
-    Vehicle, VehicleHealth, VehicleInput, XorShift64,
+    CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Model, Parked, RoadGraph,
+    Stolen, Vehicle, VehicleHealth, VehicleInput, XorShift64,
 };
 
 /// Amortissement d'une voiture garée (1/s) : on la pousse, elle s'arrête vite.
@@ -63,7 +63,8 @@ pub(super) fn spawn_parked(
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     for spot in spots {
         let chic = chic.at(spot.pos);
-        let m = &SPECS[catalog::pick_spec(&SPECS, chic, rng.next_f32())];
+        let spec = catalog::pick_spec(&SPECS, chic, rng.next_f32());
+        let m = &SPECS[spec];
         let paint = catalog::pick_paint(m.brand, rng.next_f32(), rng.next_f32());
         let size = m.model.size();
         let half = [size.x / 2.0, size.z / 2.0];
@@ -100,6 +101,7 @@ pub(super) fn spawn_parked(
                     value: m.value,
                 },
                 m.handling,
+                Model { spec, paint },
                 VehicleHealth::default(),
                 Parked,
                 Transform::from_xyz(x, size.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
