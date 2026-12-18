@@ -307,6 +307,10 @@ pub enum Pose {
     PunchRight,
     PunchLeft,
     Kick,
+    /// Arme brandie, joueur immobile (P42).
+    Aim,
+    /// Un tir vient de partir.
+    Shoot,
     /// Hors service : le joueur est à terre jusqu'à la réapparition.
     Down,
 }
@@ -314,6 +318,10 @@ pub enum Pose {
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct PlayerAction {
     pub pose: Pose,
+    /// Le joueur vise (clic droit, arme équipée) : la caméra passe par-dessus l'épaule.
+    pub aiming: bool,
+    /// L'arme tenue se porte à deux mains (pistolet-mitrailleur, fusil à pompe).
+    pub two_handed: bool,
 }
 
 /// Modèle et peinture d'une voiture du catalogue : indices dans `SPECS` et dans la palette.

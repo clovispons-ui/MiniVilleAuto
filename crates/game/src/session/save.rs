@@ -67,6 +67,16 @@ pub fn parse(text: &str) -> Option<SaveData> {
             1
         },
         outfit: count("outfit") as usize,
+        arms: count("arms"),
+        ammo: {
+            let a = v.get("ammo").and_then(Value::as_array);
+            std::array::from_fn(|i| {
+                a.and_then(|a| a.get(i))
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite())
+                    .map_or(0, |n| n.clamp(0.0, 1e9) as u32)
+            })
+        },
     }
     .sanitized();
     Some(SaveData {
@@ -91,6 +101,8 @@ pub fn to_json(s: &SaveData) -> String {
         "snacks": s.gear.snacks,
         "wardrobe": s.gear.wardrobe,
         "outfit": s.gear.outfit,
+        "arms": s.gear.arms,
+        "ammo": s.gear.ammo,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
@@ -131,6 +143,8 @@ mod tests {
                 snacks: 5,
                 wardrobe: 0b11,
                 outfit: 1,
+                arms: 0b101,
+                ammo: [12, 0, 7],
             },
         }
     }

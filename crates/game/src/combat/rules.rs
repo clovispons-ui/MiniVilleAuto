@@ -87,6 +87,145 @@ pub fn next_punch(left_last: bool) -> bool {
     !left_last
 }
 
+/// Une arme à feu : dégâts par plomb, portée (m), dispersion (rad), cadence (s entre deux tirs),
+/// plombs par tir, tir en rafale tant qu'on appuie, munitions fournies à l'achat et prix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Weapon {
+    pub name: &'static str,
+    pub damage: f32,
+    pub range: f32,
+    pub spread: f32,
+    pub interval: f32,
+    pub pellets: u32,
+    pub auto: bool,
+    pub start_ammo: u32,
+    pub price: u32,
+    /// Boîte de munitions : nombre et prix.
+    pub box_size: u32,
+    pub box_price: u32,
+    /// Hauteur du son (1 = d'origine).
+    pub pitch: f32,
+    /// À deux mains ?
+    pub two_handed: bool,
+}
+
+pub const WEAPONS: [Weapon; 3] = [
+    Weapon {
+        name: "Pistolet",
+        damage: 12.0,
+        range: 90.0,
+        spread: 0.012,
+        interval: 0.33,
+        pellets: 1,
+        auto: false,
+        start_ammo: 24,
+        price: 600,
+        box_size: 24,
+        box_price: 60,
+        pitch: 1.0,
+        two_handed: false,
+    },
+    Weapon {
+        name: "Pistolet-mitrailleur",
+        damage: 9.0,
+        range: 70.0,
+        spread: 0.035,
+        interval: 0.1,
+        pellets: 1,
+        auto: true,
+        start_ammo: 60,
+        price: 1800,
+        box_size: 60,
+        box_price: 120,
+        pitch: 1.35,
+        two_handed: true,
+    },
+    Weapon {
+        name: "Fusil à pompe",
+        damage: 8.0,
+        range: 35.0,
+        spread: 0.09,
+        interval: 0.85,
+        pellets: 6,
+        auto: false,
+        start_ammo: 16,
+        price: 2500,
+        box_size: 16,
+        box_price: 80,
+        pitch: 1.0,
+        two_handed: true,
+    },
+];
+
+/// Plafond de munitions par arme.
+pub const MAX_AMMO: u32 = 999;
+
+/// Distance (m) à laquelle le rayon `origin` + `dir` (unitaire) touche le cylindre vertical
+/// de rayon `radius` et de hauteur `height` posé en `base` ; `None` s'il le manque ou s'il est
+/// derrière l'origine.
+pub fn ray_vs_cylinder(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    base: [f32; 3],
+    radius: f32,
+    height: f32,
+) -> Option<f32> {
+    // Dans le plan horizontal, résout |o + t d - c|² = r².
+    let (ox, oz) = (origin[0] - base[0], origin[2] - base[2]);
+    let (dx, dz) = (dir[0], dir[2]);
+    let a = dx * dx + dz * dz;
+    if a < 1e-9 {
+        return None; // tir vertical : on ignore
+    }
+    let b = 2.0 * (ox * dx + oz * dz);
+    let c = ox * ox + oz * oz - radius * radius;
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let sq = disc.sqrt();
+    let (t1, t2) = ((-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a));
+    let t = if t1 >= 0.0 { t1 } else { t2 };
+    if t < 0.0 {
+        return None;
+    }
+    let y = origin[1] + dir[1] * t;
+    (y >= base[1] && y <= base[1] + height).then_some(t)
+}
+
+/// Dévie `dir` (unitaire) d'au plus `spread` radians ; `r1` et `r2` sont deux tirages dans [0, 1[.
+pub fn spread_dir(dir: [f32; 3], spread: f32, r1: f32, r2: f32) -> [f32; 3] {
+    if spread == 0.0 {
+        return dir;
+    }
+    // Base orthonormée autour de `dir`.
+    let up = if dir[1].abs() > 0.99 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let right = norm(cross(dir, up));
+    let top = cross(right, dir);
+    let (angle, off) = (r1 * std::f32::consts::TAU, r2.sqrt() * spread.tan());
+    let (u, v) = (angle.cos() * off, angle.sin() * off);
+    norm([
+        dir[0] + right[0] * u + top[0] * v,
+        dir[1] + right[1] * u + top[1] * v,
+        dir[2] + right[2] * u + top[2] * v,
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +290,57 @@ mod tests {
     fn punches_alternate() {
         assert!(next_punch(false));
         assert!(!next_punch(true));
+    }
+
+    #[test]
+    fn a_ray_hits_a_pedestrian_at_twenty_metres_but_not_beside_or_above() {
+        let o = [0.0, 1.4, 0.0];
+        let ped = [0.0, 0.0, -20.0];
+        let d = ray_vs_cylinder(o, [0.0, 0.0, -1.0], ped, 0.4, 1.8).expect("touché");
+        assert!((d - 19.6).abs() < 1e-3, "{d}");
+        assert!(ray_vs_cylinder(o, [0.0, 0.0, -1.0], [1.0, 0.0, -20.0], 0.4, 1.8).is_none());
+        assert!(ray_vs_cylinder([0.0, 2.5, 0.0], [0.0, 0.0, -1.0], ped, 0.4, 1.8).is_none());
+        assert!(
+            ray_vs_cylinder(o, [0.0, 0.0, 1.0], ped, 0.4, 1.8).is_none(),
+            "dans le dos"
+        );
+        // Tir en légère montée : le rayon passe au-dessus de la tête avant d'arriver.
+        let up = spread_dir([0.0, 0.0, -1.0], 0.0, 0.0, 0.0);
+        assert_eq!(up, [0.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn spread_stays_in_the_cone_and_unit_length() {
+        let dir = [0.0, 0.0, -1.0];
+        for i in 0..50 {
+            let (r1, r2) = ((i as f32 * 0.137) % 1.0, (i as f32 * 0.377) % 1.0);
+            let d = spread_dir(dir, 0.09, r1, r2);
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-4);
+            let angle = (d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2])
+                .clamp(-1.0, 1.0)
+                .acos();
+            assert!(angle <= 0.09 + 1e-4, "{angle}");
+        }
+    }
+
+    #[test]
+    fn weapons_are_sane() {
+        for w in WEAPONS {
+            assert!(
+                w.damage > 0.0 && w.interval > 0.0 && w.pellets >= 1,
+                "{}",
+                w.name
+            );
+            assert!(w.price > w.box_price && w.start_ammo > 0 && w.box_size > 0);
+        }
+        // Un pistolet tue un piéton en trois balles, un fusil à pompe en un tir à bout portant.
+        assert!(after_hit(PED_HP, WEAPONS[0].damage * 3.0) == 0.0);
+        let shot = WEAPONS[2].damage * WEAPONS[2].pellets as f32;
+        assert!(shot >= PED_HP, "{shot}");
+        assert!(
+            WEAPONS[1].interval < WEAPONS[0].interval,
+            "le pistolet-mitrailleur tire plus vite"
+        );
     }
 }

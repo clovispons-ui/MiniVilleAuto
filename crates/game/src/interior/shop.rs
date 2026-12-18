@@ -3,7 +3,7 @@
 //!
 //! Chaque commerce vend selon son enseigne : vivres, soins, tenues. Trois lieux placés à la main
 //! (voir `venues`) vendent des voitures, repeignent la voiture conduite, ou (armurerie) exposent
-//! des armes dont l'achat s'active en P42.
+//! des armes à feu (P42).
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -11,6 +11,7 @@ use bevy::prelude::*;
 use super::layout::COUNTER;
 use super::venues::VENUES;
 use super::{Doors, Flash, Inside, Prompt, Transition};
+use crate::combat::rules::{MAX_AMMO, WEAPONS};
 use crate::core::{DrivenBy, Model, Money, Player, PlayerMode, Police, Vehicle, WantedLevel};
 use crate::session::SaveNow;
 use crate::session::estate::{Estate, Gear, MAX_ITEMS};
@@ -80,7 +81,7 @@ pub enum Stock {
     Clothes,
     /// Concession : voitures du catalogue.
     Dealer,
-    /// Armurerie : armes exposées, achat activé en P42.
+    /// Armurerie : armes à feu et munitions.
     Arms,
     /// Carrosserie : peinture de la voiture conduite.
     Paint,
@@ -104,8 +105,10 @@ pub enum Effect {
     Outfit(usize),
     Car(usize),
     Paint(usize),
-    /// Exposé mais pas encore vendu.
-    Locked,
+    /// Une arme (indice dans `WEAPONS`) avec ses premières munitions.
+    Weapon(usize),
+    /// Une boîte de munitions pour cette arme.
+    Ammo(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,14 +164,24 @@ pub fn offers(stock: Stock) -> Vec<Offer> {
             .enumerate()
             .map(|(i, s)| offer(&s.full_name(), car_price(s), Effect::Car(i)))
             .collect(),
-        Stock::Arms => [
-            ("Pistolet", 600),
-            ("Pistolet-mitrailleur", 1800),
-            ("Fusil à pompe", 2500),
-        ]
-        .into_iter()
-        .map(|(n, p)| offer(n, p, Effect::Locked))
-        .collect(),
+        Stock::Arms => WEAPONS
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                offer(
+                    &format!("{} ({} balles)", w.name, w.start_ammo),
+                    w.price,
+                    Effect::Weapon(i),
+                )
+            })
+            .chain(WEAPONS.iter().enumerate().map(|(i, w)| {
+                offer(
+                    &format!("{} : {} balles", w.name, w.box_size),
+                    w.box_price,
+                    Effect::Ammo(i),
+                )
+            }))
+            .collect(),
         Stock::Paint => (0..palette().len())
             .map(|i| offer(&paint_name(i), REPAINT_PRICE, Effect::Paint(i)))
             .collect(),
@@ -195,7 +208,6 @@ pub fn purchase(
 ) -> Result<Outcome, String> {
     let missing = |price: u32| format!("Il te manque {} €", format_money(price - *money));
     match offer.effect {
-        Effect::Locked => Err("Pas encore en stock : les armes arrivent bientôt".to_owned()),
         Effect::Paint(i) => {
             if *money < offer.price {
                 return Err(missing(offer.price));
@@ -219,6 +231,26 @@ pub fn purchase(
             *stock += n;
             *money -= offer.price;
             Ok(Outcome::Done(format!("{} acheté", offer.name)))
+        }
+        Effect::Weapon(i) if gear.owns_weapon(i) => {
+            Err(format!("Tu as déjà : {}", WEAPONS[i].name))
+        }
+        Effect::Weapon(i) => {
+            gear.arms |= 1 << i;
+            gear.ammo[i] = (gear.ammo[i] + WEAPONS[i].start_ammo).min(MAX_AMMO);
+            *money -= offer.price;
+            Ok(Outcome::Done(format!("{} acheté", WEAPONS[i].name)))
+        }
+        Effect::Ammo(i) if !gear.owns_weapon(i) => {
+            Err(format!("Achète d'abord : {}", WEAPONS[i].name))
+        }
+        Effect::Ammo(i) if gear.ammo[i] >= MAX_AMMO => {
+            Err("Tu ne peux pas porter plus de munitions".to_owned())
+        }
+        Effect::Ammo(i) => {
+            gear.ammo[i] = (gear.ammo[i] + WEAPONS[i].box_size).min(MAX_AMMO);
+            *money -= offer.price;
+            Ok(Outcome::Done(format!("Munitions : {}", WEAPONS[i].name)))
         }
         Effect::Outfit(i) => {
             gear.wardrobe |= 1 << i;
@@ -632,12 +664,21 @@ mod tests {
     }
 
     #[test]
-    fn arms_are_on_display_but_locked_until_p42() {
+    fn arms_are_sold_with_their_ammo() {
         let (mut money, mut gear, mut estate) = rich();
-        for o in offers(Stock::Arms) {
-            assert!(purchase(&o, &mut money, &mut gear, &mut estate).is_err());
-        }
-        assert_eq!(money, 100_000);
+        let rows = offers(Stock::Arms);
+        assert_eq!(rows.len(), 2 * WEAPONS.len());
+        // Des munitions sans l'arme : refusé, rien ne change.
+        assert!(purchase(&rows[WEAPONS.len()], &mut money, &mut gear, &mut estate).is_err());
+        assert_eq!((money, gear.ammo), (100_000, [0; 3]));
+        purchase(&rows[0], &mut money, &mut gear, &mut estate).expect("pistolet");
+        assert!(gear.owns_weapon(0) && !gear.owns_weapon(1));
+        assert_eq!(gear.ammo[0], WEAPONS[0].start_ammo);
+        assert_eq!(money, 100_000 - WEAPONS[0].price);
+        assert!(purchase(&rows[0], &mut money, &mut gear, &mut estate).is_err());
+        purchase(&rows[WEAPONS.len()], &mut money, &mut gear, &mut estate).expect("boîte");
+        assert_eq!(gear.ammo[0], WEAPONS[0].start_ammo + WEAPONS[0].box_size);
+        assert_eq!(money, 100_000 - WEAPONS[0].price - WEAPONS[0].box_price);
     }
 
     #[test]

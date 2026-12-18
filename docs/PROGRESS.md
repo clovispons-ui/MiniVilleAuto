@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P41 mergé).
+Dernière mise à jour : 18/12/2026 (P42 mergé).
 
 ## Prompts
 
@@ -48,7 +48,7 @@ Dernière mise à jour : 18/12/2026 (P41 mergé).
 | P39 | Maison et garage du joueur | mergé (18/12/2026) |
 | P40 | Magasins, concession, carrosserie | mergé (18/12/2026) |
 | P41 | Santé, corps à corps, mort | mergé (18/12/2026) |
-| P42 | Armes à feu et visée | à faire |
+| P42 | Armes à feu et visée | mergé (18/12/2026) |
 | P43 | IA de combat | à faire |
 | P44 | Police 5 étoiles | à faire |
 | P45 | Braquage de magasin | à faire |
@@ -58,13 +58,28 @@ Dernière mise à jour : 18/12/2026 (P41 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 41/50 (Avancement — projet : 82 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 42/50 (Avancement — projet : 84 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P42 — Armes à feu et visée
+
+Branche `p42-armes`, mergée en local (sans push).
+
+- Fait : trois armes achetables à l'armurerie (Pistolet 600 €, Pistolet-mitrailleur 1800 €, Fusil à pompe 2500 €) et leurs boîtes de munitions. Touches 1, 2, 3 pour sortir une arme possédée (une seconde pression la range), 0 pour ranger, molette pour passer d'une arme à l'autre. Clic droit : viser (caméra rapprochée, décalée sur l'épaule droite, personnage tourné vers la caméra, animation « holding »). Clic gauche : tirer, à pied comme au volant (le tir part alors du toit de la voiture). F et X restent les coups de poing et de pied ; le clic gauche ne frappe plus quand une arme est en main.
+- Tir instantané : un rayon part de la caméra pour trouver le point visé, puis chaque plomb part de la poitrine du joueur vers ce point, dévié de la dispersion de l'arme. Murs et voitures arrêtent la balle (avian `SpatialQuery`). Les piétons n'ont pas de collider : on teste le rayon contre un cylindre (rayon 0,4 m, haut 1,8 m) autour d'eux (`rules::ray_vs_cylinder`, testé). Chaque plomb touché envoie un `Damage` ; chaque cible touchée par salve déclenche un `CrimeCommitted(Assault)` (donc des étoiles).
+- Effets : trace lumineuse (3 premières traces d'une salve), éclair de bouche, impact (poussière sur un mur, rouge sur une cible), son de tir. HUD : « NOM · munitions » au-dessus de la barre de santé, point de visée au centre de l'écran quand on vise ou qu'on conduit une arme.
+- Armes (`combat/rules.rs::WEAPONS`) : Pistolet 12 dégâts, 90 m, semi-auto, 24 balles au départ, boîte de 24 pour 60 € ; Pistolet-mitrailleur 9 dégâts, 70 m, auto toutes les 0,1 s, 60 balles, boîte de 60 pour 120 € ; Fusil à pompe 6 plombs de 8 dégâts, 35 m, 0,85 s entre deux tirs, 16 cartouches, boîte de 16 pour 80 €. Munitions plafonnées à 999.
+- Sauvegarde : `save.json` garde `arms` (masque de bits des armes possédées) et `ammo` (trois nombres). Un ancien fichier reste lisible (aucune arme).
+- Hors périmètre touché (signalé) : `core.rs` (`Pose::Aim` et `Pose::Shoot`, `PlayerAction { pose, aiming, two_handed }`), `player/mod.rs` (clips de visée et de tir, caméra de visée), `interior/shop.rs` (armurerie : armes et munitions à la place des articles verrouillés), `session/{estate,save}.rs` (`Gear.arms`, `Gear.ammo`), deux sons dans `assets/sounds/`.
+- Assets : `shot_pistol.ogg` (Kodack, Freesound 253736, CC0) et `shot_shotgun.ogg` (CraftyIndividual, Freesound 418435, CC0). Le pistolet-mitrailleur réutilise le son du pistolet, accéléré (×1,35).
+- Les armes sont des cuboïdes construits dans le code, collés à l'os `arm-right` du personnage. Le pack Quaternius « Ultimate Gun Pack » (https://quaternius.com/packs/ultimategun.html) n'est hébergé que sur Google Drive (quota dépassé à la tentative) et ne fournit que FBX/OBJ/Blend, sans glTF : aucun modèle téléchargé. Le prompt P42 demandait de s'arrêter avant tout téléchargement ; la consigne permanente de l'humain (télécharger sans s'interrompre) a primé.
+- Mesures : `cargo clippy` propre, 253 tests (+38 mapgen), bench `--release` 48 à 59 fps moyens, minimum 23,8 fps ponctuel sur « Camionnette » (machine bruitée, hors tirs).
+- Limites : le tir n'a pas été testé à la main ; les PNJ touchés fuient ou tombent mais ne ripostent pas (P43) ; les voitures et la police ne subissent pas les balles ; pas de recul ni de rechargement ; la visée ne fonctionne qu'à pied ; les cuboïdes se tiennent dans la main de façon approximative (à valider à l'œil).
 
 ## P41 — Santé, corps à corps, mort
 

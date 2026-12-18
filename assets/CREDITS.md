@@ -15,6 +15,8 @@ Tous les assets tiers sont sous licence CC0. Chaque asset ajouté au dépôt est
 | « Short Rain Loop » (pluie), gain relevé | dmk67 (freesound) | https://freesound.org/people/dmk67/sounds/392980/ | CC0 1.0 | `sounds/rain_loop.ogg` |
 | « Footsteps_Pavement_Single_01 » à « _04 » (pas) | BenDrain (freesound) | https://freesound.org/people/BenDrain/sounds/488078/ (488078 à 488081) | CC0 1.0 | `sounds/step_1.ogg` à `sounds/step_4.ogg` |
 | « Car horn beep beep two beeps honk honk » (klaxon du trafic) | AmishRob (freesound) | https://freesound.org/people/AmishRob/sounds/423990/ | CC0 1.0 | `sounds/honk.ogg` |
+| « Pistol Shot » (tir de pistolet et de pistolet-mitrailleur) | Kodack (freesound) | https://freesound.org/people/Kodack/sounds/253736/ | CC0 1.0 | `sounds/shot_pistol.ogg` |
+| « shotgun with clink » (tir de fusil à pompe) | CraftyIndividual (freesound) | https://freesound.org/people/CraftyIndividual/sounds/418435/ | CC0 1.0 | `sounds/shot_shotgun.ogg` |
 | « 8bit Bossa » (Radio Bossa) | joth (OpenGameArt) | https://opengameart.org/content/bossa-nova | CC0 1.0 | `music/bossa.ogg` |
 | « Next to You » (Radio Bossa) | joth (OpenGameArt) | https://opengameart.org/content/next-to-you | CC0 1.0 | `music/nexttoyou.ogg` |
 | « Jazzy blues » (Radio Bossa) | lushogames (OpenGameArt) | https://opengameart.org/content/jazzy-blues | CC0 1.0 | `music/blues.ogg` |

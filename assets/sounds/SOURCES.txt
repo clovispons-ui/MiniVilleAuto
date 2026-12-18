@@ -10,3 +10,7 @@ Pas de musique (facultative dans P22).
 Choix confirmé par l'humain le 16/12/2026 : étape 1 de P22 validée, passer à l'étape 2.
 
 P36 (18/12/2026) : ambiances, pas et klaxon téléchargés de freesound.org (aperçus OGG « hq », licence CC0 vérifiée sur chaque page) ; ambiances et pluie renormalisées en niveau (gain +20, +33 et +8 dB : les sources étaient à -42, -55 et -35 dB RMS) puis ré-encodées en OGG qualité 0,4 avec GStreamer. Musiques : voir assets/music/SOURCES.txt.
+
+P42 (18/12/2026) : sons de tir, licence CC0 vérifiée sur chaque page freesound.
+shot_pistol.ogg   « Pistol Shot » par Kodack                    https://freesound.org/people/Kodack/sounds/253736/  (aussi utilisé, accéléré, pour le pistolet-mitrailleur)
+shot_shotgun.ogg  « shotgun with clink » par CraftyIndividual   https://freesound.org/people/CraftyIndividual/sounds/418435/

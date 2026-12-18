@@ -34,6 +34,9 @@ const EXIT_SIDE: f32 = 1.6;
 // Caméra.
 const CAM_DIST_FOOT: f32 = 4.0;
 const CAM_DIST_CAR: f32 = 7.0;
+/// Caméra de visée (P42) : plus près, et décalée par-dessus l'épaule droite (m).
+const CAM_DIST_AIM: f32 = 2.4;
+const AIM_SHIFT: f32 = 0.7;
 const CAM_FOCUS_UP: f32 = 1.2;
 const CAM_FOLLOW: f32 = 10.0;
 const CAM_SENSITIVITY: f32 = 0.0025;
@@ -57,6 +60,10 @@ const CLIP_DIE: usize = 6;
 const CLIP_PUNCH_RIGHT: usize = 16;
 const CLIP_PUNCH_LEFT: usize = 17;
 const CLIP_KICK: usize = 18;
+const CLIP_HOLD_RIGHT: usize = 10;
+const CLIP_HOLD_BOTH: usize = 12;
+const CLIP_SHOOT_RIGHT: usize = 13;
+const CLIP_SHOOT_BOTH: usize = 15;
 /// Le modèle mesure 2,7 unités (pieds à 0, haut de la tête à 2,7) : mis à la hauteur du collider.
 const MODEL_SCALE: f32 = HEIGHT / 2.7;
 /// Vitesse « naturelle » d'un cycle (m/s) : un pied posé balaie 2·L·sin(θ) par demi-cycle,
@@ -108,7 +115,7 @@ struct PlayerAnims {
     graph: Handle<AnimationGraph>,
     nodes: [AnimationNodeIndex; 3],
     /// Clips d'action (P41) : poing droit, poing gauche, coup de pied, mort.
-    actions: [AnimationNodeIndex; 4],
+    actions: [AnimationNodeIndex; 8],
 }
 
 impl PlayerAnims {
@@ -117,13 +124,15 @@ impl PlayerAnims {
     }
 
     /// Clip d'une pose de combat (`None` pour la pose libre).
-    fn action(&self, pose: Pose) -> Option<AnimationNodeIndex> {
+    fn action(&self, pose: Pose, two_handed: bool) -> Option<AnimationNodeIndex> {
         let i = match pose {
             Pose::Free => return None,
             Pose::PunchRight => 0,
             Pose::PunchLeft => 1,
             Pose::Kick => 2,
             Pose::Down => 3,
+            Pose::Aim => 4 + usize::from(two_handed),
+            Pose::Shoot => 6 + usize::from(two_handed),
         };
         Some(self.actions[i])
     }
@@ -136,6 +145,7 @@ struct PlayerModel {
     gait: Gait,
     alpha: f32,
     pose: Pose,
+    two_handed: bool,
 }
 
 /// Marque l'entité de la scène qui porte l'`AnimationPlayer` du personnage.
@@ -238,11 +248,17 @@ fn spawn_player(
         clip(CLIP_PUNCH_LEFT),
         clip(CLIP_KICK),
         clip(CLIP_DIE),
+        clip(CLIP_HOLD_RIGHT),
+        clip(CLIP_HOLD_BOTH),
+        clip(CLIP_SHOOT_RIGHT),
+        clip(CLIP_SHOOT_BOTH),
     ]);
     commands.insert_resource(PlayerAnims {
         graph: graphs.add(graph),
         nodes: [nodes[0], nodes[1], nodes[2]],
-        actions: [nodes[3], nodes[4], nodes[5], nodes[6]],
+        actions: [
+            nodes[3], nodes[4], nodes[5], nodes[6], nodes[7], nodes[8], nodes[9], nodes[10],
+        ],
     });
     let yaw = cam.yaw;
     let model = (
@@ -252,6 +268,7 @@ fn spawn_player(
             gait: Gait::Idle,
             alpha: 1.0,
             pose: Pose::Free,
+            two_handed: false,
         },
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL_PATH))),
         model_transform(yaw),
@@ -326,21 +343,27 @@ fn animate_player(
 ) {
     let Some(anims) = anims else { return };
     let (mut tf, mut model) = model.into_inner();
-    // Coup ou chute (P41) : le clip d'action joue une fois, face à la caméra pour un coup.
+    // Coup, chute ou arme brandie (P41, P42) : le clip d'action remplace la marche ; il joue
+    // une fois (en boucle pour la visée), et le modèle regarde où regarde la caméra.
     if action.pose != Pose::Free {
-        if matches!(action.pose, Pose::PunchRight | Pose::PunchLeft | Pose::Kick) {
+        if !matches!(action.pose, Pose::Down) {
             model.yaw = ease_angle(model.yaw, cam.yaw, TURN_RATE * 2.0, time.delta_secs());
             tf.rotation = model_transform(model.yaw).rotation;
         }
-        if model.pose != action.pose
-            && let Some(node) = anims.action(action.pose)
+        if (model.pose, model.two_handed) != (action.pose, action.two_handed)
+            && let Some(node) = anims.action(action.pose, action.two_handed)
         {
             for (mut player, mut transitions) in &mut animators {
                 let a = transitions.play(&mut player, node, ANIM_BLEND / 2);
-                a.set_speed(1.4);
+                if action.pose == Pose::Aim {
+                    a.repeat();
+                } else {
+                    a.set_speed(1.4);
+                }
             }
         }
         model.pose = action.pose;
+        model.two_handed = action.two_handed;
         return;
     }
     let from_action = model.pose != Pose::Free;
@@ -641,6 +664,7 @@ fn orbit_camera(
     sensitivity: Res<MouseSensitivity>,
     cursor: Single<&CursorOptions>,
     mut orbit: ResMut<OrbitCamera>,
+    action: Res<PlayerAction>,
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
     car: Query<&Transform, DrivenCar>,
     mut cam: Single<&mut Transform, With<Camera3d>>,
@@ -662,10 +686,19 @@ fn orbit_camera(
             }
             (c.translation, CAM_DIST_CAR)
         }
+        Err(_) if action.aiming => (player.translation, CAM_DIST_AIM),
         Err(_) => (player.translation, CAM_DIST_FOOT),
     };
+    // Visée : le point regardé est décalé à droite, le joueur passe à gauche de l'écran.
+    let shoulder = if action.aiming && car.is_empty() {
+        Vec3::new(orbit.yaw.cos(), 0.0, -orbit.yaw.sin()) * AIM_SHIFT
+    } else {
+        Vec3::ZERO
+    };
     let k = 1.0 - (-CAM_FOLLOW * dt).exp();
-    orbit.focus = orbit.focus.lerp(target + Vec3::Y * CAM_FOCUS_UP, k);
+    orbit.focus = orbit
+        .focus
+        .lerp(target + Vec3::Y * CAM_FOCUS_UP + shoulder, k);
     orbit.dist += (dist - orbit.dist) * k;
 
     // Anti-murs : une petite sphère part du point visé vers la position voulue ; seuls les
@@ -716,6 +749,13 @@ mod tests {
         );
         assert_eq!(name(CLIP_PUNCH_LEFT).as_deref(), Some("attack-melee-left"));
         assert_eq!(name(CLIP_KICK).as_deref(), Some("attack-kick-right"));
+        assert_eq!(name(CLIP_HOLD_RIGHT).as_deref(), Some("holding-right"));
+        assert_eq!(name(CLIP_HOLD_BOTH).as_deref(), Some("holding-both"));
+        assert_eq!(
+            name(CLIP_SHOOT_RIGHT).as_deref(),
+            Some("holding-right-shoot")
+        );
+        assert_eq!(name(CLIP_SHOOT_BOTH).as_deref(), Some("holding-both-shoot"));
     }
 
     fn press_e(app: &mut App) {

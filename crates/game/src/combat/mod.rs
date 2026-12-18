@@ -6,6 +6,7 @@
 //! Les dégâts qui touchent le joueur viennent des chocs de voiture (conducteur) et des voitures
 //! lancées sur lui à pied.
 
+mod guns;
 pub mod rules;
 
 use avian3d::prelude::*;
@@ -51,6 +52,7 @@ pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
+        guns::plugin(app);
         app.init_resource::<Swing>()
             .init_resource::<Death>()
             .add_systems(OnEnter(AppState::Playing), (reset, spawn_death_ui))
@@ -134,6 +136,7 @@ fn start_swing(
     mode: Res<State<PlayerMode>>,
     inside: Res<Inside>,
     cursor: Single<&CursorOptions>,
+    equipped: Res<guns::Equipped>,
     mut swing: ResMut<Swing>,
     mut action: ResMut<PlayerAction>,
 ) {
@@ -144,7 +147,10 @@ fn start_swing(
     {
         return;
     }
-    let click = mouse.just_pressed(MouseButton::Left) && cursor.grab_mode == CursorGrabMode::Locked;
+    // Avec une arme en main, le clic gauche tire (voir `guns`) : on frappe à la touche F.
+    let click = mouse.just_pressed(MouseButton::Left)
+        && cursor.grab_mode == CursorGrabMode::Locked
+        && equipped.0.is_none();
     let (blow, pose) = if keys.just_pressed(KeyCode::KeyX) {
         (KICK, Pose::Kick)
     } else if keys.just_pressed(KeyCode::KeyF) || click {

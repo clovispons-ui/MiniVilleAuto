@@ -5,6 +5,7 @@
 use bevy::prelude::*;
 
 use super::save::SaveData;
+use crate::combat::rules::{MAX_AMMO, WEAPONS};
 use crate::interior::props::{PROPERTIES, index_of};
 use crate::interior::shop::OUTFITS;
 use crate::vehicle::catalog::{SPECS, palette};
@@ -50,6 +51,9 @@ pub struct Gear {
     pub snacks: u32,
     pub wardrobe: u32,
     pub outfit: usize,
+    /// Armes possédées (masque de bits sur `WEAPONS`) et munitions de chacune (P42).
+    pub arms: u32,
+    pub ammo: [u32; 3],
 }
 
 impl Default for Gear {
@@ -59,6 +63,8 @@ impl Default for Gear {
             snacks: 0,
             wardrobe: 1,
             outfit: 0,
+            arms: 0,
+            ammo: [0; 3],
         }
     }
 }
@@ -72,7 +78,13 @@ impl Gear {
         if self.outfit >= OUTFITS.len() || self.wardrobe & (1 << self.outfit) == 0 {
             self.outfit = 0;
         }
+        self.arms &= (1 << WEAPONS.len()) - 1;
+        self.ammo = self.ammo.map(|a| a.min(MAX_AMMO));
         self
+    }
+
+    pub fn owns_weapon(&self, i: usize) -> bool {
+        i < WEAPONS.len() && self.arms & (1 << i) != 0
     }
 
     pub fn owns_outfit(&self, i: usize) -> bool {
@@ -178,11 +190,16 @@ mod tests {
             snacks: 3,
             wardrobe: 0b1111_1110_0000_0000,
             outfit: 7,
+            arms: 0b1111,
+            ammo: [5, 5000, 0],
         }
         .sanitized();
         assert_eq!((g.medkits, g.snacks), (MAX_ITEMS, 3));
         assert_eq!(g.wardrobe, 1, "bits inconnus retirés, tenue 0 toujours là");
         assert_eq!(g.outfit, 0);
+        assert_eq!(g.arms, 0b111, "bits d'armes inconnus retirés");
+        assert_eq!(g.ammo, [5, MAX_AMMO, 0]);
+        assert!(g.owns_weapon(2) && !g.owns_weapon(3));
         let worn = Gear {
             wardrobe: 0b101,
             outfit: 2,
