@@ -2,9 +2,12 @@
 
 mod catalog;
 mod control;
+mod health;
+mod horn;
 pub mod model;
 mod paint;
 mod parked;
+mod visual;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -13,7 +16,7 @@ use control::{nearest_road_dir, nearest_road_point, step_lateral, step_speed, ya
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Player, Vehicle, VehicleInput,
+    Player, Vehicle, VehicleCrash, VehicleHealth, VehicleInput,
 };
 
 /// Touche R : distance minimale du point d'arrivée aux murs invisibles (demi-longueur de
@@ -26,6 +29,21 @@ impl Plugin for VehiclePlugin {
         app.init_resource::<VehicleTuning>()
             .init_resource::<paint::PaintCache>()
             .add_observer(paint::apply_paint)
+            .add_observer(visual::rig_scene)
+            .add_systems(Startup, visual::setup_fx)
+            .add_systems(
+                Update,
+                (
+                    visual::animate_wheels,
+                    visual::tilt_hulls,
+                    visual::emit_fx,
+                    visual::update_puffs,
+                    horn::honk,
+                )
+                    .chain()
+                    .after(GameSet::Simulation)
+                    .run_if(in_state(AppState::Playing)),
+            )
             .register_type::<VehicleTuning>()
             .register_type::<Handling>()
             .register_type::<Vehicle>()
@@ -78,6 +96,7 @@ fn car_physics(size: Vec3) -> impl Bundle {
             .lock_translation_y()
             .lock_rotation_x()
             .lock_rotation_z(),
+        Intended::default(),
         GravityScale(0.0),
         Friction::ZERO, // glisse le long des murs au lieu de s'y coller
         Restitution::ZERO,
@@ -157,26 +176,74 @@ fn rescue(
     info!("R : replacé sur la route en ({x:.1}, {z:.1})");
 }
 
-/// Contrôleur : lit `VehicleInput` et écrit les vitesses du corps rigide (pas fixe).
+/// Ce que `drive` lit et écrit sur une voiture.
+type DriveData = (
+    &'static Transform,
+    &'static VehicleInput,
+    Option<&'static Handling>,
+    Has<DrivenBy>,
+    Option<&'static mut Intended>,
+    Option<&'static mut VehicleHealth>,
+    &'static mut LinearVelocity,
+    &'static mut AngularVelocity,
+);
+
+/// Ce que le contrôleur a demandé au dernier pas (vitesse et position). Au pas suivant, l'écart
+/// entre cette vitesse et la vitesse réelle vient forcément d'un contact : c'est le choc.
+#[derive(Component, Default, Clone, Copy)]
+pub(crate) struct Intended {
+    velocity: Vec3,
+    position: Vec3,
+}
+
+/// Un déplacement plus grand que ça en un pas est une téléportation (touche R, police) : pas un choc.
+const TELEPORT_DIST: f32 = 2.0;
+
+/// Contrôleur : lit `VehicleInput` et écrit les vitesses du corps rigide (pas fixe). Mesure aussi
+/// les chocs de la voiture conduite : dégâts (`VehicleHealth`) et message `VehicleCrash`.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn drive(
     time: Res<Time>,
     tuning: Res<VehicleTuning>,
-    mut cars: Query<(
-        &Transform,
-        &VehicleInput,
-        Option<&Handling>,
-        &mut LinearVelocity,
-        &mut AngularVelocity,
-    )>,
+    mut crashes: MessageWriter<VehicleCrash>,
+    mut cars: Query<DriveData>,
 ) {
     let dt = time.delta_secs();
-    for (tf, input, handling, mut lin, mut ang) in &mut cars {
+    for (tf, input, handling, driven, mut intended, mut health, mut lin, mut ang) in &mut cars {
+        if let Some(prev) = intended.as_deref() {
+            let dv = (lin.0 - prev.velocity).length();
+            let teleported = tf.translation.distance(prev.position) > TELEPORT_DIST;
+            if driven && !teleported && dv >= health::MIN_DV {
+                if let Some(h) = health.as_deref_mut() {
+                    h.hp = (h.hp - health::crash_damage(dv)).max(0.0);
+                }
+                crashes.write(VehicleCrash { dv });
+            }
+        }
+        // Une épave n'a plus de commandes : elle s'arrête frein à main serré.
+        let wrecked = health
+            .as_deref()
+            .is_some_and(|h| health::condition(h.hp) == health::Condition::Wrecked);
+        let input = if wrecked {
+            VehicleInput {
+                handbrake: true,
+                ..default()
+            }
+        } else {
+            *input
+        };
         let tuning = tuning.with(&handling.copied().unwrap_or_default());
         let (fwd, right) = (*tf.forward(), *tf.right());
         let vf = step_speed(lin.dot(fwd), input.throttle, input.handbrake, dt, &tuning);
         let vl = step_lateral(lin.dot(right), input.handbrake, dt, &tuning);
         lin.0 = (fwd * vf + right * vl).with_y(0.0);
         ang.0 = Vec3::Y * yaw_rate(input.steer, vf, input.handbrake, &tuning);
+        if let Some(prev) = intended.as_deref_mut() {
+            *prev = Intended {
+                velocity: lin.0,
+                position: tf.translation,
+            };
+        }
     }
 }
 
@@ -231,6 +298,7 @@ mod tests {
         ))
         .insert_resource(Gravity(Vec3::ZERO))
         .init_resource::<VehicleTuning>()
+        .add_message::<VehicleCrash>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
             1.0 / 64.0,
         )))
@@ -259,6 +327,8 @@ mod tests {
                 },
                 Transform::from_xyz(0.0, CAR_SIZE.y / 2.0, 0.0),
                 car_physics(CAR_SIZE),
+                DrivenBy(Entity::PLACEHOLDER),
+                VehicleHealth::default(),
             ))
             .id();
 
@@ -291,5 +361,9 @@ mod tests {
         assert!((tf.translation.y - CAR_SIZE.y / 2.0).abs() < 1e-3);
         assert!(tf.up().y > 0.999, "retournée : {:?}", tf.up());
         assert!(v.length() < 0.5, "tremble contre le mur : {v:?}");
+        // Le choc à pleine vitesse a coûté de la santé, sans détruire la voiture d'un coup ;
+        // rester collé au mur ensuite n'a rien ajouté de fou.
+        let hp = e.get::<VehicleHealth>().unwrap().hp;
+        assert!(hp < 60.0 && hp > 20.0, "santé après le mur : {hp}");
     }
 }

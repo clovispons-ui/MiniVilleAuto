@@ -65,6 +65,8 @@ impl Plugin for CorePlugin {
             .add_message::<CrimeCommitted>()
             .add_message::<PlayerBusted>()
             .add_message::<CarDelivered>()
+            .add_message::<VehicleCrash>()
+            .register_type::<VehicleHealth>()
             .init_resource::<SessionClock>()
             .init_resource::<SessionScore>()
             .init_resource::<WantedLevel>()
@@ -222,6 +224,29 @@ pub enum PlayerMode {
     #[default]
     OnFoot,
     Driving,
+}
+
+/// Santé d'une voiture (P32) : de `VEHICLE_MAX_HP` à 0 (épave inutilisable). Les paliers de
+/// dégâts (fumée, feu) sont dans `vehicle::health`.
+#[derive(Component, Debug, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct VehicleHealth {
+    pub hp: f32,
+}
+
+pub const VEHICLE_MAX_HP: f32 = 100.0;
+
+impl Default for VehicleHealth {
+    fn default() -> Self {
+        Self { hp: VEHICLE_MAX_HP }
+    }
+}
+
+/// Un choc de la voiture conduite : `dv` = variation de vitesse brutale (m/s). Lu par la
+/// caméra (tremblement) ; les dégâts sont déjà appliqués par `vehicle`.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct VehicleCrash {
+    pub dv: f32,
 }
 
 /// Posé sur un véhicule conduit ; contient l'entité du conducteur (le joueur, plus tard l'IA).

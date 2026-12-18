@@ -1,5 +1,6 @@
 //! Joueur à pied : capsule (modèle Kenney animé), monter/descendre d'un véhicule, caméra 3e personne à la souris.
 
+mod feel;
 mod logic;
 
 use std::time::Duration;
@@ -135,6 +136,7 @@ pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OrbitCamera>()
+            .init_resource::<feel::CameraShake>()
             .init_resource::<MouseSensitivity>()
             .register_type::<MouseSensitivity>()
             .register_type::<OrbitCamera>()
@@ -158,7 +160,13 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
-                (on_enter_request, on_exit_request, on_busted, orbit_camera)
+                (
+                    on_enter_request,
+                    on_exit_request,
+                    on_busted,
+                    orbit_camera,
+                    feel::camera_feel,
+                )
                     .chain()
                     .in_set(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),

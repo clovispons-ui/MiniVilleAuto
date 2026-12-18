@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P31 mergé).
+Dernière mise à jour : 18/12/2026 (P32 mergé).
 
 ## Prompts
 
@@ -38,7 +38,7 @@ Dernière mise à jour : 18/12/2026 (P31 mergé).
 | P29 | Vitrines, enseignes, police de caractères | mergé (18/12/2026) |
 | P30 | Jour/nuit et météo | mergé (18/12/2026) |
 | P31 | Catalogue de véhicules et marques inventées | mergé (18/12/2026) |
-| P32 | Sensations de conduite et dégâts | à faire |
+| P32 | Sensations de conduite et dégâts | mergé (18/12/2026) |
 | P33 | Minimap, carte, GPS | à faire |
 | P34 | Trafic | à faire |
 | P35 | Piétons | à faire |
@@ -65,6 +65,46 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P32 — Sensations de conduite et dégâts
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+### Fait
+
+- `core.rs` (**changement signalé**, ajouts seulement) : composant `VehicleHealth { hp }` (100 au départ, reflect), message `VehicleCrash { dv }`.
+- `vehicle/health.rs` (pur, 2 tests) : `crash_damage(dv)` = `(dv − 4) × 3,5` points (rien sous 4 m/s ; un mur à 22 m/s = 63 points, deux murs détruisent la voiture), `condition(hp)` : sain, fumée sous 50 %, feu sous 20 %, épave à 0.
+- Chocs : `drive` garde dans `Intended` la vitesse et la position qu'il a imposées au pas précédent ; l'écart avec la vitesse réelle au pas suivant est le choc (`dv`). Il n'est compté que pour la voiture conduite, hors téléportation (déplacement de plus de 2 m en un pas : touche R, police). Il retire de la santé et envoie `VehicleCrash`. Test : la voiture lancée sur un mur perd entre 40 et 80 points de santé. Une épave n'a plus de commandes (frein à main serré) ; on peut en descendre.
+- `vehicle/visual.rs` (nouveau) : à la fin du chargement d'une scène de voiture, repère les nœuds `wheel-*` du glTF.
+  - Roues : rotation selon la vitesse réelle (arrière bloqué au frein à main), roues avant braquées jusqu'à 0,5 rad selon la direction, lissées.
+  - Carrosserie : tangage et roulis (≤ 0,05 et 0,07 rad) calculés par `hull_tilt` (pur, testé) à partir de l'accélération mesurée sur 60 ms et de la force centripète. Le corps physique ne bouge pas : seule la scène enfant s'incline.
+  - Traces : une trace noire (quad à plat) tous les 0,45 m sous chaque roue arrière quand on dérape (`is_skidding` : frein à main à plus de 4 m/s, ou vitesse latérale > 3 m/s). 240 traces au plus, les plus anciennes sont supprimées.
+  - Fumée blanche des pneus pendant le dérapage ; fumée sombre au capot sous 50 % de santé, flammes (bouffées orange) sous 20 %. 90 bouffées au plus en même temps, un mesh et 3 matériaux partagés.
+- `vehicle/horn.rs` : klaxon sur la touche H (maintenue), deux notes sinusoïdales de Bevy (`Pitch`, 420 et 520 Hz), aucun fichier son.
+- `player/feel.rs` (2 tests) : champ de vision de 45° à l'arrêt jusqu'à 57,6° à 25 m/s (lissé), tremblement de caméra aux chocs (`VehicleCrash`, amplitude au carré, décroissance 1,8/s).
+- `vehicle/parked.rs` : chaque voiture garée reçoit `VehicleHealth`.
+- `hud/bench.rs` : 8e endroit « Voiture en feu » et mise en scène (`demo_cars`) : au 6e endroit la voiture de course dérape, au 8e une sportive est à 12 % de santé. Captures `target/bench/6.png` et `8.png` examinées : traces, fumée, flammes et fumée sombre visibles.
+
+### Banc
+
+60 fps moyens aux 8 endroits (machine plafonnée), draw calls 8 à 11 là où il n'y a pas d'effet. Le compteur de draw calls compte chaque entité transparente comme une commande (ce n'est pas un vrai nombre de draws, les effets identiques sont regroupés) : 160 à la scène de dérapage, 305 à la voiture en feu. Sous la pluie, +270 pour les gouttes. Aucun A/B entrelacé avec `main` n'a été fait.
+
+### À valider par l'humain (critère d'acceptation : conduite notée ≥ 4/5)
+
+- **Aucune note de playtest** (`playtests/<date>/notes.md`) n'existe : les réglages de conduite de P32 ne s'appuient pas sur des frustrations relevées. Les valeurs de `Handling` (P31) et de `VehicleTuning` n'ont pas bougé.
+- Roues : vérifier qu'elles tournent dans le bon sens en avançant (non vérifié à l'écran : le banc ne conduit pas, les captures sont trop éloignées), et que les roues avant suivent le volant.
+- Roulis, tangage : à la limite du ressenti (≤ 4°). Si trop faible ou trop fort : `MAX_PITCH`, `MAX_ROLL`, `PITCH_GAIN`, `ROLL_GAIN` en haut de `visual.rs`.
+- Dérapage : frein à main (Espace) en virage à plus de 4 m/s doit laisser des traces et de la fumée.
+- Caméra : champ de vision qui s'élargit à vitesse élevée, tremblement à un choc.
+- Dégâts : trois chocs à pleine vitesse contre un mur mènent à la fumée, au feu, puis à l'épave. Klaxon : H.
+
+### Problèmes connus
+
+- La police n'a ni santé ni animation de roues (spawn dans `police/`, hors périmètre).
+- Les traces sont des quads à plat à y = 0,045 : elles passent sur les trottoirs et l'herbe aussi (pas de test de surface).
+- Les dégâts ne comptent que les chocs de la voiture conduite par le joueur ; une voiture garée heurtée ne s'abîme pas.
+- Aucune réparation (garage : prompts suivants). Le son de choc existant (P22) n'a pas été modifié.
+- Le moteur sature toujours à 22 m/s (voir P31).
 
 ## P31 — Catalogue de véhicules et marques inventées
 

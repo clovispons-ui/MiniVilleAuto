@@ -1,0 +1,44 @@
+//! Klaxon (P32) : touche H tenue pendant qu'on conduit. Deux notes sinusoïdales (Bevy `Pitch`,
+//! aucun fichier son) jouées ensemble en boucle ; elles s'arrêtent quand on relâche la touche.
+
+use bevy::audio::{AudioPlayer, Pitch, PlaybackSettings, Volume};
+use bevy::prelude::*;
+
+use crate::core::DrivenBy;
+
+/// Les deux notes du klaxon (Hz) : une tierce à peu près, comme un klaxon de voiture.
+const NOTES: [f32; 2] = [420.0, 520.0];
+const VOLUME: f32 = 0.09;
+/// Durée d'une note avant bouclage (s) : sans importance, la boucle la rejoue.
+const NOTE_SECS: f32 = 1.0;
+
+#[derive(Component)]
+pub(super) struct Horn;
+
+/// Démarre le klaxon à l'appui sur H dans une voiture, l'arrête au relâchement ou en descendant.
+pub(super) fn honk(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    driving: Query<(), With<DrivenBy>>,
+    horns: Query<Entity, With<Horn>>,
+    mut pitches: ResMut<Assets<Pitch>>,
+) {
+    let want = !driving.is_empty() && keys.pressed(KeyCode::KeyH);
+    if want && horns.is_empty() {
+        for hz in NOTES {
+            commands.spawn((
+                Name::new("Klaxon"),
+                Horn,
+                AudioPlayer(pitches.add(Pitch::new(
+                    hz,
+                    std::time::Duration::from_secs_f32(NOTE_SECS),
+                ))),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(VOLUME)),
+            ));
+        }
+    } else if !want {
+        for e in &horns {
+            commands.entity(e).despawn();
+        }
+    }
+}

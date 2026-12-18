@@ -35,7 +35,7 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
 /// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
 /// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 7] = [
+const SPOTS: [(&str, Vec3, Vec3); 8] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -74,7 +74,18 @@ const SPOTS: [(&str, Vec3, Vec3); 7] = [
         Vec3::new(292.0, 1.6, 76.0),
         Vec3::new(286.4, 0.9, 70.0),
     ),
+    // Le 8e (P32) montre une voiture très abîmée : fumée et flammes (voir `demo_cars`).
+    (
+        "Voiture en feu",
+        Vec3::new(-440.0, 1.8, -232.0),
+        Vec3::new(-447.4, 1.0, -241.3),
+    ),
 ];
+
+/// Indices des endroits où `demo_cars` met en scène la voiture garée la plus proche de la cible :
+/// 5 = dérapage au frein à main (traces, fumée des pneus), 7 = voiture presque détruite.
+const SPOT_DRIFT: usize = 5;
+const SPOT_WRECK: usize = 7;
 
 pub struct BenchPlugin;
 
@@ -94,6 +105,7 @@ impl Plugin for BenchPlugin {
             ..default()
         })
         .add_systems(PostUpdate, run_bench.before(TransformSystems::Propagate))
+        .add_systems(Update, demo_cars)
         // Pas de menu en mesure : on part directement en partie.
         .add_systems(
             OnEnter(crate::core::AppState::MainMenu),
@@ -223,4 +235,45 @@ fn run_bench(
     bench.frames = 0;
     bench.min_fps = f32::INFINITY;
     bench.window = FpsWindow::default();
+}
+
+/// Pendant le banc, « vole » la voiture garée la plus proche de la cible pour montrer les effets
+/// de conduite de P32 (le banc ne conduit pas). Une seule fois par endroit.
+fn demo_cars(
+    mut commands: Commands,
+    bench: Res<Bench>,
+    parked: Query<(Entity, &Transform), With<crate::core::Parked>>,
+    mut done: Local<[bool; SPOTS.len()]>,
+) {
+    let Some(&(_, _, target)) = SPOTS.get(bench.spot) else {
+        return;
+    };
+    if !matches!(bench.spot, SPOT_DRIFT | SPOT_WRECK) || done[bench.spot] {
+        return;
+    }
+    let Some((car, _)) = parked.iter().min_by(|a, b| {
+        let d = |t: &Transform| t.translation.distance_squared(target);
+        d(a.1).total_cmp(&d(b.1))
+    }) else {
+        return;
+    };
+    done[bench.spot] = true;
+    let mut car = commands.entity(car);
+    car.remove::<(
+        crate::core::Parked,
+        avian3d::prelude::LinearDamping,
+        avian3d::prelude::AngularDamping,
+    )>();
+    if bench.spot == SPOT_DRIFT {
+        car.insert(crate::core::VehicleInput {
+            throttle: 1.0,
+            steer: 0.7,
+            handbrake: true,
+        });
+    } else {
+        car.insert((
+            crate::core::VehicleInput::default(),
+            crate::core::VehicleHealth { hp: 12.0 },
+        ));
+    }
 }

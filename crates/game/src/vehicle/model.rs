@@ -103,6 +103,7 @@ impl CarModel {
         (
             WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(self.path))),
             self.local_transform(),
+            super::visual::CarScene,
         )
     }
 }

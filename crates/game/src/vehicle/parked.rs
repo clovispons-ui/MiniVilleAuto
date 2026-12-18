@@ -9,7 +9,7 @@ use super::catalog::{self, Chic, SPECS};
 use super::paint::Paint;
 use crate::core::{
     CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Parked, RoadGraph, Stolen,
-    Vehicle, VehicleInput, XorShift64,
+    Vehicle, VehicleHealth, VehicleInput, XorShift64,
 };
 
 /// Chic des quartiers : place, mairie, banques et quais (bords de l'eau, hors bords de zone).
@@ -132,6 +132,7 @@ pub(super) fn spawn_parked(
                     value: m.value,
                 },
                 m.handling,
+                VehicleHealth::default(),
                 Parked,
                 Transform::from_xyz(x, size.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
                 Visibility::default(),
