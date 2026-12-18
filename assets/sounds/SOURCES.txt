@@ -8,3 +8,5 @@ crash.ogg        « Car Crash » par squareal                      https://frees
 
 Pas de musique (facultative dans P22).
 Choix confirmé par l'humain le 16/12/2026 : étape 1 de P22 validée, passer à l'étape 2.
+
+P36 (18/12/2026) : ambiances, pas et klaxon téléchargés de freesound.org (aperçus OGG « hq », licence CC0 vérifiée sur chaque page) ; ambiances et pluie renormalisées en niveau (gain +20, +33 et +8 dB : les sources étaient à -42, -55 et -35 dB RMS) puis ré-encodées en OGG qualité 0,4 avec GStreamer. Musiques : voir assets/music/SOURCES.txt.

@@ -10,6 +10,21 @@ Tous les assets tiers sont sous licence CC0. Chaque asset ajouté au dépôt est
 | « Parisian fire truck siren » (sirène de police) | Mxsmanic (freesound) | https://freesound.org/people/Mxsmanic/sounds/139324/ | CC0 1.0 | `sounds/siren_loop.ogg` |
 | « Car Alarm in Parking Structure » (alarme de voiture) | erkanozan (freesound) | https://freesound.org/people/erkanozan/sounds/51747/ | CC0 1.0 | `sounds/car_alarm.ogg` |
 | « Car Crash » (choc) | squareal (freesound) | https://freesound.org/people/squareal/sounds/237375/ | CC0 1.0 | `sounds/crash.ogg` |
+| « Background traffic noise » (ambiance de jour), gain relevé | Froey_ (freesound) | https://freesound.org/people/Froey_/sounds/700948/ | CC0 1.0 | `sounds/ambience_day.ogg` |
+| « AMB_City_Night » (ambiance de nuit), gain relevé | AnthonyRamirez (freesound) | https://freesound.org/people/AnthonyRamirez/sounds/425426/ | CC0 1.0 | `sounds/ambience_night.ogg` |
+| « Short Rain Loop » (pluie), gain relevé | dmk67 (freesound) | https://freesound.org/people/dmk67/sounds/392980/ | CC0 1.0 | `sounds/rain_loop.ogg` |
+| « Footsteps_Pavement_Single_01 » à « _04 » (pas) | BenDrain (freesound) | https://freesound.org/people/BenDrain/sounds/488078/ (488078 à 488081) | CC0 1.0 | `sounds/step_1.ogg` à `sounds/step_4.ogg` |
+| « Car horn beep beep two beeps honk honk » (klaxon du trafic) | AmishRob (freesound) | https://freesound.org/people/AmishRob/sounds/423990/ | CC0 1.0 | `sounds/honk.ogg` |
+| « 8bit Bossa » (Radio Bossa) | joth (OpenGameArt) | https://opengameart.org/content/bossa-nova | CC0 1.0 | `music/bossa.ogg` |
+| « Next to You » (Radio Bossa) | joth (OpenGameArt) | https://opengameart.org/content/next-to-you | CC0 1.0 | `music/nexttoyou.ogg` |
+| « Jazzy blues » (Radio Bossa) | lushogames (OpenGameArt) | https://opengameart.org/content/jazzy-blues | CC0 1.0 | `music/blues.ogg` |
+| « Wednesday Night [Funk Fusion] » (Radio Funk) | zane-little-music (OpenGameArt) | https://opengameart.org/content/wednesday-night-funk-fusion | CC0 1.0 | `music/wednesday.ogg` |
+| « Midnight Cruiser » (Radio Funk) | zane-little-music (OpenGameArt) | https://opengameart.org/content/midnight-cruiser | CC0 1.0 | `music/cruiser.ogg` |
+| « Funked Up » (Radio Funk) | joth (OpenGameArt) | https://opengameart.org/content/funked-up | CC0 1.0 | `music/funkedup.ogg` |
+| « Cyberpunk Moonlight Sonata » (Radio Néon) | joth (OpenGameArt) | https://opengameart.org/content/cyberpunk-moonlight-sonata | CC0 1.0 | `music/moonlight.ogg` |
+| « Drive » (Radio Néon) | zane-little-music (OpenGameArt) | https://opengameart.org/content/drive-0 | CC0 1.0 | `music/drive.ogg` |
+| « Signal Pursuit » (Radio Néon) | vitalezzz (OpenGameArt) | https://opengameart.org/content/signal-pursuit | CC0 1.0 | `music/signal.ogg` |
+| « Night Prowler » (Radio Néon) | section31 (OpenGameArt) | https://opengameart.org/content/night-prowler | CC0 1.0 | `music/prowler.ogg` |
 | Asphalt 031 (chaussée), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Asphalt031 | CC0 1.0 | `textures/asphalt.png` |
 | Paving Stones 037 (trottoirs), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones037 | CC0 1.0 | `textures/sidewalk.png` |
 | Paving Stones 126 A (sol, places), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones126A | CC0 1.0 | `textures/ground.png` |

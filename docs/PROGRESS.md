@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P35 mergé).
+Dernière mise à jour : 18/12/2026 (P36 mergé).
 
 ## Prompts
 
@@ -42,7 +42,7 @@ Dernière mise à jour : 18/12/2026 (P35 mergé).
 | P33 | Minimap, carte, GPS | mergé (18/12/2026) |
 | P34 | Trafic | mergé (18/12/2026) |
 | P35 | Piétons | mergé (18/12/2026) |
-| P36 | Audio vivant et radio | à faire |
+| P36 | Audio vivant et radio | mergé (18/12/2026) |
 | P37 | Monde libre et sauvegarde | à faire |
 | P38 | Intérieurs | à faire |
 | P39 | Maison et garage du joueur | à faire |
@@ -65,6 +65,19 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P36 — Audio vivant et radio
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+- Sons CC0 téléchargés de freesound (ambiances jour et nuit, pluie, 4 pas, klaxon) et 10 musiques CC0 d'OpenGameArt (3 stations). Les sources d'ambiance étaient très faibles (-42 et -55 dB RMS) : gain relevé et ré-encodage avec GStreamer. Les musiques sont égalisées par un gain par morceau (`Track::gain`, de 0,6 à 2,5) car elles allaient de -25 à -10 dB.
+- `audio/ambience.rs` : trois boucles permanentes (jour, nuit, pluie) dont les volumes suivent `TimeOfDay` et `Weather` (`daylight` : fondu de 5 h à 8 h et de 19 h à 22 h ; `mix` pur et testé), lissés, étouffés à 55 % en voiture, muets hors partie.
+- `audio/foley.rs` : pas du joueur à pied (intervalle `1,15 m / vitesse` borné à 0,25–0,6 s, 4 variantes, hauteur ±10 %) ; klaxons du trafic (message `traffic::Honk`, spatialisés, 2 au plus en même temps, portée 130 m).
+- `traffic/mod.rs` : une voiture bloquée derrière une autre plus de 3 s klaxonne, puis toutes les 6 à 12 s.
+- `audio/radio.rs` : touche **Q** en voiture : station 1, 2, 3, puis radio coupée ; le nom de la station et du morceau s'affichent 4 s en bas de l'écran ; le morceau suivant de la station démarre à la fin du précédent ; la radio se tait en descendant de voiture. Stations : Radio Bossa (3 morceaux), Radio Funk (3), Radio Néon (4). Test d'intégration Bevy du cycle des touches.
+- Changement hors périmètre, signalé : `traffic/mod.rs` (message `Honk`). `GlobalVolume` / `AudioSettings.master` s'appliquent aux nouveaux sons.
+- Tests : décodage de tous les sons et du début de chaque musique, cycle des stations, mix jour/nuit/pluie, cadence des pas. Dépôt : +12 Mo d'OGG.
+- Limites : ambiances et morceaux en boucle sans fondu de raccord (un léger saut peut s'entendre) ; pas de pas différents selon le sol ; les klaxons ne répondent pas à une collision ; pas de touche Q dans l'écran d'aide des commandes (non modifié) ; réglage fin des niveaux à l'oreille à faire par l'humain.
 
 ## P35 — Piétons
 

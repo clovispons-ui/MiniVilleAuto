@@ -83,7 +83,17 @@ struct TrafficAi {
     cur: Leg,
     next: Option<Leg>,
     stuck: Stuck,
+    /// Secondes avant de pouvoir klaxonner de nouveau.
+    honk: f32,
 }
+
+/// Une voiture du trafic klaxonne en `pos` (jouée par `audio`).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct Honk(pub Vec3);
+
+/// Une voiture bloquée derrière une autre klaxonne après ce délai (s), puis toutes les 6 à 12 s.
+const HONK_AFTER: f32 = 3.0;
+const HONK_EVERY: f32 = 6.0;
 
 #[derive(Resource)]
 struct SpawnTimer(Timer);
@@ -92,19 +102,20 @@ pub struct TrafficPlugin;
 
 impl Plugin for TrafficPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SpawnTimer(Timer::from_seconds(
-            SPAWN_TICK,
-            TimerMode::Repeating,
-        )))
-        .add_systems(OnEnter(AppState::Playing), build_net)
-        .add_systems(
-            Update,
-            (
-                (manage_traffic, carjack).in_set(GameSet::Simulation),
-                drive_traffic.in_set(GameSet::Ai),
-            )
-                .run_if(in_state(AppState::Playing)),
-        );
+        app.add_message::<Honk>()
+            .insert_resource(SpawnTimer(Timer::from_seconds(
+                SPAWN_TICK,
+                TimerMode::Repeating,
+            )))
+            .add_systems(OnEnter(AppState::Playing), build_net)
+            .add_systems(
+                Update,
+                (
+                    (manage_traffic, carjack).in_set(GameSet::Simulation),
+                    drive_traffic.in_set(GameSet::Ai),
+                )
+                    .run_if(in_state(AppState::Playing)),
+            );
     }
 }
 
@@ -306,6 +317,7 @@ fn manage_traffic(
                 cur: first,
                 next,
                 stuck: Stuck::default(),
+                honk: HONK_EVERY,
             },
         ));
         return; // une voiture par décision : l'anneau se remplit en quelques secondes
@@ -322,6 +334,7 @@ fn drive_traffic(
     lights: Res<TrafficLights>,
     spatial: SpatialQuery,
     mut rng: ResMut<GameRng>,
+    mut honks: MessageWriter<Honk>,
     parked: Query<Entity, With<Parked>>,
     mut cars: Query<
         (
@@ -390,6 +403,11 @@ fn drive_traffic(
             cap = cap.min(follow);
         }
         ai.why = why;
+        ai.honk -= dt;
+        if why == "devant" && ai.stuck.blocked > HONK_AFTER && ai.honk <= 0.0 {
+            honks.write(Honk(tf.translation));
+            ai.honk = HONK_EVERY * (1.0 + rng.next_f32());
+        }
 
         // Volant et accélérateur : les fonctions de la police, avec notre plafond de vitesse.
         let mut path = ai.cur.path.clone();

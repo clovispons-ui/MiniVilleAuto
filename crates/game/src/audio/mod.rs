@@ -9,6 +9,10 @@
 //! - `GlobalVolume` ne s'applique qu'aux sons qui démarrent : les boucles (moteur, sirènes)
 //!   recalculent donc leur volume à chaque image avec [`AudioSettings::master`].
 
+mod ambience;
+mod foley;
+mod radio;
+
 use avian3d::prelude::{Collisions, ComputedMass, LinearVelocity};
 use bevy::audio::{SpatialScale, Volume};
 use bevy::prelude::*;
@@ -88,6 +92,11 @@ impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AudioSettings>()
             .register_type::<AudioSettings>()
+            .add_plugins((
+                ambience::AmbiencePlugin,
+                foley::FoleyPlugin,
+                radio::RadioPlugin,
+            ))
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
@@ -295,7 +304,20 @@ mod tests {
     #[test]
     fn every_sound_decodes() {
         use bevy::audio::Decodable;
-        for name in ["engine_loop", "siren_loop", "car_alarm", "crash"] {
+        for name in [
+            "engine_loop",
+            "siren_loop",
+            "car_alarm",
+            "crash",
+            "ambience_day",
+            "ambience_night",
+            "rain_loop",
+            "honk",
+            "step_1",
+            "step_2",
+            "step_3",
+            "step_4",
+        ] {
             let path = format!(
                 "{}/../../assets/sounds/{name}.ogg",
                 env!("CARGO_MANIFEST_DIR")

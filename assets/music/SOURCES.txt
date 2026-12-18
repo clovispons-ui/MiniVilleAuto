@@ -1,0 +1,5 @@
+Musiques CC0 d'OpenGameArt.org (licence CC0 vérifiée sur chaque page le 18/12/2026), converties en OGG Vorbis qualité 0,2 (44,1 kHz, stéréo) avec GStreamer, sans autre traitement. Voir assets/CREDITS.md pour les auteurs et les liens.
+
+Radio Bossa : bossa.ogg, nexttoyou.ogg, blues.ogg
+Radio Funk  : wednesday.ogg, cruiser.ogg, funkedup.ogg
+Radio Néon  : moonlight.ogg, drive.ogg, signal.ogg, prowler.ogg
