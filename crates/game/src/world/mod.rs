@@ -111,6 +111,7 @@ fn advance_weather(
 }
 
 /// Soleil (ou lune), lumière ambiante, couleur du ciel et brouillard selon l'heure et la pluie.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource
 fn apply_sky(
     tod: Res<TimeOfDay>,
     weather: Res<Weather>,
@@ -274,6 +275,7 @@ fn spawn_rain(
 }
 
 /// Fait tomber les traits autour de la caméra ; leur nombre suit l'intensité de la pluie.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource
 fn update_rain(
     time: Res<Time>,
     weather: Res<Weather>,
