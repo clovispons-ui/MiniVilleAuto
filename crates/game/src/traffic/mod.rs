@@ -1,0 +1,523 @@
+//! Trafic civil (P34) : des voitures qui apparaissent et disparaissent hors de vue autour du
+//! joueur, roulent à droite sur le graphe routier, respectent sens uniques, feux et distance de
+//! sécurité, et qu'on peut voler à l'arrêt (car-jacking). Elles conduisent via `VehicleInput`
+//! et les fonctions pures de `police::ai`.
+
+pub mod rules;
+
+use std::collections::HashSet;
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use mapgen::types::RoadGraph as Graph;
+
+use crate::core::{
+    AppState, CrimeCommitted, CrimeKind, DrivenBy, EnterVehicleRequest, GameLayer, GameRng,
+    GameSet, MapData, Parked, Player, RoadGraph, Stolen, Traffic, TrafficLights, Vehicle,
+    VehicleInput,
+};
+use crate::police::ai::{Stuck, aim_point, steer_throttle, unstick};
+use crate::vehicle::civilian;
+use rules::{
+    JUNCTION_SPEED, LaneRule, STOP_BEFORE_NODE, TWO_WAY_CLEAR, WallGrid, arm_group, arms,
+    choose_turn, follow_speed, lane_rule, must_stop, offset_polyline, path_clearance, point_along,
+    remaining, road_speed, spawn_ok, stop_speed,
+};
+
+// --- Réglages -------------------------------------------------------------------------------
+
+/// Nombre de voitures civiles visé autour du joueur.
+const TARGET_CARS: usize = 32;
+/// Anneau d'apparition (m) : ni trop près, ni au-delà du brouillard (~250 m).
+const SPAWN_MIN: f32 = 110.0;
+const SPAWN_MAX: f32 = 230.0;
+/// Au-delà de cette distance (m), une voiture peut apparaître même face au joueur (brouillard).
+const UNSEEN_DIST: f32 = 200.0;
+/// Sinon, elle apparaît derrière : angle minimal avec la direction de la caméra (rad).
+const BEHIND_ANGLE: f32 = 1.2;
+/// Disparition : plus loin que ça du joueur (m).
+const DESPAWN_DIST: f32 = 260.0;
+/// Délai entre deux décisions d'apparition (s) et essais de lieu par décision.
+const SPAWN_TICK: f32 = 0.35;
+const SPAWN_TRIES: usize = 24;
+/// Distance minimale à toute autre voiture à l'apparition (m).
+const SPAWN_CLEARANCE: f32 = 9.0;
+/// Routes trop courtes pour y apparaître (m).
+const MIN_EDGE: f32 = 20.0;
+/// Changement d'arête : on bascule sur la voie suivante à moins de cette distance de la fin (m).
+const SWITCH_DIST: f32 = 4.0;
+/// On commence à ralentir pour un carrefour sans feux à cette distance (m).
+const JUNCTION_APPROACH: f32 = 28.0;
+/// Détection de la voiture de devant : portée du balayage (m).
+const LOOK_AHEAD: f32 = 24.0;
+/// Une voiture qui n'avance plus depuis ce temps (s) disparaît : pas de bouchon permanent.
+const BLOCKED_DESPAWN: f32 = 30.0;
+/// Vitesse (m/s) en dessous de laquelle une voiture civile peut être volée.
+pub const JACK_MAX_SPEED: f32 = 2.5;
+
+// --- Données --------------------------------------------------------------------------------
+
+/// Le réseau vu par le trafic, calculé une fois : sorties de chaque nœud, nœuds à feux, routes
+/// où l'on peut apparaître.
+#[derive(Resource)]
+struct Net {
+    arms: Vec<Vec<rules::Arm>>,
+    signals: HashSet<u32>,
+    spawnable: Vec<usize>,
+    /// Règle de voie de chaque arête (décalage, sens imposé, interdite).
+    lanes: Vec<LaneRule>,
+}
+
+/// Un tronçon à suivre : arête, sens, trajectoire de la voie, nœud d'arrivée, groupe de feux.
+struct Leg {
+    path: Vec<Vec2>,
+    arrive: u32,
+    group: u8,
+    cruise: f32,
+}
+
+#[derive(Component)]
+struct TrafficAi {
+    /// Pourquoi la voiture est limitée (pour le journal de debug).
+    why: &'static str,
+    cur: Leg,
+    next: Option<Leg>,
+    stuck: Stuck,
+}
+
+#[derive(Resource)]
+struct SpawnTimer(Timer);
+
+pub struct TrafficPlugin;
+
+impl Plugin for TrafficPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(SpawnTimer(Timer::from_seconds(
+            SPAWN_TICK,
+            TimerMode::Repeating,
+        )))
+        .add_systems(OnEnter(AppState::Playing), build_net)
+        .add_systems(
+            Update,
+            (
+                (manage_traffic, carjack).in_set(GameSet::Simulation),
+                drive_traffic.in_set(GameSet::Ai),
+            )
+                .run_if(in_state(AppState::Playing)),
+        );
+    }
+}
+
+fn to_v2(p: [f32; 2]) -> Vec2 {
+    Vec2::from(p)
+}
+
+/// Le tronçon qui suit l'arête `edge` dans le sens `forward` (de `a` vers `b`).
+fn leg(graph: &Graph, net_lanes: &[LaneRule], edge: usize, forward: bool) -> Leg {
+    let e = &graph.edges[edge];
+    let mut pts: Vec<Vec2> = e.points.iter().copied().map(to_v2).collect();
+    if !forward {
+        pts.reverse();
+    }
+    let arrive = if forward { e.b } else { e.a };
+    Leg {
+        path: offset_polyline(&pts, net_lanes[edge].offset),
+        arrive,
+        group: arm_group(graph, arrive, edge),
+        cruise: road_speed(&e.class),
+    }
+}
+
+/// Dernier cap d'un tronçon (direction de son dernier segment).
+fn exit_dir(path: &[Vec2]) -> Vec2 {
+    match path {
+        [.., a, b] => (*b - *a).normalize_or(Vec2::NEG_Y),
+        _ => Vec2::NEG_Y,
+    }
+}
+
+/// Tronçon suivant, tiré au hasard à l'arrivée de `from` selon les règles de `choose_turn`.
+fn pick_next(graph: &Graph, net: &Net, from: &Leg, roll: f32) -> Option<Leg> {
+    let outs = &net.arms[from.arrive as usize];
+    let dirs: Vec<Vec2> = outs.iter().map(|a| a.dir).collect();
+    let arm = outs[choose_turn(exit_dir(&from.path), &dirs, roll)?];
+    Some(leg(graph, &net.lanes, arm.edge, arm.forward))
+}
+
+fn build_net(mut commands: Commands, graph: Res<RoadGraph>, map: Res<MapData>) {
+    let n = graph.nodes.len() as u32;
+    // Murs des bâtiments : une route trop proche d'un mur est interdite ou à sens imposé,
+    // sinon la voiture s'y coince.
+    let walls = WallGrid::new(
+        map.buildings
+            .iter()
+            .flat_map(|b| std::iter::once(&b.outer).chain(b.holes.iter()))
+            .flat_map(|ring| {
+                (0..ring.len()).map(move |i| (to_v2(ring[i]), to_v2(ring[(i + 1) % ring.len()])))
+            }),
+        20.0,
+    );
+    let lanes: Vec<LaneRule> = graph
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let pts: Vec<Vec2> = e.points.iter().copied().map(to_v2).collect();
+            let clear = path_clearance(&walls, &pts, 3.0, TWO_WAY_CLEAR + 1.0);
+            lane_rule(clear, e.width, e.oneway, i)
+        })
+        .collect();
+    let allowed = |a: &rules::Arm| {
+        let lane = lanes[a.edge];
+        !lane.banned && lane.only.is_none_or(|fwd| fwd == a.forward)
+    };
+    commands.insert_resource(Net {
+        arms: (0..n)
+            .map(|node| {
+                let mut v = arms(&graph, node);
+                v.retain(|a| allowed(a));
+                v
+            })
+            .collect(),
+        signals: map.traffic_signals.iter().map(|s| s.node).collect(),
+        spawnable: graph
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| e.points.len() >= 2 && e.length >= MIN_EDGE && !lanes[*i].banned)
+            .map(|(i, _)| i)
+            .collect(),
+        lanes,
+    });
+}
+
+// --- Systèmes -------------------------------------------------------------------------------
+
+type PlayerQuery<'w, 's> = Query<'w, 's, (Entity, &'static Transform), With<Player>>;
+
+/// Position du joueur (celle de sa voiture quand il conduit) et direction de sa caméra.
+fn viewer(
+    player: &PlayerQuery,
+    cars: &Query<(&DrivenBy, &Transform), Without<Player>>,
+    cam: &Query<&Transform, With<Camera3d>>,
+) -> Option<(Vec2, Vec2)> {
+    let (me, on_foot) = player.single().ok()?;
+    let tf = cars
+        .iter()
+        .find(|(d, _)| d.0 == me)
+        .map_or(on_foot, |(_, t)| t);
+    let f = cam.single().map_or(Vec3::NEG_Z, |c| *c.forward());
+    Some((
+        Vec2::new(tf.translation.x, tf.translation.z),
+        Vec2::new(f.x, f.z).normalize_or(Vec2::NEG_Y),
+    ))
+}
+
+/// Fait apparaître des voitures dans l'anneau (hors de vue) et retire celles qui s'éloignent
+/// ou qui ne bougent plus depuis trop longtemps.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn manage_traffic(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut timer: ResMut<SpawnTimer>,
+    graph: Res<RoadGraph>,
+    net: Res<Net>,
+    map: Res<MapData>,
+    assets: Res<AssetServer>,
+    mut rng: ResMut<GameRng>,
+    player: PlayerQuery,
+    driven: Query<(&DrivenBy, &Transform), Without<Player>>,
+    cam: Query<&Transform, With<Camera3d>>,
+    traffic: Query<(Entity, &Transform, &TrafficAi), With<Traffic>>,
+    vehicles: Query<&Transform, With<Vehicle>>,
+    mut chic: Local<Option<crate::vehicle::civilian::Chic>>,
+) {
+    if !timer.0.tick(time.delta()).just_finished() {
+        return;
+    }
+    let Some((me, view)) = viewer(&player, &driven, &cam) else {
+        return;
+    };
+    let mut count = 0;
+    let (mut slow, mut blocked) = (0, 0);
+    for (e, tf, ai) in &traffic {
+        blocked += usize::from(ai.stuck.blocked > 10.0);
+        if ai.stuck.blocked > 25.0 {
+            debug!(
+                "trafic bloqué {:.0} s en ({:.0}, {:.0}) : {} (fin de voie {:.0} m, voisin {:.1} m)",
+                ai.stuck.blocked,
+                tf.translation.x,
+                tf.translation.z,
+                ai.why,
+                remaining(&ai.cur.path, Vec2::new(tf.translation.x, tf.translation.z)),
+                vehicles
+                    .iter()
+                    .map(|o| o.translation.distance(tf.translation))
+                    .filter(|d| *d > 0.01)
+                    .fold(f32::MAX, f32::min)
+            );
+        }
+        slow += usize::from(ai.stuck.blocked > 25.0);
+        let far = Vec2::new(tf.translation.x, tf.translation.z).distance(me) > DESPAWN_DIST;
+        if far || ai.stuck.blocked > BLOCKED_DESPAWN {
+            commands.entity(e).despawn();
+        } else {
+            count += 1;
+        }
+    }
+    debug!("trafic : {count} voitures, {blocked} sans repartir depuis 10 s, {slow} depuis 25 s");
+    if count >= TARGET_CARS || net.spawnable.is_empty() {
+        return;
+    }
+    let chic = chic.get_or_insert_with(|| civilian::chic(&map));
+    for _ in 0..SPAWN_TRIES {
+        let edge = net.spawnable
+            [(rng.next_f32() * net.spawnable.len() as f32) as usize % net.spawnable.len()];
+        let e = &graph.edges[edge];
+        let forward = e.oneway || rng.next_f32() < 0.5;
+        let first = leg(&graph, &net.lanes, edge, forward);
+        let total: f32 = first.path.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let Some((pos, dir)) = point_along(&first.path, rng.next_f32() * total) else {
+            continue;
+        };
+        let to_car = pos - me;
+        let angle = view.angle_to(to_car).abs();
+        if !spawn_ok(
+            to_car.length(),
+            angle,
+            SPAWN_MIN,
+            SPAWN_MAX,
+            UNSEEN_DIST,
+            BEHIND_ANGLE,
+        ) || vehicles
+            .iter()
+            .any(|t| Vec2::new(t.translation.x, t.translation.z).distance(pos) < SPAWN_CLEARANCE)
+            || !crate::map::is_playable(&map, pos.into(), 4.0)
+        {
+            continue;
+        }
+        let (spec, paint) = civilian::random_car(chic, pos.into(), &mut rng);
+        let next = pick_next(&graph, &net, &first, rng.next_f32());
+        let car = civilian::spawn(&mut commands, &assets, spec, paint, pos, dir);
+        commands.entity(car).insert((
+            Traffic,
+            TrafficAi {
+                why: "libre",
+                cur: first,
+                next,
+                stuck: Stuck::default(),
+            },
+        ));
+        return; // une voiture par décision : l'anneau se remplit en quelques secondes
+    }
+}
+
+/// Conduite des voitures civiles : suit sa voie, ralentit selon les feux, les carrefours et la
+/// voiture de devant, puis écrit ses ordres dans `VehicleInput`.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn drive_traffic(
+    time: Res<Time>,
+    graph: Res<RoadGraph>,
+    net: Res<Net>,
+    lights: Res<TrafficLights>,
+    spatial: SpatialQuery,
+    mut rng: ResMut<GameRng>,
+    parked: Query<Entity, With<Parked>>,
+    mut cars: Query<
+        (
+            Entity,
+            &Transform,
+            &LinearVelocity,
+            &mut VehicleInput,
+            &mut TrafficAi,
+        ),
+        With<Traffic>,
+    >,
+) {
+    let dt = time.delta_secs();
+    let ignored: Vec<Entity> = parked.iter().collect();
+    let probe = Collider::cuboid(1.5, 0.7, 0.3);
+    for (car, tf, lin, mut input, mut ai) in &mut cars {
+        let pos = Vec2::new(tf.translation.x, tf.translation.z);
+        let fwd3 = *tf.forward();
+        let fwd = Vec2::new(fwd3.x, fwd3.z).normalize_or(Vec2::NEG_Y);
+        let speed = lin.dot(fwd3);
+
+        // Fin de la voie : on passe à la suivante et on tire la suivante encore.
+        if remaining(&ai.cur.path, pos) < SWITCH_DIST
+            && let Some(next) = ai.next.take()
+        {
+            ai.cur = next;
+            ai.next = pick_next(&graph, &net, &ai.cur, rng.next_f32());
+        }
+        let left = remaining(&ai.cur.path, pos);
+
+        // Vitesse maximale permise : croisière, carrefour, feu, voiture devant.
+        let mut cap = ai.cur.cruise;
+        let mut why = "libre";
+        let signaled = net.signals.contains(&ai.cur.arrive);
+        if left < JUNCTION_APPROACH && net.arms[ai.cur.arrive as usize].len() >= 3 && !signaled {
+            cap = cap.min(JUNCTION_SPEED);
+            why = "carrefour";
+        }
+        if signaled {
+            let phase = lights.phase(ai.cur.arrive, ai.cur.group);
+            let to_line = left - STOP_BEFORE_NODE;
+            if must_stop(phase, to_line, speed) {
+                cap = cap.min(stop_speed(to_line));
+                why = "feu";
+            }
+        }
+        let origin = tf.translation + fwd3 * 2.3;
+        let filter = SpatialQueryFilter::from_mask([
+            GameLayer::Vehicle,
+            GameLayer::Player,
+            GameLayer::Police,
+        ])
+        .with_excluded_entities(ignored.iter().copied().chain([car]));
+        if let Some(hit) = spatial.cast_shape(
+            &probe,
+            origin,
+            tf.rotation,
+            Dir3::new(fwd3).unwrap_or(Dir3::NEG_Z),
+            &ShapeCastConfig::from_max_distance(LOOK_AHEAD),
+            &filter,
+        ) {
+            let follow = follow_speed(hit.distance + 1.0);
+            if follow < cap {
+                why = "devant";
+            }
+            cap = cap.min(follow);
+        }
+        ai.why = why;
+
+        // Volant et accélérateur : les fonctions de la police, avec notre plafond de vitesse.
+        let mut path = ai.cur.path.clone();
+        if left < 30.0
+            && let Some(next) = &ai.next
+        {
+            path.extend(next.path.iter().copied());
+        }
+        let ahead = (3.0 + 0.5 * speed.max(0.0)).clamp(4.0, 10.0);
+        let (Some(aim), Some(far)) = (
+            aim_point(&path, pos, ahead),
+            aim_point(&path, pos, ahead * 2.0),
+        ) else {
+            continue;
+        };
+        let (mut steer, mut throttle) = steer_throttle(fwd, pos, speed, cap, aim, far);
+        if cap < 0.5 {
+            throttle = if speed > 0.3 { -1.0 } else { 0.0 };
+        }
+        ai.stuck = unstick(ai.stuck, dt, speed, throttle);
+        if ai.stuck.reverse > 0.0 {
+            throttle = -1.0;
+            steer = -steer;
+        }
+        *input = VehicleInput {
+            throttle,
+            steer,
+            handbrake: false,
+        };
+    }
+}
+
+/// E près d'une voiture civile à l'arrêt : le conducteur sort, la voiture est volée, crime
+/// `CarJack`. (`player::request_enter` ne propose déjà que les voitures civiles à l'arrêt.)
+fn carjack(
+    mut commands: Commands,
+    mut requests: MessageReader<EnterVehicleRequest>,
+    cars: Query<&Transform, With<Traffic>>,
+    mut crimes: MessageWriter<CrimeCommitted>,
+) {
+    for req in requests.read() {
+        let Ok(tf) = cars.get(req.vehicle) else {
+            continue;
+        };
+        commands
+            .entity(req.vehicle)
+            .remove::<(Traffic, TrafficAi)>()
+            .insert((Stolen, VehicleInput::default()));
+        crimes.write(CrimeCommitted {
+            kind: CrimeKind::CarJack,
+            pos: tf.translation,
+            alarm: false,
+        });
+        info!("crime: CarJack");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mapgen::types::RoadEdge;
+
+    fn edge(a: u32, b: u32, pts: &[[f32; 2]], oneway: bool) -> RoadEdge {
+        RoadEdge {
+            a,
+            b,
+            points: pts.to_vec(),
+            length: 100.0,
+            name: None,
+            oneway,
+            width: 6.0,
+            class: "tertiary".into(),
+        }
+    }
+
+    /// Un « T » : 0 — 1 — 2 en ligne, et 3 au sud de 1.
+    fn tee() -> (Graph, Net) {
+        let nodes = vec![[-100.0, 0.0], [0.0, 0.0], [100.0, 0.0], [0.0, 100.0]];
+        let graph = Graph {
+            edges: vec![
+                edge(0, 1, &[[-100.0, 0.0], [0.0, 0.0]], false),
+                edge(1, 2, &[[0.0, 0.0], [100.0, 0.0]], false),
+                edge(1, 3, &[[0.0, 0.0], [0.0, 100.0]], true),
+            ],
+            nodes,
+        };
+        let net = Net {
+            arms: (0..4).map(|n| arms(&graph, n)).collect(),
+            signals: HashSet::new(),
+            spawnable: vec![0, 1, 2],
+            lanes: graph
+                .edges
+                .iter()
+                .enumerate()
+                .map(|(i, e)| lane_rule(20.0, e.width, e.oneway, i))
+                .collect(),
+        };
+        (graph, net)
+    }
+
+    #[test]
+    fn leg_runs_on_the_right_and_knows_its_arrival() {
+        let (g, net) = tee();
+        // Vers l'est : voie au sud de l'axe (z > 0). Vers l'ouest : au nord.
+        let east = leg(&g, &net.lanes, 0, true);
+        assert!(east.path[0].y > 0.5 && east.arrive == 1);
+        let west = leg(&g, &net.lanes, 0, false);
+        assert!(west.path[0].y < -0.5 && west.arrive == 0);
+        assert!((east.cruise - 10.0).abs() < 1e-5, "tertiaire");
+    }
+
+    #[test]
+    fn junction_choice_never_enters_a_one_way_street_backwards() {
+        let (g, net) = tee();
+        let from = leg(&g, &net.lanes, 0, true); // arrive en 1 en roulant vers l'est
+        // La rue 1→3 est à sens unique de 1 vers 3 : permise depuis 1 ; le retour 3→1 ne l'est pas.
+        let seen: HashSet<u32> = (10..200)
+            .filter_map(|i| pick_next(&g, &net, &from, i as f32 / 200.0))
+            .map(|l| l.arrive)
+            .collect();
+        assert!(seen.contains(&2), "tout droit, vers l'est");
+        assert!(seen.contains(&3), "à droite, vers le sud");
+        assert!(
+            !seen.contains(&0),
+            "demi-tour quasi jamais s'il y a d'autres sorties (poids 0,02)"
+        );
+        // Arrivé en 3 par la rue à sens unique, la seule sortie est le demi-tour interdit : aucune.
+        let at_three = leg(&g, &net.lanes, 2, true);
+        assert!(pick_next(&g, &net, &at_three, 0.5).is_none());
+    }
+}

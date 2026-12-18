@@ -42,6 +42,8 @@ pub fn apply_crime(
         CrimeKind::CarTheft if alarm || police_saw => state.stars.max(1),
         CrimeKind::CarTheft => state.stars,
         CrimeKind::PoliceCollision => (state.stars + 1).min(MAX_STARS),
+        // Un car-jacking est violent et vu de tous : toujours 1 étoile au moins.
+        CrimeKind::CarJack => state.stars.max(1),
     };
     if stars > state.stars {
         // Le compte à rebours de décroissance repart du crime.
@@ -156,6 +158,18 @@ mod tests {
     #[test]
     fn theft_does_not_stack() {
         assert_eq!(apply_crime(at(2), CrimeKind::CarTheft, true, true).stars, 2);
+    }
+
+    #[test]
+    fn car_jack_always_gives_at_least_one_star() {
+        assert_eq!(
+            apply_crime(at(0), CrimeKind::CarJack, false, false).stars,
+            1
+        );
+        assert_eq!(
+            apply_crime(at(2), CrimeKind::CarJack, false, false).stars,
+            2
+        );
     }
 
     #[test]

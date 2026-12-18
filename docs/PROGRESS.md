@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P33 mergé).
+Dernière mise à jour : 18/12/2026 (P34 mergé).
 
 ## Prompts
 
@@ -40,7 +40,7 @@ Dernière mise à jour : 18/12/2026 (P33 mergé).
 | P31 | Catalogue de véhicules et marques inventées | mergé (18/12/2026) |
 | P32 | Sensations de conduite et dégâts | mergé (18/12/2026) |
 | P33 | Minimap, carte, GPS | mergé (18/12/2026) |
-| P34 | Trafic | à faire |
+| P34 | Trafic | mergé (18/12/2026) |
 | P35 | Piétons | à faire |
 | P36 | Audio vivant et radio | à faire |
 | P37 | Monde libre et sauvegarde | à faire |
@@ -65,6 +65,18 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P34 — Trafic
+
+Des voitures civiles roulent sur le graphe routier, respectent les feux, se suivent sans se rentrer dedans, et le joueur peut les voler.
+
+- `traffic/rules.rs` (pur, testé) : vitesse par classe de route, voie à droite (décalage `lane_offset`), sorties d'un nœud (sens uniques respectés), choix de virage (tout droit favorisé, demi-tour très rare), arrêt avant un feu rouge, distance de suivi, `spawn_ok` (apparition hors de vue), et `WallGrid` / `lane_rule` : une route trop proche des murs est interdite (< 1,4 m de marge), ou à sens imposé si elle est trop étroite pour croiser (< 2,9 m), sinon la voiture s'y coinçait.
+- `traffic/mod.rs` : `TrafficPlugin`. `Net` (sorties des nœuds, nœuds à feux, règle de chaque voie) est calculé une fois à l'entrée en jeu. `manage_traffic` garde 32 voitures dans un anneau de 110 à 230 m autour du joueur, hors de sa vue, et retire celles qui s'éloignent (> 260 m) ou qui n'avancent plus depuis 30 s. `drive_traffic` limite la vitesse (route, carrefour, feu rouge via `TrafficLights::phase`, voiture devant par un tir de forme) et réutilise `steer_throttle` / `unstick` de la police. `carjack` : monter dans une voiture civile (à moins de 2,5 m/s) la rend volée et déclare un `CarJack`.
+- `vehicle/civilian.rs` : `chic` (partagé avec les voitures garées), `random_car` et `spawn`.
+- **Changements hors périmètre, signalés** : `core.rs` (`CrimeKind::CarJack`, composant `Traffic`), `police/rules.rs` (un car-jacking donne au moins 1 étoile, test ajouté), `player/mod.rs::request_enter` (on ne monte pas dans une voiture civile qui roule vite), `map/roads.rs` inchangé.
+- Réglages : 32 voitures, apparition 110–230 m, retrait 260 m, blocage 30 s, tick 0,35 s.
+- Mesures (`--bench`, release, ~32 voitures) : 46 à 60 fps moyens, pas de dégradation visible par rapport à P33. `lane_rule` supprime les voitures figées contre un mur.
+- Limites : pas de conducteur visible au car-jacking (piétons en P35) ; pas de priorité aux carrefours sans feux ; les voitures peuvent frôler les voitures garées ; 1 à 3 voitures sur 32 rampent derrière une autre (file) avant d'être retirées au bout de 30 s ; `arm_group` reproduit la logique de parité de `map/props.rs`.
 
 ## P33 — Minimap, carte, GPS
 

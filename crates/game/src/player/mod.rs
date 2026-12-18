@@ -16,7 +16,7 @@ use logic::{
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Player, PlayerBusted, PlayerMode, RoadGraph, Stolen, Vehicle,
+    Player, PlayerBusted, PlayerMode, RoadGraph, Stolen, Traffic, Vehicle,
 };
 
 // --- Réglages ---
@@ -416,7 +416,7 @@ fn walk(
 fn request_enter(
     keys: Res<ButtonInput<KeyCode>>,
     player: Single<&Transform, With<Player>>,
-    cars: Query<(Entity, &Transform), With<Vehicle>>,
+    cars: Query<(Entity, &Transform, &LinearVelocity, Has<Traffic>), With<Vehicle>>,
     mut out: MessageWriter<EnterVehicleRequest>,
 ) {
     if !keys.just_pressed(KeyCode::KeyE) {
@@ -425,7 +425,9 @@ fn request_enter(
     let flat = |t: &Transform| t.translation.with_y(0.0);
     let nearest = cars
         .iter()
-        .map(|(e, t)| (e, flat(t).distance(flat(&player))))
+        // Une voiture du trafic ne se vole qu'à l'arrêt (car-jacking, P34).
+        .filter(|(_, _, v, traffic)| !traffic || v.length() < crate::traffic::JACK_MAX_SPEED)
+        .map(|(e, t, _, _)| (e, flat(t).distance(flat(&player))))
         .filter(|(_, d)| *d <= ENTER_RANGE)
         .min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((vehicle, _)) = nearest {

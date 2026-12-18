@@ -5,44 +5,12 @@ use bevy::prelude::*;
 use mapgen::parking::{self, overlaps_building, parking_spots};
 
 use super::car_physics;
-use super::catalog::{self, Chic, SPECS};
+use super::catalog::{self, SPECS};
 use super::paint::Paint;
 use crate::core::{
     CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Parked, RoadGraph, Stolen,
     Vehicle, VehicleHealth, VehicleInput, XorShift64,
 };
-
-/// Chic des quartiers : place, mairie, banques et quais (bords de l'eau, hors bords de zone).
-fn chic_of(map: &MapData) -> Chic {
-    let mut chic = Chic::default();
-    chic.points.extend(
-        map.landmarks
-            .iter()
-            .filter(|l| matches!(l.kind.as_str(), "square" | "townhall"))
-            .map(|l| l.pos),
-    );
-    chic.points
-        .extend(map.pois.iter().filter(|p| p.kind == "bank").map(|p| p.pos));
-    // Les anneaux d'eau sont coupés sur la zone des données : on ignore les arêtes de coupe.
-    let (lo, hi) = (map.data_bbox.min, map.data_bbox.max);
-    let on_cut = |a: [f32; 2], b: [f32; 2]| {
-        (0..2).any(|k| {
-            [lo[k], hi[k]]
-                .iter()
-                .any(|&e| (a[k] - e).abs() < 0.5 && (b[k] - e).abs() < 0.5)
-        })
-    };
-    for area in &map.water {
-        let ring = &area.outer;
-        for i in 0..ring.len() {
-            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-            if !on_cut(a, b) {
-                chic.edges.push((a, b));
-            }
-        }
-    }
-    chic
-}
 
 /// Amortissement d'une voiture garée (1/s) : on la pousse, elle s'arrête vite.
 const PARKED_LINEAR_DAMPING: f32 = 4.0;
@@ -88,7 +56,7 @@ pub(super) fn spawn_parked(
 
     // Modèles tirés avec une graine fixe : la même ville à chaque partie.
     let mut rng = XorShift64::new(parking::SEED ^ 0xCA75);
-    let chic = chic_of(&map);
+    let chic = super::civilian::chic(&map);
     let spots = parking_spots(&graph, parking::SEED);
     let total = spots.len();
     let mut spawned = 0;

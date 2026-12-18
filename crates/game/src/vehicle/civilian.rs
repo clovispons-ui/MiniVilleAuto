@@ -1,0 +1,85 @@
+//! Voitures civiles du catalogue (P31) créées hors du stationnement : celles du trafic (P34).
+
+use bevy::prelude::*;
+
+use super::car_physics;
+pub use super::catalog::Chic;
+use super::catalog::{self, SPECS, Spec};
+use super::paint::Paint;
+use crate::core::{MapData, Vehicle, VehicleHealth, VehicleInput, XorShift64};
+
+/// Chic des quartiers : place, mairie, banques et quais (bords de l'eau, hors bords de zone).
+pub fn chic(map: &MapData) -> Chic {
+    let mut chic = Chic::default();
+    chic.points.extend(
+        map.landmarks
+            .iter()
+            .filter(|l| matches!(l.kind.as_str(), "square" | "townhall"))
+            .map(|l| l.pos),
+    );
+    chic.points
+        .extend(map.pois.iter().filter(|p| p.kind == "bank").map(|p| p.pos));
+    // Les anneaux d'eau sont coupés sur la zone des données : on ignore les arêtes de coupe.
+    let (lo, hi) = (map.data_bbox.min, map.data_bbox.max);
+    let on_cut = |a: [f32; 2], b: [f32; 2]| {
+        (0..2).any(|k| {
+            [lo[k], hi[k]]
+                .iter()
+                .any(|&e| (a[k] - e).abs() < 0.5 && (b[k] - e).abs() < 0.5)
+        })
+    };
+    for area in &map.water {
+        let ring = &area.outer;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            if !on_cut(a, b) {
+                chic.edges.push((a, b));
+            }
+        }
+    }
+    chic
+}
+
+/// Modèle et peinture tirés selon le chic du quartier de `pos`.
+pub fn random_car(chic: &Chic, pos: [f32; 2], rng: &mut XorShift64) -> (&'static Spec, usize) {
+    let spec = &SPECS[catalog::pick_spec(&SPECS, chic.at(pos), rng.next_f32())];
+    (
+        spec,
+        catalog::pick_paint(spec.brand, rng.next_f32(), rng.next_f32()),
+    )
+}
+
+/// Crée la voiture `spec` en `pos` (plan `[x, z]`), tournée vers `dir`. Elle a sa physique, sa
+/// santé, son comportement et sa scène peinte ; à l'appelant d'ajouter ce qui la rend
+/// « trafic », « garée »…
+pub fn spawn(
+    commands: &mut Commands,
+    assets: &AssetServer,
+    spec: &Spec,
+    paint: usize,
+    pos: Vec2,
+    dir: Vec2,
+) -> Entity {
+    let size = spec.model.size();
+    let mut car = commands.spawn((
+        Name::new(spec.full_name()),
+        Vehicle {
+            kind: spec.kind,
+            value: spec.value,
+        },
+        spec.handling,
+        VehicleHealth::default(),
+        VehicleInput::default(),
+        Transform::from_xyz(pos.x, size.y / 2.0, pos.y)
+            .looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
+        Visibility::default(),
+        car_physics(size),
+    ));
+    car.with_children(|c| {
+        let mut scene = c.spawn(spec.model.scene(assets));
+        if spec.paintable {
+            scene.insert(Paint(paint));
+        }
+    });
+    car.id()
+}

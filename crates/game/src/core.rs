@@ -67,6 +67,7 @@ impl Plugin for CorePlugin {
             .add_message::<CarDelivered>()
             .add_message::<VehicleCrash>()
             .register_type::<VehicleHealth>()
+            .register_type::<Traffic>()
             .init_resource::<SessionClock>()
             .init_resource::<SessionScore>()
             .init_resource::<WantedLevel>()
@@ -278,6 +279,8 @@ pub struct Stolen;
 pub enum CrimeKind {
     CarTheft,
     PoliceCollision,
+    /// Voiture volée à son conducteur (P34).
+    CarJack,
 }
 
 /// Un crime vient d'être commis à `pos` ; `alarm` : une alarme s'est déclenchée.
@@ -305,6 +308,11 @@ impl GameRng {
         Self(XorShift64::new(nanos))
     }
 }
+
+/// Voiture civile du trafic (P34), conduite par `traffic`. Disparaît quand on la vole.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct Traffic;
 
 /// Voiture (ou agent) de police.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]

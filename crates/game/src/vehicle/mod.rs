@@ -1,6 +1,7 @@
 //! Voitures : contrôleur arcade sur un corps rigide avian, voitures garées et vol (`parked`).
 
 mod catalog;
+pub mod civilian;
 mod control;
 mod health;
 mod horn;
