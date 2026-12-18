@@ -68,7 +68,7 @@ Prompts mergés sur `main` : 27/50 (Avancement — projet : 54 %). Phase 1 (P01 
 
 ## P27 — Routes réalistes
 
-**Statut : mergé (17/12/2026).** L'humain a autorisé les téléchargements pour cette session (« tu télécharges ce que tu veux ») : l'étape 1 du prompt (« ARRÊTE-TOI ») est sautée. Merge local, voir la décision de l'humain en fin de prompt.
+**Statut : mergé (17/12/2026).** L'humain a autorisé les téléchargements pour cette session (« tu télécharges ce que tu veux ») : l'étape 1 du prompt (« ARRÊTE-TOI ») est sautée. Merge local en fast-forward, sans push (décision de l'humain, 18/12/2026, valable pour P28 à P50).
 
 ### Fait
 
