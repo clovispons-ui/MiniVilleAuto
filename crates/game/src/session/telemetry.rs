@@ -1,23 +1,25 @@
 //! Télémétrie de playtest : un CSV par session dans `playtests/<date>/session_<horodatage>.csv`
 //! (chemin relatif au dossier de lancement, dates et heures en UTC).
 //!
-//! Colonnes : `t,event,x,z,stars,fps,detail`. Les lignes sont gardées en mémoire et écrites d'un
-//! coup à la fin du chrono ou à la fermeture du jeu. Aucune donnée personnelle (ni nom, ni chemin).
+//! Colonnes : `t,event,x,z,stars,fps,detail`. Les lignes sont gardées en mémoire ; le fichier est
+//! réécrit toutes les minutes (échantillon `progress`, monde libre sans fin de partie), au retour
+//! au menu et à la fermeture du jeu. Aucune donnée personnelle (ni nom, ni chemin).
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
 
-use super::{DeliveryRefused, SESSION_SECS, logic::escaped};
+use super::{DeliveryRefused, logic::escaped};
 use crate::core::{
-    AppState, CarDelivered, CrimeCommitted, CrimeKind, DrivenBy, GameSet, Player, PlayerBusted,
-    SessionClock, SessionScore, Vehicle, WantedLevel,
+    AppState, CarDelivered, CrimeCommitted, CrimeKind, DrivenBy, GameSet, Money, Player,
+    PlayerBusted, SessionScore, Vehicle, WantedLevel,
 };
 use crate::police::Arrest;
 
-/// Période des relevés de fps (s).
+/// Période des relevés de fps et de l'échantillon de progression (s).
 const FPS_PERIOD: f32 = 5.0;
+const PROGRESS_PERIOD: f32 = 60.0;
 const HEADER: &str = "t,event,x,z,stars,fps,detail";
 
 /// Lignes de la session en cours et mémoire d'une image à l'autre.
@@ -28,6 +30,9 @@ struct Telemetry {
     rows: Vec<String>,
     prev_stars: u8,
     in_pursuit: bool,
+    /// Temps de jeu écoulé (s) et temps depuis le dernier échantillon de progression.
+    elapsed: f32,
+    since_progress: f32,
     /// Fenêtre de fps en cours : durée, images, pire image (s).
     win_time: f32,
     win_frames: u32,
@@ -43,12 +48,12 @@ impl Plugin for TelemetryPlugin {
             return;
         }
         app.init_resource::<Telemetry>()
-            // Après `start_session` (qui remet le chrono et les étoiles à zéro).
+            // Après `start_session` (qui remet les étoiles à zéro).
             .add_systems(
                 OnEnter(AppState::Playing),
                 begin.after(super::start_session),
             )
-            .add_systems(OnEnter(AppState::SessionEnd), end)
+            .add_systems(OnExit(AppState::Playing), end)
             .add_systems(
                 Update,
                 record
@@ -137,7 +142,8 @@ fn begin(mut tel: ResMut<Telemetry>) {
 fn record(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    clock: Res<SessionClock>,
+    money: Res<Money>,
+    score: Res<SessionScore>,
     wanted: Res<WantedLevel>,
     arrest: Res<Arrest>,
     player: Single<(Entity, &Transform), With<Player>>,
@@ -149,7 +155,8 @@ fn record(
     mut tel: ResMut<Telemetry>,
 ) {
     let dt = time.delta_secs();
-    let t = SESSION_SECS - clock.remaining;
+    tel.elapsed += dt;
+    let t = tel.elapsed;
     let fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
     // Position : la voiture conduite par le joueur, sinon le joueur.
     let pos = cars
@@ -206,17 +213,34 @@ fn record(
         ));
         (tel.win_time, tel.win_frames, tel.win_worst) = (0.0, 0, 0.0);
     }
+    tel.since_progress += dt;
+    if tel.since_progress >= PROGRESS_PERIOD {
+        tel.since_progress = 0.0;
+        let detail = progress_detail(money.0, &score);
+        push(&mut tel, "progress", &detail);
+        flush(&tel);
+    }
 }
 
-/// Fin du chrono : ligne `session_end` (score en détail) puis écriture du fichier.
-fn end(score: Res<SessionScore>, wanted: Res<WantedLevel>, mut tel: ResMut<Telemetry>) {
-    let s = *score;
-    let detail = format!(
-        "loot={} deliveries={} busts={} escapes={}",
-        s.loot, s.deliveries, s.busts, s.escapes
-    );
+/// Argent et statistiques de la partie, sans virgule.
+fn progress_detail(money: u32, s: &SessionScore) -> String {
+    format!(
+        "money={money} deliveries={} busts={} escapes={}",
+        s.deliveries, s.busts, s.escapes
+    )
+}
+
+/// Retour au menu : ligne `session_end` (argent et statistiques) puis écriture finale.
+fn end(
+    money: Res<Money>,
+    score: Res<SessionScore>,
+    wanted: Res<WantedLevel>,
+    mut tel: ResMut<Telemetry>,
+) {
+    let detail = progress_detail(money.0, &score);
+    let t = tel.elapsed;
     tel.rows.push(row(
-        SESSION_SECS,
+        t,
         "session_end",
         Vec2::ZERO,
         wanted.stars,
@@ -226,35 +250,37 @@ fn end(score: Res<SessionScore>, wanted: Res<WantedLevel>, mut tel: ResMut<Telem
     write(&mut tel);
 }
 
-/// Fermeture du jeu en pleine session : on écrit quand même ce qu'on a (sans `session_end`).
-fn flush_on_exit(
-    mut exit: MessageReader<AppExit>,
-    clock: Res<SessionClock>,
-    mut tel: ResMut<Telemetry>,
-) {
+/// Fermeture du jeu en pleine partie : on écrit quand même ce qu'on a (sans `session_end`).
+fn flush_on_exit(mut exit: MessageReader<AppExit>, mut tel: ResMut<Telemetry>) {
     if exit.read().count() > 0 && tel.path.is_some() {
-        let t = SESSION_SECS - clock.remaining;
-        let quit = row(t, "quit", Vec2::ZERO, tel.prev_stars, 0.0, "");
+        let quit = row(tel.elapsed, "quit", Vec2::ZERO, tel.prev_stars, 0.0, "");
         tel.rows.push(quit);
         write(&mut tel);
     }
 }
 
-/// Écrit les lignes dans le fichier (une seule fois par session).
-fn write(tel: &mut Telemetry) {
-    let Some(path) = tel.path.take() else {
-        return;
-    };
+/// Écrit les lignes dans le fichier sans le clore (la partie continue).
+fn flush(tel: &Telemetry) {
+    let Some(path) = &tel.path else { return };
     let mut text = tel.rows.join("\n");
     text.push('\n');
     let res = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&path, text));
-    match res {
-        Ok(()) => info!("Télémétrie écrite dans {}", path.display()),
-        Err(e) => warn!("Télémétrie non écrite ({}) : {e}", path.display()),
+        .and_then(|()| std::fs::write(path, text));
+    if let Err(e) = res {
+        warn!("Télémétrie non écrite ({}) : {e}", path.display());
     }
+}
+
+/// Écrit les lignes dans le fichier (une seule fois par session).
+/// Écriture finale : le fichier est clos (une seule fois par partie).
+fn write(tel: &mut Telemetry) {
+    flush(tel);
+    let Some(path) = tel.path.take() else {
+        return;
+    };
+    info!("Télémétrie écrite dans {}", path.display());
     tel.rows.clear();
 }
 

@@ -1,10 +1,12 @@
-//! Session de jeu : chrono de 12 min, garage de recel, score, meilleur score et relance.
+//! Monde libre (P37) : argent persistant, garage de recel avec commandes à prime, amende en cas
+//! d'arrestation et sauvegarde de la partie.
 //!
-//! Entrer dans `AppState::Playing` démarre une session. Le chrono écoulé mène à
-//! `AppState::SessionEnd` ; Entrée y relance : joueur, voitures et police sont supprimés à la
-//! sortie de l'écran de fin, puis recréés par les `OnEnter(Playing)` de leurs plugins.
+//! Entrer dans `AppState::Playing` démarre une partie : « Nouvelle partie » repart de zéro,
+//! « Continuer » relit `save.json` (argent, heure, position). Il n'y a plus de chrono : la partie
+//! s'enregistre toute seule (toutes les 30 s, à chaque gain ou amende, en quittant) .
 
 pub mod logic;
+pub mod save;
 mod telemetry;
 
 use avian3d::prelude::*;
@@ -12,32 +14,47 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::core::{
-    AppState, CarDelivered, DrivenBy, GameSet, MapData, Player, PlayerBusted, PlayerMode, Police,
-    SessionClock, SessionScore, Stolen, Vehicle, WantedLevel,
+    AppState, CarDelivered, DrivenBy, GameRng, GameSet, MapData, Money, Player, PlayerBusted,
+    PlayerMode, SessionScore, Stolen, TimeOfDay, Vehicle, WantedLevel,
 };
 use crate::police::Arrest;
-use logic::{GARAGE_RADIUS, apply_bust, best_path, escaped, in_garage, read_best, write_best};
+use logic::{GARAGE_RADIUS, Order, after_fine, escaped, in_garage, payout, pick_order};
+use save::SaveData;
 
-/// Durée d'une session (s).
-pub const SESSION_SECS: f32 = 12.0 * 60.0;
 /// Cylindre du garage : hauteur (m) et couleur semi-transparente.
 const GARAGE_HEIGHT: f32 = 4.0;
 const GARAGE_COLOR: Color = Color::srgba(0.2, 1.0, 0.45, 0.25);
+/// Sauvegarde automatique périodique (s).
+const AUTOSAVE_SECS: f32 = 30.0;
 
 /// Le receleur refuse la voiture : le joueur est encore recherché.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct DeliveryRefused;
 
-/// Meilleur score (butin), lu et mis à jour à la fin du chrono.
-#[derive(Resource, Debug, Default, Clone, Copy)]
-pub struct BestScore(pub u32);
+/// Comment démarre la prochaine partie : posé par le menu avant de passer à `Playing`.
+#[derive(Resource, Default, Debug, Clone, PartialEq)]
+pub enum StartMode {
+    /// Nouvelle partie : argent à zéro, point de départ de la map.
+    #[default]
+    New,
+    /// Continuer : on reprend la sauvegarde.
+    Continue(SaveData),
+}
 
-/// Mémoire d'une image à l'autre, remise à zéro à chaque session.
+/// Commande en cours du receleur (`None` avant le début d'une partie).
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct FenceOrder(pub Option<Order>);
+
+/// Mémoire d'une image à l'autre, remise à zéro à chaque partie.
 #[derive(Resource, Debug, Default)]
 struct Tracker {
     prev_stars: u8,
     /// Déjà refusé pour cette entrée dans la zone (le bandeau ne part qu'une fois).
     refused: bool,
+    /// Position à rejoindre dès que le joueur existe (« Continuer »).
+    resume: Option<[f32; 2]>,
+    /// Dernier argent enregistré : on sauvegarde quand il change.
+    saved_money: u32,
 }
 
 pub struct SessionPlugin;
@@ -46,48 +63,62 @@ impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<DeliveryRefused>()
             .add_plugins(telemetry::TelemetryPlugin)
-            .init_resource::<BestScore>()
+            .init_resource::<StartMode>()
+            .init_resource::<FenceOrder>()
             .init_resource::<Tracker>()
             .add_systems(OnEnter(AppState::Playing), start_session)
-            .add_systems(OnExit(AppState::SessionEnd), clear_world)
+            .add_systems(OnExit(AppState::Playing), save_on_leave)
             .add_systems(
                 Update,
-                deliver
+                (resume_position, deliver)
                     .in_set(GameSet::Input)
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 Update,
-                (track_score, tick_clock)
+                (track_score, autosave)
                     .chain()
                     .in_set(GameSet::Ui)
                     .run_if(in_state(AppState::Playing)),
             )
-            .add_systems(Update, restart.run_if(in_state(AppState::SessionEnd)));
+            .add_systems(Last, save_on_exit);
     }
 }
 
-/// Nouvelle session : chrono plein, score et recherche à zéro, cylindre du garage.
+/// Nouvelle partie ou reprise : argent et heure, étoiles à zéro, première commande, garage.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource
 fn start_session(
     mut commands: Commands,
     map: Res<MapData>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut clock: ResMut<SessionClock>,
+    mode: Res<StartMode>,
+    mut money: ResMut<Money>,
+    mut time_of_day: ResMut<TimeOfDay>,
     mut score: ResMut<SessionScore>,
     mut wanted: ResMut<WantedLevel>,
     mut arrest: ResMut<Arrest>,
     mut tracker: ResMut<Tracker>,
-    mut mode: ResMut<NextState<PlayerMode>>,
+    mut order: ResMut<FenceOrder>,
+    mut rng: ResMut<GameRng>,
+    mut next_mode: ResMut<NextState<PlayerMode>>,
 ) {
-    clock.remaining = SESSION_SECS;
     *score = SessionScore::default();
     *wanted = WantedLevel::default();
     *arrest = Arrest::default();
     *tracker = Tracker::default();
-    // Le chrono a pu finir pendant qu'on conduisait.
-    mode.set_if_different(PlayerMode::OnFoot);
+    match &*mode {
+        StartMode::New => money.0 = 0,
+        StartMode::Continue(save) => {
+            money.0 = save.money;
+            time_of_day.hours = save.hours;
+            tracker.resume = Some(save.pos);
+        }
+    }
+    tracker.saved_money = money.0;
+    order.0 = Some(pick_order(rng.next_f32(), None));
+    // On a pu quitter en conduisant : on repart à pied.
+    next_mode.set_if_different(PlayerMode::OnFoot);
     let [x, z] = map.garage;
     commands.spawn((
         Name::new("Garage"),
@@ -104,8 +135,32 @@ fn start_session(
     ));
 }
 
+/// « Continuer » : dès que le joueur existe, on le pose là où la partie a été enregistrée
+/// (borné à la zone jouable).
+fn resume_position(
+    map: Res<MapData>,
+    mut tracker: ResMut<Tracker>,
+    mut player: Query<(&mut Transform, &mut Position, &mut LinearVelocity), With<Player>>,
+) {
+    let (Some([x, z]), Ok((mut tf, mut pos, mut vel))) = (tracker.resume, player.single_mut())
+    else {
+        return;
+    };
+    tracker.resume = None;
+    let bbox = map.play_bbox;
+    let x = x.clamp(bbox.min[0], bbox.max[0]);
+    let z = z.clamp(bbox.min[1], bbox.max[1]);
+    tf.translation.x = x;
+    tf.translation.z = z;
+    pos.0.x = x;
+    pos.0.z = z;
+    vel.0 = Vec3::ZERO;
+}
+
 /// Voiture volée conduite par le joueur, lente dans le cercle du garage : livrée si personne ne
 /// le recherche (la voiture disparaît, le joueur est à pied à sa place), sinon refusée.
+/// Le receleur paie le prix de la voiture, plus la prime si c'est le modèle qu'il a commandé ;
+/// il passe alors une nouvelle commande.
 /// Le joueur est remis à pied comme dans `player::on_busted` (pas d'`ExitVehicleRequest` : la
 /// voiture n'existe plus quand le plugin véhicule le lirait).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
@@ -115,6 +170,9 @@ fn deliver(
     wanted: Res<WantedLevel>,
     mut tracker: ResMut<Tracker>,
     mut score: ResMut<SessionScore>,
+    mut money: ResMut<Money>,
+    mut order: ResMut<FenceOrder>,
+    mut rng: ResMut<GameRng>,
     cars: Query<
         (Entity, &Vehicle, &DrivenBy, &Transform, &LinearVelocity),
         (With<Stolen>, Without<Player>),
@@ -147,24 +205,28 @@ fn deliver(
         .remove::<RigidBodyDisabled>()
         .insert((Visibility::Inherited, LinearVelocity::ZERO));
     mode.set(PlayerMode::OnFoot);
-    score.loot += vehicle.value;
+    let (total, bonus) = payout(vehicle.value, order.0, vehicle.kind);
+    money.0 = money.0.saturating_add(total).min(save::MAX_MONEY);
     score.deliveries += 1;
-    delivered.write(CarDelivered {
-        value: vehicle.value,
-    });
+    if bonus {
+        order.0 = Some(pick_order(rng.next_f32(), Some(vehicle.kind)));
+    }
+    delivered.write(CarDelivered { value: total });
 }
 
-/// Arrestations (moitié du butin perdue) et évasions.
+/// Arrestations (amende sur l'argent) et évasions.
 fn track_score(
     mut busted: MessageReader<PlayerBusted>,
     wanted: Res<WantedLevel>,
     arrest: Res<Arrest>,
     mut tracker: ResMut<Tracker>,
     mut score: ResMut<SessionScore>,
+    mut money: ResMut<Money>,
 ) {
     let was_busted = busted.read().count() > 0;
     if was_busted {
-        apply_bust(&mut score);
+        score.busts += 1;
+        money.0 = after_fine(money.0);
     }
     if escaped(
         tracker.prev_stars,
@@ -177,43 +239,172 @@ fn track_score(
     tracker.prev_stars = wanted.stars;
 }
 
-/// Chrono ; à 0, enregistre le meilleur score et passe à l'écran de fin.
-fn tick_clock(
-    time: Res<Time>,
-    score: Res<SessionScore>,
-    mut clock: ResMut<SessionClock>,
-    mut best: ResMut<BestScore>,
-    mut next: ResMut<NextState<AppState>>,
+/// Position du joueur, ou de sa voiture quand il conduit.
+fn current_pos(
+    player: &Query<(Entity, &Transform), With<Player>>,
+    cars: &Query<(&DrivenBy, &Transform), With<Vehicle>>,
+) -> Option<[f32; 2]> {
+    let (me, tf) = player.single().ok()?;
+    let at = cars
+        .iter()
+        .find(|(d, _)| d.0 == me)
+        .map_or(tf.translation, |(_, t)| t.translation);
+    Some([at.x, at.z])
+}
+
+fn write_save(money: u32, hours: f32, pos: [f32; 2]) {
+    let Some(path) = save::path() else {
+        warn!("HOME absent : partie non enregistrée");
+        return;
+    };
+    let data = SaveData {
+        money,
+        pos,
+        hours,
+        properties: Vec::new(),
+        garage: Vec::new(),
+    };
+    if let Err(e) = save::write(&path, &data) {
+        warn!("Partie non enregistrée dans {} : {e}", path.display());
+    }
+}
+
+/// Sauvegarde automatique : toutes les 30 s et dès que l'argent change. Pas pendant `--bench`
+/// (qui ne doit jamais écraser la vraie partie).
+fn autosave(
+    time: Res<Time<Real>>,
+    money: Res<Money>,
+    tod: Res<TimeOfDay>,
+    mut tracker: ResMut<Tracker>,
+    player: Query<(Entity, &Transform), With<Player>>,
+    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+    mut left: Local<f32>,
 ) {
-    clock.remaining = (clock.remaining - time.delta_secs()).max(0.0);
-    if clock.remaining > 0.0 {
+    if tracker.resume.is_some() || std::env::args().any(|a| a == "--bench") {
         return;
     }
-    let path = best_path();
-    let old = path.as_deref().map_or(0, read_best);
-    best.0 = old.max(score.loot);
-    if score.loot > old {
-        match path {
-            Some(p) => {
-                if let Err(e) = write_best(&p, score.loot) {
-                    warn!("Meilleur score non enregistré dans {}: {e}", p.display());
-                }
-            }
-            None => warn!("HOME absent : meilleur score non enregistré"),
-        }
+    *left -= time.delta_secs();
+    if *left > 0.0 && money.0 == tracker.saved_money {
+        return;
     }
-    next.set(AppState::SessionEnd);
-}
-
-/// Écran de fin : Entrée relance une session.
-fn restart(keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<AppState>>) {
-    if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
-        next.set(AppState::Playing);
+    *left = AUTOSAVE_SECS;
+    if let Some(pos) = current_pos(&player, &cars) {
+        write_save(money.0, tod.hours, pos);
+        tracker.saved_money = money.0;
     }
 }
 
-/// Avant la nouvelle session : joueur, voitures (garées, volées) et police supprimés ; les
-/// plugins joueur et véhicule les recréent dans `OnEnter(Playing)`.
-fn clear_world(mut commands: Commands) {
-    commands.despawn_all::<Or<(With<Player>, With<Vehicle>, With<Police>)>>();
+/// Retour au menu principal : dernière sauvegarde avant que le monde ne soit vidé.
+fn save_on_leave(
+    money: Res<Money>,
+    tod: Res<TimeOfDay>,
+    tracker: Res<Tracker>,
+    player: Query<(Entity, &Transform), With<Player>>,
+    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+) {
+    if tracker.resume.is_some() || std::env::args().any(|a| a == "--bench") {
+        return;
+    }
+    if let Some(pos) = current_pos(&player, &cars) {
+        write_save(money.0, tod.hours, pos);
+    }
+}
+
+/// Fermeture de la fenêtre en pleine partie.
+fn save_on_exit(
+    mut exit: MessageReader<AppExit>,
+    state: Res<State<AppState>>,
+    money: Res<Money>,
+    tod: Res<TimeOfDay>,
+    tracker: Res<Tracker>,
+    player: Query<(Entity, &Transform), With<Player>>,
+    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+) {
+    if exit.read().count() == 0
+        || *state.get() != AppState::Playing
+        || tracker.resume.is_some()
+        || std::env::args().any(|a| a == "--bench")
+    {
+        return;
+    }
+    if let Some(pos) = current_pos(&player, &cars) {
+        write_save(money.0, tod.hours, pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    fn map() -> MapData {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/map/libourne.json"
+        );
+        let text = std::fs::read_to_string(path).expect("map présente");
+        MapData(serde_json::from_str(&text).expect("map lisible"))
+    }
+
+    /// « Continuer » : l'argent de la sauvegarde, une commande du receleur, puis le joueur posé
+    /// à la position enregistrée ; « Nouvelle partie » : argent à zéro.
+    #[test]
+    fn continue_restores_money_hours_and_position_new_game_resets() {
+        let map = map();
+        let save = SaveData {
+            money: 4200,
+            pos: [-138.0, 12.0],
+            hours: 17.5,
+            properties: Vec::new(),
+            garage: Vec::new(),
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<DeliveryRefused>()
+            .insert_resource(map)
+            .insert_resource(StartMode::Continue(save.clone()))
+            .insert_resource(Money(999))
+            .insert_resource(TimeOfDay::default())
+            .insert_resource(GameRng(mapgen::rng::XorShift64::new(3)))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<SessionScore>()
+            .init_resource::<WantedLevel>()
+            .init_resource::<Arrest>()
+            .init_resource::<Tracker>()
+            .init_resource::<FenceOrder>()
+            .init_resource::<NextState<PlayerMode>>()
+            .add_systems(Update, (start_session, resume_position).chain());
+        let player = app
+            .world_mut()
+            .spawn((
+                Player,
+                Transform::from_xyz(0.0, 0.9, 0.0),
+                Position(Vec3::new(0.0, 0.9, 0.0)),
+                LinearVelocity(Vec3::new(1.0, 0.0, 0.0)),
+            ))
+            .id();
+        app.update();
+        assert_eq!(app.world().resource::<Money>().0, 4200);
+        assert_eq!(app.world().resource::<TimeOfDay>().hours, 17.5);
+        assert!(app.world().resource::<FenceOrder>().0.is_some());
+        let tf = app.world().get::<Transform>(player).expect("joueur");
+        assert_eq!((tf.translation.x, tf.translation.z), (-138.0, 12.0));
+        assert_eq!(tf.translation.y, 0.9, "la hauteur ne change pas");
+        let vel = app.world().get::<LinearVelocity>(player).expect("vitesse");
+        assert_eq!(vel.0, Vec3::ZERO);
+        assert!(
+            app.world().resource::<Tracker>().resume.is_none(),
+            "une seule fois"
+        );
+
+        // Nouvelle partie : argent à zéro, joueur laissé au point de départ.
+        *app.world_mut().resource_mut::<StartMode>() = StartMode::New;
+        app.world_mut()
+            .run_system_once(start_session)
+            .expect("démarrage");
+        assert_eq!(app.world().resource::<Money>().0, 0);
+        assert!(app.world().resource::<Tracker>().resume.is_none());
+    }
 }

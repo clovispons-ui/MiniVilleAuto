@@ -4,7 +4,7 @@
 
 | Quand | Qui | Format |
 |---|---|---|
-| Playtest n°1, fin S6 (M2) | 3 à 5 personnes, dont au moins 1 qui connaît Libourne | 1 session de 12 min chacun, observation silencieuse, puis 5 questions |
+| Playtest n°1, fin S6 (M2) | 3 à 5 personnes, dont au moins 1 qui connaît Libourne | 1 session de 12 min chacun (le temps est noté par l'observateur : il n'y a plus de chrono dans le jeu), observation silencieuse, puis 5 questions |
 | Playtest n°2, fin S9 | 3 à 5 **nouvelles** personnes | Même protocole, résultats comparés au n°1, vérification des 3 piliers |
 | S10 | 1 ou 2 personnes | Build finale sur une machine propre : installation, lancement, crash, crédits visibles |
 
@@ -23,7 +23,7 @@ Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 ### Après chaque session
 
 - Le CSV est dans `playtests/<date>/session_<date>_<heure>.csv`, à côté du binaire. Les heures sont en UTC.
-- Il est écrit à la fin du chrono, ou à la fermeture du jeu (ligne `quit` à la place de `session_end`).
+- Il est réécrit toutes les minutes (ligne `progress`), au retour au menu principal (ligne `session_end`) et à la fermeture du jeu (ligne `quit`). Il n'y a plus de chrono ni d'écran de fin depuis P37 (monde libre).
 - Noter dans `notes.md` quel fichier correspond à quel testeur (T1, T2…). Pas de nom de famille.
 
 ### Colonnes du CSV
@@ -41,12 +41,13 @@ Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 | `delivery_refused` | |
 | `unstuck_R` | |
 | `fps_sample` | `min=N` : fps de la pire image des 5 dernières secondes |
-| `session_end` | `loot=… deliveries=… busts=… escapes=…` |
-| `quit` | jeu fermé avant la fin du chrono (`t` = temps joué) |
+| `progress` | échantillon toutes les 60 s : `money=… deliveries=… busts=… escapes=…` |
+| `session_end` | retour au menu principal, mêmes champs que `progress` |
+| `quit` | jeu fermé en pleine partie (`t` = temps joué) |
 
 ## 2. Consigne lue au testeur (30 s, rien d'autre)
 
-> Tu es à Libourne. Tu as 12 minutes pour voler des voitures et les livrer au garage de recel, le cylindre vert. Le receleur refuse si la police te cherche : sème-la d'abord.
+> Tu es à Libourne, en monde libre. Tu peux voler des voitures et les livrer au garage de recel, le cylindre vert (repéré sur la minimap). Le receleur refuse si la police te cherche : sème-la d'abord. Il commande parfois un modèle précis, avec une prime. Une arrestation te coûte 20 % de ton argent. Joue 12 minutes.
 > Contrôles : ZQSD ou les flèches pour marcher et conduire, Maj pour courir, E pour monter ou descendre d'une voiture, Espace pour le frein à main, la souris pour la caméra (clique dans la fenêtre d'abord). Si tu es coincé, R te remet sur la route.
 > Je ne peux plus t'aider une fois que tu as commencé. Pense à voix haute si tu veux. C'est le jeu qu'on teste, pas toi.
 

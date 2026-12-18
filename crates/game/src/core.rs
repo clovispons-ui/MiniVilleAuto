@@ -1,4 +1,4 @@
-//! Contrat partagé entre les plugins (voir `docs/PLAN.md` §6). N'évolue que par ajouts.
+//! Contrat partagé entre les plugins (voir `docs/PLAN.md` §6). Évolue par petits changements signalés ; une suppression n'est permise que si le plan la prévoit (P37 : chrono et écran de fin).
 
 use avian3d::prelude::PhysicsLayer;
 use bevy::prelude::*;
@@ -6,7 +6,7 @@ use bevy::prelude::*;
 pub use mapgen::rng::XorShift64;
 use mapgen::types::MapFile;
 
-/// États de l'application : chargement, menu principal, partie, écran de fin.
+/// États de l'application : chargement, menu principal, partie (monde libre, sans fin).
 #[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppState {
     /// Chargement de `libourne.json`.
@@ -16,8 +16,6 @@ pub enum AppState {
     MainMenu,
     /// La map est prête, le jeu tourne. Chaque entrée dans cet état démarre une session.
     Playing,
-    /// Chrono écoulé : écran de fin (Entrée relance une session).
-    SessionEnd,
 }
 
 /// Pause (P23), sous-état de `Playing` : reprendre ne redémarre pas la session (les
@@ -68,7 +66,8 @@ impl Plugin for CorePlugin {
             .add_message::<VehicleCrash>()
             .register_type::<VehicleHealth>()
             .register_type::<Traffic>()
-            .init_resource::<SessionClock>()
+            .init_resource::<Money>()
+            .register_type::<Money>()
             .init_resource::<SessionScore>()
             .init_resource::<WantedLevel>()
             .init_resource::<TrafficLights>()
@@ -333,17 +332,14 @@ pub struct WantedLevel {
     pub escalate_timer: f32,
 }
 
-/// Temps restant de la session (s).
-#[derive(Resource, Debug, Default, Clone, Copy)]
-pub struct SessionClock {
-    pub remaining: f32,
-}
+/// Argent du joueur (€). Persistant : sauvegardé avec la partie (P37).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct Money(pub u32);
 
-/// Score de la session en cours.
+/// Statistiques de la partie en cours (pas sauvegardées).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SessionScore {
-    /// Butin (€).
-    pub loot: u32,
     pub deliveries: u32,
     pub busts: u32,
     pub escapes: u32,

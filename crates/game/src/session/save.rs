@@ -1,0 +1,163 @@
+//! Sauvegarde de la partie : `$HOME/.local/share/minivilleauto/save.json`. Même principe que
+//! `hud/settings.rs` : `parse` accepte n'importe quel texte (fichier absent ou abîmé = pas de
+//! sauvegarde), chaque valeur est bornée, `to_json` écrit le fichier.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+/// Version du format ; un fichier d'une autre version est ignoré.
+pub const VERSION: u32 = 1;
+
+/// Plafond d'argent (€) : évite un débordement si le fichier est trafiqué.
+pub const MAX_MONEY: u32 = 999_999_999;
+
+/// Ce qu'on retrouve en cliquant sur « Continuer ».
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveData {
+    pub money: u32,
+    /// Position `[x, z]` du joueur (ou de sa voiture) à la sauvegarde.
+    pub pos: [f32; 2],
+    /// Heure du jeu, de 0 à 24.
+    pub hours: f32,
+    /// Propriétés achetées (P40) : identifiants.
+    pub properties: Vec<String>,
+    /// Véhicules rangés au garage (P40) : identifiants de modèle.
+    pub garage: Vec<String>,
+}
+
+/// Lit le JSON. `None` si le texte n'est pas une sauvegarde de cette version.
+pub fn parse(text: &str) -> Option<SaveData> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v.get("version")?.as_u64()? != u64::from(VERSION) {
+        return None;
+    }
+    let num = |key: &str| v.get(key).and_then(Value::as_f64);
+    let pos = v.get("pos")?.as_array()?;
+    let coord = |i: usize| {
+        pos.get(i)
+            .and_then(Value::as_f64)
+            .filter(|c| c.is_finite() && c.abs() < 1e6)
+    };
+    let list = |key: &str| -> Vec<String> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(SaveData {
+        money: num("money")?.clamp(0.0, f64::from(MAX_MONEY)) as u32,
+        pos: [coord(0)? as f32, coord(1)? as f32],
+        hours: (num("hours")? as f32).rem_euclid(24.0),
+        properties: list("properties"),
+        garage: list("garage"),
+    })
+}
+
+pub fn to_json(s: &SaveData) -> String {
+    let v = json!({
+        "version": VERSION,
+        "money": s.money,
+        "pos": s.pos,
+        "hours": s.hours,
+        "properties": s.properties,
+        "garage": s.garage,
+    });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
+}
+
+pub fn path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".local/share/minivilleauto/save.json"))
+}
+
+pub fn read(path: &Path) -> Option<SaveData> {
+    parse(&std::fs::read_to_string(path).ok()?)
+}
+
+/// Écrit dans un fichier temporaire puis le renomme : une coupure en pleine écriture ne laisse
+/// jamais une sauvegarde à moitié écrite.
+pub fn write(path: &Path, s: &SaveData) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, to_json(s))?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> SaveData {
+        SaveData {
+            money: 4200,
+            pos: [-138.5, 12.25],
+            hours: 17.5,
+            properties: vec!["flat_cours_tourny".into()],
+            garage: vec!["sedan".into(), "race".into()],
+        }
+    }
+
+    #[test]
+    fn json_roundtrip() {
+        let s = sample();
+        assert_eq!(parse(&to_json(&s)), Some(s));
+    }
+
+    #[test]
+    fn garbage_is_not_a_save() {
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("n'importe quoi"), None);
+        assert_eq!(parse("{}"), None);
+        assert_eq!(
+            parse(r#"{"version": 99, "money": 1, "pos": [0,0], "hours": 1}"#),
+            None
+        );
+        assert_eq!(
+            parse(r#"{"version": 1, "money": 1, "pos": [0], "hours": 1}"#),
+            None
+        );
+        assert_eq!(
+            parse(r#"{"version": 1, "money": "x", "pos": [0,0], "hours": 1}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn values_are_clamped() {
+        let s = parse(
+            r#"{"version": 1, "money": -50, "pos": [1, 2], "hours": 49.0, "garage": ["a", 3, "b"]}"#,
+        )
+        .expect("lisible");
+        assert_eq!(s.money, 0);
+        assert!((s.hours - 1.0).abs() < 1e-4, "{}", s.hours);
+        assert_eq!(
+            s.garage,
+            vec!["a", "b"],
+            "les éléments illisibles sont ignorés"
+        );
+        assert!(s.properties.is_empty());
+        let rich =
+            parse(r#"{"version": 1, "money": 1e15, "pos": [1, 2], "hours": 1}"#).expect("lisible");
+        assert_eq!(rich.money, MAX_MONEY);
+    }
+
+    #[test]
+    fn file_roundtrip_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("mva-save-{}", std::process::id()));
+        let path = dir.join("sub/save.json");
+        assert_eq!(read(&path), None, "absent");
+        write(&path, &sample()).expect("écriture");
+        assert_eq!(read(&path), Some(sample()));
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::write(&path, "{ cassé").expect("écriture");
+        assert_eq!(read(&path), None, "abîmé");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

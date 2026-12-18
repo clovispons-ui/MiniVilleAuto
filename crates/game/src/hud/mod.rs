@@ -95,10 +95,6 @@ impl Plugin for HudPlugin {
                 )
                     .in_set(crate::core::GameSet::Ui)
                     .run_if(in_state(crate::core::AppState::Playing)),
-            )
-            .add_systems(
-                OnEnter(crate::core::AppState::SessionEnd),
-                session::spawn_end_screen,
             );
         #[cfg(feature = "dev")]
         app.init_resource::<ShowInspector>()

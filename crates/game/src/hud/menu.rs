@@ -34,7 +34,9 @@ pub enum Screen {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
-    Play,
+    /// Reprend la sauvegarde (grisé sans sauvegarde).
+    Continue,
+    NewGame,
     Resume,
     Options,
     Credits,
@@ -49,7 +51,13 @@ pub enum Action {
 /// Lignes de chaque écran, dans l'ordre.
 pub fn actions(screen: Screen) -> &'static [Action] {
     match screen {
-        Screen::Main => &[Action::Play, Action::Options, Action::Credits, Action::Quit],
+        Screen::Main => &[
+            Action::Continue,
+            Action::NewGame,
+            Action::Options,
+            Action::Credits,
+            Action::Quit,
+        ],
         Screen::Pause => &[Action::Resume, Action::Options, Action::MainMenu],
         Screen::Options => &[
             Action::Quality,
@@ -68,6 +76,8 @@ pub struct Menu {
     selected: usize,
     /// Ligne cliquée à la souris, traitée par `navigate`.
     clicked: Option<usize>,
+    /// Une sauvegarde existe (relevé à l'ouverture du menu principal).
+    has_save: bool,
 }
 
 impl Menu {
@@ -86,9 +96,11 @@ pub fn wrap_index(i: usize, len: usize, delta: i32) -> usize {
     (i as i32 + delta).rem_euclid(len.max(1) as i32) as usize
 }
 
-fn label(a: Action, s: &settings::Settings) -> String {
+fn label(a: Action, s: &settings::Settings, has_save: bool) -> String {
     match a {
-        Action::Play => "Jouer".into(),
+        Action::Continue if has_save => "Continuer".into(),
+        Action::Continue => "Continuer (aucune sauvegarde)".into(),
+        Action::NewGame => "Nouvelle partie".into(),
         Action::Resume => "Reprendre".into(),
         Action::Options => "Options".into(),
         Action::Credits => "Crédits".into(),
@@ -203,7 +215,11 @@ pub(super) fn plugin(app: &mut App) {
 /// recréés par `OnEnter(Playing)`).
 fn open_main(mut commands: Commands, mut menu: ResMut<Menu>) {
     commands.despawn_all::<Or<(With<Player>, With<Vehicle>, With<Police>)>>();
+    menu.has_save =
+        crate::session::save::path().is_some_and(|p| crate::session::save::read(&p).is_some());
     menu.open(Screen::Main);
+    // On propose de continuer s'il y a de quoi ; sinon, la nouvelle partie.
+    menu.selected = usize::from(!menu.has_save);
 }
 
 /// Pause : temps virtuel figé (physique, chrono, animations) et sons suspendus.
@@ -257,6 +273,7 @@ fn navigate(
     mut app_next: ResMut<NextState<AppState>>,
     mut pause_next: ResMut<NextState<Pause>>,
     mut exit: MessageWriter<AppExit>,
+    mut start: ResMut<crate::session::StartMode>,
 ) {
     let Some(&screen) = menu.stack.last() else {
         return;
@@ -288,7 +305,17 @@ fn navigate(
         return;
     };
     match action {
-        Action::Play => app_next.set(AppState::Playing),
+        Action::Continue => {
+            let data = crate::session::save::path().and_then(|p| crate::session::save::read(&p));
+            if let Some(data) = data {
+                *start = crate::session::StartMode::Continue(data);
+                app_next.set(AppState::Playing);
+            }
+        }
+        Action::NewGame => {
+            *start = crate::session::StartMode::New;
+            app_next.set(AppState::Playing);
+        }
         Action::Resume => pause_next.set(Pause::Running),
         Action::MainMenu => app_next.set(AppState::MainMenu),
         Action::Quit => {
@@ -424,7 +451,7 @@ fn refresh(
         let Some(&action) = actions(screen).get(item.0) else {
             continue;
         };
-        let wanted = fix_glyphs(&label(action, &s));
+        let wanted = fix_glyphs(&label(action, &s, menu.has_save));
         if text.0 != wanted {
             text.0 = wanted;
         }
@@ -477,6 +504,7 @@ mod tests {
             .init_resource::<Quality>()
             .init_resource::<AudioSettings>()
             .init_resource::<MouseSensitivity>()
+            .init_resource::<crate::session::StartMode>()
             .init_state::<AppState>()
             .add_sub_state::<Pause>();
         plugin(&mut app);
@@ -485,7 +513,16 @@ mod tests {
             .resource_mut::<NextState<AppState>>()
             .set(AppState::MainMenu);
         app.update();
+        no_save(&mut app);
         app
+    }
+
+    /// Le test ne doit pas dépendre d'une vraie sauvegarde dans `$HOME` : pas de sauvegarde,
+    /// la ligne choisie est « Nouvelle partie ».
+    fn no_save(app: &mut App) {
+        let mut menu = app.world_mut().resource_mut::<Menu>();
+        menu.has_save = false;
+        menu.selected = 1;
     }
 
     /// Appuie sur une touche pendant une image, puis laisse passer une image (changement d'état).
@@ -528,13 +565,14 @@ mod tests {
             AppState::MainMenu
         );
         assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        no_save(&mut app);
         press(&mut app, KeyCode::ArrowDown);
         press(&mut app, KeyCode::ArrowDown);
         press(&mut app, KeyCode::Enter);
         assert_eq!(top(&app), Some(Screen::Credits));
         press(&mut app, KeyCode::Escape);
         assert_eq!(top(&app), Some(Screen::Main));
-        assert_eq!(app.world().resource::<Menu>().selected, 2); // retour sur « Crédits »
+        assert_eq!(app.world().resource::<Menu>().selected, 3); // retour sur « Crédits »
         press(&mut app, KeyCode::ArrowDown);
         press(&mut app, KeyCode::Enter);
         assert!(app.should_exit().is_some());

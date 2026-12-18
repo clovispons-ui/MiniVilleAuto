@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P36 mergé).
+Dernière mise à jour : 18/12/2026 (P37 mergé).
 
 ## Prompts
 
@@ -43,7 +43,7 @@ Dernière mise à jour : 18/12/2026 (P36 mergé).
 | P34 | Trafic | mergé (18/12/2026) |
 | P35 | Piétons | mergé (18/12/2026) |
 | P36 | Audio vivant et radio | mergé (18/12/2026) |
-| P37 | Monde libre et sauvegarde | à faire |
+| P37 | Monde libre et sauvegarde | mergé (18/12/2026) |
 | P38 | Intérieurs | à faire |
 | P39 | Maison et garage du joueur | à faire |
 | P40 | Magasins, concession, carrosserie | à faire |
@@ -65,6 +65,21 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P37 — Monde libre et sauvegarde
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+- **Suppressions dans `core.rs` (prévues par PLAN2)** : `AppState::SessionEnd`, `SessionClock`, `SessionScore::loot`. Ajout : `Money(u32)` (ressource réfléchie, argent persistant). Supprimés ailleurs : l'écran de fin, le chrono du HUD, le meilleur score (`best.txt`), `format_clock`, `apply_bust`.
+- `session/save.rs` (pur, 4 tests) : `SaveData { money, pos, hours, properties, garage }`, `parse` (refuse tout ce qui n'est pas une sauvegarde de version 1, borne l'argent à 999 999 999 et l'heure à 0–24, ignore les éléments de liste illisibles), `to_json`, écriture atomique (fichier temporaire puis renommage). Chemin : `$HOME/.local/share/minivilleauto/save.json`. `properties` et `garage` sont enregistrés vides en attendant P40.
+- `session/mod.rs` : `StartMode` (`New` ou `Continue(SaveData)`) posé par le menu ; `start_session` remet l'argent, l'heure et la commande du receleur ; `resume_position` pose le joueur (à pied) à la position enregistrée dès qu'il existe, bornée à la zone jouable. Sauvegarde automatique : toutes les 30 s, dès que l'argent change, en quittant vers le menu (`OnExit(Playing)`) et à la fermeture de la fenêtre. Jamais en `--bench`.
+- **Receleur** : `FenceOrder` (une commande à la fois, un des 9 types de voiture sauf la police). Livrer ce type paie le prix de recel plus une prime (moitié du prix, arrondie à 50 €, 100 € au moins) ; une nouvelle commande, d'un autre type, est alors passée. Le HUD l'affiche sous l'argent : « Receleur : Aurelle R1 · prime 1 250 € ».
+- **Arrestation** : 20 % de l'argent perdu (`BUST_FINE_PERCENT`, calcul en u64 : un test a révélé un débordement avec les très grosses sommes).
+- **Menu principal** : Continuer (grisé et « aucune sauvegarde » s'il n'y en a pas), Nouvelle partie, Options, Crédits, Quitter. La ligne choisie à l'ouverture est « Continuer » s'il y a une sauvegarde. « Nouvelle partie » ne supprime pas l'ancien fichier : il est remplacé à la première sauvegarde automatique. Le test de parcours des menus est adapté (il ne dépend pas d'une vraie sauvegarde).
+- **Télémétrie** : plus de chrono ; `progress` toutes les 60 s (argent et statistiques, le fichier est réécrit à chaque fois), `session_end` au retour au menu, `quit` à la fermeture. `PLAYTEST.md` mis à jour (colonnes, consigne au testeur).
+- Autres changements signalés : `vehicle/mod.rs` (`catalog` devient `pub(crate)`), `hud/banner.rs` inchangé (le bandeau de livraison affiche déjà la somme touchée, prime comprise).
+- Tests : 198 au total (nouveaux : sauvegarde, commandes, amende, reprise de partie dans une application Bevy minimale).
+- Limites : si on quitte pendant une arrestation ou une poursuite, la partie reprend sans étoiles ; un seul emplacement de sauvegarde ; si le jeu plante, on perd au plus 30 s ; la commande du receleur n'est pas enregistrée (nouvelle à chaque reprise) ; la voiture en cours de conduite n'est pas enregistrée (on repart à pied au même endroit).
 
 ## P36 — Audio vivant et radio
 
