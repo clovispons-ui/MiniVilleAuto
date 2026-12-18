@@ -11,7 +11,7 @@ mod props;
 mod quality;
 mod roads;
 mod roof;
-mod shops;
+pub(crate) mod shops;
 
 pub(crate) use facade::mip_chain;
 pub use quality::{Quality, Sun, fog_end};

@@ -17,6 +17,7 @@ use crate::core::{
     AppState, CarDelivered, DrivenBy, GameRng, GameSet, MapData, Money, Player, PlayerBusted,
     PlayerMode, SessionScore, Stolen, TimeOfDay, Vehicle, WantedLevel,
 };
+use crate::interior::Inside;
 use crate::police::Arrest;
 use logic::{GARAGE_RADIUS, Order, after_fine, escaped, in_garage, payout, pick_order};
 use save::SaveData;
@@ -243,7 +244,12 @@ fn track_score(
 fn current_pos(
     player: &Query<(Entity, &Transform), With<Player>>,
     cars: &Query<(&DrivenBy, &Transform), With<Vehicle>>,
+    inside: &Inside,
 ) -> Option<[f32; 2]> {
+    // Dans un intérieur (bâti hors de la carte), on enregistre la porte, dehors.
+    if let Some(p) = inside.0 {
+        return Some(p.return_pos.into());
+    }
     let (me, tf) = player.single().ok()?;
     let at = cars
         .iter()
@@ -271,6 +277,7 @@ fn write_save(money: u32, hours: f32, pos: [f32; 2]) {
 
 /// Sauvegarde automatique : toutes les 30 s et dès que l'argent change. Pas pendant `--bench`
 /// (qui ne doit jamais écraser la vraie partie).
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn autosave(
     time: Res<Time<Real>>,
     money: Res<Money>,
@@ -278,6 +285,7 @@ fn autosave(
     mut tracker: ResMut<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+    inside: Res<Inside>,
     mut left: Local<f32>,
 ) {
     if tracker.resume.is_some() || std::env::args().any(|a| a == "--bench") {
@@ -288,7 +296,7 @@ fn autosave(
         return;
     }
     *left = AUTOSAVE_SECS;
-    if let Some(pos) = current_pos(&player, &cars) {
+    if let Some(pos) = current_pos(&player, &cars, &inside) {
         write_save(money.0, tod.hours, pos);
         tracker.saved_money = money.0;
     }
@@ -301,16 +309,18 @@ fn save_on_leave(
     tracker: Res<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+    inside: Res<Inside>,
 ) {
     if tracker.resume.is_some() || std::env::args().any(|a| a == "--bench") {
         return;
     }
-    if let Some(pos) = current_pos(&player, &cars) {
+    if let Some(pos) = current_pos(&player, &cars, &inside) {
         write_save(money.0, tod.hours, pos);
     }
 }
 
 /// Fermeture de la fenêtre en pleine partie.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn save_on_exit(
     mut exit: MessageReader<AppExit>,
     state: Res<State<AppState>>,
@@ -319,6 +329,7 @@ fn save_on_exit(
     tracker: Res<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+    inside: Res<Inside>,
 ) {
     if exit.read().count() == 0
         || *state.get() != AppState::Playing
@@ -327,7 +338,7 @@ fn save_on_exit(
     {
         return;
     }
-    if let Some(pos) = current_pos(&player, &cars) {
+    if let Some(pos) = current_pos(&player, &cars, &inside) {
         write_save(money.0, tod.hours, pos);
     }
 }

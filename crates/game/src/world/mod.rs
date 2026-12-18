@@ -283,6 +283,7 @@ fn update_rain(
     ambience: Res<Ambience>,
     rain_material: Option<Res<RainMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    inside: Res<crate::interior::Inside>,
     camera: Single<&Transform, (With<Camera3d>, Without<RainDrop>)>,
     mut drops: Query<(&mut RainDrop, &mut Transform, &mut Visibility)>,
     mut last_night: Local<f32>,
@@ -292,7 +293,12 @@ fn update_rain(
     } else {
         RAIN_DROPS
     };
-    let active = (weather.rain * max as f32) as usize;
+    // Pas de pluie sous un plafond.
+    let active = if inside.0.is_some() {
+        0
+    } else {
+        (weather.rain * max as f32) as usize
+    };
     let dt = time.delta_secs();
     for (i, (mut drop, mut tf, mut vis)) in drops.iter_mut().enumerate() {
         let want = if i < active {

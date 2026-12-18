@@ -551,6 +551,62 @@ pub fn place(map: &MapFile) -> Vec<Placed> {
     out
 }
 
+/// Porte d'entrée d'un commerce (P38) : au pied de l'enseigne, à côté de la vitrine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Door {
+    /// Pied de la porte sur le mur, `[x, z]`.
+    pub pos: [f32; 2],
+    /// Normale sortante du mur (vers la rue), unitaire.
+    pub normal: [f32; 2],
+    pub bank: bool,
+    pub slot: usize,
+}
+
+/// Distance entre le centre de l'enseigne et la porte (m) : au-delà de la vitrine (1,6 m de
+/// demi-largeur) ; marge minimale avec un bord de mur ou une autre enseigne (m).
+const DOOR_GAP: f32 = 2.4;
+const DOOR_EDGE_MARGIN: f32 = 0.7;
+const DOOR_CLEARANCE: f32 = 0.8;
+
+/// Une porte par commerce placé, à droite ou à gauche de l'enseigne selon la place libre ; pas de
+/// porte si le mur est trop court ou encombré.
+pub fn doors(map: &MapFile, placed: &[Placed]) -> Vec<Door> {
+    let mut out: Vec<Door> = Vec::new();
+    let mut taken: Vec<((usize, usize), f32)> = Vec::new();
+    for p in placed {
+        let (bi, ei) = p.edge;
+        let b = &map.buildings[bi];
+        let (a, e) = (b.outer[ei], b.outer[(ei + 1) % b.outer.len()]);
+        let len = (e[0] - a[0]).hypot(e[1] - a[1]);
+        let dir = [(e[0] - a[0]) / len, (e[1] - a[1]) / len];
+        let n = [-dir[1], dir[0]];
+        let free = |t: f32| {
+            (DOOR_EDGE_MARGIN..=len - DOOR_EDGE_MARGIN).contains(&t)
+                && placed
+                    .iter()
+                    .filter(|q| q.edge == p.edge && !std::ptr::eq(*q, p))
+                    .all(|q| (t - q.along).abs() >= q.width / 2.0 + DOOR_CLEARANCE)
+                && taken
+                    .iter()
+                    .all(|(edge, at)| *edge != p.edge || (t - at).abs() >= 1.5)
+        };
+        let Some(t) = [p.along + DOOR_GAP, p.along - DOOR_GAP]
+            .into_iter()
+            .find(|&t| free(t))
+        else {
+            continue;
+        };
+        taken.push((p.edge, t));
+        out.push(Door {
+            pos: [a[0] + dir[0] * t, a[1] + dir[1] * t],
+            normal: n,
+            bank: p.bank,
+            slot: p.slot,
+        });
+    }
+    out
+}
+
 /// Meshes des enseignes et vitrines, un par chunk de route (UV dans l'atlas, couleur blanche).
 pub fn meshes(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
     let mut out: HashMap<(i32, i32), MeshData> = HashMap::new();
@@ -741,5 +797,38 @@ mod tests {
             "{} enseignes dont {banks} banques",
             p.len()
         );
+    }
+
+    #[test]
+    fn doors_sit_beside_the_window_on_the_street_wall() {
+        // Immeuble carré de 20 m ; mur sud (z = 10) : pharmacie en son milieu.
+        let b = Building {
+            id: "b1".into(),
+            outer: vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]],
+            holes: Vec::new(),
+            wall_h: 8.0,
+            roof_h: 3.0,
+        };
+        let poi = Poi {
+            kind: "shop".into(),
+            category: "pharmacy".into(),
+            pos: [0.0, 11.0],
+        };
+        let m = map_with(vec![b], vec![poi]);
+        let placed = place(&m);
+        assert_eq!(placed.len(), 1);
+        let d = doors(&m, &placed);
+        assert_eq!(d.len(), 1, "une porte par commerce");
+        // Sur le mur d'où part la normale, à 2,4 m du centre de l'enseigne.
+        let p = &placed[0];
+        assert!((d[0].normal[0] - p.normal[0]).abs() < 1e-5);
+        assert!((d[0].normal[1] - p.normal[2]).abs() < 1e-5);
+        let c = [
+            (p.sign[0][0] + p.sign[1][0]) / 2.0,
+            (p.sign[0][2] + p.sign[1][2]) / 2.0,
+        ];
+        let dist = (d[0].pos[0] - c[0]).hypot(d[0].pos[1] - c[1]);
+        assert!((dist - DOOR_GAP).abs() < 0.05, "{dist}");
+        assert!(!d[0].bank);
     }
 }

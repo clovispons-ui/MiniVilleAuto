@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P37 mergé).
+Dernière mise à jour : 18/12/2026 (P38 mergé).
 
 ## Prompts
 
@@ -44,7 +44,7 @@ Dernière mise à jour : 18/12/2026 (P37 mergé).
 | P35 | Piétons | mergé (18/12/2026) |
 | P36 | Audio vivant et radio | mergé (18/12/2026) |
 | P37 | Monde libre et sauvegarde | mergé (18/12/2026) |
-| P38 | Intérieurs | à faire |
+| P38 | Intérieurs | mergé (18/12/2026) |
 | P39 | Maison et garage du joueur | à faire |
 | P40 | Magasins, concession, carrosserie | à faire |
 | P41 | Santé, corps à corps, mort | à faire |
@@ -65,6 +65,19 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P38 — Intérieurs
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+- **Pas de téléchargement du Furniture Kit** : kenney.nl refuse les téléchargements automatiques et le plan veut un jeu continu. Les pièces sont donc faites de pavés colorés générés dans le code (comptoirs, étagères, vitres de guichet, lit, canapé, établi…). Si tu veux des vrais meubles, télécharge « Furniture Kit » sur https://kenney.nl/assets/furniture-kit (CC0), mets les `.glb` dans `assets/models/furniture/` et dis-le moi : il suffira de remplacer les pavés de `interior/layout.rs`. Aucun asset ajouté, donc `CREDITS.md` inchangé.
+- `map/shops.rs` : `doors()` place une porte par commerce, au pied de l'enseigne, à droite ou à gauche de la vitrine selon la place libre (302 portes sur la map). `shops` devient `pub(crate)`.
+- `interior/layout.rs` (pur, 3 tests) : quatre plans de pièce, `Shop` (9 × 7 m), `Bank` (12 × 8 m), `Home` (8 × 7 m) et `Garage` (12 × 9 m, prêts pour P39). Le test vérifie que le mobilier reste dans la pièce, que l'axe de la porte est libre et qu'il reste de la place pour marcher.
+- `interior/mod.rs` : cadre et battant sur la façade (bleu pour les banques, vert pour les boutiques). À moins de 2,2 m d'une porte : « E : entrer · PHARMACIE ». E lance un fondu au noir de 0,6 s ; au plus noir, la pièce est bâtie à 6 km de la carte (sol, plafond, 4 murs et meubles solides avec collider sur la couche Building, deux lumières ponctuelles sans ombre), le joueur y est téléporté devant la porte, caméra tournée vers l'intérieur. Près de la porte intérieure : « E : sortir (Banque) », nouveau fondu, la pièce est détruite et le joueur revient devant la porte, face à la rue. Une voiture plus proche que la porte garde la touche E.
+- Le niveau de recherche continue : la police n'apparaît pas hors de la carte et disparaît (plus de 150 m), les étoiles retombent donc si on se cache assez longtemps.
+- **Changements hors périmètre, signalés** : `player/mod.rs` (`OrbitCamera` et son champ `yaw` deviennent `pub(crate)`, pour orienter la caméra à l'entrée et à la sortie), `world/mod.rs` (pas de pluie à l'intérieur), `session/mod.rs` (la sauvegarde enregistre la porte, dehors, quand on est à l'intérieur), `hud/bench.rs` (deux spots : porte de commerce et intérieur de banque).
+- Tests : 207 au total ; un test Bevy rejoue entrer puis sortir avec le fondu (téléportation, caméra, destruction de la pièce).
+- Limites : intérieurs génériques (un plan par type, couleur d'accent de l'enseigne) ; la minimap et la carte restent sur la position fantôme ; pas de sons d'ambiance spécifiques ; le trafic et les piétons disparaissent pendant la visite et reviennent à la sortie ; les maisons et garages n'ont pas de porte avant P39.
 
 ## P37 — Monde libre et sauvegarde
 

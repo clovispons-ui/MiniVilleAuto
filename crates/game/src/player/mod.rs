@@ -74,8 +74,9 @@ type DrivenCar = (With<DrivenBy>, Without<Camera3d>, Without<Player>);
 /// État de la caméra orbitale (éditable dans l'inspecteur).
 #[derive(Resource, Debug, Reflect)]
 #[reflect(Resource)]
-struct OrbitCamera {
-    yaw: f32,
+pub(crate) struct OrbitCamera {
+    /// Cap de la caméra : 0 regarde vers -Z ; `atan2(-x, -z)` pour regarder vers (x, z).
+    pub(crate) yaw: f32,
     pitch: f32,
     dist: f32,
     /// Distance réelle après l'anti-murs (≤ `dist`).

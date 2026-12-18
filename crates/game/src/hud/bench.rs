@@ -35,7 +35,7 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
 /// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
 /// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 10] = [
+const SPOTS: [(&str, Vec3, Vec3); 12] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -86,7 +86,19 @@ const SPOTS: [(&str, Vec3, Vec3); 10] = [
         Vec3::new(-112.4, 2.6, 19.7),
         Vec3::new(-87.7, 1.0, 48.5),
     ),
-    // Le 10e (P33) ouvre la carte entière (touche M simulée) avec une destination posée.
+    // Le 10e (P38) regarde la porte d'une boutique, le 11e l'intérieur d'une banque (la pièce
+    // est bâtie par `demo_cars`, comme si on y était entré).
+    (
+        "Porte de commerce",
+        Vec3::new(-120.2, 2.0, 7.0),
+        Vec3::new(-114.5, 1.1, 3.0),
+    ),
+    (
+        "Intérieur banque",
+        Vec3::new(5994.5, 2.9, 6003.6),
+        Vec3::new(6001.0, 0.6, 5997.5),
+    ),
+    // Le 12e (P33) ouvre la carte entière (touche M simulée) avec une destination posée.
     (
         "Carte entière",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -96,7 +108,8 @@ const SPOTS: [(&str, Vec3, Vec3); 10] = [
 
 /// Destination posée par le banc dès le début (elle apparaît sur la minimap de toutes les captures).
 const BENCH_WAYPOINT: [f32; 2] = [60.0, 150.0];
-const SPOT_MAP: usize = 9;
+const SPOT_MAP: usize = 11;
+const SPOT_INTERIOR: usize = 10;
 
 /// Indices des endroits où `demo_cars` met en scène la voiture garée la plus proche de la cible :
 /// 5 = dérapage au frein à main (traces, fumée des pneus), 7 = voiture presque détruite.
@@ -255,14 +268,21 @@ fn run_bench(
 
 /// Pendant le banc, « vole » la voiture garée la plus proche de la cible pour montrer les effets
 /// de conduite de P32 (le banc ne conduit pas). Une seule fois par endroit.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn demo_cars(
     mut commands: Commands,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut waypoint: ResMut<super::minimap::Waypoint>,
     bench: Res<Bench>,
     parked: Query<(Entity, &Transform), With<crate::core::Parked>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut done: Local<[bool; SPOTS.len()]>,
 ) {
+    if bench.spot == SPOT_INTERIOR && !done[SPOT_INTERIOR] {
+        done[SPOT_INTERIOR] = true;
+        crate::interior::bench_room(&mut commands, &mut meshes, &mut materials);
+    }
     // Une destination dès le départ ; la carte entière s'ouvre au dernier endroit.
     waypoint.0.get_or_insert(BENCH_WAYPOINT);
     if bench.spot == SPOT_MAP && !done[SPOT_MAP] {
