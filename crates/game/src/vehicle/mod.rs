@@ -34,6 +34,10 @@ impl Plugin for VehiclePlugin {
             .add_systems(Startup, visual::setup_fx)
             .add_systems(
                 Update,
+                civilian::apply_repaint.run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                Update,
                 (
                     visual::animate_wheels,
                     visual::tilt_hulls,

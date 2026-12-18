@@ -10,6 +10,8 @@
 mod garage;
 pub mod layout;
 pub mod props;
+pub mod shop;
+pub mod venues;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -22,8 +24,10 @@ use crate::map::shops::{self, SIGNS};
 use crate::player::OrbitCamera;
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
-use layout::{BED, EXIT_RANGE, Kind, Room, SLEEP_RANGE, room};
+use layout::{BED, COUNTER, COUNTER_RANGE, EXIT_RANGE, Kind, Room, SLEEP_RANGE, room};
 use props::PROPERTIES;
+use shop::{Menu, ShopMenu, Stock, stock_for};
+use venues::VENUES;
 
 /// Coin de la zone où l'on bâtit les pièces : hors de la carte (±1 km) et du brouillard.
 const ORIGIN: Vec3 = Vec3::new(6000.0, 0.0, 6000.0);
@@ -49,14 +53,29 @@ pub struct Site {
     pub label: &'static str,
     /// Indice dans `PROPERTIES` pour la porte d'une planque (P39), `None` pour un commerce.
     pub prop: Option<usize>,
+    /// Indice dans `VENUES` pour un lieu placé à la main (P40).
+    pub venue: Option<usize>,
+    /// Ce que vend la boutique (`None` : banque, maison, garage).
+    pub stock: Option<Stock>,
 }
 
 #[derive(Resource, Default)]
 struct Doors(Vec<Site>);
 
-/// Icônes de la minimap : position de chaque planque et `true` si elle appartient au joueur.
+/// Icônes de la minimap : planques (à vendre ou achetées) et lieux spéciaux.
 #[derive(Resource, Default)]
-pub struct PropertyMarks(pub Vec<([f32; 2], bool)>);
+pub struct PropertyMarks(pub Vec<([f32; 2], Mark)>);
+
+/// Nature d'une icône de lieu sur la minimap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Planque à vendre.
+    ForSale,
+    /// Planque du joueur.
+    Owned,
+    /// Concession, carrosserie ou armurerie.
+    Venue,
+}
 
 /// Message bref à l'écran (achat, refus, sommeil), qui s'efface seul.
 #[derive(Resource, Default)]
@@ -80,6 +99,8 @@ pub struct Presence {
     pub return_pos: Vec2,
     /// Direction du regard en ressortant (le dos au mur).
     pub return_dir: Vec2,
+    pub label: &'static str,
+    pub stock: Option<Stock>,
 }
 
 /// Le joueur est dans un intérieur : `Some` tant qu'il y est. La sauvegarde et la minimap lisent
@@ -123,19 +144,31 @@ impl Plugin for InteriorPlugin {
             .init_resource::<Transition>()
             .init_resource::<Prompt>()
             .init_resource::<Flash>()
+            .init_resource::<ShopMenu>()
             .init_resource::<PropertyMarks>()
             .add_systems(OnEnter(AppState::Playing), (build_doors, spawn_ui))
             .add_systems(OnExit(AppState::Playing), leave_all)
             .add_systems(
                 Update,
-                (interact, garage::garage_keys)
+                (
+                    shop::menu_keys,
+                    interact,
+                    garage::garage_keys,
+                    shop::bodyshop_open,
+                    shop::bodyshop_apply,
+                )
                     .chain()
                     .in_set(GameSet::Input)
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 Update,
-                (refresh_marks, run_transition, show_prompt)
+                (
+                    refresh_marks,
+                    run_transition,
+                    shop::render_menu,
+                    show_prompt,
+                )
                     .chain()
                     .in_set(GameSet::Ui)
                     .run_if(in_state(AppState::Playing)),
@@ -167,11 +200,14 @@ fn build_doors(
             kind: kind_of(d.bank),
             label: SIGNS[d.slot].label,
             prop: None,
+            venue: None,
+            stock: (!d.bank).then(|| stock_for(SIGNS[d.slot].label)),
         })
         .collect();
-    let shop_doors: Vec<[f32; 2]> = sites.iter().map(|s| s.pos.into()).collect();
+    let mut taken: Vec<[f32; 2]> = sites.iter().map(|s| s.pos.into()).collect();
     let mut sites = sites;
-    for (i, found) in props::sites(&map, &shop_doors).into_iter().enumerate() {
+    let found = props::place(&map, PROPERTIES.iter().map(|p| p.target), &mut taken);
+    for (i, found) in found.into_iter().enumerate() {
         match found {
             Some(f) => sites.push(Site {
                 pos: Vec2::from(f.pos),
@@ -179,8 +215,25 @@ fn build_doors(
                 kind: PROPERTIES[i].kind,
                 label: PROPERTIES[i].name,
                 prop: Some(i),
+                venue: None,
+                stock: None,
             }),
             None => warn!("planque {} : aucune façade trouvée", PROPERTIES[i].id),
+        }
+    }
+    let found = props::place(&map, VENUES.iter().map(|v| v.target), &mut taken);
+    for (i, found) in found.into_iter().enumerate() {
+        match found {
+            Some(f) => sites.push(Site {
+                pos: Vec2::from(f.pos),
+                normal: Vec2::from(f.normal),
+                kind: Kind::Shop,
+                label: VENUES[i].name,
+                prop: None,
+                venue: Some(i),
+                stock: Some(VENUES[i].stock),
+            }),
+            None => warn!("lieu {} : aucune façade trouvée", VENUES[i].name),
         }
     }
     let frame = meshes.add(Cuboid::new(1.3, 2.35, 0.1));
@@ -229,6 +282,7 @@ fn build_doors(
 }
 
 fn spawn_ui(mut commands: Commands) {
+    shop::spawn_menu_ui(&mut commands);
     commands.spawn((
         Name::new("Fondu des intérieurs"),
         FadeOverlay,
@@ -323,10 +377,14 @@ fn interact(
     mut save: MessageWriter<SaveNow>,
     mut transition: ResMut<Transition>,
     mut prompt: ResMut<Prompt>,
+    mut menu: ResMut<ShopMenu>,
     player: Query<&Transform, With<Player>>,
     vehicles: Query<&Transform, (With<Vehicle>, Without<Player>)>,
 ) {
     prompt.0 = None;
+    if menu.open.is_some() {
+        return;
+    }
     let (Ok(tf), PlayerMode::OnFoot) = (player.single(), mode.get()) else {
         return;
     };
@@ -344,6 +402,17 @@ fn interact(
                     goal: Some(Goal::Exit),
                     ..default()
                 };
+            }
+        } else if let Some(stock) = p.stock
+            && world_of(COUNTER).xz().distance(me) <= COUNTER_RANGE
+        {
+            prompt.0 = Some(if stock == Stock::Arms {
+                "E : voir les armes".to_owned()
+            } else {
+                "E : acheter".to_owned()
+            });
+            if go && !menu.just_closed {
+                menu.open = Some(Menu { stock, selected: 0 });
             }
         } else if p.kind == Kind::Home {
             let bed = world_of(BED);
@@ -375,6 +444,9 @@ fn interact(
         return;
     }
     let site = doors.0[i];
+    if site.venue.is_some_and(|v| VENUES[v].stock == Stock::Paint) {
+        return; // la carrosserie se visite en voiture (voir `shop::bodyshop_open`)
+    }
     let Some(def) = site.prop.map(|p| &PROPERTIES[p]) else {
         prompt.0 = Some(format!("E : entrer · {}", site.label));
         if go {
@@ -423,9 +495,16 @@ fn refresh_marks(doors: Res<Doors>, estate: Res<Estate>, mut marks: ResMut<Prope
     marks.0 = doors
         .0
         .iter()
-        .filter_map(|s| {
-            let def = &PROPERTIES[s.prop?];
-            Some((s.pos.into(), estate.owns(def.id)))
+        .filter_map(|s| match (s.prop, s.venue) {
+            (Some(p), _) => {
+                let owned = estate.owns(PROPERTIES[p].id);
+                Some((
+                    s.pos.into(),
+                    if owned { Mark::Owned } else { Mark::ForSale },
+                ))
+            }
+            (None, Some(_)) => Some((s.pos.into(), Mark::Venue)),
+            _ => None,
         })
         .collect();
 }
@@ -503,12 +582,15 @@ fn run_transition(
                     &mut meshes,
                     &mut materials,
                     &r,
-                    accent_of(site.label),
+                    site.venue
+                        .map_or_else(|| accent_of(site.label), |v| VENUES[v].accent),
                 );
                 inside.0 = Some(Presence {
                     kind: site.kind,
                     return_pos: site.pos + site.normal * OUT_OF_DOOR,
                     return_dir: site.normal,
+                    label: site.label,
+                    stock: site.stock,
                 });
                 Some((world_of(r.spawn()), Vec2::NEG_Y))
             }
@@ -711,6 +793,8 @@ mod tests {
             kind: Kind::Shop,
             label: "BOUTIQUE",
             prop: None,
+            venue: None,
+            stock: Some(Stock::General),
         };
         let doors = [site(0.0), site(5.0), site(1.2)];
         assert_eq!(
@@ -750,6 +834,8 @@ mod tests {
             kind: Kind::Shop,
             label: "PHARMACIE",
             prop: None,
+            venue: None,
+            stock: Some(Stock::Care),
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -765,6 +851,7 @@ mod tests {
             .init_resource::<Transition>()
             .init_resource::<Prompt>()
             .init_resource::<Flash>()
+            .init_resource::<ShopMenu>()
             .init_resource::<Estate>()
             .init_resource::<WantedLevel>()
             .init_resource::<TimeOfDay>()
@@ -888,6 +975,8 @@ mod tests {
             kind: Kind::Home,
             label: PROPERTIES[0].name,
             prop: Some(0),
+            venue: None,
+            stock: None,
         };
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -905,6 +994,7 @@ mod tests {
             .init_resource::<Transition>()
             .init_resource::<Prompt>()
             .init_resource::<Flash>()
+            .init_resource::<ShopMenu>()
             .init_resource::<Estate>()
             .init_resource::<WantedLevel>()
             .insert_resource(TimeOfDay {
@@ -1036,5 +1126,93 @@ mod tests {
             "{:?}",
             out[0].1
         );
+    }
+
+    /// À l'intérieur d'une pharmacie, au comptoir : E ouvre le menu, ↓ puis Entrée achètent le
+    /// lot de trousses, l'argent baisse, E referme sans rouvrir. Loin du comptoir, le menu se ferme.
+    #[test]
+    fn counter_menu_buys_and_closes() {
+        use std::time::Duration;
+
+        use bevy::time::TimeUpdateStrategy;
+
+        use crate::session::estate::Gear;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(State::new(PlayerMode::OnFoot))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Inside>()
+            .init_resource::<Transition>()
+            .init_resource::<Prompt>()
+            .init_resource::<Flash>()
+            .init_resource::<Estate>()
+            .init_resource::<Gear>()
+            .init_resource::<ShopMenu>()
+            .init_resource::<WantedLevel>()
+            .insert_resource(Money(500))
+            .add_message::<SaveNow>()
+            .insert_resource(Doors(Vec::new()))
+            .add_systems(Update, (shop::menu_keys, interact).chain());
+        let counter = world_of(COUNTER);
+        let player = app
+            .world_mut()
+            .spawn((
+                Player,
+                Transform::from_translation(counter.with_y(0.9)),
+                Position(counter),
+                LinearVelocity::ZERO,
+            ))
+            .id();
+        app.world_mut().resource_mut::<Inside>().0 = Some(Presence {
+            kind: Kind::Shop,
+            return_pos: Vec2::ZERO,
+            return_dir: Vec2::Y,
+            label: "PHARMACIE",
+            stock: Some(Stock::Care),
+        });
+        let press = |app: &mut App, key: KeyCode| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(key);
+            keys.clear();
+            keys.press(key);
+            app.update();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(key);
+            keys.clear();
+        };
+        app.update();
+        assert_eq!(
+            app.world().resource::<Prompt>().0.as_deref(),
+            Some("E : acheter")
+        );
+        press(&mut app, KeyCode::KeyE);
+        assert!(app.world().resource::<ShopMenu>().open.is_some());
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.world().resource::<Money>().0,
+            500 - shop::MEDKIT_PACK_PRICE
+        );
+        assert_eq!(app.world().resource::<Gear>().medkits, 3);
+        assert!(app.world().resource::<Flash>().text.contains("Lot"));
+        // Trop cher : refus, rien ne change.
+        app.world_mut().resource_mut::<Money>().0 = 10;
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<Money>().0, 10);
+        assert_eq!(app.world().resource::<Gear>().medkits, 3);
+        // E referme et ne rouvre pas dans la même image.
+        press(&mut app, KeyCode::KeyE);
+        assert!(app.world().resource::<ShopMenu>().open.is_none());
+        // Rouvrir puis s'éloigner : le menu se ferme tout seul.
+        press(&mut app, KeyCode::KeyE);
+        assert!(app.world().resource::<ShopMenu>().open.is_some());
+        let mut e = app.world_mut().entity_mut(player);
+        e.get_mut::<Transform>().expect("tf").translation.x += 8.0;
+        app.update();
+        assert!(app.world().resource::<ShopMenu>().open.is_none());
     }
 }

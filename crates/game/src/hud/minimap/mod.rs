@@ -14,7 +14,7 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::core::{AppState, DrivenBy, GameSet, MapData, Player, Police, RoadGraph, Stolen};
-use crate::interior::PropertyMarks;
+use crate::interior::{Mark, PropertyMarks};
 use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
 
@@ -32,6 +32,7 @@ const WAYPOINT_COLOR: Rgba = [255, 205, 0, 255];
 const GARAGE_COLOR: Rgba = raster::GARAGE;
 const HOME_OWNED: Rgba = [70, 220, 120, 255];
 const HOME_FOR_SALE: Rgba = [255, 200, 40, 255];
+const VENUE_COLOR: Rgba = [90, 200, 255, 255];
 
 /// La ville dessinée, une fois pour toutes.
 #[derive(Resource)]
@@ -455,7 +456,14 @@ fn home_icons(marks: &PropertyMarks) -> Vec<([f32; 2], Rgba)> {
     marks
         .0
         .iter()
-        .map(|&(p, owned)| (p, if owned { HOME_OWNED } else { HOME_FOR_SALE }))
+        .map(|&(p, mark)| {
+            let color = match mark {
+                Mark::Owned => HOME_OWNED,
+                Mark::ForSale => HOME_FOR_SALE,
+                Mark::Venue => VENUE_COLOR,
+            };
+            (p, color)
+        })
         .collect()
 }
 

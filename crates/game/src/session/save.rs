@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::estate::Gear;
+
 /// Version du format ; un fichier d'une autre version est ignoré.
 pub const VERSION: u32 = 1;
 
@@ -22,8 +24,10 @@ pub struct SaveData {
     pub hours: f32,
     /// Propriétés achetées (P40) : identifiants.
     pub properties: Vec<String>,
-    /// Véhicules rangés au garage (P40) : identifiants de modèle.
+    /// Véhicules rangés au garage (P39) : `planque:modèle:peinture`.
     pub garage: Vec<String>,
+    /// Objets et tenue (P40).
+    pub gear: Gear,
 }
 
 /// Lit le JSON. `None` si le texte n'est pas une sauvegarde de cette version.
@@ -49,12 +53,29 @@ pub fn parse(text: &str) -> Option<SaveData> {
             })
             .unwrap_or_default()
     };
+    let count = |key: &str| {
+        num(key)
+            .filter(|n| n.is_finite())
+            .map_or(0, |n| n.clamp(0.0, 1e9) as u32)
+    };
+    let gear = Gear {
+        medkits: count("medkits"),
+        snacks: count("snacks"),
+        wardrobe: if v.get("wardrobe").is_some() {
+            count("wardrobe")
+        } else {
+            1
+        },
+        outfit: count("outfit") as usize,
+    }
+    .sanitized();
     Some(SaveData {
         money: num("money")?.clamp(0.0, f64::from(MAX_MONEY)) as u32,
         pos: [coord(0)? as f32, coord(1)? as f32],
         hours: (num("hours")? as f32).rem_euclid(24.0),
         properties: list("properties"),
         garage: list("garage"),
+        gear,
     })
 }
 
@@ -66,6 +87,10 @@ pub fn to_json(s: &SaveData) -> String {
         "hours": s.hours,
         "properties": s.properties,
         "garage": s.garage,
+        "medkits": s.gear.medkits,
+        "snacks": s.gear.snacks,
+        "wardrobe": s.gear.wardrobe,
+        "outfit": s.gear.outfit,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
@@ -101,6 +126,12 @@ mod tests {
             hours: 17.5,
             properties: vec!["flat_cours_tourny".into()],
             garage: vec!["sedan".into(), "race".into()],
+            gear: Gear {
+                medkits: 2,
+                snacks: 5,
+                wardrobe: 0b11,
+                outfit: 1,
+            },
         }
     }
 
@@ -143,6 +174,11 @@ mod tests {
             "les éléments illisibles sont ignorés"
         );
         assert!(s.properties.is_empty());
+        assert_eq!(
+            s.gear,
+            Gear::default(),
+            "un ancien fichier n'a pas d'objets"
+        );
         let rich =
             parse(r#"{"version": 1, "money": 1e15, "pos": [1, 2], "hours": 1}"#).expect("lisible");
         assert_eq!(rich.money, MAX_MONEY);

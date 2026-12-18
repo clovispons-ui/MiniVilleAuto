@@ -58,6 +58,9 @@ pub const EXIT_RANGE: f32 = 2.2;
 /// Le lit de la maison : son centre, et la distance à laquelle on peut y dormir (P39).
 pub const BED: [f32; 2] = [-2.8, -2.4];
 pub const SLEEP_RANGE: f32 = 2.6;
+/// Le comptoir d'une boutique : le point où se tient le client, devant le comptoir (P40).
+pub const COUNTER: [f32; 2] = [-0.6, -0.3];
+pub const COUNTER_RANGE: f32 = 2.8;
 
 impl Room {
     /// Où le joueur apparaît : devant la porte, dans l'axe.
@@ -196,6 +199,15 @@ pub fn blocked(room: &Room, p: [f32; 2], r: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_counter_spot_is_free_and_faces_the_counter() {
+        let shop = room(Kind::Shop);
+        assert!(!blocked(&shop, COUNTER, 0.3), "{COUNTER:?}");
+        let counter = shop.items.iter().find(|i| i.accent).expect("comptoir");
+        assert!(COUNTER[0] > counter.min[0] && COUNTER[0] < counter.max[0]);
+        assert!(COUNTER[1] > counter.max[2] && COUNTER[1] - counter.max[2] < COUNTER_RANGE);
+    }
 
     #[test]
     fn the_bed_is_where_the_home_has_its_bed() {

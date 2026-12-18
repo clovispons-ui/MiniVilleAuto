@@ -133,20 +133,34 @@ pub fn find_site(map: &MapFile, target: [f32; 2], taken: &[[f32; 2]]) -> Option<
     best.map(|(_, s)| s)
 }
 
-/// Une porte par propriété, dans l'ordre de `PROPERTIES` ; `shop_doors` sont les portes des
-/// commerces, qu'on n'écrase pas. `None` si aucune façade ne convient.
-pub fn sites(map: &MapFile, shop_doors: &[[f32; 2]]) -> Vec<Option<DoorSite>> {
-    let mut taken: Vec<[f32; 2]> = shop_doors.to_vec();
-    PROPERTIES
-        .iter()
-        .map(|p| {
-            let s = find_site(map, p.target, &taken);
+/// Une porte par cible, dans l'ordre ; `taken` contient les portes déjà posées (commerces,
+/// planques) et reçoit chaque porte trouvée, pour que deux portes ne se chevauchent jamais.
+/// `None` pour une cible sans façade convenable.
+pub fn place(
+    map: &MapFile,
+    targets: impl IntoIterator<Item = [f32; 2]>,
+    taken: &mut Vec<[f32; 2]>,
+) -> Vec<Option<DoorSite>> {
+    targets
+        .into_iter()
+        .map(|t| {
+            let s = find_site(map, t, taken);
             if let Some(s) = s {
                 taken.push(s.pos);
             }
             s
         })
         .collect()
+}
+
+/// Une porte par propriété, dans l'ordre de `PROPERTIES`.
+#[cfg(test)]
+pub fn sites(map: &MapFile, shop_doors: &[[f32; 2]]) -> Vec<Option<DoorSite>> {
+    place(
+        map,
+        PROPERTIES.iter().map(|p| p.target),
+        &mut shop_doors.to_vec(),
+    )
 }
 
 #[cfg(test)]

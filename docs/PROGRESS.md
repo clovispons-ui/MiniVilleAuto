@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P39 mergé).
+Dernière mise à jour : 18/12/2026 (P40 mergé).
 
 ## Prompts
 
@@ -46,7 +46,7 @@ Dernière mise à jour : 18/12/2026 (P39 mergé).
 | P37 | Monde libre et sauvegarde | mergé (18/12/2026) |
 | P38 | Intérieurs | mergé (18/12/2026) |
 | P39 | Maison et garage du joueur | mergé (18/12/2026) |
-| P40 | Magasins, concession, carrosserie | à faire |
+| P40 | Magasins, concession, carrosserie | mergé (18/12/2026) |
 | P41 | Santé, corps à corps, mort | à faire |
 | P42 | Armes à feu et visée | à faire |
 | P43 | IA de combat | à faire |
@@ -58,13 +58,28 @@ Dernière mise à jour : 18/12/2026 (P39 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 39/50 (Avancement — projet : 78 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 40/50 (Avancement — projet : 80 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P40 — Magasins, concession, carrosserie
+
+**Statut : mergé (18/12/2026)**, merge local sans push (décision de l'humain).
+
+- `interior/shop.rs` (pur pour l'essentiel, 11 tests) : catalogue, prix en constantes et `purchase()` qui vérifie l'argent et les conditions avant de prélever. Chaque commerce vend selon son enseigne (`stock_for`) : **vivres** (boulangerie, café, restaurant, épicerie… : casse-croûte 8 €, repas 20 €, trousse 70 €), **soins** (pharmacie : trousse 60 €, lot de 3 pour 150 €), **tenues** (boutique, chaussures, coiffure, beauté, opticien, bijouterie : 4 tenues de 100 à 400 €, payées une fois puis gratuites à remettre). Les banques ne vendent rien.
+- Trois lieux fictifs placés à la main (`interior/venues.rs`, même recherche de façade que les planques) : **Concession Orvik** (vers l'esplanade François Mitterrand) vend les 10 voitures du catalogue à 4 fois leur prix de recel ; la voiture est livrée dans le premier garage de planque qui a de la place (sinon refus : « achète une planque avec un garage libre »). **Carrosserie du Port** (vers la place Jean Dubuch) se visite **en voiture** : « E : repeindre la voiture », 9 teintes à 200 € ; la voiture est refaite avec sa nouvelle peinture, et si aucune police ne voit le joueur (`police::sees`, portée 60 m et ligne de vue), les étoiles retombent à zéro. **Armurerie de la Bastide** (vers le square du 19 Mars) expose pistolet, pistolet-mitrailleur et fusil à pompe, mais l'achat est verrouillé jusqu'à P42.
+- Menu d'achat : à l'intérieur d'une boutique, devant le comptoir, « E : acheter » ouvre un panneau ; ↑ ↓ choisissent, Entrée achète, E ou Retour ferme (il se ferme aussi si on s'éloigne). Les messages (achat, manque d'argent, sac plein) passent par le bandeau d'invite.
+- `session/estate.rs` : `Gear { medkits, snacks, wardrobe, outfit }` et plafond de 99 par objet. `save.json` garde `medkits`, `snacks`, `wardrobe`, `outfit` (un ancien fichier sans ces clés reste lisible). Le HUD affiche « Soins n · Vivres n » sous la commande du receleur dès qu'on en a. Les trousses et les vivres serviront en P41 (santé).
+- Tenue : `player/mod.rs::apply_outfit` multiplie la texture du personnage par la teinte de la tenue portée (le fondu du joueur ne touche que l'alpha).
+- Minimap et carte : les trois lieux ont une icône cyan (planque à vendre : or ; planque à soi : vert).
+- **Changements hors périmètre, signalés** : `vehicle/civilian.rs` (composant `Repaint`, système `apply_repaint` qui remplace la scène peinte d'une voiture), `vehicle/mod.rs` (enregistre ce système), `police/mod.rs` (`sees` devient `pub(crate)`), `hud/minimap/*` (icônes), `interior/layout.rs` (`COUNTER`).
+- Tests : 235 au total ; `counter_menu_buys_and_closes` joue ouverture, achat, refus faute d'argent, fermeture et éloignement ; le test « Continuer » vérifie aussi les objets.
+- Bench `--bench --no-vsync --hour=12` : pas de panique, 308 portes (302 commerces, 3 planques, 3 lieux), 41 à 60 fps moyens, 24 fps au pire minimum (bruit de la machine, déjà vu avant P40).
+- Limites : les vivres et les trousses ne soignent rien avant P41 ; les intérieurs de la concession et de l'armurerie sont la boutique générique (accent de couleur différent) ; la carrosserie ne montre pas de salle ; « aucune police ne voit » se juge à 60 m avec ligne de vue, sans tenir compte de la plaque ; menus au clavier uniquement ; les trois points cibles des lieux sont à valider à l'œil.
 
 ## P39 — Maison et garage du joueur
 

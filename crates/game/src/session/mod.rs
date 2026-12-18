@@ -20,7 +20,7 @@ use crate::core::{
 };
 use crate::interior::Inside;
 use crate::police::Arrest;
-use estate::Estate;
+use estate::{Estate, Gear};
 use logic::{GARAGE_RADIUS, Order, after_fine, escaped, in_garage, payout, pick_order};
 use save::SaveData;
 
@@ -71,6 +71,7 @@ impl Plugin for SessionPlugin {
         app.add_message::<DeliveryRefused>()
             .add_message::<SaveNow>()
             .init_resource::<Estate>()
+            .init_resource::<Gear>()
             .add_plugins(telemetry::TelemetryPlugin)
             .init_resource::<StartMode>()
             .init_resource::<FenceOrder>()
@@ -104,6 +105,7 @@ fn start_session(
     mode: Res<StartMode>,
     mut money: ResMut<Money>,
     mut estate: ResMut<Estate>,
+    mut gear: ResMut<Gear>,
     mut time_of_day: ResMut<TimeOfDay>,
     mut score: ResMut<SessionScore>,
     mut wanted: ResMut<WantedLevel>,
@@ -121,10 +123,12 @@ fn start_session(
         StartMode::New => {
             money.0 = 0;
             *estate = Estate::default();
+            *gear = Gear::default();
         }
         StartMode::Continue(save) => {
             money.0 = save.money;
             *estate = Estate::from_save(save);
+            *gear = save.gear;
             time_of_day.hours = save.hours;
             tracker.resume = Some(save.pos);
         }
@@ -271,7 +275,7 @@ fn current_pos(
     Some([at.x, at.z])
 }
 
-fn write_save(money: u32, hours: f32, pos: [f32; 2], estate: &Estate) {
+fn write_save(money: u32, hours: f32, pos: [f32; 2], estate: &Estate, gear: Gear) {
     let Some(path) = save::path() else {
         warn!("HOME absent : partie non enregistrée");
         return;
@@ -282,6 +286,7 @@ fn write_save(money: u32, hours: f32, pos: [f32; 2], estate: &Estate) {
         hours,
         properties: Vec::new(),
         garage: Vec::new(),
+        gear,
     };
     estate.write_into(&mut data);
     if let Err(e) = save::write(&path, &data) {
@@ -297,6 +302,7 @@ fn autosave(
     money: Res<Money>,
     tod: Res<TimeOfDay>,
     estate: Res<Estate>,
+    gear: Res<Gear>,
     mut now: MessageReader<SaveNow>,
     mut tracker: ResMut<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
@@ -314,16 +320,18 @@ fn autosave(
     }
     *left = AUTOSAVE_SECS;
     if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos, &estate);
+        write_save(money.0, tod.hours, pos, &estate, *gear);
         tracker.saved_money = money.0;
     }
 }
 
 /// Retour au menu principal : dernière sauvegarde avant que le monde ne soit vidé.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn save_on_leave(
     money: Res<Money>,
     tod: Res<TimeOfDay>,
     estate: Res<Estate>,
+    gear: Res<Gear>,
     tracker: Res<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
@@ -333,7 +341,7 @@ fn save_on_leave(
         return;
     }
     if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos, &estate);
+        write_save(money.0, tod.hours, pos, &estate, *gear);
     }
 }
 
@@ -345,6 +353,7 @@ fn save_on_exit(
     money: Res<Money>,
     tod: Res<TimeOfDay>,
     estate: Res<Estate>,
+    gear: Res<Gear>,
     tracker: Res<Tracker>,
     player: Query<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
@@ -358,7 +367,7 @@ fn save_on_exit(
         return;
     }
     if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos, &estate);
+        write_save(money.0, tod.hours, pos, &estate, *gear);
     }
 }
 
@@ -388,6 +397,10 @@ mod tests {
             hours: 17.5,
             properties: vec!["flat_tourny".into()],
             garage: vec!["flat_tourny:1:0".into()],
+            gear: Gear {
+                medkits: 3,
+                ..Gear::default()
+            },
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -404,6 +417,7 @@ mod tests {
             .init_resource::<Arrest>()
             .init_resource::<Tracker>()
             .init_resource::<Estate>()
+            .init_resource::<Gear>()
             .init_resource::<FenceOrder>()
             .init_resource::<NextState<PlayerMode>>()
             .add_systems(Update, (start_session, resume_position).chain());
@@ -422,6 +436,11 @@ mod tests {
         assert!(app.world().resource::<FenceOrder>().0.is_some());
         let estate = app.world().resource::<Estate>();
         assert!(estate.owns("flat_tourny"), "planque retrouvée");
+        assert_eq!(
+            app.world().resource::<Gear>().medkits,
+            3,
+            "objets retrouvés"
+        );
         assert_eq!(estate.garage.len(), 1, "voiture rangée retrouvée");
         let tf = app.world().get::<Transform>(player).expect("joueur");
         assert_eq!((tf.translation.x, tf.translation.z), (-138.0, 12.0));
@@ -441,5 +460,6 @@ mod tests {
         assert_eq!(app.world().resource::<Money>().0, 0);
         assert!(app.world().resource::<Tracker>().resume.is_none());
         assert_eq!(*app.world().resource::<Estate>(), Estate::default());
+        assert_eq!(*app.world().resource::<Gear>(), Gear::default());
     }
 }

@@ -178,7 +178,7 @@ fn line_clear(spatial: &SpatialQuery, from: Vec3, to: Vec3) -> bool {
 }
 
 /// Vrai si `to` est à moins de `SIGHT_RANGE` de `from` sans bâtiment entre les deux.
-fn sees(spatial: &SpatialQuery, from: Vec3, to: Vec3) -> bool {
+pub(crate) fn sees(spatial: &SpatialQuery, from: Vec3, to: Vec3) -> bool {
     from.with_y(0.0).distance(to.with_y(0.0)) <= SIGHT_RANGE && line_clear(spatial, from, to)
 }
 

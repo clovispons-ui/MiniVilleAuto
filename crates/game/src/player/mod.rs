@@ -18,6 +18,8 @@ use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
     Player, PlayerBusted, PlayerMode, RoadGraph, Stolen, Traffic, Vehicle,
 };
+use crate::interior::shop::OUTFITS;
+use crate::session::estate::Gear;
 
 // --- Réglages ---
 const RADIUS: f32 = 0.35;
@@ -174,7 +176,7 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
-                (animate_player, fade_player)
+                (animate_player, fade_player, apply_outfit)
                     .after(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
             )
@@ -322,6 +324,37 @@ fn animate_player(
         }
     }
     model.gait = gait;
+}
+
+/// Tenue (P40) : la teinte de la tenue portée multiplie la texture du personnage. S'applique
+/// dès que la scène est chargée, puis à chaque changement de tenue.
+fn apply_outfit(
+    gear: Option<Res<Gear>>,
+    model: Single<Entity, With<PlayerModel>>,
+    children: Query<&Children>,
+    handles: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut applied: Local<Option<usize>>,
+) {
+    let Some(gear) = gear else { return };
+    if *applied == Some(gear.outfit) {
+        return;
+    }
+    let tint = OUTFITS[gear.outfit.min(OUTFITS.len() - 1)].tint;
+    let mut found = false;
+    for e in children.iter_descendants(*model) {
+        if let Ok(h) = handles.get(e)
+            && let Some(mut m) = materials.get_mut(&h.0)
+        {
+            // Le fondu (`fade_player`) ne touche que l'alpha : on garde le sien.
+            let alpha = m.base_color.alpha();
+            m.base_color = Color::srgba(tint[0], tint[1], tint[2], alpha);
+            found = true;
+        }
+    }
+    if found {
+        *applied = Some(gear.outfit);
+    }
 }
 
 /// Fondu rapide : le modèle devient transparent en montant, réapparaît en descendant.

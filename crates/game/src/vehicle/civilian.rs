@@ -86,3 +86,37 @@ pub fn spawn(
     });
     car.id()
 }
+
+/// Demande de repeinture, posée sur une voiture du catalogue (carrosserie, P40) : la scène
+/// peinte est remplacée par une neuve à la peinture demandée (indice dans la palette).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Repaint(pub usize);
+
+pub(super) fn apply_repaint(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    cars: Query<(Entity, &Model, &Repaint, Option<&Children>)>,
+    scenes: Query<(), With<super::visual::CarScene>>,
+) {
+    for (car, model, repaint, children) in &cars {
+        let spec = &SPECS[model.spec];
+        commands.entity(car).remove::<Repaint>();
+        if !spec.paintable {
+            continue;
+        }
+        for scene in children
+            .into_iter()
+            .flatten()
+            .filter(|c| scenes.contains(**c))
+        {
+            commands.entity(*scene).despawn();
+        }
+        commands.entity(car).insert(Model {
+            spec: model.spec,
+            paint: repaint.0,
+        });
+        commands.entity(car).with_children(|c| {
+            c.spawn((spec.model.scene(&assets), Paint(repaint.0)));
+        });
+    }
+}

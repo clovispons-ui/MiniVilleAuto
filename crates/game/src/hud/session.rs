@@ -5,6 +5,7 @@ use bevy::prelude::*;
 
 use crate::core::Money;
 use crate::session::FenceOrder;
+use crate::session::estate::Gear;
 use crate::session::logic::{format_money, model_name};
 
 const INFO_PX: f32 = 22.0;
@@ -63,6 +64,7 @@ pub(super) fn spawn_session_hud(commands: &mut Commands, margin: f32) {
 pub(super) fn update_session_hud(
     money: Res<Money>,
     order: Res<FenceOrder>,
+    gear: Res<Gear>,
     mut money_text: Single<&mut Text, (With<MoneyText>, Without<OrderText>)>,
     mut order_text: Single<&mut Text, With<OrderText>>,
 ) {
@@ -74,4 +76,7 @@ pub(super) fn update_session_hud(
             format_money(o.bonus)
         )
     });
+    if gear.medkits + gear.snacks > 0 {
+        order_text.0 += &format!("\nSoins {} · Vivres {}", gear.medkits, gear.snacks);
+    }
 }

@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 use super::save::SaveData;
 use crate::interior::props::{PROPERTIES, index_of};
+use crate::interior::shop::OUTFITS;
 use crate::vehicle::catalog::{SPECS, palette};
 
 /// Une voiture rangée : où, quel modèle (indice dans `SPECS`), quelle peinture (dans la palette).
@@ -35,6 +36,47 @@ impl Stored {
                 paint,
             }
         })
+    }
+}
+
+/// Plafond d'un stock d'objets consommables.
+pub const MAX_ITEMS: u32 = 99;
+
+/// Objets et tenue du joueur (P40) : trousses de soins et vivres (utilisés dès P41), tenues
+/// achetées (masque de bits sur `OUTFITS`, la tenue 0 est toujours possédée) et tenue portée.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gear {
+    pub medkits: u32,
+    pub snacks: u32,
+    pub wardrobe: u32,
+    pub outfit: usize,
+}
+
+impl Default for Gear {
+    fn default() -> Self {
+        Gear {
+            medkits: 0,
+            snacks: 0,
+            wardrobe: 1,
+            outfit: 0,
+        }
+    }
+}
+
+impl Gear {
+    /// Remet des valeurs lisibles : bornes, tenue 0 possédée, tenue portée possédée.
+    pub fn sanitized(mut self) -> Gear {
+        self.medkits = self.medkits.min(MAX_ITEMS);
+        self.snacks = self.snacks.min(MAX_ITEMS);
+        self.wardrobe = (self.wardrobe | 1) & ((1 << OUTFITS.len()) - 1);
+        if self.outfit >= OUTFITS.len() || self.wardrobe & (1 << self.outfit) == 0 {
+            self.outfit = 0;
+        }
+        self
+    }
+
+    pub fn owns_outfit(&self, i: usize) -> bool {
+        i < OUTFITS.len() && self.wardrobe & (1 << i) != 0
     }
 }
 
@@ -125,7 +167,36 @@ mod tests {
             hours: 8.0,
             properties: properties.iter().map(|s| (*s).to_owned()).collect(),
             garage: garage.iter().map(|s| (*s).to_owned()).collect(),
+            gear: Gear::default(),
         }
+    }
+
+    #[test]
+    fn gear_is_sanitized() {
+        let g = Gear {
+            medkits: 500,
+            snacks: 3,
+            wardrobe: 0b1111_1110_0000_0000,
+            outfit: 7,
+        }
+        .sanitized();
+        assert_eq!((g.medkits, g.snacks), (MAX_ITEMS, 3));
+        assert_eq!(g.wardrobe, 1, "bits inconnus retirés, tenue 0 toujours là");
+        assert_eq!(g.outfit, 0);
+        let worn = Gear {
+            wardrobe: 0b101,
+            outfit: 2,
+            ..Gear::default()
+        }
+        .sanitized();
+        assert_eq!(worn.outfit, 2);
+        assert!(worn.owns_outfit(2) && !worn.owns_outfit(1));
+        let not_owned = Gear {
+            outfit: 3,
+            ..Gear::default()
+        }
+        .sanitized();
+        assert_eq!(not_owned.outfit, 0, "on ne porte pas ce qu'on n'a pas");
     }
 
     #[test]
