@@ -68,6 +68,10 @@ impl Plugin for CorePlugin {
             .init_resource::<SessionClock>()
             .init_resource::<SessionScore>()
             .init_resource::<WantedLevel>()
+            .init_resource::<TrafficLights>()
+            .add_systems(Update, |time: Res<Time>, mut l: ResMut<TrafficLights>| {
+                l.time += time.delta_secs();
+            })
             .register_type::<WantedLevel>()
             .insert_resource(GameRng::from_clock())
             .configure_sets(
@@ -80,6 +84,48 @@ impl Plugin for CorePlugin {
                 )
                     .chain(),
             );
+    }
+}
+
+/// Couleur d'un feu tricolore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalPhase {
+    Green,
+    Orange,
+    Red,
+}
+
+/// Cycle d'un carrefour (s) : groupe 0 vert, orange, tout rouge, groupe 1 vert, orange, tout rouge.
+pub const SIGNAL_GREEN: f32 = 16.0;
+pub const SIGNAL_ORANGE: f32 = 3.0;
+pub const SIGNAL_ALL_RED: f32 = 1.0;
+pub const SIGNAL_PERIOD: f32 = 2.0 * (SIGNAL_GREEN + SIGNAL_ORANGE + SIGNAL_ALL_RED);
+
+/// Couleur du feu du groupe d'approches `group` (0 ou 1) à l'instant `t`.
+/// Deux groupes qui se croisent ne sont jamais verts en même temps.
+pub fn signal_phase(t: f32, group: u8) -> SignalPhase {
+    let half = SIGNAL_GREEN + SIGNAL_ORANGE + SIGNAL_ALL_RED;
+    let local = (t + f32::from(group) * half).rem_euclid(SIGNAL_PERIOD);
+    if local < SIGNAL_GREEN {
+        SignalPhase::Green
+    } else if local < SIGNAL_GREEN + SIGNAL_ORANGE {
+        SignalPhase::Orange
+    } else {
+        SignalPhase::Red
+    }
+}
+
+/// Horloge des feux, lue par le décor (P28) et par le trafic (P34). Chaque nœud a un
+/// décalage propre pour que les carrefours ne changent pas tous en même temps.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct TrafficLights {
+    pub time: f32,
+}
+
+impl TrafficLights {
+    /// Couleur du feu d'un carrefour (`node` : nœud du graphe) pour un groupe d'approches.
+    pub fn phase(&self, node: u32, group: u8) -> SignalPhase {
+        signal_phase(self.time + node as f32 * 7.3, group)
     }
 }
 
@@ -235,4 +281,31 @@ pub struct SessionScore {
 #[derive(Message, Debug, Clone, Copy)]
 pub struct CarDelivered {
     pub value: u32,
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    #[test]
+    fn signal_cycle_is_exclusive_and_periodic() {
+        let mut t = 0.0;
+        while t < 3.0 * SIGNAL_PERIOD {
+            let (a, b) = (signal_phase(t, 0), signal_phase(t, 1));
+            assert!(
+                !(a == SignalPhase::Green && b != SignalPhase::Red),
+                "vert contre non-rouge à t = {t}"
+            );
+            assert!(!(b == SignalPhase::Green && a != SignalPhase::Red));
+            assert_eq!(a, signal_phase(t + SIGNAL_PERIOD, 0));
+            t += 0.25;
+        }
+        assert_eq!(signal_phase(0.0, 0), SignalPhase::Green);
+        assert_eq!(signal_phase(SIGNAL_GREEN + 0.5, 0), SignalPhase::Orange);
+        assert_eq!(
+            signal_phase(SIGNAL_GREEN + SIGNAL_ORANGE + 0.5, 0),
+            SignalPhase::Red
+        );
+        assert_eq!(signal_phase(SIGNAL_PERIOD / 2.0, 1), SignalPhase::Green);
+    }
 }

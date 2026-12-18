@@ -268,7 +268,7 @@ pub fn junctions(graph: &RoadGraph) -> Vec<([f32; 2], f32)> {
         .collect()
 }
 
-fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(super) fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
@@ -348,7 +348,7 @@ pub fn road_lines(roads: &[Road], junctions: &[([f32; 2], f32)]) -> Vec<Quad> {
 }
 
 /// Projection de `p` sur le segment `a` → `b` : (point, distance).
-fn project(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> ([f32; 2], f32) {
+pub(super) fn project(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> ([f32; 2], f32) {
     let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
     let l2 = (dx * dx + dz * dz).max(1e-9);
     let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / l2).clamp(0.0, 1.0);
@@ -390,7 +390,7 @@ pub fn zebra(roads: &[Road], p: [f32; 2]) -> Vec<Quad> {
 }
 
 /// Point et direction (unitaire) à la distance `s` le long de la polyligne.
-fn point_at(points: &[[f32; 2]], s: f32) -> Option<([f32; 2], [f32; 2])> {
+pub(super) fn point_at(points: &[[f32; 2]], s: f32) -> Option<([f32; 2], [f32; 2])> {
     let mut left = s;
     for w in points.windows(2) {
         let len = dist(w[0], w[1]);

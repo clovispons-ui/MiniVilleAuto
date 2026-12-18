@@ -7,6 +7,7 @@ mod debug;
 mod facade;
 mod geometry;
 mod landmarks;
+mod props;
 mod quality;
 mod roads;
 mod roof;
@@ -29,7 +30,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use geometry::{MeshData, chunk_of, ring_centroid};
 use mapgen::types::MapFile;
 
-use crate::core::{AppState, GameLayer, MapData, RoadGraph};
+use crate::core::{AppState, GameLayer, MapData, RoadGraph, SignalPhase, TrafficLights};
 
 /// Marque les murs invisibles des bords : la caméra les ignore (elle ne heurte que les bâtiments).
 #[derive(Component)]
@@ -97,7 +98,7 @@ impl Plugin for MapPlugin {
         app.init_resource::<Quality>()
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
-            .add_systems(Update, apply_quality)
+            .add_systems(Update, (apply_quality, update_lenses))
             // Une seule fois : revenir au menu ou dans `Playing` (nouvelle session) garde la map.
             .add_systems(
                 OnTransition {
@@ -111,6 +112,39 @@ impl Plugin for MapPlugin {
             Update,
             (debug::toggle_graph, debug::draw_graph).run_if(in_state(AppState::Playing)),
         );
+    }
+}
+
+/// Lentille d'un feu tricolore : sa couleur suit `TrafficLights` (nœud et groupe d'approches).
+#[derive(Component)]
+struct SignalLens {
+    node: u32,
+    group: u8,
+}
+
+/// Les trois matériaux d'une lentille (rouge, orange, vert), sans éclairage.
+#[derive(Resource)]
+struct LensMaterials([Handle<StandardMaterial>; 3]);
+
+fn lens_index(p: SignalPhase) -> usize {
+    match p {
+        SignalPhase::Red => 0,
+        SignalPhase::Orange => 1,
+        SignalPhase::Green => 2,
+    }
+}
+
+fn update_lenses(
+    lights: Res<TrafficLights>,
+    mats: Option<Res<LensMaterials>>,
+    mut lenses: Query<(&SignalLens, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    let Some(mats) = mats else { return };
+    for (lens, mut m) in &mut lenses {
+        let want = &mats.0[lens_index(lights.phase(lens.node, lens.group))];
+        if m.0 != *want {
+            m.0 = want.clone();
+        }
     }
 }
 
@@ -264,6 +298,7 @@ fn spawn_map(
     );
     let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
     let (curb, marking) = (mat(CURB_COLOR), mat(MARKING_COLOR));
+    let decor = mat(Color::WHITE); // décor : couleurs de sommet
     let mut textured = |rel: &str, tint| {
         materials.add(StandardMaterial {
             base_color: tint,
@@ -428,6 +463,40 @@ fn spawn_map(
         quads.len() - lines - stripes,
         started.elapsed().as_secs_f64() * 1000.0
     );
+
+    // Décor (P28) : arbres, lampadaires, bancs, abribus, mâts de feux, fusionnés par chunk
+    // (couleurs de sommet, un seul matériau). Les lentilles des feux sont des entités à part.
+    let props = props::build(&map);
+    let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();
+    for ((cx, cz), d) in props.chunks {
+        spawn(&format!("Props {cx},{cz}"), d, &decor, true);
+    }
+    let lens_mats = ["#e02020", "#f0a000", "#20d040"].map(|hex| {
+        let c = Srgba::hex(hex).expect("couleur de feu");
+        materials.add(StandardMaterial {
+            base_color: c.into(),
+            emissive: LinearRgba::from(c) * 2.0,
+            unlit: true,
+            ..default()
+        })
+    });
+    let lens_mesh = meshes.add(Cuboid::new(0.2, 0.2, 0.04));
+    for l in &props.lenses {
+        commands.spawn((
+            Name::new("Signal lens"),
+            SignalLens {
+                node: l.node,
+                group: l.group,
+            },
+            Mesh3d(lens_mesh.clone()),
+            MeshMaterial3d(lens_mats[0].clone()),
+            Transform::from_translation(Vec3::from(l.pos))
+                .with_rotation(Quat::from_rotation_y(l.yaw)),
+            NotShadowCaster,
+        ));
+    }
+    commands.insert_resource(LensMaterials(lens_mats));
+    info!("décor : {tris} triangles, {} feux", props.lenses.len());
 
     // Murs invisibles : couche Building (tout le monde s'y cogne), marqués `Boundary`.
     if let Some(c) = boundary {
