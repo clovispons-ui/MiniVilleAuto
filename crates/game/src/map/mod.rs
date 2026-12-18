@@ -13,6 +13,7 @@ mod roads;
 mod roof;
 mod shops;
 
+pub(crate) use facade::mip_chain;
 pub use quality::{Quality, Sun, fog_end};
 use quality::{apply_quality, spawn_lights};
 

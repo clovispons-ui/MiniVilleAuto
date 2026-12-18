@@ -35,7 +35,7 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
 /// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
 /// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 5] = [
+const SPOTS: [(&str, Vec3, Vec3); 7] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -61,6 +61,18 @@ const SPOTS: [(&str, Vec3, Vec3); 5] = [
         "Vitrines (place Abel-Surchamp)",
         Vec3::new(-138.1, 1.8, 12.5),
         Vec3::new(-118.4, 2.3, -9.1),
+    ),
+    // Les 6e et 7e (P31) regardent des voitures garées : voiture de course et sportive côte à côte,
+    // puis camionnette. Les positions viennent du tirage à graine fixe du stationnement.
+    (
+        "Voitures de luxe",
+        Vec3::new(-463.0, 1.6, -253.0),
+        Vec3::new(-472.0, 0.7, -263.5),
+    ),
+    (
+        "Camionnette",
+        Vec3::new(292.0, 1.6, 76.0),
+        Vec3::new(286.4, 0.9, 70.0),
     ),
 ];
 

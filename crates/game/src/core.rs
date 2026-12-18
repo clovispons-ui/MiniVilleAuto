@@ -180,6 +180,16 @@ pub enum VehicleKind {
     Sedan,
     Suv,
     Police,
+    /// Berline sportive.
+    Sports,
+    /// SUV de luxe.
+    LuxurySuv,
+    /// Voiture de course (la plus rare et la plus chère).
+    Race,
+    Taxi,
+    /// Camionnette.
+    Van,
+    Truck,
 }
 
 /// Une voiture ; `value` = prix de recel (utilisé par la session, P15).

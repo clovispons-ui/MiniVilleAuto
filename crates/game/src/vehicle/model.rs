@@ -38,6 +38,43 @@ pub const POLICE: CarModel = CarModel {
     scale: 1.3,
 };
 
+pub const SPORTS: CarModel = CarModel {
+    path: "models/cars/sedan-sports.glb",
+    min: Vec3::new(-0.65, 0.0, -1.3),
+    max: Vec3::new(0.65, 1.1, 1.25),
+    scale: 1.2,
+};
+pub const LUXURY_SUV: CarModel = CarModel {
+    path: "models/cars/suv-luxury.glb",
+    min: Vec3::new(-0.75, 0.0, -1.4),
+    max: Vec3::new(0.75, 1.3, 1.45),
+    scale: 1.45,
+};
+pub const RACE: CarModel = CarModel {
+    path: "models/cars/race.glb",
+    min: Vec3::new(-0.65, 0.0, -1.28),
+    max: Vec3::new(0.65, 0.73, 1.28),
+    scale: 1.3,
+};
+pub const TAXI: CarModel = CarModel {
+    path: "models/cars/taxi.glb",
+    min: Vec3::new(-0.75, 0.0, -1.4),
+    max: Vec3::new(0.75, 1.5, 1.35),
+    scale: 1.3,
+};
+pub const VAN: CarModel = CarModel {
+    path: "models/cars/van.glb",
+    min: Vec3::new(-0.75, 0.0, -1.4),
+    max: Vec3::new(0.75, 1.35, 1.35),
+    scale: 1.5,
+};
+pub const TRUCK: CarModel = CarModel {
+    path: "models/cars/truck.glb",
+    min: Vec3::new(-0.75, 0.0, -1.5),
+    max: Vec3::new(0.75, 1.3, 1.45),
+    scale: 1.55,
+};
+
 impl CarModel {
     /// Dimensions du collider cuboïde (largeur × hauteur × longueur, m) = boîte du modèle à l'échelle.
     pub const fn size(&self) -> Vec3 {
@@ -78,7 +115,9 @@ mod tests {
     /// roues sur le bas du collider, avant du modèle (+Z fichier) vers -Z.
     #[test]
     fn model_box_matches_collider() {
-        for m in [HATCHBACK, SEDAN, SUV, POLICE] {
+        for m in [
+            HATCHBACK, SEDAN, SUV, POLICE, SPORTS, LUXURY_SUV, RACE, TAXI, VAN, TRUCK,
+        ] {
             let tf = m.local_transform();
             let half = m.size() / 2.0;
             let lo = tf.transform_point(m.min);

@@ -1,12 +1,14 @@
 //! Voitures : contrôleur arcade sur un corps rigide avian, voitures garées et vol (`parked`).
 
+mod catalog;
 mod control;
 pub mod model;
+mod paint;
 mod parked;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
-pub use control::VehicleTuning;
+pub use control::{Handling, VehicleTuning};
 use control::{nearest_road_dir, nearest_road_point, step_lateral, step_speed, yaw_rate};
 
 use crate::core::{
@@ -22,7 +24,10 @@ pub struct VehiclePlugin;
 impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VehicleTuning>()
+            .init_resource::<paint::PaintCache>()
+            .add_observer(paint::apply_paint)
             .register_type::<VehicleTuning>()
+            .register_type::<Handling>()
             .register_type::<Vehicle>()
             .register_type::<VehicleInput>()
             // Pas de gravité : terrain plat, tout est verrouillé en Y.
@@ -159,12 +164,14 @@ fn drive(
     mut cars: Query<(
         &Transform,
         &VehicleInput,
+        Option<&Handling>,
         &mut LinearVelocity,
         &mut AngularVelocity,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (tf, input, mut lin, mut ang) in &mut cars {
+    for (tf, input, handling, mut lin, mut ang) in &mut cars {
+        let tuning = tuning.with(&handling.copied().unwrap_or_default());
         let (fwd, right) = (*tf.forward(), *tf.right());
         let vf = step_speed(lin.dot(fwd), input.throttle, input.handbrake, dt, &tuning);
         let vl = step_lateral(lin.dot(right), input.handbrake, dt, &tuning);

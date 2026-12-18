@@ -57,6 +57,52 @@ impl Default for VehicleTuning {
     }
 }
 
+/// Caractère d'un modèle de voiture : multiplicateurs appliqués aux réglages de base
+/// (`VehicleTuning`). Tout à 1 = la voiture de référence (citadine). Une voiture sans
+/// `Handling` (la police) conduit comme la référence.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct Handling {
+    /// Vitesse maximale (avant et arrière).
+    pub speed: f32,
+    /// Accélération du moteur.
+    pub accel: f32,
+    /// Puissance de freinage.
+    pub brake: f32,
+    /// Adhérence latérale.
+    pub grip: f32,
+    /// Vitesse de rotation maximale (maniabilité).
+    pub steer: f32,
+}
+
+impl Default for Handling {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            accel: 1.0,
+            brake: 1.0,
+            grip: 1.0,
+            steer: 1.0,
+        }
+    }
+}
+
+impl VehicleTuning {
+    /// Réglages d'une voiture précise : les réglages de base multipliés par son `Handling`.
+    pub fn with(&self, h: &Handling) -> Self {
+        Self {
+            max_speed: self.max_speed * h.speed,
+            max_reverse: self.max_reverse * h.speed,
+            engine_accel: self.engine_accel * h.accel,
+            reverse_accel: self.reverse_accel * h.accel,
+            brake_decel: self.brake_decel * h.brake,
+            grip: self.grip * h.grip,
+            max_yaw_rate: self.max_yaw_rate * h.steer,
+            ..self.clone()
+        }
+    }
+}
+
 /// En dessous de cette vitesse (m/s), on considère la voiture à l'arrêt : pas de « freinage ».
 const STOP_EPS: f32 = 0.3;
 
@@ -151,6 +197,41 @@ mod tests {
 
     fn t() -> VehicleTuning {
         VehicleTuning::default()
+    }
+
+    #[test]
+    fn default_handling_changes_nothing() {
+        let base = t();
+        let same = base.with(&Handling::default());
+        assert_eq!(format!("{base:?}"), format!("{same:?}"));
+    }
+
+    /// Une sportive atteint 18 m/s en quelques secondes ; un camion plafonné à 16,5 m/s n’y arrive jamais.
+    #[test]
+    fn handling_separates_fast_and_slow_cars() {
+        let fast = t().with(&Handling {
+            speed: 1.6,
+            accel: 1.9,
+            ..default()
+        });
+        let slow = t().with(&Handling {
+            speed: 0.75,
+            accel: 0.55,
+            ..default()
+        });
+        let time_to = |t: &VehicleTuning| {
+            let mut v = 0.0;
+            for i in 0..64 * 60 {
+                v = step_speed(v, 1.0, false, DT, t);
+                if v >= 18.0 {
+                    return Some(i);
+                }
+            }
+            None
+        };
+        assert!(time_to(&fast).unwrap() < 64 * 4);
+        assert!(time_to(&slow).is_none(), "le camion ne dépasse pas 18 m/s");
+        assert!(fast.max_speed > t().max_speed && slow.max_speed < t().max_speed);
     }
 
     #[test]

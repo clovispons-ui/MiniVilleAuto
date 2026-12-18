@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P30 mergé).
+Dernière mise à jour : 18/12/2026 (P31 mergé).
 
 ## Prompts
 
@@ -37,7 +37,7 @@ Dernière mise à jour : 18/12/2026 (P30 mergé).
 | P28 | Végétation et mobilier | mergé (18/12/2026) |
 | P29 | Vitrines, enseignes, police de caractères | mergé (18/12/2026) |
 | P30 | Jour/nuit et météo | mergé (18/12/2026) |
-| P31 | Catalogue de véhicules et marques inventées | à faire |
+| P31 | Catalogue de véhicules et marques inventées | mergé (18/12/2026) |
 | P32 | Sensations de conduite et dégâts | à faire |
 | P33 | Minimap, carte, GPS | à faire |
 | P34 | Trafic | à faire |
@@ -65,6 +65,41 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P31 — Catalogue de véhicules et marques inventées
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+### Fait
+
+- **Modèles** (Kenney Car Kit, CC0, fournis par l'humain dans `~/Téléchargements`) : 6 nouveaux `.glb` dans `assets/models/cars/` : `sedan-sports` (sportive), `suv-luxury` (SUV de luxe), `race` (voiture de course), `taxi`, `van` (camionnette), `truck` (camion). Pas de moto dans le kit. `colormap.png` est identique à celui déjà dans le dépôt. `ambulance` n'est pas copiée (rien ne s'en sert avant P33/P34). Boîtes englobantes lues dans les accesseurs `POSITION` ; le test `model_box_matches_collider` couvre maintenant les 10 modèles.
+- `core.rs` (**changement signalé**, ajout seulement) : `VehicleKind` gagne `Sports`, `LuxurySuv`, `Race`, `Taxi`, `Van`, `Truck`.
+- `vehicle/catalog.rs` (nouveau, pur, 7 tests) : 6 marques inventées avec leur couleur signature (Aurelle rouge, Corvane bleu, Sylvane vert, Orvik orange, Brézan jaune, Tavel argent) et 10 modèles `Spec` (marque + nom, type, modèle glTF, valeur de recel, `Handling`, poids de tirage « ordinaire » et « chic »). Valeurs de recel : citadine 800/900, taxi 1 200, berline 1 500, camionnette 2 000, SUV 2 500, camion 3 000, sportive 6 000, SUV de luxe 8 000, voiture de course 15 000 €.
+- **Conduite par modèle** : `VehicleTuning` reste la ressource de réglages de base ; le composant `Handling` (vitesse, accélération, freinage, adhérence, maniabilité : des multiplicateurs) la module voiture par voiture (`VehicleTuning::with`). `drive` lit `Option<&Handling>` : une voiture sans `Handling` (la police) conduit comme avant, rien ne se fige. Voiture de course ×1,6 en vitesse (35 m/s) et ×1,9 à l'accélération ; camionnette ×0,85 / ×0,7 ; camion ×0,75 / ×0,55 (16,5 m/s). Testé.
+- **Peinture** (`vehicle/paint.rs`, 2 tests) : `repaint` recolore les 8 cases de carrosserie de la palette Kenney (colonnes 3, 4, 6 et 7, lignes 2 et 3), en gardant le dégradé de chaque case (couleur × luminance du pixel / luminance moyenne de la colonne). Gris, vitres, pneus, feux et le blanc de la police ne changent jamais (testé octet par octet). Une image recolorée et ses mipmaps par couleur de la palette (6 marques + blanc, noir, gris = 9 images au plus), un matériau par (matériau d'origine, couleur), partagés par toutes les voitures de cette couleur. Un observateur `WorldInstanceReady` remplace les matériaux quand la scène est chargée. Le taxi garde son jaune d'origine ; la police garde sa livrée.
+- **Quartiers** : `Chic::at(pos)` vaut 1 à moins de 40 m de la place, de la mairie, d'une banque ou d'un quai (arêtes des polygones d'eau, hors arêtes de coupe de la zone), 0 à plus de 150 m. Les poids de tirage vont de « ordinaire » à « chic » avec cette valeur : la voiture de course est quasi absente d'un quartier ordinaire (< 1 %) et 3 fois plus fréquente que la sportive en quartier chic. 60 % des voitures prennent la couleur de leur marque, 40 % un neutre. Tirage à graine fixe : la même ville à chaque partie.
+- `hud/bench.rs` : 6e et 7e endroits (voiture de course garée, camionnette), captures `target/bench/6.png` et `7.png`.
+
+### Chiffres
+
+72 voitures garées (80 places, 8 retirées par bâtiments, bords ou apparition, comme avant le prompt). Répartition : Pia 13, Vela 11, Altis 12, Terra 13, Tavel Cité 7, Fret 4, Royal 5, Cargo 2, Cité Taxi 2, R1 3.
+
+### Banc (`--release`, `--hour=12`)
+
+60 fps moyens aux 7 endroits (machine plafonnée), draw calls 8 à 11 (jusqu'à 63 sous la pluie, une run aléatoire : les gouttes). Aucun A/B entrelacé main / P31 n'a été fait : le coût attendu est faible (un matériau par couleur de palette), mais non mesuré.
+
+### À valider par l'humain
+
+- Conduire une sportive, la voiture de course, la camionnette et le camion : l'écart de vitesse, d'accélération et de maniabilité doit se sentir. Les réglages sont dans `catalog::SPECS` (multiplicateurs).
+- Les voitures de luxe doivent se concentrer vers la place Abel-Surchamp, la mairie, les banques et les quais.
+
+### Problèmes connus
+
+- Le son du moteur sature trop tôt pour les voitures rapides : `ENGINE_TOP_SPEED` (audio) reste à 22 m/s, hors périmètre de P31.
+- La police n'a pas de `Handling` propre (comportement de la citadine) ; elle ne suit pas le catalogue.
+- Camionnette et camion (4 à 5 m) sont plus longs que l'écart minimal entre places (5 m entre centres) : un voisin peut se chevaucher et être repoussé par la physique au départ. Rares (2 à 4 par ville).
+- La peinture se fait quand la scène est chargée : une voiture peut apparaître une image avec la couleur d'origine du modèle.
+- Quartier chic : calculé sur les repères disponibles (places, mairie, banques, eau) ; pas de notion d'« hôtel particulier ».
 
 ## P30 — Jour/nuit et météo
 

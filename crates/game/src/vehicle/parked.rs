@@ -5,45 +5,44 @@ use bevy::prelude::*;
 use mapgen::parking::{self, overlaps_building, parking_spots};
 
 use super::car_physics;
-use super::model::{self, CarModel};
+use super::catalog::{self, Chic, SPECS};
+use super::paint::Paint;
 use crate::core::{
     CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Parked, RoadGraph, Stolen,
-    Vehicle, VehicleInput, VehicleKind, XorShift64,
+    Vehicle, VehicleInput, XorShift64,
 };
 
-/// Un type de voiture garée et son modèle glTF.
-struct Model {
-    kind: VehicleKind,
-    name: &'static str,
-    value: u32,
-    model: CarModel,
-    /// Part de ce modèle parmi les voitures garées.
-    share: f32,
+/// Chic des quartiers : place, mairie, banques et quais (bords de l'eau, hors bords de zone).
+fn chic_of(map: &MapData) -> Chic {
+    let mut chic = Chic::default();
+    chic.points.extend(
+        map.landmarks
+            .iter()
+            .filter(|l| matches!(l.kind.as_str(), "square" | "townhall"))
+            .map(|l| l.pos),
+    );
+    chic.points
+        .extend(map.pois.iter().filter(|p| p.kind == "bank").map(|p| p.pos));
+    // Les anneaux d'eau sont coupés sur la zone des données : on ignore les arêtes de coupe.
+    let (lo, hi) = (map.data_bbox.min, map.data_bbox.max);
+    let on_cut = |a: [f32; 2], b: [f32; 2]| {
+        (0..2).any(|k| {
+            [lo[k], hi[k]]
+                .iter()
+                .any(|&e| (a[k] - e).abs() < 0.5 && (b[k] - e).abs() < 0.5)
+        })
+    };
+    for area in &map.water {
+        let ring = &area.outer;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            if !on_cut(a, b) {
+                chic.edges.push((a, b));
+            }
+        }
+    }
+    chic
 }
-
-const MODELS: [Model; 3] = [
-    Model {
-        kind: VehicleKind::City,
-        name: "Citadine",
-        value: 800,
-        model: model::HATCHBACK,
-        share: 0.45,
-    },
-    Model {
-        kind: VehicleKind::Sedan,
-        name: "Berline",
-        value: 1500,
-        model: model::SEDAN,
-        share: 0.35,
-    },
-    Model {
-        kind: VehicleKind::Suv,
-        name: "SUV",
-        value: 2500,
-        model: model::SUV,
-        share: 0.20,
-    },
-];
 
 /// Amortissement d'une voiture garée (1/s) : on la pousse, elle s'arrête vite.
 const PARKED_LINEAR_DAMPING: f32 = 4.0;
@@ -71,7 +70,7 @@ pub(super) struct Alarm {
 #[derive(Component)]
 pub(super) struct Hazard(Entity);
 
-/// Une voiture glTF par place libre. Les scènes et la barre des feux sont partagées par modèle.
+/// Une voiture glTF par place libre, tirée dans le catalogue selon le chic du quartier.
 pub(super) fn spawn_parked(
     mut commands: Commands,
     map: Res<MapData>,
@@ -89,20 +88,15 @@ pub(super) fn spawn_parked(
 
     // Modèles tirés avec une graine fixe : la même ville à chaque partie.
     let mut rng = XorShift64::new(parking::SEED ^ 0xCA75);
+    let chic = chic_of(&map);
     let spots = parking_spots(&graph, parking::SEED);
     let total = spots.len();
     let mut spawned = 0;
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     for spot in spots {
-        let roll = rng.next_f32();
-        let mut acc = 0.0;
-        let i = MODELS
-            .iter()
-            .position(|m| {
-                acc += m.share;
-                roll < acc
-            })
-            .unwrap_or(MODELS.len() - 1);
-        let m = &MODELS[i];
+        let chic = chic.at(spot.pos);
+        let m = &SPECS[catalog::pick_spec(&SPECS, chic, rng.next_f32())];
+        let paint = catalog::pick_paint(m.brand, rng.next_f32(), rng.next_f32());
         let size = m.model.size();
         let half = [size.x / 2.0, size.z / 2.0];
         let [x, z] = spot.pos;
@@ -113,6 +107,7 @@ pub(super) fn spawn_parked(
         {
             continue;
         }
+        *kinds.entry(m.full_name()).or_default() += 1;
         let [dx, dz] = spot.dir;
         let y = (HAZARD_HEIGHT - 0.5) * size.y;
         let hazard =
@@ -131,11 +126,12 @@ pub(super) fn spawn_parked(
                 .id();
         commands
             .spawn((
-                Name::new(m.name),
+                Name::new(m.full_name()),
                 Vehicle {
                     kind: m.kind,
                     value: m.value,
                 },
+                m.handling,
                 Parked,
                 Transform::from_xyz(x, size.y / 2.0, z).looking_to(Vec3::new(dx, 0.0, dz), Vec3::Y),
                 Visibility::default(),
@@ -145,9 +141,15 @@ pub(super) fn spawn_parked(
                 Hazard(hazard),
             ))
             .add_child(hazard)
-            .with_child(m.model.scene(&assets));
+            .with_children(|car| {
+                let mut scene = car.spawn(m.model.scene(&assets));
+                if m.paintable {
+                    scene.insert(Paint(paint));
+                }
+            });
         spawned += 1;
     }
+    info!("catalogue : {kinds:?}");
     info!(
         "{spawned} voitures garées ({} places retirées : bâtiment, bord ou apparition)",
         total - spawned
