@@ -5,6 +5,7 @@
 mod banner;
 mod bench;
 mod fps;
+mod health;
 mod menu;
 mod minimap;
 mod session;
@@ -91,6 +92,7 @@ impl Plugin for HudPlugin {
                 (
                     banner::update_banner,
                     session::update_session_hud,
+                    health::update_health,
                     street::update_street,
                 )
                     .in_set(crate::core::GameSet::Ui)
@@ -107,6 +109,7 @@ fn spawn_hud(mut commands: Commands) {
     stars::spawn_stars(&mut commands, MARGIN);
     banner::spawn_banner(&mut commands);
     session::spawn_session_hud(&mut commands, MARGIN);
+    health::spawn_health(&mut commands, MARGIN);
     street::spawn_street(&mut commands);
     let font = TextFont {
         font_size: FontSize::Px(FONT_SIZE),

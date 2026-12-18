@@ -16,7 +16,7 @@ use logic::{
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Player, PlayerBusted, PlayerMode, RoadGraph, Stolen, Traffic, Vehicle,
+    Player, PlayerAction, PlayerBusted, PlayerMode, Pose, RoadGraph, Stolen, Traffic, Vehicle,
 };
 use crate::interior::shop::OUTFITS;
 use crate::session::estate::Gear;
@@ -53,6 +53,10 @@ const MODEL_PATH: &str = "models/character/character.glb";
 const CLIP_IDLE: usize = 1;
 const CLIP_WALK: usize = 2;
 const CLIP_RUN: usize = 3;
+const CLIP_DIE: usize = 6;
+const CLIP_PUNCH_RIGHT: usize = 16;
+const CLIP_PUNCH_LEFT: usize = 17;
+const CLIP_KICK: usize = 18;
 /// Le modèle mesure 2,7 unités (pieds à 0, haut de la tête à 2,7) : mis à la hauteur du collider.
 const MODEL_SCALE: f32 = HEIGHT / 2.7;
 /// Vitesse « naturelle » d'un cycle (m/s) : un pied posé balaie 2·L·sin(θ) par demi-cycle,
@@ -103,11 +107,25 @@ impl Default for OrbitCamera {
 struct PlayerAnims {
     graph: Handle<AnimationGraph>,
     nodes: [AnimationNodeIndex; 3],
+    /// Clips d'action (P41) : poing droit, poing gauche, coup de pied, mort.
+    actions: [AnimationNodeIndex; 4],
 }
 
 impl PlayerAnims {
     fn node(&self, gait: Gait) -> AnimationNodeIndex {
         self.nodes[gait as usize]
+    }
+
+    /// Clip d'une pose de combat (`None` pour la pose libre).
+    fn action(&self, pose: Pose) -> Option<AnimationNodeIndex> {
+        let i = match pose {
+            Pose::Free => return None,
+            Pose::PunchRight => 0,
+            Pose::PunchLeft => 1,
+            Pose::Kick => 2,
+            Pose::Down => 3,
+        };
+        Some(self.actions[i])
     }
 }
 
@@ -117,6 +135,7 @@ struct PlayerModel {
     yaw: f32,
     gait: Gait,
     alpha: f32,
+    pose: Pose,
 }
 
 /// Marque l'entité de la scène qui porte l'`AnimationPlayer` du personnage.
@@ -211,11 +230,19 @@ fn spawn_player(
     cam.yaw = (-dx).atan2(-dz);
     cam.focus = pos;
     let clip = |i| assets.load(GltfAssetLabel::Animation(i).from_asset(MODEL_PATH));
-    let (graph, nodes) =
-        AnimationGraph::from_clips([clip(CLIP_IDLE), clip(CLIP_WALK), clip(CLIP_RUN)]);
+    let (graph, nodes) = AnimationGraph::from_clips([
+        clip(CLIP_IDLE),
+        clip(CLIP_WALK),
+        clip(CLIP_RUN),
+        clip(CLIP_PUNCH_RIGHT),
+        clip(CLIP_PUNCH_LEFT),
+        clip(CLIP_KICK),
+        clip(CLIP_DIE),
+    ]);
     commands.insert_resource(PlayerAnims {
         graph: graphs.add(graph),
         nodes: [nodes[0], nodes[1], nodes[2]],
+        actions: [nodes[3], nodes[4], nodes[5], nodes[6]],
     });
     let yaw = cam.yaw;
     let model = (
@@ -224,6 +251,7 @@ fn spawn_player(
             yaw,
             gait: Gait::Idle,
             alpha: 1.0,
+            pose: Pose::Free,
         },
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL_PATH))),
         model_transform(yaw),
@@ -285,16 +313,38 @@ fn start_animation(
 
 /// Allure selon la vitesse réelle (fondu de `ANIM_BLEND`), lecture calée sur la vitesse pour
 /// ne pas glisser, et rotation du modèle vers sa direction de déplacement.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn animate_player(
     time: Res<Time>,
     mode: Res<State<PlayerMode>>,
     anims: Option<Res<PlayerAnims>>,
+    action: Res<PlayerAction>,
+    cam: Res<OrbitCamera>,
     body: Single<&LinearVelocity, With<Player>>,
     model: Single<(&mut Transform, &mut PlayerModel)>,
     mut animators: Query<(&mut AnimationPlayer, &mut AnimationTransitions), With<PlayerAnimator>>,
 ) {
     let Some(anims) = anims else { return };
     let (mut tf, mut model) = model.into_inner();
+    // Coup ou chute (P41) : le clip d'action joue une fois, face à la caméra pour un coup.
+    if action.pose != Pose::Free {
+        if matches!(action.pose, Pose::PunchRight | Pose::PunchLeft | Pose::Kick) {
+            model.yaw = ease_angle(model.yaw, cam.yaw, TURN_RATE * 2.0, time.delta_secs());
+            tf.rotation = model_transform(model.yaw).rotation;
+        }
+        if model.pose != action.pose
+            && let Some(node) = anims.action(action.pose)
+        {
+            for (mut player, mut transitions) in &mut animators {
+                let a = transitions.play(&mut player, node, ANIM_BLEND / 2);
+                a.set_speed(1.4);
+            }
+        }
+        model.pose = action.pose;
+        return;
+    }
+    let from_action = model.pose != Pose::Free;
+    model.pose = Pose::Free;
     // En voiture, le corps désactivé garde sa dernière vitesse : on la compte nulle.
     let v = if *mode.get() == PlayerMode::OnFoot {
         body.0.with_y(0.0)
@@ -314,7 +364,7 @@ fn animate_player(
         Gait::Run => playback_rate(speed, RUN_CLIP_SPEED),
     };
     for (mut player, mut transitions) in &mut animators {
-        if gait != model.gait {
+        if gait != model.gait || from_action {
             transitions
                 .play(&mut player, anims.node(gait), ANIM_BLEND)
                 .repeat();
@@ -422,8 +472,13 @@ fn cursor_toggle(
 fn walk(
     keys: Res<ButtonInput<KeyCode>>,
     cam: Res<OrbitCamera>,
+    action: Res<PlayerAction>,
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
+    if action.pose == Pose::Down {
+        player.0 = Vec3::ZERO; // hors service : on ne bouge plus
+        return;
+    }
     let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
         keys.any_pressed(plus.iter().copied()) as i8 as f32
             - keys.any_pressed(minus.iter().copied()) as i8 as f32
@@ -654,6 +709,13 @@ mod tests {
         assert_eq!(name(CLIP_IDLE).as_deref(), Some("idle"));
         assert_eq!(name(CLIP_WALK).as_deref(), Some("walk"));
         assert_eq!(name(CLIP_RUN).as_deref(), Some("sprint"));
+        assert_eq!(name(CLIP_DIE).as_deref(), Some("die"));
+        assert_eq!(
+            name(CLIP_PUNCH_RIGHT).as_deref(),
+            Some("attack-melee-right")
+        );
+        assert_eq!(name(CLIP_PUNCH_LEFT).as_deref(), Some("attack-melee-left"));
+        assert_eq!(name(CLIP_KICK).as_deref(), Some("attack-kick-right"));
     }
 
     fn press_e(app: &mut App) {

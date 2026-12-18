@@ -1,6 +1,7 @@
 //! MiniVilleAuto : point d'entrée du jeu.
 
 mod audio;
+mod combat;
 mod core;
 mod hud;
 mod interior;
@@ -70,6 +71,7 @@ fn main() {
             traffic::TrafficPlugin,
             npc::NpcPlugin,
             interior::InteriorPlugin,
+            combat::CombatPlugin,
         ),
     ));
     if has("--low") {

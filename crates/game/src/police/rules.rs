@@ -46,6 +46,8 @@ pub fn apply_crime(
         CrimeKind::CarJack => state.stars.max(1),
         // Renverser un piéton : 1 étoile, et la 2e si on est déjà recherché.
         CrimeKind::RunOver => (state.stars + 1).clamp(1, 2).max(state.stars),
+        // Frapper un piéton : 1 étoile au moins, sans escalade.
+        CrimeKind::Assault => state.stars.max(1),
     };
     if stars > state.stars {
         // Le compte à rebours de décroissance repart du crime.
@@ -113,6 +115,13 @@ mod tests {
             t = next;
             busted
         })
+    }
+
+    #[test]
+    fn assault_gives_one_star_without_escalating() {
+        let stars = |s| apply_crime(at(s), CrimeKind::Assault, false, false).stars;
+        assert_eq!(stars(0), 1);
+        assert_eq!(stars(2), 2);
     }
 
     #[test]

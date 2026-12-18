@@ -1,0 +1,124 @@
+//! Barre de vie du joueur (P41), en bas à gauche : verte, puis orange, puis rouge.
+
+use bevy::prelude::*;
+
+use crate::core::{Health, Player};
+
+const WIDTH: f32 = 220.0;
+const HEIGHT: f32 = 18.0;
+const BOTTOM: f32 = 46.0;
+
+#[derive(Component)]
+pub(super) struct HealthBar;
+#[derive(Component)]
+pub(super) struct HealthFill;
+#[derive(Component)]
+pub(super) struct HealthText;
+
+pub(super) fn spawn_health(commands: &mut Commands, margin: f32) {
+    commands
+        .spawn((
+            Name::new("Barre de vie"),
+            HealthBar,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(margin),
+                bottom: Val::Px(BOTTOM),
+                width: Val::Px(WIDTH),
+                height: Val::Px(HEIGHT),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+            Visibility::Hidden,
+        ))
+        .with_children(|bar| {
+            bar.spawn((
+                HealthFill,
+                Node {
+                    width: percent(100),
+                    height: percent(100),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.2, 0.8, 0.3)),
+            ));
+            bar.spawn((
+                HealthText,
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(14.0),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(6.0),
+                    top: Val::Px(-1.0),
+                    ..default()
+                },
+            ));
+        });
+}
+
+/// Couleur de la barre selon la vie restante (de 0 à 1).
+pub fn bar_color(fraction: f32) -> Color {
+    if fraction > 0.5 {
+        Color::srgb(0.2, 0.8, 0.3)
+    } else if fraction > 0.25 {
+        Color::srgb(0.95, 0.6, 0.1)
+    } else {
+        Color::srgb(0.9, 0.15, 0.15)
+    }
+}
+
+pub(super) fn update_health(
+    player: Query<&Health, With<Player>>,
+    mut bar: Single<&mut Visibility, With<HealthBar>>,
+    mut fill: Single<(&mut Node, &mut BackgroundColor), With<HealthFill>>,
+    mut text: Single<&mut Text, With<HealthText>>,
+) {
+    let Ok(health) = player.single() else {
+        bar.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    bar.set_if_neq(Visibility::Inherited);
+    let f = health.fraction();
+    fill.0.width = percent(f * 100.0);
+    fill.1.set_if_neq(BackgroundColor(bar_color(f)));
+    let s = format!("PV {:.0}", health.hp.ceil());
+    if text.0 != s {
+        text.0 = s;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_goes_from_green_to_red() {
+        assert_eq!(bar_color(1.0), Color::srgb(0.2, 0.8, 0.3));
+        assert_eq!(bar_color(0.4), Color::srgb(0.95, 0.6, 0.1));
+        assert_eq!(bar_color(0.1), Color::srgb(0.9, 0.15, 0.15));
+    }
+
+    #[test]
+    fn fraction_is_clamped() {
+        assert_eq!(Health::full(100.0).fraction(), 1.0);
+        assert_eq!(
+            Health {
+                hp: -5.0,
+                max: 100.0
+            }
+            .fraction(),
+            0.0
+        );
+        assert_eq!(
+            Health {
+                hp: 25.0,
+                max: 100.0
+            }
+            .fraction(),
+            0.25
+        );
+    }
+}

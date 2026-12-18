@@ -64,6 +64,9 @@ impl Plugin for CorePlugin {
             .add_message::<PlayerBusted>()
             .add_message::<CarDelivered>()
             .add_message::<VehicleCrash>()
+            .add_message::<Damage>()
+            .init_resource::<PlayerAction>()
+            .register_type::<Health>()
             .register_type::<VehicleHealth>()
             .register_type::<Traffic>()
             .init_resource::<Money>()
@@ -268,6 +271,51 @@ pub struct ExitVehicleRequest;
 #[reflect(Component)]
 pub struct Parked;
 
+/// Points de vie (P41) : le joueur et les piétons. À 0, ils tombent.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct Health {
+    pub hp: f32,
+    pub max: f32,
+}
+
+impl Health {
+    pub fn full(max: f32) -> Self {
+        Self { hp: max, max }
+    }
+
+    /// Part de vie restante, de 0 à 1.
+    pub fn fraction(&self) -> f32 {
+        (self.hp / self.max).clamp(0.0, 1.0)
+    }
+}
+
+/// Un coup reçu : à qui, combien, et dans quelle direction (plan `[x, z]`, unitaire) il pousse.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct Damage {
+    pub target: Entity,
+    pub amount: f32,
+    pub dir: Vec2,
+}
+
+/// Ce que fait le joueur à pied en dehors de la marche : écrit par `combat`, lu par `player`
+/// pour jouer le bon clip d'animation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Pose {
+    #[default]
+    Free,
+    PunchRight,
+    PunchLeft,
+    Kick,
+    /// Hors service : le joueur est à terre jusqu'à la réapparition.
+    Down,
+}
+
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct PlayerAction {
+    pub pose: Pose,
+}
+
 /// Modèle et peinture d'une voiture du catalogue : indices dans `SPECS` et dans la palette.
 /// Sert à ranger la voiture au garage d'une planque et à la refaire apparaître à l'identique.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +338,8 @@ pub enum CrimeKind {
     CarJack,
     /// Piéton renversé (P35).
     RunOver,
+    /// Coup porté à un piéton (P41).
+    Assault,
 }
 
 /// Un crime vient d'être commis à `pos` ; `alarm` : une alarme s'est déclenchée.

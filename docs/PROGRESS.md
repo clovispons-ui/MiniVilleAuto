@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P40 mergé).
+Dernière mise à jour : 18/12/2026 (P41 mergé).
 
 ## Prompts
 
@@ -47,7 +47,7 @@ Dernière mise à jour : 18/12/2026 (P40 mergé).
 | P38 | Intérieurs | mergé (18/12/2026) |
 | P39 | Maison et garage du joueur | mergé (18/12/2026) |
 | P40 | Magasins, concession, carrosserie | mergé (18/12/2026) |
-| P41 | Santé, corps à corps, mort | à faire |
+| P41 | Santé, corps à corps, mort | mergé (18/12/2026) |
 | P42 | Armes à feu et visée | à faire |
 | P43 | IA de combat | à faire |
 | P44 | Police 5 étoiles | à faire |
@@ -58,13 +58,28 @@ Dernière mise à jour : 18/12/2026 (P40 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 40/50 (Avancement — projet : 80 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 41/50 (Avancement — projet : 82 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P41 — Santé, corps à corps, mort
+
+**Statut : mergé (18/12/2026)**, merge local sans push (décision de l'humain).
+
+- `core.rs` (petits ajouts signalés) : composant `Health { hp, max }`, message `Damage { target, amount, dir }`, ressource `PlayerAction { pose }` avec `Pose` (libre, poing droit, poing gauche, coup de pied, à terre), et `CrimeKind::Assault`.
+- `combat/rules.rs` (pur, 6 tests) : PV du joueur (100) et d'un piéton (30) ; poing (15 dégâts, 1,7 m, 0,45 s), coup de pied (25 dégâts, 2 m, 0,8 s) ; cône d'attaque (`in_reach`) ; soins (trousse +60, vivre +15) ; dégâts d'un choc de voiture au conducteur (au-delà de 9 m/s de variation de vitesse) et d'une voiture lancée sur le joueur à pied (au-delà de 5 m/s) ; frais d'hôpital (un cinquième de l'argent, 100 € au moins, jamais plus que ce qu'on a).
+- `combat/mod.rs` : **F ou clic gauche** = poing (droit, gauche, droit…), **X** = coup de pied (à pied, hors intérieur) ; le coup part à l'instant d'impact de l'animation, touche tout ce qui a de la vie dans le cône devant la caméra et chaque touché est une agression (`Assault` : 1 étoile au moins, sans escalade, règle ajoutée à `police/rules.rs` avec test). **H** utilise une trousse, **J** un vivre (à pied, blessé). À 0 PV : le joueur est éjecté de sa voiture s'il conduisait, tombe (clip `die`), bandeau « HORS SERVICE », fondu au noir à 1,6 s, réapparition à l'hôpital (`map.hospital`) à 2,4 s avec toute sa vie, frais d'hôpital prélevés et étoiles effacées, fin du fondu à 3,3 s.
+- `npc/mod.rs` : chaque piéton a 30 PV (`Health`). Un coup qui ne l'achève pas le fait fuir ; à 0 PV il tombe sur place (clip `die`, reculé de 0,6 m), reste à terre 14 s puis disparaît, comme un piéton renversé.
+- `player/mod.rs` : le graphe d'animation du joueur reçoit les clips `attack-melee-right`, `attack-melee-left`, `attack-kick-right` et `die` (indices vérifiés par le test existant) ; le modèle se tourne vers la caméra pendant un coup ; à terre, le joueur ne marche plus.
+- `hud/health.rs` : barre de vie en bas à gauche (verte, orange sous 50 %, rouge sous 25 %).
+- Tests : 248 au total (agression qui touche devant seulement, chaîne mort → hôpital → frais, soins, piéton qui fuit puis tombe).
+- Bench `--bench --no-vsync --hour=12` : pas de panique, 42 à 61 fps moyens.
+- Réglages : voir les constantes en haut de `combat/rules.rs` et `combat/mod.rs`.
+- Limites : seules les voitures et les chocs blessent le joueur (les piéton·ne·s ne ripostent pas, la police ne tire pas avant P42 et P44) ; pas de ragdoll ; le clic gauche peut aussi recapturer le curseur après Échap ; frapper depuis une voiture n'est pas possible ; pas de son de coup (ajouté avec les armes en P42).
 
 ## P40 — Magasins, concession, carrosserie
 

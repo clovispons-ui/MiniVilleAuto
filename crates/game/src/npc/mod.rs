@@ -10,8 +10,10 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 
+use crate::combat::rules::PED_HP;
 use crate::core::{
-    AppState, CrimeCommitted, CrimeKind, DrivenBy, GameRng, GameSet, MapData, Player, RoadGraph,
+    AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
+    Player, RoadGraph,
 };
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
 use rules::{
@@ -55,6 +57,8 @@ const LAUNCH_UP: f32 = 4.0;
 const LAUNCH_GRAVITY: f32 = 14.0;
 const LAUNCH_DRAG: f32 = 2.0;
 const DOWN_TIME: f32 = 14.0;
+/// Un piéton mis KO recule de cette distance (m) dans le sens du coup.
+const KNOCK_BACK: f32 = 0.6;
 /// Vivacité de la rotation du modèle (1/s) et fondu entre animations.
 const TURN_RATE: f32 = 10.0;
 const ANIM_BLEND: Duration = Duration::from_millis(200);
@@ -176,7 +180,13 @@ impl Plugin for NpcPlugin {
         .add_systems(OnEnter(AppState::Playing), build_sidewalks)
         .add_systems(
             Update,
-            (manage_peds, react_to_vehicles, move_peds, animate_peds)
+            (
+                manage_peds,
+                react_to_vehicles,
+                ped_damage,
+                move_peds,
+                animate_peds,
+            )
                 .chain()
                 .in_set(GameSet::Simulation)
                 .run_if(in_state(AppState::Playing)),
@@ -329,6 +339,7 @@ fn manage_peds(
         commands
             .spawn((
                 Name::new("Pedestrian"),
+                Health::full(PED_HP),
                 Ped {
                     state: State::Walk,
                     speed: range(&mut rng, WALK_RANGE),
@@ -454,6 +465,36 @@ fn react_to_vehicles(
                     left: FLEE_TIME,
                 };
             }
+        }
+    }
+}
+
+/// Coups reçus (P41) : un piéton blessé s'enfuit, à 0 PV il tombe sur place, poussé par le coup.
+fn ped_damage(
+    mut hits: MessageReader<Damage>,
+    mut peds: Query<(&mut Transform, &mut Ped, &mut Health)>,
+) {
+    for hit in hits.read() {
+        let Ok((mut tf, mut ped, mut health)) = peds.get_mut(hit.target) else {
+            continue;
+        };
+        if matches!(ped.state, State::Down { .. } | State::Flying { .. }) {
+            continue;
+        }
+        health.hp = crate::combat::rules::after_hit(health.hp, hit.amount);
+        if health.hp <= 0.0 {
+            tf.translation.x += hit.dir.x * KNOCK_BACK;
+            tf.translation.z += hit.dir.y * KNOCK_BACK;
+            ped.state = State::Down { left: DOWN_TIME };
+        } else {
+            ped.state = State::Flee {
+                dir: if hit.dir == Vec2::ZERO {
+                    Vec2::X
+                } else {
+                    hit.dir
+                },
+                left: FLEE_TIME,
+            };
         }
     }
 }
@@ -685,5 +726,47 @@ mod tests {
         let (mut slow, ped) = world(8.5, 1.0, true);
         slow.update();
         assert_eq!(slow.world().get::<Ped>(ped).unwrap().state, State::Walk);
+    }
+
+    /// Un coup fait fuir le piéton, un second le met à terre (à 0 PV, poussé dans le sens du coup).
+    #[test]
+    fn punches_scare_then_knock_down() {
+        let mut app = App::new();
+        app.add_message::<Damage>().add_systems(Update, ped_damage);
+        let ped = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(0.0, 0.0, 0.0),
+                Health::full(PED_HP),
+                Ped {
+                    state: State::Walk,
+                    speed: 1.4,
+                    scale: 0.65,
+                    path: Vec::new(),
+                    idx: 0,
+                    seg: 0,
+                    yaw: 0.0,
+                    anim: Anim::Walk,
+                },
+            ))
+            .id();
+        let hit = |app: &mut App| {
+            app.world_mut().write_message(Damage {
+                target: ped,
+                amount: crate::combat::rules::PUNCH.damage,
+                dir: Vec2::new(0.0, -1.0),
+            });
+            app.update();
+        };
+        hit(&mut app);
+        let state = app.world().get::<Ped>(ped).expect("piéton").state;
+        assert!(matches!(state, State::Flee { .. }), "{state:?}");
+        hit(&mut app);
+        let state = app.world().get::<Ped>(ped).expect("piéton").state;
+        assert!(matches!(state, State::Down { .. }), "{state:?}");
+        let z = app.world().get::<Transform>(ped).expect("tf").translation.z;
+        assert!(z < -0.5, "poussé vers -Z : {z}");
+        hit(&mut app); // à terre : plus de coups pris
+        assert_eq!(app.world().get::<Health>(ped).map(|h| h.hp), Some(0.0));
     }
 }
