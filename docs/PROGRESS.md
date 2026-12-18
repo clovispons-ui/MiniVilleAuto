@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P34 mergé).
+Dernière mise à jour : 18/12/2026 (P35 mergé).
 
 ## Prompts
 
@@ -41,7 +41,7 @@ Dernière mise à jour : 18/12/2026 (P34 mergé).
 | P32 | Sensations de conduite et dégâts | mergé (18/12/2026) |
 | P33 | Minimap, carte, GPS | mergé (18/12/2026) |
 | P34 | Trafic | mergé (18/12/2026) |
-| P35 | Piétons | à faire |
+| P35 | Piétons | mergé (18/12/2026) |
 | P36 | Audio vivant et radio | à faire |
 | P37 | Monde libre et sauvegarde | à faire |
 | P38 | Intérieurs | à faire |
@@ -65,6 +65,20 @@ Prompts mergés sur `main` : 30/50 (Avancement — projet : 60 %). Phase 1 (P01 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P35 — Piétons
+
+**Statut : mergé (18/12/2026)**, merge local sans push.
+
+Une quarantaine de passants marchent autour du joueur, fuient les voitures rapides et peuvent être renversés.
+
+- `npc/rules.rs` (pur, testé) : décalage du trottoir, index spatial des extrémités de tronçons (`EndIndex`) pour enchaîner les trajets, `path_from`, `should_flee` / `flee_dir` (peur d'une voiture rapide qui fonce vers soi), `struck` (impact sur le rectangle de la voiture), parabole de projection.
+- `npc/mod.rs` : `NpcPlugin`. `build_sidewalks` (à l'entrée en jeu) fabrique 1 397 tronçons : les deux côtés de chaque route (décalés de largeur/2 + 1,1 m, rapprochés de la chaussée si un mur gêne, abandonnés sinon) et les chemins piétons (`footways`) de P26. `manage_peds` garde 40 piétons dans un anneau de 30 à 85 m (hors de vue en dessous de 55 m), retire ceux à plus de 110 m. `react_to_vehicles` : un véhicule à plus de 6 m/s qui fonce vers un piéton à moins de 22 m le fait courir sur le côté pendant 3,5 s ; un véhicule à plus de 2,5 m/s qui le touche le projette (4 m/s vers le haut, 70 % de la vitesse de la voiture) puis il gît 14 s avec l'animation `die`. `move_peds` : marche, fuite, vol plané ; à la fin d'un tronçon, il prend un tronçon voisin (≤ 9 m) en évitant le demi-tour. `animate_peds` : marche/course/mort avec la cadence calée sur la vitesse ; phase de marche aléatoire.
+- Pas de physique : les piétons n'ont ni corps ni collider (la voiture du joueur ne ralentit donc pas en les touchant). Même modèle que le joueur, 4 teintes de matériau partagées (une seule texture dans le dépôt), taille 1,55 à 1,9 m.
+- **Changements hors périmètre, signalés** : `core.rs` (`CrimeKind::RunOver`), `police/rules.rs` (1 étoile, 2 si déjà recherché ; test), `player/mod.rs` (`mod logic` devient `pub mod logic` pour réutiliser `ease_angle`), `traffic/rules.rs` réutilisé tel quel, `hud/bench.rs` (spot « Piétons centre », la carte passe en dernier).
+- Seul le joueur commet un crime : une voiture du trafic qui touche un piéton le projette sans conséquence (le trafic ne les voit pas).
+- Mesures (`--bench`, release) : 40 piétons vivants en permanence, 45 à 60 fps moyens selon l'endroit, 10 à 40 draw calls réels (borne haute des ombres comprise < 1 100).
+- Limites : un seul modèle de personnage (pas d'autre skin fourni) ; les piétons traversent les routes aux carrefours sans regarder le trafic ; ils ne réagissent ni au joueur à pied ni aux coups de feu (P41+) ; pas d'ambulance ni de témoins ; le car-jacking n'a toujours pas de conducteur visible.
 
 ## P34 — Trafic
 

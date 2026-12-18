@@ -281,6 +281,8 @@ pub enum CrimeKind {
     PoliceCollision,
     /// Voiture volée à son conducteur (P34).
     CarJack,
+    /// Piéton renversé (P35).
+    RunOver,
 }
 
 /// Un crime vient d'être commis à `pos` ; `alarm` : une alarme s'est déclenchée.

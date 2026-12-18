@@ -44,6 +44,8 @@ pub fn apply_crime(
         CrimeKind::PoliceCollision => (state.stars + 1).min(MAX_STARS),
         // Un car-jacking est violent et vu de tous : toujours 1 étoile au moins.
         CrimeKind::CarJack => state.stars.max(1),
+        // Renverser un piéton : 1 étoile, et la 2e si on est déjà recherché.
+        CrimeKind::RunOver => (state.stars + 1).clamp(1, 2).max(state.stars),
     };
     if stars > state.stars {
         // Le compte à rebours de décroissance repart du crime.
@@ -170,6 +172,12 @@ mod tests {
             apply_crime(at(2), CrimeKind::CarJack, false, false).stars,
             2
         );
+    }
+
+    #[test]
+    fn running_over_a_pedestrian_gives_one_then_two_stars() {
+        let stars = |s| apply_crime(at(s), CrimeKind::RunOver, false, false).stars;
+        assert_eq!((stars(0), stars(1), stars(2), stars(3)), (1, 2, 2, 3));
     }
 
     #[test]

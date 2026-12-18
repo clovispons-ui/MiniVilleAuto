@@ -1,0 +1,689 @@
+//! Piétons (P35) : une quarantaine de passants marchent sur les trottoirs et les chemins piétons
+//! autour du joueur. Ils fuient un véhicule rapide ; un piéton renversé est projeté, tombe, et le
+//! joueur commet un crime. Ils n'ont pas de corps physique : tout est calculé à la main.
+
+pub mod rules;
+
+use std::time::Duration;
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use bevy::world_serialization::WorldInstanceReady;
+
+use crate::core::{
+    AppState, CrimeCommitted, CrimeKind, DrivenBy, GameRng, GameSet, MapData, Player, RoadGraph,
+};
+use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
+use rules::{
+    EndIndex, LINK_RADIUS, WALL_MARGIN, flee_dir, launch_height, launch_velocity, length,
+    path_from, route_onto, should_flee, sidewalk_offset, struck, walkable_class,
+};
+
+// --- Réglages -------------------------------------------------------------------------------
+
+/// Nombre de piétons visé autour du joueur.
+const TARGET_PEDS: usize = 40;
+/// Anneau d'apparition (m) ; en deçà de `UNSEEN_DIST`, seulement derrière le joueur.
+const SPAWN_MIN: f32 = 30.0;
+const SPAWN_MAX: f32 = 85.0;
+const UNSEEN_DIST: f32 = 55.0;
+const BEHIND_ANGLE: f32 = 1.2;
+/// Disparition : plus loin que ça du joueur (m).
+const DESPAWN_DIST: f32 = 110.0;
+/// Délai entre deux rafales d'apparition (s), piétons par rafale, essais de lieu par piéton.
+const SPAWN_TICK: f32 = 0.25;
+const SPAWN_BURST: usize = 3;
+const SPAWN_TRIES: usize = 10;
+/// Taille d'un piéton (m, tirée dans cette fourchette) et vitesse de marche (m/s).
+const HEIGHT_RANGE: (f32, f32) = (1.55, 1.9);
+const WALK_RANGE: (f32, f32) = (1.1, 1.7);
+/// Le modèle mesure 2,7 unités de haut.
+const MODEL_UNITS: f32 = 2.7;
+/// Fuite : vitesse de course (m/s), durée (s), vitesse minimale de la voiture qui fait peur
+/// (m/s) et portée de la peur (m).
+const FLEE_SPEED: f32 = 4.6;
+const FLEE_TIME: f32 = 3.5;
+const FLEE_MIN_CAR_SPEED: f32 = 6.0;
+const FLEE_RANGE: f32 = 22.0;
+/// Impact : vitesse minimale de la voiture (m/s), demi-dimensions de sa boîte (m), rayon du piéton.
+const HIT_MIN_SPEED: f32 = 2.5;
+const CAR_HALF_LEN: f32 = 2.3;
+const CAR_HALF_WID: f32 = 0.95;
+const PED_RADIUS: f32 = 0.3;
+/// Projection : vitesse verticale (m/s), gravité (m/s²), durée au sol avant de disparaître (s).
+const LAUNCH_UP: f32 = 4.0;
+const LAUNCH_GRAVITY: f32 = 14.0;
+const LAUNCH_DRAG: f32 = 2.0;
+const DOWN_TIME: f32 = 14.0;
+/// Vivacité de la rotation du modèle (1/s) et fondu entre animations.
+const TURN_RATE: f32 = 10.0;
+const ANIM_BLEND: Duration = Duration::from_millis(200);
+/// Indices des clips dans `character.glb` (même fichier que le joueur).
+const MODEL_PATH: &str = "models/character/character.glb";
+const CLIP_WALK: usize = 2;
+const CLIP_SPRINT: usize = 3;
+const CLIP_DIE: usize = 6;
+
+// --- Données --------------------------------------------------------------------------------
+
+/// Les trottoirs et chemins piétons, calculés une fois.
+#[derive(Resource)]
+struct Sidewalks {
+    segs: Vec<Vec<Vec2>>,
+    /// Longueurs cumulées (pour tirer un tronçon au prorata de sa longueur).
+    cum: Vec<f32>,
+    ends: EndIndex,
+}
+
+impl Sidewalks {
+    fn new(segs: Vec<Vec<Vec2>>) -> Self {
+        let mut total = 0.0;
+        let cum = segs
+            .iter()
+            .map(|s| {
+                total += length(s);
+                total
+            })
+            .collect();
+        let ends = EndIndex::new(&segs);
+        Self { segs, cum, ends }
+    }
+
+    /// Tronçon tiré au hasard (`roll` dans [0, 1[), au prorata de sa longueur.
+    fn pick(&self, roll: f32) -> Option<usize> {
+        let total = *self.cum.last()?;
+        let i = self.cum.partition_point(|&c| c < roll * total);
+        Some(i.min(self.segs.len() - 1))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum State {
+    Walk,
+    Flee { dir: Vec2, left: f32 },
+    Flying { vel: Vec2, t: f32 },
+    Down { left: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anim {
+    Walk,
+    Run,
+    Die,
+}
+
+#[derive(Component)]
+struct Ped {
+    state: State,
+    /// Vitesse de marche (m/s) et échelle du modèle.
+    speed: f32,
+    scale: f32,
+    /// Trajet en cours et tronçon d'où il vient.
+    path: Vec<Vec2>,
+    idx: usize,
+    seg: usize,
+    yaw: f32,
+    anim: Anim,
+}
+
+/// Posé sur l'entité qui porte l'`AnimationPlayer` : pointe vers son piéton.
+#[derive(Component)]
+struct PedAnimator(Entity);
+
+#[derive(Resource)]
+struct PedAnims {
+    graph: Handle<AnimationGraph>,
+    walk: AnimationNodeIndex,
+    run: AnimationNodeIndex,
+    die: AnimationNodeIndex,
+}
+
+impl PedAnims {
+    fn node(&self, a: Anim) -> AnimationNodeIndex {
+        match a {
+            Anim::Walk => self.walk,
+            Anim::Run => self.run,
+            Anim::Die => self.die,
+        }
+    }
+}
+
+/// Variantes de teinte du matériau du personnage (une seule texture dans le dépôt) : 4 matériaux
+/// partagés, donc 4 lots de dessin au lieu d'un seul. Créées à la première scène chargée.
+#[derive(Resource, Default)]
+struct PedTints(Vec<Handle<StandardMaterial>>);
+
+/// Teintes multipliées à la texture (la première est le matériau d'origine).
+const TINTS: [Color; 4] = [
+    Color::WHITE,
+    Color::srgb(1.0, 0.78, 0.78),
+    Color::srgb(0.78, 0.88, 1.0),
+    Color::srgb(0.82, 1.0, 0.82),
+];
+
+#[derive(Resource)]
+struct SpawnTimer(Timer);
+
+pub struct NpcPlugin;
+
+impl Plugin for NpcPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(SpawnTimer(Timer::from_seconds(
+            SPAWN_TICK,
+            TimerMode::Repeating,
+        )))
+        .init_resource::<PedTints>()
+        .add_systems(OnEnter(AppState::Playing), build_sidewalks)
+        .add_systems(
+            Update,
+            (manage_peds, react_to_vehicles, move_peds, animate_peds)
+                .chain()
+                .in_set(GameSet::Simulation)
+                .run_if(in_state(AppState::Playing)),
+        );
+    }
+}
+
+fn v2(p: [f32; 2]) -> Vec2 {
+    Vec2::from(p)
+}
+
+/// Trottoirs le long des routes (des deux côtés) et chemins piétons de la map. Un trottoir trop
+/// près d'un mur est rapproché de la chaussée, puis abandonné s'il n'y a vraiment pas de place.
+fn build_sidewalks(
+    mut commands: Commands,
+    graph: Res<RoadGraph>,
+    map: Res<MapData>,
+    assets: Res<AssetServer>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
+) {
+    let walls = WallGrid::new(
+        map.buildings
+            .iter()
+            .flat_map(|b| std::iter::once(&b.outer).chain(b.holes.iter()))
+            .flat_map(|ring| {
+                (0..ring.len()).map(move |i| (v2(ring[i]), v2(ring[(i + 1) % ring.len()])))
+            }),
+        20.0,
+    );
+    let clear =
+        |path: &[Vec2], margin: f32| path_clearance(&walls, path, 3.0, margin + 0.5) >= margin;
+    let mut segs: Vec<Vec<Vec2>> = Vec::new();
+    for e in graph.edges.iter().filter(|e| walkable_class(&e.class)) {
+        let pts: Vec<Vec2> = e.points.iter().copied().map(v2).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        let half = e.width / 2.0;
+        let offsets = [sidewalk_offset(e.width), half + 0.3, half - 0.6, half - 1.4];
+        for side in [1.0_f32, -1.0] {
+            if let Some(path) = offsets
+                .iter()
+                .map(|o| offset_polyline(&pts, side * o))
+                .find(|p| clear(p, WALL_MARGIN))
+            {
+                segs.push(path);
+            }
+        }
+    }
+    for f in &map.footways {
+        let pts: Vec<Vec2> = f.iter().copied().map(v2).collect();
+        if pts.len() >= 2 && clear(&pts, 0.25) {
+            segs.push(pts);
+        }
+    }
+    info!("piétons : {} tronçons de trottoir", segs.len());
+    commands.insert_resource(Sidewalks::new(segs));
+
+    let clip = |i| assets.load(GltfAssetLabel::Animation(i).from_asset(MODEL_PATH));
+    let (g, nodes) =
+        AnimationGraph::from_clips([clip(CLIP_WALK), clip(CLIP_SPRINT), clip(CLIP_DIE)]);
+    commands.insert_resource(PedAnims {
+        graph: graphs.add(g),
+        walk: nodes[0],
+        run: nodes[1],
+        die: nodes[2],
+    });
+}
+
+// --- Systèmes -------------------------------------------------------------------------------
+
+/// Cap du modèle (lacet 0 = vers -Z) pour avancer dans la direction `d` du plan XZ.
+fn yaw_of(d: Vec2) -> f32 {
+    (-d.x).atan2(-d.y)
+}
+
+fn ped_transform(pos: Vec2, y: f32, yaw: f32, scale: f32) -> Transform {
+    Transform::from_xyz(pos.x, y, pos.y)
+        .with_rotation(Quat::from_rotation_y(yaw))
+        .with_scale(Vec3::splat(scale))
+}
+
+fn range(rng: &mut GameRng, (lo, hi): (f32, f32)) -> f32 {
+    lo + (hi - lo) * rng.0.next_f32()
+}
+
+/// Fait apparaître des piétons hors de vue et retire ceux qui s'éloignent ou qui ont fini de
+/// gésir.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn manage_peds(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut timer: ResMut<SpawnTimer>,
+    walks: Option<Res<Sidewalks>>,
+    assets: Res<AssetServer>,
+    mut rng: ResMut<GameRng>,
+    player: Query<&Transform, With<Player>>,
+    cam: Query<&Transform, With<Camera3d>>,
+    peds: Query<(Entity, &Transform, &Ped)>,
+) {
+    let (Some(walks), Ok(me)) = (walks, player.single()) else {
+        return;
+    };
+    let me = Vec2::new(me.translation.x, me.translation.z);
+    let mut alive = 0;
+    for (e, tf, ped) in &peds {
+        let far = Vec2::new(tf.translation.x, tf.translation.z).distance(me) > DESPAWN_DIST;
+        if far || matches!(ped.state, State::Down { left } if left <= 0.0) {
+            commands.entity(e).despawn();
+        } else if matches!(ped.state, State::Walk | State::Flee { .. }) {
+            alive += 1;
+        }
+    }
+    if !timer.0.tick(time.delta()).just_finished() {
+        return;
+    }
+    let view = cam.single().map_or(Vec2::NEG_Y, |c| {
+        let f = c.forward();
+        Vec2::new(f.x, f.z).normalize_or(Vec2::NEG_Y)
+    });
+    debug!("piétons : {alive} en vie");
+    let mut spawned = 0;
+    'bursts: for _ in 0..SPAWN_TRIES * SPAWN_BURST {
+        if alive + spawned >= TARGET_PEDS || spawned >= SPAWN_BURST {
+            break 'bursts;
+        }
+        let Some(seg) = walks.pick(rng.0.next_f32()) else {
+            return;
+        };
+        let pts = &walks.segs[seg];
+        let at = rng.0.next_f32() * length(pts);
+        let Some((pos, _)) = point_along(pts, at) else {
+            continue;
+        };
+        let to = pos - me;
+        if !spawn_ok(
+            to.length(),
+            view.angle_to(to).abs(),
+            SPAWN_MIN,
+            SPAWN_MAX,
+            UNSEEN_DIST,
+            BEHIND_ANGLE,
+        ) {
+            continue;
+        }
+        let path = path_from(pts, at, rng.0.next_f32() < 0.5);
+        let Some(&second) = path.get(1) else { continue };
+        let scale = range(&mut rng, HEIGHT_RANGE) / MODEL_UNITS;
+        let yaw = yaw_of((second - pos).normalize_or(Vec2::NEG_Y));
+        commands
+            .spawn((
+                Name::new("Pedestrian"),
+                Ped {
+                    state: State::Walk,
+                    speed: range(&mut rng, WALK_RANGE),
+                    scale,
+                    path,
+                    idx: 1,
+                    seg,
+                    yaw,
+                    anim: Anim::Walk,
+                },
+                WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL_PATH))),
+                ped_transform(pos, 0.0, yaw, scale),
+            ))
+            .observe(start_animation);
+        spawned += 1;
+    }
+}
+
+/// Scène chargée : branche le graphe d'animation et décale la phase de marche (pas de piétons
+/// synchronisés).
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn start_animation(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    mut players: Query<&mut AnimationPlayer>,
+    anims: Res<PedAnims>,
+    mut rng: ResMut<GameRng>,
+    mut tints: ResMut<PedTints>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    meshes: Query<&MeshMaterial3d<StandardMaterial>>,
+) {
+    // Une teinte par piéton, pas par morceau.
+    let pick = (rng.0.next_f32() * TINTS.len() as f32) as usize % TINTS.len();
+    for e in children.iter_descendants(ready.entity) {
+        if let Ok(MeshMaterial3d(original)) = meshes.get(e) {
+            if tints.0.is_empty() {
+                let base = materials.get(original).cloned();
+                tints.0 = TINTS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| match (&base, i) {
+                        (Some(m), 1..) => materials.add(StandardMaterial {
+                            base_color: *c,
+                            ..m.clone()
+                        }),
+                        _ => original.clone(),
+                    })
+                    .collect();
+            }
+            commands
+                .entity(e)
+                .insert(MeshMaterial3d(tints.0[pick].clone()));
+        }
+        if let Ok(mut player) = players.get_mut(e) {
+            let mut transitions = AnimationTransitions::new();
+            transitions
+                .play(&mut player, anims.walk, Duration::ZERO)
+                .repeat()
+                .seek_to(rng.0.next_f32() * 0.667);
+            commands.entity(e).insert((
+                AnimationGraphHandle(anims.graph.clone()),
+                transitions,
+                PedAnimator(ready.entity),
+            ));
+        }
+    }
+}
+
+/// Véhicules en mouvement : position, avant, vitesse vectorielle, et conduit par le joueur.
+type Movers<'w, 's> = Query<'w, 's, (&'static Transform, &'static LinearVelocity, Has<DrivenBy>)>;
+
+/// Un piéton qui marche regarde les véhicules : il fuit celui qui fonce sur lui, et il est
+/// renversé s'il se fait toucher (crime si c'est le joueur qui conduit).
+fn react_to_vehicles(
+    mut peds: Query<(&Transform, &mut Ped)>,
+    cars: Movers,
+    mut crimes: MessageWriter<CrimeCommitted>,
+) {
+    let movers: Vec<(Vec2, Vec2, Vec2, bool)> = cars
+        .iter()
+        .filter_map(|(tf, vel, driven)| {
+            let v = Vec2::new(vel.0.x, vel.0.z);
+            let f = tf.forward();
+            (v.length() > HIT_MIN_SPEED).then(|| {
+                (
+                    Vec2::new(tf.translation.x, tf.translation.z),
+                    Vec2::new(f.x, f.z).normalize_or(v.normalize_or(Vec2::X)),
+                    v,
+                    driven,
+                )
+            })
+        })
+        .collect();
+    if movers.is_empty() {
+        return;
+    }
+    for (tf, mut ped) in &mut peds {
+        if !matches!(ped.state, State::Walk | State::Flee { .. }) {
+            continue;
+        }
+        let pos = Vec2::new(tf.translation.x, tf.translation.z);
+        for &(car, fwd, vel, driven) in &movers {
+            if struck(car, fwd, CAR_HALF_LEN, CAR_HALF_WID, pos, PED_RADIUS) {
+                ped.state = State::Flying {
+                    vel: launch_velocity(vel),
+                    t: 0.0,
+                };
+                if driven {
+                    crimes.write(CrimeCommitted {
+                        kind: CrimeKind::RunOver,
+                        pos: tf.translation,
+                        alarm: false,
+                    });
+                }
+                break;
+            }
+            if matches!(ped.state, State::Walk)
+                && should_flee(car, vel, pos, FLEE_MIN_CAR_SPEED, FLEE_RANGE)
+            {
+                ped.state = State::Flee {
+                    dir: flee_dir(car, vel, pos),
+                    left: FLEE_TIME,
+                };
+            }
+        }
+    }
+}
+
+/// Tronçon suivant, tiré parmi ceux qui commencent ou finissent près de `pos` (de préférence pas
+/// celui qu'on vient de finir : on évite les demi-tours).
+fn next_path(
+    walks: &Sidewalks,
+    pos: Vec2,
+    from: Option<usize>,
+    rng: &mut GameRng,
+) -> Option<(usize, Vec<Vec2>)> {
+    let mut near = walks.ends.near(&walks.segs, pos, LINK_RADIUS);
+    // Hors de portée de tout tronçon (après une fuite) : on élargit.
+    if near.is_empty() {
+        near = walks.ends.near(&walks.segs, pos, LINK_RADIUS * 3.0);
+    }
+    let others: Vec<_> = near.iter().filter(|(i, _, _)| Some(*i) != from).collect();
+    let pool: Vec<_> = if others.is_empty() {
+        near.iter().collect()
+    } else {
+        others
+    };
+    let &(i, start, _) =
+        *pool.get((rng.0.next_f32() * pool.len() as f32) as usize % pool.len().max(1))?;
+    Some((i, route_onto(pos, &walks.segs[i], start)))
+}
+
+/// Marche, fuite, vol plané et gisant.
+fn move_peds(
+    time: Res<Time>,
+    walks: Option<Res<Sidewalks>>,
+    mut rng: ResMut<GameRng>,
+    mut peds: Query<(&mut Transform, &mut Ped)>,
+) {
+    let Some(walks) = walks else { return };
+    let dt = time.delta_secs();
+    for (mut tf, mut ped) in &mut peds {
+        let pos = Vec2::new(tf.translation.x, tf.translation.z);
+        match ped.state {
+            State::Walk => {
+                let Some(&target) = ped.path.get(ped.idx) else {
+                    // Fin du trajet : on prend la suite.
+                    if let Some((seg, path)) = next_path(&walks, pos, Some(ped.seg), &mut rng) {
+                        ped.seg = seg;
+                        ped.path = path;
+                        ped.idx = 1;
+                    } else {
+                        ped.path = vec![pos];
+                        ped.idx = 1;
+                        ped.state = State::Down { left: 0.0 };
+                    }
+                    continue;
+                };
+                let to = target - pos;
+                let step = ped.speed * dt;
+                let dir = to.normalize_or_zero();
+                let new = if to.length() <= step {
+                    ped.idx += 1;
+                    target
+                } else {
+                    pos + dir * step
+                };
+                if dir != Vec2::ZERO {
+                    ped.yaw = crate::player::logic::ease_angle(ped.yaw, yaw_of(dir), TURN_RATE, dt);
+                }
+                *tf = ped_transform(new, 0.0, ped.yaw, ped.scale);
+            }
+            State::Flee { dir, left } => {
+                let new = pos + dir * FLEE_SPEED * dt;
+                ped.yaw =
+                    crate::player::logic::ease_angle(ped.yaw, yaw_of(dir), TURN_RATE * 2.0, dt);
+                *tf = ped_transform(new, 0.0, ped.yaw, ped.scale);
+                if left - dt <= 0.0 {
+                    // Calmé : on reprend un trottoir à proximité.
+                    match next_path(&walks, new, None, &mut rng) {
+                        Some((seg, path)) => {
+                            ped.seg = seg;
+                            ped.path = path;
+                            ped.idx = 1;
+                            ped.state = State::Walk;
+                        }
+                        None => ped.state = State::Down { left: 0.0 },
+                    }
+                } else {
+                    ped.state = State::Flee {
+                        dir,
+                        left: left - dt,
+                    };
+                }
+            }
+            State::Flying { vel, t } => {
+                let t = t + dt;
+                let new = pos + vel * dt;
+                let vel = vel * (1.0 - (LAUNCH_DRAG * dt).min(1.0));
+                let y = launch_height(t, LAUNCH_UP, LAUNCH_GRAVITY);
+                *tf = ped_transform(new, y, ped.yaw, ped.scale);
+                ped.state = if y <= 0.0 && t > 0.1 {
+                    State::Down { left: DOWN_TIME }
+                } else {
+                    State::Flying { vel, t }
+                };
+            }
+            State::Down { left } => {
+                ped.state = State::Down { left: left - dt };
+            }
+        }
+    }
+}
+
+/// Allure jouée selon l'état, et cadence de lecture calée sur la vitesse pour ne pas glisser.
+fn animate_peds(
+    anims: Option<Res<PedAnims>>,
+    mut peds: Query<&mut Ped>,
+    mut animators: Query<(
+        &mut AnimationPlayer,
+        &mut AnimationTransitions,
+        &PedAnimator,
+    )>,
+) {
+    let Some(anims) = anims else { return };
+    for (mut player, mut transitions, link) in &mut animators {
+        let Ok(mut ped) = peds.get_mut(link.0) else {
+            continue;
+        };
+        let want = match ped.state {
+            State::Walk => Anim::Walk,
+            State::Flee { .. } => Anim::Run,
+            State::Flying { .. } | State::Down { .. } => Anim::Die,
+        };
+        if want != ped.anim {
+            let a = transitions.play(&mut player, anims.node(want), ANIM_BLEND);
+            if want != Anim::Die {
+                a.repeat();
+            }
+            ped.anim = want;
+        }
+        // Pieds posés : un cycle balaie 4·L·sin(θ)/T mètres (voir `player`), L = jambe × échelle.
+        let rate = match want {
+            Anim::Walk => ped.speed / (4.0 * ped.scale * 0.866 / 0.667),
+            Anim::Run => FLEE_SPEED / (4.0 * ped.scale / 0.5),
+            Anim::Die => 1.0,
+        };
+        if let Some(active) = player.animation_mut(anims.node(want)) {
+            active.set_speed(rate);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Monde minimal : un piéton en (10, 0) qui marche, une voiture qui roule vers lui.
+    fn world(car_x: f32, speed: f32, driven: bool) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_message::<CrimeCommitted>()
+            .add_systems(Update, react_to_vehicles);
+        let ped = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(10.0, 0.0, 0.0),
+                Ped {
+                    state: State::Walk,
+                    speed: 1.4,
+                    scale: 0.65,
+                    path: Vec::new(),
+                    idx: 0,
+                    seg: 0,
+                    yaw: 0.0,
+                    anim: Anim::Walk,
+                },
+            ))
+            .id();
+        // Un cube tourné vers +X : `forward()` = -Z local, donc lacet de -90°.
+        let car = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(car_x, 0.0, 0.0)
+                    .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
+                LinearVelocity(Vec3::new(speed, 0.0, 0.0)),
+            ))
+            .id();
+        if driven {
+            app.world_mut().entity_mut(car).insert(DrivenBy(ped));
+        }
+        (app, ped)
+    }
+
+    fn crimes(app: &mut App) -> usize {
+        app.world_mut()
+            .resource_mut::<Messages<CrimeCommitted>>()
+            .drain()
+            .filter(|c| c.kind == CrimeKind::RunOver)
+            .count()
+    }
+
+    #[test]
+    fn fast_car_far_away_scares_the_pedestrian_without_hitting() {
+        let (mut app, ped) = world(-5.0, 12.0, true);
+        app.update();
+        assert!(matches!(
+            app.world().get::<Ped>(ped).unwrap().state,
+            State::Flee { .. }
+        ));
+        assert_eq!(crimes(&mut app), 0);
+    }
+
+    #[test]
+    fn car_driven_by_the_player_runs_a_pedestrian_over() {
+        let (mut app, ped) = world(8.5, 12.0, true);
+        app.update();
+        assert!(matches!(
+            app.world().get::<Ped>(ped).unwrap().state,
+            State::Flying { .. }
+        ));
+        assert_eq!(crimes(&mut app), 1);
+    }
+
+    #[test]
+    fn traffic_hit_is_not_a_crime_and_slow_cars_are_harmless() {
+        let (mut app, ped) = world(8.5, 12.0, false);
+        app.update();
+        assert!(matches!(
+            app.world().get::<Ped>(ped).unwrap().state,
+            State::Flying { .. }
+        ));
+        assert_eq!(crimes(&mut app), 0);
+        let (mut slow, ped) = world(8.5, 1.0, true);
+        slow.update();
+        assert_eq!(slow.world().get::<Ped>(ped).unwrap().state, State::Walk);
+    }
+}

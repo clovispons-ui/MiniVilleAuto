@@ -1,0 +1,268 @@
+//! Règles pures des piétons (P35) : trottoirs, enchaînement des tronçons, fuite et impact.
+//! Aucune dépendance à Bevy ni à la physique : tout est testé ci-dessous.
+
+use std::collections::HashMap;
+
+use bevy::math::Vec2;
+
+/// Largeur de la bande entre le bord de chaussée et le piéton (m).
+pub const SIDEWALK_GAP: f32 = 1.1;
+/// Marge minimale entre un piéton et un mur (m) : en dessous, le trottoir n'existe pas.
+pub const WALL_MARGIN: f32 = 0.45;
+/// Portée de recherche d'un tronçon qui prolonge celui qui finit (m).
+pub const LINK_RADIUS: f32 = 9.0;
+/// Taille d'une case de l'index des extrémités (m).
+const CELL: f32 = 10.0;
+
+/// Décalage du trottoir par rapport à l'axe d'une route de largeur `width`.
+pub fn sidewalk_offset(width: f32) -> f32 {
+    width / 2.0 + SIDEWALK_GAP
+}
+
+/// Les routes où l'on ne marche pas.
+pub fn walkable_class(class: &str) -> bool {
+    !matches!(class, "motorway" | "motorway_link" | "trunk" | "trunk_link")
+}
+
+/// Longueur d'une polyligne (m).
+pub fn length(path: &[Vec2]) -> f32 {
+    path.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+/// Point à `dist` mètres du début de `seg` et chemin à suivre à partir de là, vers la fin
+/// (`forward`) ou vers le début. Vide si `seg` n'a pas deux points.
+pub fn path_from(seg: &[Vec2], dist: f32, forward: bool) -> Vec<Vec2> {
+    let mut acc = 0.0;
+    for (i, w) in seg.windows(2).enumerate() {
+        let len = w[0].distance(w[1]);
+        if acc + len >= dist || i + 2 == seg.len() {
+            let t = if len > 1e-6 {
+                ((dist - acc) / len).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let pos = w[0].lerp(w[1], t);
+            let mut path = vec![pos];
+            if forward {
+                path.extend(seg[i + 1..].iter().copied());
+            } else {
+                path.extend(seg[..=i].iter().rev().copied());
+            }
+            return path;
+        }
+        acc += len;
+    }
+    Vec::new()
+}
+
+/// Index des extrémités des tronçons : trouve ceux qui commencent ou finissent près d'un point.
+/// `(indice du tronçon, true si l'extrémité est le début)`.
+#[derive(Default)]
+pub struct EndIndex {
+    cells: HashMap<(i32, i32), Vec<(usize, bool)>>,
+}
+
+fn cell_of(p: Vec2) -> (i32, i32) {
+    ((p.x / CELL).floor() as i32, (p.y / CELL).floor() as i32)
+}
+
+impl EndIndex {
+    pub fn new(segs: &[Vec<Vec2>]) -> Self {
+        let mut cells: HashMap<(i32, i32), Vec<(usize, bool)>> = HashMap::new();
+        for (i, s) in segs.iter().enumerate() {
+            if let (Some(&a), Some(&b)) = (s.first(), s.last()) {
+                cells.entry(cell_of(a)).or_default().push((i, true));
+                cells.entry(cell_of(b)).or_default().push((i, false));
+            }
+        }
+        Self { cells }
+    }
+
+    /// Extrémités à moins de `radius` de `p`, avec leur distance.
+    pub fn near(&self, segs: &[Vec<Vec2>], p: Vec2, radius: f32) -> Vec<(usize, bool, f32)> {
+        let (cx, cz) = cell_of(p);
+        let r = (radius / CELL).ceil() as i32;
+        let mut out = Vec::new();
+        for x in cx - r..=cx + r {
+            for z in cz - r..=cz + r {
+                for &(i, start) in self.cells.get(&(x, z)).into_iter().flatten() {
+                    let end = if start {
+                        segs[i].first()
+                    } else {
+                        segs[i].last()
+                    };
+                    if let Some(&e) = end {
+                        let d = e.distance(p);
+                        if d <= radius {
+                            out.push((i, start, d));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Chemin à suivre depuis `from` pour prendre le tronçon `seg` par son extrémité `start`.
+pub fn route_onto(from: Vec2, seg: &[Vec2], start: bool) -> Vec<Vec2> {
+    let mut path = vec![from];
+    if start {
+        path.extend(seg.iter().copied());
+    } else {
+        path.extend(seg.iter().rev().copied());
+    }
+    path
+}
+
+/// Un piéton à `ped` doit-il fuir une voiture en `car` roulant à `vel` (m/s, plan XZ) ?
+/// Oui si elle va vite, qu'elle est assez proche et qu'elle se dirige à peu près vers lui.
+pub fn should_flee(car: Vec2, vel: Vec2, ped: Vec2, min_speed: f32, range: f32) -> bool {
+    let speed = vel.length();
+    if speed < min_speed {
+        return false;
+    }
+    let to = ped - car;
+    let dist = to.length();
+    if dist > range {
+        return false;
+    }
+    // Il faut que la voiture se rapproche, dans un cône d'environ 60° devant elle (très proche :
+    // toujours).
+    dist < 3.0 || vel.normalize().dot(to / dist) > 0.5
+}
+
+/// Direction de fuite : sur le côté de la trajectoire où se trouve le piéton, perpendiculaire à elle.
+pub fn flee_dir(car: Vec2, vel: Vec2, ped: Vec2) -> Vec2 {
+    let fwd = vel.normalize_or(Vec2::X);
+    let side = Vec2::new(-fwd.y, fwd.x);
+    let lateral = (ped - car).dot(side);
+    // Pile dans l'axe : on choisit un côté fixe plutôt que de rester sur la trajectoire.
+    side * if lateral < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// La voiture (rectangle de demi-longueur `half_len`, demi-largeur `half_wid` autour de `car`,
+/// avant dans la direction `fwd`) touche-t-elle le piéton (rayon `radius`) ?
+pub fn struck(car: Vec2, fwd: Vec2, half_len: f32, half_wid: f32, ped: Vec2, radius: f32) -> bool {
+    let d = ped - car;
+    let along = d.dot(fwd);
+    let lateral = d.dot(Vec2::new(-fwd.y, fwd.x));
+    along.abs() <= half_len + radius && lateral.abs() <= half_wid + radius
+}
+
+/// Vitesse (m/s, plan XZ) donnée à un piéton renversé : dans le sens de la voiture, un peu amortie.
+pub fn launch_velocity(car_vel: Vec2) -> Vec2 {
+    car_vel * 0.7
+}
+
+/// Hauteur du piéton projeté `t` secondes après l'impact (parabole, 0 au sol).
+pub fn launch_height(t: f32, up_speed: f32, gravity: f32) -> f32 {
+    (up_speed * t - 0.5 * gravity * t * t).max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(x: f32, y: f32) -> Vec2 {
+        Vec2::new(x, y)
+    }
+
+    #[test]
+    fn index_finds_ends_within_radius_only() {
+        let segs = vec![
+            vec![v(0.0, 0.0), v(50.0, 0.0)],
+            vec![v(52.0, 3.0), v(100.0, 3.0)],
+            vec![v(500.0, 500.0), v(520.0, 500.0)],
+        ];
+        let idx = EndIndex::new(&segs);
+        let mut near = idx.near(&segs, v(50.0, 0.0), LINK_RADIUS);
+        near.sort_by(|a, b| a.2.total_cmp(&b.2));
+        assert_eq!((near[0].0, near[0].1), (0, false), "sa propre fin d'abord");
+        assert_eq!(
+            (near[1].0, near[1].1),
+            (1, true),
+            "puis le début du suivant"
+        );
+        assert_eq!(near.len(), 2, "le lointain est ignoré");
+    }
+
+    #[test]
+    fn route_onto_starts_at_the_pedestrian_and_respects_the_end() {
+        let seg = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)];
+        let fwd = route_onto(v(-1.0, 0.0), &seg, true);
+        assert_eq!(fwd.first(), Some(&v(-1.0, 0.0)));
+        assert_eq!(fwd.last(), Some(&v(10.0, 10.0)));
+        let back = route_onto(v(11.0, 11.0), &seg, false);
+        assert_eq!(back[1], v(10.0, 10.0));
+        assert_eq!(back.last(), Some(&v(0.0, 0.0)));
+        assert!((length(&seg) - 20.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn path_from_splits_the_segment_at_the_given_distance() {
+        let seg = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)];
+        let f = path_from(&seg, 15.0, true);
+        assert_eq!(f, vec![v(10.0, 5.0), v(10.0, 10.0)]);
+        let b = path_from(&seg, 15.0, false);
+        assert_eq!(b, vec![v(10.0, 5.0), v(10.0, 0.0), v(0.0, 0.0)]);
+        assert!(path_from(&seg[..1], 1.0, true).is_empty());
+        // Au-delà de la fin : borné au dernier point.
+        assert_eq!(path_from(&seg, 99.0, true)[0], v(10.0, 10.0));
+    }
+
+    #[test]
+    fn only_fast_approaching_cars_scare_pedestrians() {
+        let car = v(0.0, 0.0);
+        // Piéton devant, voiture rapide : fuite. Lente : non.
+        assert!(should_flee(car, v(12.0, 0.0), v(10.0, 1.0), 6.0, 20.0));
+        assert!(!should_flee(car, v(3.0, 0.0), v(10.0, 1.0), 6.0, 20.0));
+        // Derrière la voiture ou trop loin : non.
+        assert!(!should_flee(car, v(12.0, 0.0), v(-10.0, 1.0), 6.0, 20.0));
+        assert!(!should_flee(car, v(12.0, 0.0), v(40.0, 0.0), 6.0, 20.0));
+        // Collé à la voiture : toujours.
+        assert!(should_flee(car, v(12.0, 0.0), v(-1.0, 1.0), 6.0, 20.0));
+    }
+
+    #[test]
+    fn flee_goes_sideways_on_the_pedestrians_side() {
+        let car = v(0.0, 0.0);
+        let vel = v(10.0, 0.0);
+        let left = flee_dir(car, vel, v(8.0, -2.0));
+        let right = flee_dir(car, vel, v(8.0, 2.0));
+        assert!(left.y < -0.9 && left.x.abs() < 1e-4);
+        assert!(right.y > 0.9);
+        assert!(
+            flee_dir(car, vel, v(8.0, 0.0)).length() > 0.99,
+            "jamais nul"
+        );
+    }
+
+    #[test]
+    fn struck_uses_the_car_rectangle() {
+        let car = v(10.0, 10.0);
+        let fwd = v(1.0, 0.0);
+        assert!(struck(car, fwd, 2.2, 0.9, v(12.0, 10.5), 0.3));
+        assert!(!struck(car, fwd, 2.2, 0.9, v(12.0, 12.0), 0.3), "à côté");
+        assert!(
+            !struck(car, fwd, 2.2, 0.9, v(14.0, 10.0), 0.3),
+            "devant, trop loin"
+        );
+    }
+
+    #[test]
+    fn launch_arc_rises_then_lands() {
+        assert_eq!(launch_height(0.0, 4.0, 12.0), 0.0);
+        assert!(launch_height(0.3, 4.0, 12.0) > 0.5);
+        assert_eq!(launch_height(1.0, 4.0, 12.0), 0.0, "retombé après 2·4/12 s");
+        let l = launch_velocity(v(10.0, 0.0));
+        assert!((l.x - 7.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sidewalks_skip_motorways() {
+        assert!(walkable_class("residential") && walkable_class("service"));
+        assert!(!walkable_class("motorway"));
+        assert!((sidewalk_offset(6.0) - 4.1).abs() < 1e-5);
+    }
+}

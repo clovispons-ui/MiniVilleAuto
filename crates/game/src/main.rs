@@ -4,6 +4,7 @@ mod audio;
 mod core;
 mod hud;
 mod map;
+mod npc;
 mod player;
 mod police;
 mod session;
@@ -65,6 +66,7 @@ fn main() {
         audio::SoundPlugin,
         world::WorldPlugin,
         traffic::TrafficPlugin,
+        npc::NpcPlugin,
     ));
     if has("--low") {
         app.insert_resource(map::Quality::Low);

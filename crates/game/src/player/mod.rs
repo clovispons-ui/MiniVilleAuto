@@ -1,7 +1,7 @@
 //! Joueur à pied : capsule (modèle Kenney animé), monter/descendre d'un véhicule, caméra 3e personne à la souris.
 
 mod feel;
-mod logic;
+pub mod logic;
 
 use std::time::Duration;
 

@@ -35,7 +35,7 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
 /// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
 /// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 9] = [
+const SPOTS: [(&str, Vec3, Vec3); 10] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -80,7 +80,13 @@ const SPOTS: [(&str, Vec3, Vec3); 9] = [
         Vec3::new(-440.0, 1.8, -232.0),
         Vec3::new(-447.4, 1.0, -241.3),
     ),
-    // Le 9e (P33) ouvre la carte entière (touche M simulée) avec une destination posée.
+    // Le 9e (P35) regarde une rue du centre : piétons sur les trottoirs.
+    (
+        "Piétons centre",
+        Vec3::new(-112.4, 2.6, 19.7),
+        Vec3::new(-87.7, 1.0, 48.5),
+    ),
+    // Le 10e (P33) ouvre la carte entière (touche M simulée) avec une destination posée.
     (
         "Carte entière",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -90,7 +96,7 @@ const SPOTS: [(&str, Vec3, Vec3); 9] = [
 
 /// Destination posée par le banc dès le début (elle apparaît sur la minimap de toutes les captures).
 const BENCH_WAYPOINT: [f32; 2] = [60.0, 150.0];
-const SPOT_MAP: usize = 8;
+const SPOT_MAP: usize = 9;
 
 /// Indices des endroits où `demo_cars` met en scène la voiture garée la plus proche de la cible :
 /// 5 = dérapage au frein à main (traces, fumée des pneus), 7 = voiture presque détruite.
