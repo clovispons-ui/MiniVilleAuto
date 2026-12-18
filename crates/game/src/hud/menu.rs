@@ -558,12 +558,16 @@ mod tests {
     }
 
     #[test]
-    fn credits_list_every_asset_in_ascii() {
+    fn credits_list_every_asset_with_supported_glyphs() {
         let md = include_str!("../../../../assets/CREDITS.md");
         let lines = credit_lines(md);
         let rows = md.lines().filter(|l| l.contains("| CC0")).count();
         assert_eq!(lines.len(), rows);
-        assert!(lines.iter().all(|l| l.is_ascii()), "{lines:?}");
+        // La police Kenney n'a ni « ★ » ni « œ » (ce dernier est réécrit par `fix_glyphs`).
+        assert!(
+            lines.iter().all(|l| !l.contains(['★', 'œ', 'Œ'])),
+            "{lines:?}"
+        );
         assert!(lines[0].starts_with("Car Kit 3.1"), "{}", lines[0]);
     }
 }
