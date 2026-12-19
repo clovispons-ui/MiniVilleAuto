@@ -833,7 +833,10 @@ fn apply_beams(
     for (beam, mut tf, mut vis) in &mut beams {
         let s = &pools.spot.slots()[beam.0];
         let k = weather.rain * smooth(s.level);
-        if k > 0.03 && s.data.is_some() {
+        // Seuls les phares ont un faisceau : le spot d'un gyrophare pointe vers le bas, son ruban
+        // traverserait l'image.
+        let headlight = s.data.as_ref().is_some_and(|d| d.range >= HEAD_RANGE - 1.0);
+        if k > 0.03 && headlight {
             tf.scale = Vec3::new(k, k, 1.0);
             vis.set_if_neq(Visibility::Inherited);
         } else {

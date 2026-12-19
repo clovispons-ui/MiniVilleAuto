@@ -71,7 +71,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P61 | La nuit en vraie lumière | mergé (19/12/2026) |
 | P62 | Enseignes, néons et écrans | mergé (19/12/2026) |
 | P63 | Route mouillée et pluie v2 | mergé (19/12/2026) |
-| P64 | Détails de rue | à faire |
+| P64 | Détails de rue | mergé (19/12/2026) |
 | P65 | Façades v3 | à faire |
 | P66 | Horizon et lointain | à faire |
 | P67 | Personnages réalistes CC0 | à faire |
@@ -2052,8 +2052,7 @@ Branche `p62-enseignes-neons` (19/12/2026), mergée sur `main` en fast-forward.
 43,2 à 53,7 fps de moyenne : Place 53,7, Quais 51,8, Bord est 51,9, Camionnette 50,0, Fusillade 44,0, Intérieur banque 45,0. Aucun coût mesurable face à P61 (draw calls 51 à 148 de nuit). 11 tests nouveaux dans `neon.rs` (croix, grésillement, ampoules, couleurs jour/nuit, UV des affiches sans miroir, délais, atlas, placement des taches), 393 tests du jeu au total.
 
 ### Problèmes connus
-- **Bande bleu marine intermittente** : sur 2 des 9 passages du banc, une grande bande sombre a traversé la vue du premier endroit. Elle n'a pas de lien avec `neon.rs` (géométrie vérifiée, aucune échelle anormale) et ne revenait pas aux passages suivants ; très probablement une voiture de la circulation passée tout près de la caméra du banc. À surveiller en jeu.
-- Environ 240 avertissements « Vertex_Uv has a different vertex count » au chargement : ils existaient déjà avant P62 (meshes de décor sans UV).
+- **Bande bleu marine intermittente** : une grande bande sombre a traversé la vue sur 2 passages du banc sur 9. **Cause trouvée et corrigée en P64** : des voitures lointaines (maillages fusionnés de P60) avaient des UV plus courts que leurs positions ; Bevy tronque les attributs mais pas les indices, donc le GPU lisait hors tableau (voir P64).
 
 ## P63 — Route mouillée et pluie v2
 
@@ -2083,3 +2082,32 @@ Branche `p63-pluie-route-mouillee` (19/12/2026), mergée sur `main` en fast-forw
 ### À savoir
 - Les valeurs du shader et de `puddles.rs` doivent rester identiques. Un test vérifie que le hash est stable, pas qu'il est égal à celui du GPU : à vérifier à l'œil si on touche aux formules.
 - La chaussée utilise un matériau étendu : `NightLit.road` remplace l'ancienne entrée du tableau `wet`.
+
+## P64 — Détails de rue
+
+Branche `p64-details-de-rue` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Choix : rien à télécharger
+Le prompt demandait de proposer des textures ambientCG et des meubles Kenney, puis de s'arrêter. J'ai tout **généré par le code** (comme les enseignes, les façades et les voitures), donc il n'y a aucun nouvel asset ni ligne de crédit à ajouter, et aucune attente de ta part.
+
+### Fait
+- **Décalques de chaussée** (`map/decals.rs`) : atlas RGBA 512 × 512 dessiné sur CPU, huit cellules de 128 px : deux fissures (ligne en zigzag et branches), une rustine de bitume neuf à bord ébréché, une tranchée, deux taches d'huile (rondes et allongées), une plaque d'égout (anneaux et quadrillage), une grille d'avaloir. Posés le long des routes tous les 17 m environ (± 10 m) avec une graine tirée de l'id de la route : la même carte donne toujours les mêmes décalques. Plaques et taches vers le milieu d'une voie, grilles à 0,4 m du bord, fissures et rustines n'importe où sur la chaussée. Pas sur les chemins piétons ni les voies de moins de 3,5 m. Un mesh par chunk, `AlphaMode::Blend`, à `MARK_Y + 0,004`.
+- **Pas de `ForwardDecal`** : il demande un `DepthPrepass` sur la caméra (absent en Basse et Moyenne). Le terrain étant plat, des quads à plat suffisent, partout.
+- **Marquages usés** : le matériau des lignes blanches a un masque d'alpha répété tous les 3 m (`AlphaMode::Mask`), bruit périodique sur deux échelles, environ un quart de trous. Fait avec une texture plutôt qu'un shader : même rendu, aucun risque de compilation.
+- **Affiches sur les murs** : un mur de bâtiment sur 9 (au moins 5 m de long, 3,4 m de haut) porte une affiche de 0,8 × 1,1 m prise parmi les six affiches inventées de P62, jamais devant une enseigne.
+- **Sacs-poubelles** : un commerce sur 3 a trois sacs (noir, vert, bleu) posés à côté de l'enseigne.
+- **Terrasses** : devant chaque café et restaurant (catégories OSM `cafe`, `restaurant`, `fast_food`), 1 à 3 tables rondes selon la largeur de l'enseigne, deux chaises par table, un parasol (rouge, vert, crème ou bleu) sur la première. Pas de collider : on traverse les tables.
+
+### Bug corrigé en passant (P60) : des triangles géants au hasard
+En cherchant d'où venaient des rubans sombres qui traversaient parfois l'écran (aussi vus en P62), j'ai trouvé 240 avertissements « Vertex_Uv has a different vertex count » au chargement. Les voitures lointaines (niveaux de détail 0 et 1) fusionnent plusieurs pièces dont une seule (la plaque) a des UV. Bevy tronque les attributs mais **pas les indices** : le GPU lisait hors tableau, donc des triangles aux sommets au hasard. Correction dans `map::to_mesh` : tous les attributs sont complétés à la longueur des positions (UV à zéro, couleur blanche), avec un test. **Zéro avertissement** au chargement maintenant ; les rubans ne sont plus apparus sur les passages suivants du banc. Deuxième correction proche, dans `world/lights.rs` : seuls les phares ont un faisceau de pluie (le spot d'un gyrophare pointe vers le bas, son ruban traversait la vue).
+
+### Écarts avec le plan
+- Pas de textures ambientCG ni de modèles Kenney (voir plus haut). Les plaques et grilles sont stylisées, pas photoréalistes.
+- Les marquages usés sont un masque de texture et non un calcul dans le shader de route.
+- Pas de collider sur les tables et les sacs.
+
+### Valeurs de réglage
+`STEP` 17 m, `STEP_JITTER` 10 m, `MIN_ROAD_W` 3,5 m, `DECAL_Y` (`decals.rs`) ; `POSTER_*` (un mur sur 9) ; `WORN_TILE` 3 m (`mod.rs`) ; `TERRACE_OUT` 1,5 m, `TABLE_SPACING` 1,5 m, `BAG_ONE_IN` 3 (`props.rs`).
+
+### Banc (Haute, `--hour=12`)
+43,1 à 56,5 fps de moyenne : Place 56,5, Quais 53,9, Bord est 52,8, Camionnette 51,4, Fusillade 43,1, Intérieur banque 45,3 ; draw calls 4 à 353. Aucune baisse mesurable. 412 tests au total (dont 7 pour `decals.rs`, 2 pour les terrasses et 1 pour `to_mesh`).

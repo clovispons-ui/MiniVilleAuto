@@ -107,6 +107,8 @@ const BASE_SIGNS: [SignType; 22] = [
 ];
 /// Indices des enseignes qui reçoivent un néon animé (P62) : croix de pharmacie, bar, cinéma.
 pub const PHARMACY: usize = 0;
+pub const RESTAURANT: usize = 5;
+pub const CAFE: usize = 6;
 pub const BAR: usize = 7;
 pub const CINEMA: usize = 20;
 pub const BANK_FIRST: usize = 2;

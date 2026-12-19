@@ -198,6 +198,14 @@ fn ad_uv(cell: usize) -> Affine2 {
     )
 }
 
+/// Rectangle de l'affiche `cell` dans l'atlas, `[u0, v0, u1, v1]` (mêmes marges que `ad_uv`) :
+/// pour les affiches fixes collées sur les murs (P64).
+pub fn ad_uv_rect(cell: usize) -> [f32; 4] {
+    let a = ad_uv(cell % AD_COUNT);
+    let (lo, hi) = (a.translation, a.translation + a.matrix2 * Vec2::ONE);
+    [lo.x, lo.y, hi.x, hi.y]
+}
+
 /// Délai avant le prochain changement d'affiche (s).
 fn next_delay(rng: &mut XorShift64) -> f32 {
     AD_DELAY.0 + (AD_DELAY.1 - AD_DELAY.0) * rng.next_f32()

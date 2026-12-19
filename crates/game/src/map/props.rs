@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use mapgen::types::{MapFile, Road};
 
 use super::geometry::{MeshData, chunk_of, ring_centroid};
-use super::roads::{dist, junctions, point_at, project, road_chunk_of};
+use super::roads::{CURB_H, dist, junctions, point_at, project, road_chunk_of};
+use super::shops::{CAFE, Placed, RESTAURANT};
 
 /// Distance entre deux lampadaires d'une même rue, et décalage du pied depuis le bord (m).
 const LAMP_STEP: f32 = 25.0;
@@ -380,6 +381,130 @@ fn spot_hash(p: [f32; 2]) -> u64 {
     (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ z.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 7
 }
 
+/// Terrasses (P64) : une table (1 à 3 selon la largeur de l'enseigne) à `TERRACE_OUT` m du mur, deux
+/// chaises par table, un parasol sur la première. Tout est de la géométrie à couleurs de sommet.
+const TERRACE_OUT: f32 = 1.5;
+const TABLE_SPACING: f32 = 1.5;
+const TABLE_H: f32 = 0.72;
+const TABLE_R: f32 = 0.36;
+const CHAIR_GAP: f32 = 0.55;
+const CHAIR_SEAT: f32 = 0.46;
+const PARASOL_R: f32 = 1.25;
+const TABLE_TOP: [f32; 4] = [0.60, 0.56, 0.48, 1.0];
+const CHAIR_COLOR: [f32; 4] = [0.14, 0.15, 0.16, 1.0];
+const PARASOLS: [[f32; 4]; 4] = [
+    [0.70, 0.12, 0.10, 1.0],
+    [0.10, 0.38, 0.22, 1.0],
+    [0.88, 0.80, 0.62, 1.0],
+    [0.12, 0.22, 0.48, 1.0],
+];
+/// Sacs-poubelles : un commerce sur `BAG_ONE_IN` en a, posés à côté de l'enseigne.
+const BAG_ONE_IN: u64 = 3;
+const BAG_COLORS: [[f32; 4]; 3] = [
+    [0.07, 0.07, 0.08, 1.0],
+    [0.08, 0.18, 0.10, 1.0],
+    [0.12, 0.15, 0.32, 1.0],
+];
+
+/// Nombre de tables d'une terrasse pour une enseigne de largeur `width` (m).
+pub fn tables_for(width: f32) -> usize {
+    ((width / TABLE_SPACING).floor() as usize).clamp(1, 3)
+}
+
+/// Repère d'un commerce : origine au milieu de l'enseigne sur le mur, `x` le long du mur, `z` vers la rue.
+fn shop_frame(p: &Placed) -> Frame {
+    let (bl, br) = (p.sign[0], p.sign[1]);
+    let len = (br[0] - bl[0]).hypot(br[2] - bl[2]).max(1e-6);
+    Frame {
+        origin: [(bl[0] + br[0]) / 2.0, (bl[2] + br[2]) / 2.0],
+        x: [(br[0] - bl[0]) / len, (br[2] - bl[2]) / len],
+        z: [p.normal[0], p.normal[2]],
+    }
+}
+
+fn add_chair(d: &mut MeshData, f: Frame, x: f32, z: f32, facing: f32) {
+    // `facing` = +1 : le dossier est du côté +z de l'assise.
+    add_box(
+        d,
+        f,
+        (x, z),
+        CURB_H + CHAIR_SEAT - 0.04,
+        (0.4, 0.04, 0.4),
+        CHAIR_COLOR,
+    );
+    add_box(
+        d,
+        f,
+        (x, z + facing * 0.19),
+        CURB_H + CHAIR_SEAT,
+        (0.4, 0.42, 0.04),
+        CHAIR_COLOR,
+    );
+    for (dx, dz) in [(-0.17, -0.17), (0.17, -0.17), (-0.17, 0.17), (0.17, 0.17)] {
+        add_box(
+            d,
+            f,
+            (x + dx, z + dz),
+            CURB_H,
+            (0.03, CHAIR_SEAT - 0.04, 0.03),
+            CHAIR_COLOR,
+        );
+    }
+}
+
+/// Terrasses des cafés et restaurants, et sacs-poubelles à côté des commerces, par chunk de route.
+pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
+    let mut out: HashMap<(i32, i32), MeshData> = HashMap::new();
+    for p in placed {
+        let f = shop_frame(p);
+        let h = spot_hash(f.origin);
+        let d = out.entry(road_chunk_of(f.origin)).or_default();
+        if p.slot == CAFE || p.slot == RESTAURANT {
+            let count =
+                tables_for((p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]));
+            for i in 0..count {
+                let x = (i as f32 - (count as f32 - 1.0) / 2.0) * TABLE_SPACING;
+                let at = f.at(x, TERRACE_OUT);
+                add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
+                add_frustum(
+                    d,
+                    at,
+                    CURB_H + TABLE_H,
+                    (TABLE_R, TABLE_R, 0.035),
+                    10,
+                    TABLE_TOP,
+                );
+                add_chair(d, f, x, TERRACE_OUT - CHAIR_GAP, -1.0);
+                add_chair(d, f, x, TERRACE_OUT + CHAIR_GAP, 1.0);
+                if i == 0 {
+                    let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
+                    add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
+                    add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
+                }
+            }
+        }
+        if h.is_multiple_of(BAG_ONE_IN) {
+            let side = if (h >> 9) & 1 == 0 { -1.0 } else { 1.0 };
+            let width = (p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]);
+            let base = side * (width / 2.0 + 0.9);
+            for k in 0..3u64 {
+                let jitter = ((h >> (12 + 4 * k)) & 7) as f32 / 7.0;
+                let at = f.at(base + (k as f32 - 1.0) * 0.32, 0.3 + 0.12 * jitter);
+                let color = BAG_COLORS[((h >> (20 + 3 * k)) % 3) as usize];
+                add_frustum(
+                    d,
+                    at,
+                    CURB_H,
+                    (0.2 + 0.05 * jitter, 0.09, 0.42 + 0.12 * jitter),
+                    7,
+                    color,
+                );
+            }
+        }
+    }
+    out
+}
+
 /// Construit tout le décor de la map.
 pub fn build(map: &MapFile) -> Props {
     let blocked = Blocked::new(map);
@@ -481,6 +606,61 @@ pub fn build(map: &MapFile) -> Props {
         }
     }
     props
+}
+
+#[cfg(test)]
+mod street_tests {
+    use super::*;
+
+    fn shop(slot: usize) -> Placed {
+        Placed {
+            building: "b".into(),
+            bank: false,
+            slot,
+            sign: [
+                [0.0, 2.6, 0.04],
+                [4.0, 2.6, 0.04],
+                [4.0, 3.1, 0.04],
+                [0.0, 3.1, 0.04],
+            ],
+            glass: None,
+            normal: [0.0, 0.0, 1.0],
+            edge: (0, 0),
+            along: 2.0,
+            width: 4.0,
+            wall_h: 8.0,
+        }
+    }
+
+    #[test]
+    fn terrace_tables_depend_on_width() {
+        assert_eq!(tables_for(0.5), 1);
+        assert_eq!(tables_for(3.2), 2);
+        assert_eq!(tables_for(4.0), 2);
+        assert_eq!(tables_for(10.0), 3);
+    }
+
+    #[test]
+    fn only_cafes_and_restaurants_get_a_terrace_in_front_of_the_wall() {
+        let cafe = street_furniture(&[shop(CAFE)]);
+        let d = cafe.values().next().expect("chunk");
+        assert!(!d.is_empty());
+        // La rue est du côté +z : tout est entre le mur (z = 0) et 3 m de profondeur, au-dessus du trottoir.
+        assert!(
+            d.positions
+                .iter()
+                .all(|p| p[2] > 0.0 && p[2] < 3.2 && p[1] >= CURB_H - 1e-4)
+        );
+        // Le parasol dépasse 2 m.
+        assert!(d.positions.iter().any(|p| p[1] > CURB_H + 2.2));
+        // Une pharmacie n'a pas de terrasse (et sans sacs, rien du tout si le hash l'écarte).
+        let pharmacy = street_furniture(&[shop(0)]);
+        assert!(
+            pharmacy
+                .values()
+                .all(|d| d.positions.iter().all(|p| p[1] < CURB_H + 1.0))
+        );
+    }
 }
 
 #[cfg(test)]

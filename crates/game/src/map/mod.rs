@@ -4,6 +4,7 @@
 mod bounds;
 #[cfg(feature = "dev")]
 mod debug;
+mod decals;
 mod facade;
 mod geometry;
 mod landmarks;
@@ -59,6 +60,8 @@ const GROUND_TILE: f32 = 4.0;
 const GRASS_COLOR: Color = Color::srgb(0.30, 0.45, 0.20);
 const GRASS_Y: f32 = 0.01;
 /// Teintes multipliées aux textures : asphalte un peu assombri, dalles de trottoir.
+/// Côté (m) d'une répétition du masque des marquages usés.
+const WORN_TILE: f32 = 3.0;
 pub const ASPHALT_TINT: Color = Color::srgb(0.55, 0.55, 0.57);
 const SIDEWALK_TINT: Color = Color::srgb(0.85, 0.83, 0.80);
 const CURB_COLOR: Color = Color::srgb(0.72, 0.71, 0.68);
@@ -224,7 +227,18 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
 }
 
 /// Convertit un `MeshData` en `Mesh` Bevy.
-pub(crate) fn to_mesh(d: MeshData) -> Mesh {
+pub(crate) fn to_mesh(mut d: MeshData) -> Mesh {
+    // Les attributs d'un mesh doivent tous avoir autant de sommets que les positions. Les voitures
+    // fusionnent des pièces dont certaines ont des UV (plaque) et d'autres non : sans ce remplissage,
+    // Bevy tronque les attributs mais pas les indices, et le GPU lit hors tableau (triangles géants
+    // qui traversent l'écran, au hasard).
+    let n = d.positions.len();
+    if !d.uvs.is_empty() {
+        d.uvs.resize(n, [0.0; 2]);
+    }
+    if !d.colors.is_empty() {
+        d.colors.resize(n, [1.0; 4]);
+    }
     let mut m = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -350,6 +364,28 @@ fn atlas_image((data, levels): (Vec<u8>, u32)) -> Image {
     image
 }
 
+/// Masque d'alpha carré de côté `size`, répété (marquages usés) : sampler en répétition.
+fn repeat_mask_image((data, levels): (Vec<u8>, u32), size: u32) -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
+}
+
 /// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
 fn wall_collider(d: &MeshData) -> Option<Collider> {
     let vertices = d.positions.iter().map(|&p| Vec3::from(p)).collect();
@@ -389,7 +425,7 @@ fn spawn_map(
         mat(Color::WHITE), // toits : couleur de sommet (tuile)
     );
     let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
-    let (curb, marking) = (mat(CURB_COLOR), mat(MARKING_COLOR));
+    let curb = mat(CURB_COLOR);
     let decor = mat(Color::WHITE); // décor : couleurs de sommet
     let mut textured = |rel: &str, tint| {
         materials.add(StandardMaterial {
@@ -401,6 +437,15 @@ fn spawn_map(
     };
     let sidewalk = textured("textures/sidewalk.png", SIDEWALK_TINT);
     let ground = textured("textures/ground.png", GROUND_TINT);
+    // Marquages usés (P64) : la peinture blanche est trouée par un masque répété tous les 3 m.
+    let marking = images.add(repeat_mask_image(decals::worn_mask(), 128));
+    let marking = materials.add(StandardMaterial {
+        base_color: MARKING_COLOR,
+        base_color_texture: Some(marking),
+        alpha_mode: AlphaMode::Mask(0.5),
+        perceptual_roughness: 0.85,
+        ..default()
+    });
     // La chaussée est un matériau étendu (flaques, P63) : même texture, même teinte.
     let asphalt = road_materials.add(RoadMaterial {
         base: StandardMaterial {
@@ -563,8 +608,21 @@ fn spawn_map(
             roads::MARK_Y,
         );
     }
-    for ((cx, cz), d) in marks {
+    for ((cx, cz), mut d) in marks {
+        roads::planar_uvs(&mut d, WORN_TILE);
         spawn(&format!("Markings {cx},{cz}"), d, &marking, false);
+    }
+    // Décalques de chaussée (P64) : fissures, rustines, taches, plaques et grilles, en quads à plat.
+    let decal_list = decals::place(&map);
+    let decal_atlas = images.add(atlas_image(decals::atlas()));
+    let decal_material = materials.add(StandardMaterial {
+        base_color_texture: Some(decal_atlas),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    for ((cx, cz), d) in decals::meshes(&decal_list) {
+        spawn(&format!("Decals {cx},{cz}"), d, &decal_material, false);
     }
     info!(
         "routes : {road_tris} triangles, {lines} morceaux de ligne, {stripes} bandes de zébra, \
@@ -603,7 +661,21 @@ fn spawn_map(
     }
     // Néons, affiches d'abribus et taches de lumière des vitrines (P62).
     let ads_image = images.add(atlas_image(neon::ads_atlas()));
-    let neon_mats = neon::materials(&mut materials, &mut images, ads_image);
+    let neon_mats = neon::materials(&mut materials, &mut images, ads_image.clone());
+    // Affiches fixes sur les murs (P64) : les mêmes six affiches que les abribus, sans animation.
+    let poster_material = materials.add(StandardMaterial {
+        base_color_texture: Some(ads_image),
+        perceptual_roughness: 0.75,
+        ..default()
+    });
+    let posters = decals::posters(&map, &placed);
+    for ((cx, cz), d) in decals::poster_meshes(&posters) {
+        spawn(&format!("Posters {cx},{cz}"), d, &poster_material, false);
+    }
+    // Terrasses des cafés et restaurants, sacs-poubelles devant les commerces (P64).
+    for ((cx, cz), d) in props::street_furniture(&placed) {
+        spawn(&format!("Terraces {cx},{cz}"), d, &decor, true);
+    }
     let neon = neon::build(&placed, &props.ads);
     for ((cx, cz), groups) in neon.tubes {
         for (g, d) in groups.into_iter().enumerate() {
@@ -691,5 +763,35 @@ fn spawn_map(
                 [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
             ),
         ));
+    }
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+
+    /// Un `MeshData` dont les UV sont plus courts que les positions (pièces fusionnées, dont une
+    /// seule a des UV) donne un mesh aux attributs de même longueur.
+    #[test]
+    fn to_mesh_pads_short_attributes() {
+        let mut d = MeshData::default();
+        d.push_quad(
+            [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+            [[0.0; 2]; 4],
+            [0.0, 1.0, 0.0],
+            [1.0; 4],
+        );
+        // Deux triangles sans UV ni couleur, fusionnés après.
+        d.push_triangle(
+            [[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 0.0, 1.0]],
+            [0.0, 1.0, 0.0],
+        );
+        assert!(d.uvs.len() < d.positions.len());
+        let m = to_mesh(d);
+        let count = |a| m.attribute(a).map(|v| v.len());
+        let n = count(Mesh::ATTRIBUTE_POSITION);
+        assert_eq!(count(Mesh::ATTRIBUTE_UV_0), n);
+        assert_eq!(count(Mesh::ATTRIBUTE_COLOR), n);
+        assert_eq!(count(Mesh::ATTRIBUTE_NORMAL), n);
     }
 }
