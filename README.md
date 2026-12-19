@@ -40,7 +40,7 @@ Il faut un GPU compatible Vulkan (Intel, AMD ou NVIDIA avec son pilote).
    ./minivilleauto
    ```
 
-   Ordinateur peu puissant : `./minivilleauto --low` (qualité basse ; réglable aussi dans Options).
+   Ordinateur peu puissant : `./minivilleauto --low` (qualité basse ; réglable aussi dans Options : Basse, Moyenne, Haute par défaut, Ultra). Au lancement : `--quality=low|medium|high|ultra`.
 
 ## Installation (depuis les sources)
 

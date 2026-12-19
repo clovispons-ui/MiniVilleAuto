@@ -4,6 +4,7 @@
 //! Le soleil reste la seule lumière à ombre ; la nuit il joue le rôle de la lune.
 //! Lancement : `--hour=22` fige l'heure, `--rain` force une pluie forte (mesures et captures).
 
+mod look;
 mod sky;
 mod weather;
 
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 
 use crate::core::{DrivenBy, Pause, Player, TimeOfDay};
 use crate::map::{NightLit, Quality, Sun, fog_end};
+pub use look::{LookSettings, vignette};
 pub use weather::Weather;
 
 /// Traits de pluie en Medium (la moitié en Low), rayon et hauteur du volume autour de la caméra (m).
@@ -78,6 +80,7 @@ impl Plugin for WorldPlugin {
         } else {
             Weather::default()
         };
+        look::plugin(app);
         app.insert_resource(weather)
             .register_type::<Weather>()
             .init_resource::<Ambience>()

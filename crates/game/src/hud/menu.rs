@@ -107,7 +107,7 @@ fn label(a: Action, s: &settings::Settings, has_save: bool) -> String {
         Action::Credits => "Crédits".into(),
         Action::Quit => "Quitter".into(),
         Action::MainMenu => "Menu principal".into(),
-        Action::Quality => format!("Qualité : < {} >", if s.low { "Low" } else { "Medium" }),
+        Action::Quality => format!("Qualité : < {} >", s.quality.label()),
         Action::Volume => format!("Volume : < {:.0} % >", s.volume * 100.0),
         Action::Sensitivity => format!("Sensibilité souris : < {:.2} >", s.sensitivity),
         Action::Back => "Retour".into(),
@@ -162,12 +162,7 @@ impl Options<'_> {
     /// Règle une option : `dir` = ±1 (gauche/droite) ; `wrap` pour Entrée et clic (on boucle).
     fn adjust(&mut self, a: Action, dir: i32, wrap: bool) {
         match a {
-            Action::Quality => {
-                *self.quality = match *self.quality {
-                    Quality::Low => Quality::Medium,
-                    Quality::Medium => Quality::Low,
-                }
-            }
+            Action::Quality => *self.quality = self.quality.step(dir),
             Action::Volume => {
                 self.audio.master =
                     settings::step(self.audio.master, dir, VOLUME_STEP, 0.0, 1.0, wrap)
@@ -584,7 +579,7 @@ mod tests {
         press(&mut app, Key::Confirm);
         assert_eq!(top(&app), Some(Screen::Options));
         press(&mut app, Key::MoveRight);
-        assert_eq!(*app.world().resource::<Quality>(), Quality::Low);
+        assert_eq!(*app.world().resource::<Quality>(), Quality::Ultra);
         press(&mut app, Key::MoveDown);
         press(&mut app, Key::MoveLeft);
         let master = app.world().resource::<AudioSettings>().master;

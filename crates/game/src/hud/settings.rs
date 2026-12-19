@@ -19,7 +19,7 @@ pub const SENSITIVITY_MAX: f32 = 3.0;
 /// Les trois options, telles qu'enregistrées.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
-    pub low: bool,
+    pub quality: Quality,
     /// 0 à 1.
     pub volume: f32,
     /// Multiplicateur, de `SENSITIVITY_MIN` à `SENSITIVITY_MAX`.
@@ -29,7 +29,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            low: false,
+            quality: Quality::default(),
             volume: AudioSettings::default().master,
             sensitivity: 1.0,
         }
@@ -46,7 +46,11 @@ pub fn parse(text: &str) -> Settings {
             .map_or(default, |x| (x as f32).clamp(min, max))
     };
     Settings {
-        low: v.get("quality").and_then(Value::as_str) == Some("Low"),
+        quality: v
+            .get("quality")
+            .and_then(Value::as_str)
+            .and_then(Quality::from_name)
+            .unwrap_or(d.quality),
         volume: num("volume", d.volume, 0.0, 1.0),
         sensitivity: num(
             "mouse_sensitivity",
@@ -58,8 +62,7 @@ pub fn parse(text: &str) -> Settings {
 }
 
 pub fn to_json(s: &Settings) -> String {
-    let quality = if s.low { "Low" } else { "Medium" };
-    let v = json!({ "quality": quality, "volume": s.volume, "mouse_sensitivity": s.sensitivity });
+    let v = json!({ "quality": s.quality.name(), "volume": s.volume, "mouse_sensitivity": s.sensitivity });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
@@ -95,7 +98,7 @@ fn write(path: &Path, s: &Settings) -> std::io::Result<()> {
 /// (`--low` passe après et garde la priorité).
 pub fn insert(app: &mut App) {
     let s = path().as_deref().map_or_else(Settings::default, read);
-    app.insert_resource(if s.low { Quality::Low } else { Quality::Medium })
+    app.insert_resource(s.quality)
         .insert_resource(AudioSettings { master: s.volume })
         .insert_resource(MouseSensitivity(s.sensitivity));
 }
@@ -103,7 +106,7 @@ pub fn insert(app: &mut App) {
 /// Options courantes, lues dans les ressources.
 pub fn current(q: Quality, audio: &AudioSettings, sens: MouseSensitivity) -> Settings {
     Settings {
-        low: q == Quality::Low,
+        quality: q,
         volume: audio.master,
         sensitivity: sens.0,
     }
@@ -132,9 +135,23 @@ mod tests {
     }
 
     #[test]
+    fn every_quality_is_read_back_and_old_files_keep_working() {
+        for q in Quality::ALL {
+            let s = parse(&to_json(&Settings {
+                quality: q,
+                ..Settings::default()
+            }));
+            assert_eq!(s.quality, q);
+        }
+        // Un fichier d'avant P56 : « Medium » reste Moyenne ; une qualité inconnue prend la valeur par défaut.
+        assert_eq!(parse(r#"{"quality":"Medium"}"#).quality, Quality::Medium);
+        assert_eq!(parse(r#"{"quality":"???"}"#).quality, Quality::default());
+    }
+
+    #[test]
     fn values_are_clamped() {
         let s = parse(r#"{"quality":"Low","volume":4.0,"mouse_sensitivity":0.01}"#);
-        assert!(s.low);
+        assert_eq!(s.quality, Quality::Low);
         assert_eq!(s.volume, 1.0);
         assert_eq!(s.sensitivity, SENSITIVITY_MIN);
     }
@@ -144,7 +161,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mva-settings-{}", std::process::id()));
         let p = dir.join("sub/settings.json");
         let s = Settings {
-            low: true,
+            quality: Quality::Ultra,
             volume: 0.3,
             sensitivity: 1.75,
         };

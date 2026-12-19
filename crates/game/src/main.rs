@@ -34,7 +34,8 @@ fn asset_root() -> String {
 }
 
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits),
-/// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--city=<id>` (profil de ville).
+/// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--city=<id>` (profil de ville),
+/// `--quality=low|medium|high|ultra` (qualité graphique), `--blur=<px>` (flou de l'écran, essais).
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -84,6 +85,13 @@ fn main() {
     ));
     if has("--low") {
         app.insert_resource(map::Quality::Low);
+    }
+    if let Some(q) = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--quality="))
+        .and_then(map::Quality::from_name)
+    {
+        app.insert_resource(q);
     }
     if has("--bench") {
         app.add_plugins(hud::BenchPlugin);

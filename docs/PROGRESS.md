@@ -63,7 +63,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P53 | Page téléphone v2, le design | mergé (19/12/2026) |
 | P54 | Retour du jeu vers le téléphone, appairage en jeu | mergé (19/12/2026) — QR en jeu non fait (crate `qrcode` à accepter) |
 | P55 | Profil de ville | mergé (19/12/2026) |
-| P56 | Chaîne HDR et étalonnage | à faire |
+| P56 | Chaîne HDR et étalonnage | mergé (19/12/2026) |
 | P57 | Lumière et ombres | à faire |
 | P58 | Carrosserie | à faire |
 | P59 | Détails, habitacle, portes et roues | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 55/80 (Avancement — projet : 69 %). M9 (manette, P51 à P54) terminée ; M10 (ville interchangeable) commencée avec P55. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 56/80 (Avancement — projet : 70 %). M9 (manette, P51 à P54) terminée ; M10 (ville interchangeable) commencée avec P55. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -1836,3 +1836,33 @@ Branche `p55-profil-ville` (19/12/2026), mergée sur `main` en fast-forward. Ref
 - `data/raw/` n'a qu'un seul jeu de données : plusieurs villes ne cohabitent pas encore.
 - Les noms de rues, repères et commerces viennent d'OSM : ils changent tout seuls avec la carte ; les noms de lieux dans les commentaires de code restent.
 - Une sauvegarde garde les `id` de planques : ne pas les renommer dans une ville déjà jouée.
+
+## P56 — Chaîne HDR et étalonnage
+
+Branche `p56-hdr-etalonnage` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- Qualités : `Quality` a quatre niveaux, Basse, Moyenne, **Haute (défaut)** et Ultra. Le menu Options les parcourt, `settings.json` garde les noms `Low`, `Medium`, `High`, `Ultra` (un ancien fichier « Medium » reste Moyenne). Au lancement : `--low` ou `--quality=low|medium|high|ultra`. Basse et Moyenne gardent leur rendu d'avant (LDR, tonemapping par défaut) ; les ombres sont inchangées (Moyenne, Haute et Ultra en ont une cascade, comme avant).
+- Haute et Ultra, sur la caméra (`map/quality.rs`) : `Hdr`, `Tonemapping::AgX`, `Bloom::NATURAL` (son intensité suit l'heure), `Vignette`, `ColorGrading` et la passe « look ». Ultra ajoute `ContrastAdaptiveSharpening`.
+- `world/look.rs` : `grade_at(heures)`, fonction pure testée, interpole trois points clés selon la hauteur du soleil (nuit −0,30, coucher 0, jour 0,45 ; le lever réutilise le coucher) : exposition 1,06 / 1,13 / 1,30, saturation 1,16 / 1,12 / 1,10, contraste 1,10 pour les trois, bloom 0,32 / 0,28 / 0,15.
+- `assets/shaders/look.wesl` : une seule passe plein écran à nous (`FullscreenMaterial` de Bevy 0.20.1, après le tonemapping) : contraste, ombres teintées bleu, hautes lumières chaudes, grain différent à chaque image, flou (16 prises en spirale). `ScreenBlur` (ressource) règle le flou : la pause de P77 l'utilisera ; `--blur=<px>` le force pour les essais.
+- Vérifié dans la source 0.20.1 : `Hdr`, `Tonemapping::AgX` (feature `tonemapping_luts` active par défaut), `Bloom`, `ContrastAdaptiveSharpening`, `Vignette` existent ; pas de grain ; `ColorGradingSection` n'a pas de teinte.
+
+### Écarts avec le plan, calibrés à l'œil sur les captures du banc
+
+- **Contraste dans notre passe, pas dans `ColorGrading`** : le contraste de Bevy pivote à 0,5 en linéaire avant le tonemapping ; avec 1,10 il écrase toutes les ombres en noir. Notre passe le fait en espace gamma autour du gris moyen.
+- **Exposition** : les multiplicateurs du tableau viennent d'un autre moteur. On les convertit en EV (`log2`) et on ajoute un biais par point clé (nuit +0,6, coucher +0,1, jour −0,55 EV) : sans lui, AgX surexpose midi et écrase la nuit. La saturation du tableau est multipliée par 1,15 (AgX désature).
+- La passe n'utilise pas `main_pass_viewport` : elle lit toute la texture. Il n'y a pas encore de résolution dynamique (P80) ; à ce moment-là, soit on lit le viewport, soit la passe passe après la remise à l'échelle.
+
+### Vérifié
+
+- fmt, clippy `-D warnings`, 346 tests (étalonnage : points clés exacts, lever = coucher, continuité, bornes ; qualités : défaut, noms, boucle ; options : toutes les qualités relues, ancien fichier lisible).
+- Captures du banc à midi, au coucher (18 h 20) et la nuit (23 h), plus avec `--blur=10` en Ultra : fenêtres, enseignes et lampadaires « bavent » au bloom la nuit ; pas d'erreur de shader au log.
+- Banc `--release` (15 endroits, sans erreur) : **Moyenne** 42 à 53 fps moyens (plus bas : Intérieur banque 42,5) ; **Haute** 39 à 53 fps moyens (plus bas : Fusillade 39,2, minimum 21 fps). La chaîne HDR coûte environ 2 à 5 fps sur l'Iris Xe. Aucun seuil bloquant (CLAUDE.md §8). Draw calls : inchangés (Haute en compte 4 à 22 sur les vues de rue, la passe ajoute un triangle).
+
+### Limites
+
+- Les captures « avant » (Moyenne) et « après » (Haute) sont à regarder à la main : la pluie est aléatoire d'une capture à l'autre (`--rain` la force).
+- Le grain est sensible au goût : constante `GRAIN` (0,018) dans `world/look.rs`. Les teintes (`SHADOW_TINT`, `HIGHLIGHT_TINT`) et la vignette aussi.
+- Le flou à 10 px laisse voir un motif en spirale (16 prises) ; assez pour une pause, à lisser si on veut plus.
