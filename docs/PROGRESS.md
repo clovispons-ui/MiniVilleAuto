@@ -57,7 +57,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P48 | Missions et mise en scène | mergé (19/12/2026) |
 | P49 | Activités annexes | mergé (19/12/2026) |
 | P50 | Perf, playtest n°3, v2.0.0 | mergé (19/12/2026) — playtest n°3 et R4 restent à faire par l'humain |
-| Étape 0 (phase 3) | « OK merge » de `outil-manette-telephone`, puis de `phase3-plan` | à faire (humain) |
+| Étape 0 (phase 3) | « OK merge » de `outil-manette-telephone`, puis de `phase3-plan` | fait (19/12/2026) |
 | P51 | Entrées unifiées | à faire |
 | P52 | Relais téléphone v2 | à faire |
 | P53 | Page téléphone v2, le design | à faire |
@@ -99,7 +99,7 @@ Prompts mergés sur `main` : 50/80 (Avancement — projet : 62 %). Phases 1 (P01
 
 ## Hors prompts — Plan de la phase 3
 
-Branche `phase3-plan`, empilée sur `outil-manette-telephone` (qui modifie aussi ce fichier), pas encore mergée. Aucun code du jeu n'est modifié.
+Branche `phase3-plan`, empilée sur `outil-manette-telephone` (qui modifie aussi ce fichier), mergée le 19/12/2026. Aucun code du jeu n'est modifié.
 - Sources : le reel Instagram de @patsunrick (95 s, analysé image par image) et le dépôt `pattssun/GTA-Times-Square` (code MIT, commit `46247fd`).
 - Choix de l'humain : réseau local permis pour la manette ; limites graphiques levées ; voitures et armes générées par le code en s'inspirant du dépôt ; la carte changera de ville plus tard (ville et pays non choisis) ; environ 25 prompts, 30 au final.
 - Écrit : `docs/PLAN3.md`, prompts P51 à P80 dans `docs/PROMPTS.md`, ce tableau, `.gitignore` (`.playwright-mcp/`, `tools/__pycache__/`).
@@ -109,7 +109,7 @@ Branche `phase3-plan`, empilée sur `outil-manette-telephone` (qui modifie aussi
 
 ## Hors prompts — Manette sur téléphone (`tools/phone_pad.py`)
 
-Branche `outil-manette-telephone`, pas encore mergée. Le jeu n'est pas modifié.
+Branche `outil-manette-telephone`, mergée le 19/12/2026. Le jeu n'est pas modifié.
 - Script Python, bibliothèque standard seulement. Il sert au téléphone une page web avec un joystick, une zone caméra et 16 boutons. Il rejoue les appuis comme un clavier et une souris virtuels via `/dev/uinput`.
 - Réglages :
   - Port : 8765.
