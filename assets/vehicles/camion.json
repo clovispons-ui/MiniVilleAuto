@@ -30,7 +30,7 @@
   "nose_drop": 0.9,
   "nose_bulge": 0.04,
   "tail_bulge": 0.0,
-  "b_pillar_z": 1.9,
+  "b_pillar_z": 1.1,
   "side_glass_rear_z": 1.0,
   "rear_glass": false,
   "cladding": true,
@@ -39,5 +39,6 @@
     "top": 3.7,
     "floor": 1.52,
     "width": 2.35
-  }
+  },
+  "spokes": 0
 }

@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
-use super::loft::{BodyMesh, build_body};
+use super::details::build_car;
+use super::loft::{BodyMesh, Slot};
 use super::spec::{BodySpec, KINDS};
 use crate::map::to_mesh;
 
@@ -18,6 +19,8 @@ const SPACING_X: f32 = 9.5;
 const SPACING_Z: f32 = 11.0;
 const PLATE_RADIUS: f32 = 4.4;
 const PLATE_SPEED: f32 = 0.35;
+/// Angle d'ouverture des portes (rad).
+const DOOR_OPEN: f32 = 1.1;
 /// Voiture choisie : la caméra se place à cette distance, en trois-quarts avant.
 const FOCUS_OFFSET: Vec3 = Vec3::new(5.6, 2.3, 8.2);
 const OVERVIEW: Vec3 = Vec3::new(0.0, 15.0, 27.0);
@@ -42,6 +45,7 @@ struct Showroom {
     /// Triangles de chaque voiture au niveau de détail courant (légende).
     tris: Vec<usize>,
     focus: Option<usize>,
+    doors_open: bool,
     /// Vrai : la caméra saute à sa place au lieu de glisser (captures).
     snap: bool,
     /// Angle imposé aux plateaux (captures) ; sinon ils tournent.
@@ -129,6 +133,7 @@ pub fn run(args: &[String], asset_root: String) {
         lod,
         tris: Vec::new(),
         focus: None,
+        doors_open: args.iter().any(|a| a == "--open"),
         snap: shots.is_some(),
         fixed_angle: shots.as_ref().map(|_| 0.0),
     })
@@ -139,7 +144,10 @@ pub fn run(args: &[String], asset_root: String) {
         ..default()
     })
     .add_systems(Startup, setup)
-    .add_systems(Update, (input, rebuild, spin, camera, caption).chain());
+    .add_systems(
+        Update,
+        (input, rebuild, doors, spin, camera, caption).chain(),
+    );
     if let Some(s) = shots {
         app.insert_resource(s).add_systems(Update, take_shots);
     }
@@ -235,6 +243,9 @@ fn input(keys: Res<ButtonInput<KeyCode>>, mut room: ResMut<Showroom>) {
     if keys.just_pressed(KeyCode::Escape) {
         room.focus = None;
     }
+    if keys.just_pressed(KeyCode::KeyO) {
+        room.doors_open = !room.doors_open;
+    }
     for (k, lod) in [
         (KeyCode::Digit1, 0),
         (KeyCode::Digit2, 1),
@@ -244,6 +255,102 @@ fn input(keys: Res<ButtonInput<KeyCode>>, mut room: ResMut<Showroom>) {
             room.lod = lod;
         }
     }
+}
+
+/// Matériau de chaque emplacement (P60 en fera de vrais matériaux ; ici, de quoi juger les formes).
+fn slot_materials(
+    mats: &mut Assets<StandardMaterial>,
+    paint: Color,
+) -> Vec<Handle<StandardMaterial>> {
+    let lit = |c: Color, e: LinearRgba, rough: f32| StandardMaterial {
+        base_color: c,
+        emissive: e,
+        perceptual_roughness: rough,
+        ..default()
+    };
+    Slot::ALL
+        .iter()
+        .map(|slot| {
+            mats.add(match slot {
+                Slot::Paint => StandardMaterial {
+                    base_color: paint,
+                    metallic: 0.45,
+                    perceptual_roughness: 0.32,
+                    clearcoat: 1.0,
+                    clearcoat_perceptual_roughness: 0.08,
+                    ..default()
+                },
+                Slot::Glass => StandardMaterial {
+                    base_color: Color::srgba(0.05, 0.07, 0.1, 0.42),
+                    perceptual_roughness: 0.05,
+                    reflectance: 0.9,
+                    alpha_mode: AlphaMode::Blend,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                },
+                Slot::Trim => lit(Color::srgb(0.035, 0.035, 0.04), LinearRgba::BLACK, 0.8),
+                Slot::Lens => lit(Color::srgb(0.1, 0.02, 0.02), LinearRgba::BLACK, 0.12),
+                Slot::Head => lit(
+                    Color::srgb(0.95, 0.93, 0.85),
+                    LinearRgba::new(0.9, 0.85, 0.7, 1.0),
+                    0.1,
+                ),
+                Slot::Drl => lit(Color::WHITE, LinearRgba::new(0.8, 0.8, 0.8, 1.0), 0.2),
+                Slot::Tail => lit(
+                    Color::srgb(0.7, 0.03, 0.03),
+                    LinearRgba::new(0.7, 0.02, 0.02, 1.0),
+                    0.2,
+                ),
+                Slot::Brake => lit(
+                    Color::srgb(0.8, 0.05, 0.05),
+                    LinearRgba::new(0.9, 0.03, 0.03, 1.0),
+                    0.2,
+                ),
+                Slot::Reverse => lit(
+                    Color::srgb(0.9, 0.9, 0.9),
+                    LinearRgba::new(0.4, 0.4, 0.4, 1.0),
+                    0.2,
+                ),
+                Slot::Indicator => lit(
+                    Color::srgb(0.9, 0.5, 0.05),
+                    LinearRgba::new(0.6, 0.3, 0.02, 1.0),
+                    0.2,
+                ),
+                Slot::Chrome => StandardMaterial {
+                    base_color: Color::srgb(0.8, 0.82, 0.85),
+                    metallic: 0.9,
+                    perceptual_roughness: 0.2,
+                    ..default()
+                },
+                Slot::Matte => lit(Color::srgb(0.02, 0.02, 0.022), LinearRgba::BLACK, 0.7),
+                Slot::Plate => lit(Color::srgb(0.9, 0.88, 0.8), LinearRgba::BLACK, 0.5),
+                Slot::Decal => lit(Color::srgb(0.92, 0.92, 0.95), LinearRgba::BLACK, 0.6),
+                Slot::Interior => lit(Color::WHITE, LinearRgba::BLACK, 0.85),
+                Slot::SirenRed => lit(
+                    Color::srgb(0.8, 0.05, 0.05),
+                    LinearRgba::new(1.2, 0.05, 0.05, 1.0),
+                    0.2,
+                ),
+                Slot::SirenBlue => lit(
+                    Color::srgb(0.05, 0.1, 0.9),
+                    LinearRgba::new(0.05, 0.15, 1.3, 1.0),
+                    0.2,
+                ),
+                Slot::TaxiSign => lit(
+                    Color::srgb(0.95, 0.85, 0.5),
+                    LinearRgba::new(1.0, 0.85, 0.4, 1.0),
+                    0.3,
+                ),
+            })
+        })
+        .collect()
+}
+
+/// Une porte : un pivot sur la charnière, qui tourne autour de Y.
+#[derive(Component)]
+struct DoorPivot {
+    side: f32,
 }
 
 /// Reconstruit les voitures quand le niveau de détail change (et au premier tour).
@@ -263,29 +370,6 @@ fn rebuild(
     for e in &old {
         commands.entity(e).despawn();
     }
-    let glass = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.03, 0.05, 0.08),
-        perceptual_roughness: 0.06,
-        reflectance: 0.9,
-        ..default()
-    });
-    let trim = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.035, 0.035, 0.04),
-        perceptual_roughness: 0.8,
-        ..default()
-    });
-    let lamp_front = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.95, 0.93, 0.85),
-        emissive: LinearRgba::new(0.9, 0.85, 0.7, 1.0),
-        perceptual_roughness: 0.15,
-        ..default()
-    });
-    let lamp_rear = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.7, 0.04, 0.04),
-        emissive: LinearRgba::new(1.4, 0.05, 0.05, 1.0),
-        perceptual_roughness: 0.2,
-        ..default()
-    });
     let tyre = mats.add(StandardMaterial {
         base_color: Color::srgb(0.03, 0.03, 0.03),
         perceptual_roughness: 0.9,
@@ -295,87 +379,97 @@ fn rebuild(
         base_color: Color::srgb(0.7, 0.72, 0.75),
         metallic: 0.9,
         perceptual_roughness: 0.3,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
+    let brake = mats.add(StandardMaterial {
+        base_color: Color::srgb(0.25, 0.25, 0.27),
+        metallic: 0.8,
+        perceptual_roughness: 0.5,
         ..default()
     });
     room.tris = vec![0; room.specs.len()];
     for (plate, Plate(i)) in &plates {
-        let (_, spec) = &room.specs[*i];
-        let body: BodyMesh = build_body(spec, room.lod);
-        let tris = body.triangle_count();
-        let spec = spec.clone();
-        room.tris[*i] = tris;
+        let spec = room.specs[*i].1.clone();
+        let car = build_car(&spec, room.lod);
+        room.tris[*i] = car.body.triangle_count()
+            + car
+                .doors
+                .iter()
+                .map(|d| d.mesh.triangle_count())
+                .sum::<usize>();
         let p = PAINT[*i % PAINT.len()];
-        let paint = mats.add(StandardMaterial {
-            base_color: Color::srgb(p[0], p[1], p[2]),
-            metallic: 0.45,
-            perceptual_roughness: 0.32,
-            clearcoat: 1.0,
-            clearcoat_perceptual_roughness: 0.08,
-            ..default()
-        });
-        let BodyMesh {
-            paint: m_paint,
-            glass: m_glass,
-            trim: m_trim,
-            lamps_front,
-            lamps_rear,
-        } = body;
+        let slot_mats = slot_materials(&mut mats, Color::srgb(p[0], p[1], p[2]));
         let mut kids = Vec::new();
-        for (data, mat) in [
-            (m_paint, paint),
-            (m_glass, glass.clone()),
-            (m_trim, trim.clone()),
-            (lamps_front, lamp_front.clone()),
-            (lamps_rear, lamp_rear.clone()),
-        ] {
-            if data.is_empty() {
-                continue;
-            }
-            kids.push(
-                commands
-                    .spawn((
-                        CarBody,
-                        Mesh3d(meshes.add(to_mesh(data))),
-                        MeshMaterial3d(mat),
-                        Transform::default(),
-                    ))
-                    .id(),
-            );
+        let mut spawn_body =
+            |commands: &mut Commands, body: BodyMesh, offset: Vec3| -> Vec<Entity> {
+                let mut out = Vec::new();
+                for (slot, data) in body.into_parts() {
+                    if data.is_empty() {
+                        continue;
+                    }
+                    out.push(
+                        commands
+                            .spawn((
+                                CarBody,
+                                Mesh3d(meshes.add(to_mesh(data))),
+                                MeshMaterial3d(slot_mats[slot as usize].clone()),
+                                Transform::from_translation(offset),
+                            ))
+                            .id(),
+                    );
+                }
+                out
+            };
+        kids.extend(spawn_body(&mut commands, car.body, Vec3::ZERO));
+        for door in car.doors {
+            let hinge = Vec3::from(door.hinge);
+            let pivot = commands
+                .spawn((
+                    CarBody,
+                    DoorPivot { side: door.side },
+                    Transform::from_translation(hinge),
+                    Visibility::default(),
+                ))
+                .id();
+            let parts = spawn_body(&mut commands, door.mesh, -hinge);
+            commands.entity(pivot).add_children(&parts);
+            kids.push(pivot);
         }
-        // roues provisoires (P59 en fait de vraies) : un pneu et une jante
-        let (zf, zr) = spec.axles();
-        let x = spec.width / 2.0 - spec.tyre_width / 2.0 - 0.04;
-        for z in [zf, zr] {
-            for sx in [1.0, -1.0] {
-                let t = Transform::from_xyz(sx * x, spec.wheel_radius + 0.005, z)
-                    .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
-                kids.push(
+        let (m_tyre, m_rim, m_brake) = (
+            meshes.add(to_mesh(car.wheel.tyre)),
+            meshes.add(to_mesh(car.wheel.rim)),
+            meshes.add(to_mesh(car.wheel.brake)),
+        );
+        for mount in car.mounts {
+            let rot = if mount.flip {
+                Quat::from_rotation_y(std::f32::consts::PI)
+            } else {
+                Quat::IDENTITY
+            };
+            let root = commands
+                .spawn((
+                    CarBody,
+                    Transform::from_translation(mount.pos).with_rotation(rot),
+                    Visibility::default(),
+                ))
+                .id();
+            let parts: Vec<Entity> = [(&m_tyre, &tyre), (&m_rim, &rim), (&m_brake, &brake)]
+                .into_iter()
+                .map(|(m, mat)| {
                     commands
                         .spawn((
                             CarBody,
-                            Mesh3d(meshes.add(Cylinder::new(spec.wheel_radius, spec.tyre_width))),
-                            MeshMaterial3d(tyre.clone()),
-                            t,
+                            Mesh3d(m.clone()),
+                            MeshMaterial3d(mat.clone()),
+                            Transform::default(),
                         ))
-                        .id(),
-                );
-                let t = Transform::from_xyz(
-                    sx * (x + sx * spec.tyre_width * 0.5),
-                    spec.wheel_radius + 0.005,
-                    z,
-                )
-                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
-                kids.push(
-                    commands
-                        .spawn((
-                            CarBody,
-                            Mesh3d(meshes.add(Cylinder::new(spec.wheel_radius * 0.62, 0.02))),
-                            MeshMaterial3d(rim.clone()),
-                            t,
-                        ))
-                        .id(),
-                );
-            }
+                        .id()
+                })
+                .collect();
+            commands.entity(root).add_children(&parts);
+            kids.push(root);
         }
         commands.entity(plate).add_children(&kids);
         // la voiture est posée sur le dessus du plateau (0,12 m au-dessus de son centre)
@@ -385,6 +479,21 @@ fn rebuild(
                 .entry::<Transform>()
                 .and_modify(|mut t| t.translation.y += 0.06);
         }
+    }
+}
+
+/// Les portes glissent vers leur angle (ouvert ou fermé).
+fn doors(time: Res<Time>, room: Res<Showroom>, mut pivots: Query<(&DoorPivot, &mut Transform)>) {
+    let target = if room.doors_open { DOOR_OPEN } else { 0.0 };
+    for (d, mut t) in &mut pivots {
+        let current = t.rotation.to_euler(EulerRot::YXZ).0;
+        let want = -d.side * target;
+        let k = if room.snap {
+            1.0
+        } else {
+            1.0 - (-6.0 * time.delta_secs()).exp()
+        };
+        t.rotation = Quat::from_rotation_y(current + (want - current) * k);
     }
 }
 
@@ -428,7 +537,7 @@ fn caption(room: Res<Showroom>, mut text: Single<&mut Text, With<Caption>>) {
         None => "vue d'ensemble".to_string(),
     };
     **text = Text::new(format!(
-        "{head}  |  detail {}  |  gauche/droite : voiture, Echap : ensemble, 1 2 3 : detail",
+        "{head}  |  detail {}  |  gauche/droite : voiture, Echap : ensemble, 1 2 3 : detail, O : portes",
         room.lod + 1
     ));
 }

@@ -16,61 +16,101 @@
 
 use bevy::math::Vec3;
 
+use super::mesh::{quad, vert, vert_c};
+
 use super::spec::{BodySpec, Style};
 use crate::map::MeshData;
 
 /// Niveau de détail : 0 = loin, 1 = moyen, 2 = plein.
 pub type Lod = usize;
 
-/// Les cinq pièces, chacune avec son matériau.
-#[derive(Default, Debug)]
-pub struct BodyMesh {
-    pub paint: MeshData,
-    pub glass: MeshData,
-    pub trim: MeshData,
-    pub lamps_front: MeshData,
-    pub lamps_rear: MeshData,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Part {
+/// Les emplacements de matériau d'une voiture. Chacun aura son propre matériau en P60, et les
+/// feux (Head à Indicator) leur propre émission la nuit en P61.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Slot {
     Paint,
     Glass,
+    /// Garniture noire : bas de caisse, montants, dessous, bandeaux.
     Trim,
-    LampFront,
-    LampRear,
+    /// Boîtier des feux et verre rouge arrière (non allumé).
+    Lens,
+    Head,
+    /// Feux de jour (bandeau blanc).
+    Drl,
+    Tail,
+    Brake,
+    Reverse,
+    Indicator,
+    Chrome,
+    Matte,
+    Plate,
+    /// Lettres de la livrée (police).
+    Decal,
+    /// Habitacle : couleurs par sommet.
+    Interior,
+    SirenRed,
+    SirenBlue,
+    TaxiSign,
+}
+
+impl Slot {
+    pub const ALL: [Slot; 18] = [
+        Slot::Paint,
+        Slot::Glass,
+        Slot::Trim,
+        Slot::Lens,
+        Slot::Head,
+        Slot::Drl,
+        Slot::Tail,
+        Slot::Brake,
+        Slot::Reverse,
+        Slot::Indicator,
+        Slot::Chrome,
+        Slot::Matte,
+        Slot::Plate,
+        Slot::Decal,
+        Slot::Interior,
+        Slot::SirenRed,
+        Slot::SirenBlue,
+        Slot::TaxiSign,
+    ];
+}
+
+/// Une maille par emplacement.
+#[derive(Debug)]
+pub struct BodyMesh {
+    slots: Vec<MeshData>,
+}
+
+impl Default for BodyMesh {
+    fn default() -> Self {
+        BodyMesh {
+            slots: Slot::ALL.iter().map(|_| MeshData::default()).collect(),
+        }
+    }
+}
+
+impl std::ops::Index<Slot> for BodyMesh {
+    type Output = MeshData;
+    fn index(&self, s: Slot) -> &MeshData {
+        &self.slots[s as usize]
+    }
+}
+impl std::ops::IndexMut<Slot> for BodyMesh {
+    fn index_mut(&mut self, s: Slot) -> &mut MeshData {
+        &mut self.slots[s as usize]
+    }
 }
 
 impl BodyMesh {
-    pub fn parts(&self) -> [&MeshData; 5] {
-        [
-            &self.paint,
-            &self.glass,
-            &self.trim,
-            &self.lamps_front,
-            &self.lamps_rear,
-        ]
+    pub fn iter(&self) -> impl Iterator<Item = (Slot, &MeshData)> {
+        Slot::ALL.iter().map(|s| (*s, &self[*s]))
     }
-    fn parts_mut(&mut self) -> [&mut MeshData; 5] {
-        [
-            &mut self.paint,
-            &mut self.glass,
-            &mut self.trim,
-            &mut self.lamps_front,
-            &mut self.lamps_rear,
-        ]
-    }
-    fn part(&mut self, p: Part) -> &mut MeshData {
-        match p {
-            Part::Paint => &mut self.paint,
-            Part::Glass => &mut self.glass,
-            Part::Trim => &mut self.trim,
-            Part::LampFront => &mut self.lamps_front,
-            Part::LampRear => &mut self.lamps_rear,
-        }
+    pub fn into_parts(self) -> impl Iterator<Item = (Slot, MeshData)> {
+        Slot::ALL.into_iter().zip(self.slots)
     }
     pub fn triangle_count(&self) -> usize {
-        self.parts().iter().map(|m| m.indices.len() / 3).sum()
+        self.slots.iter().map(|m| m.indices.len() / 3).sum()
     }
 }
 
@@ -103,28 +143,28 @@ struct Pt {
 }
 
 /// Toutes les valeurs dérivées de la fiche, en `f64`.
-struct Ctx<'a> {
-    s: &'a BodySpec,
-    lvl: Lod,
+pub(super) struct Ctx<'a> {
+    pub(super) s: &'a BodySpec,
+    pub(super) lvl: Lod,
     /// Bouts de la surface lofée (un peu en retrait du nez : la façade bombe vers l'avant).
-    zf: f64,
-    zr: f64,
-    zfa: f64,
-    zra: f64,
-    w2: f64,
-    ra: f64,
-    yc: f64,
-    y_mid: f64,
-    ns: usize,
-    ng: usize,
-    nt: usize,
-    j_c0: usize,
-    j_s1: usize,
-    j_belt: usize,
-    j_rail: usize,
-    j_top: usize,
-    nr: usize,
-    bed: bool,
+    pub(super) zf: f64,
+    pub(super) zr: f64,
+    pub(super) zfa: f64,
+    pub(super) zra: f64,
+    pub(super) w2: f64,
+    pub(super) ra: f64,
+    pub(super) yc: f64,
+    pub(super) y_mid: f64,
+    pub(super) ns: usize,
+    pub(super) ng: usize,
+    pub(super) nt: usize,
+    pub(super) j_c0: usize,
+    pub(super) j_s1: usize,
+    pub(super) j_belt: usize,
+    pub(super) j_rail: usize,
+    pub(super) j_top: usize,
+    pub(super) nr: usize,
+    pub(super) bed: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -162,12 +202,12 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn f(&self, v: f32) -> f64 {
+    pub(super) fn f(&self, v: f32) -> f64 {
         v as f64
     }
 
     // ---- courbes de profil -----------------------------------------------------------------
-    fn e_top(&self, z: f64) -> f64 {
+    pub(super) fn e_top(&self, z: f64) -> f64 {
         let s = self.s;
         end_s(self.zf - z, self.f(s.nose_roll), self.f(s.nose_drop), 2.2)
             * end_s(
@@ -177,7 +217,7 @@ impl<'a> Ctx<'a> {
                 2.2,
             )
     }
-    fn half_w(&self, z: f64) -> f64 {
+    pub(super) fn half_w(&self, z: f64) -> f64 {
         let s = self.s;
         let q = z / self.zf;
         self.w2
@@ -185,14 +225,14 @@ impl<'a> Ctx<'a> {
             * end_s(self.zf - z, self.f(s.nose_radius), self.f(s.tip_front), 2.5)
             * end_s(z - self.zr, self.f(s.tail_radius), self.f(s.tip_rear), 2.6)
     }
-    fn bot(&self, z: f64) -> f64 {
+    pub(super) fn bot(&self, z: f64) -> f64 {
         let yb = self.f(self.s.ground_clearance);
         yb + (self.y_mid - yb)
             * (1.0
                 - end_s(self.zf - z, 0.32, 0.72, 2.0)
                     * end_s(z - self.zr, 0.3, if self.bed { 0.85 } else { 0.62 }, 2.0))
     }
-    fn belt_raw(&self, z: f64) -> f64 {
+    pub(super) fn belt_raw(&self, z: f64) -> f64 {
         let s = self.s;
         let (cowl_z, rw) = (self.f(s.cowl_z), self.f(s.rear_window_base_z));
         if z >= cowl_z {
@@ -214,7 +254,7 @@ impl<'a> Ctx<'a> {
             t * t * (3.0 - 2.0 * t),
         )
     }
-    fn crown_d(&self, z: f64) -> f64 {
+    pub(super) fn crown_d(&self, z: f64) -> f64 {
         let s = self.s;
         let (cowl_z, rw) = (self.f(s.cowl_z), self.f(s.rear_window_base_z));
         let hood = self.f(s.crown_hood);
@@ -226,7 +266,7 @@ impl<'a> Ctx<'a> {
             lerp(self.f(s.crown_deck), hood, (z - rw) / (cowl_z - rw))
         }
     }
-    fn roof_raw(&self, z: f64) -> f64 {
+    pub(super) fn roof_raw(&self, z: f64) -> f64 {
         let s = self.s;
         let (cowl_z, rw) = (self.f(s.cowl_z), self.f(s.rear_window_base_z));
         let (ws, peak, end) = (
@@ -254,7 +294,7 @@ impl<'a> Ctx<'a> {
         let base = self.f(s.belt_rear) + self.f(s.crown_deck);
         h_re + (base - h_re) * t.powf(1.18)
     }
-    fn centre_raw(&self, z: f64) -> f64 {
+    pub(super) fn centre_raw(&self, z: f64) -> f64 {
         let s = self.s;
         let deck = self.belt_raw(z) + self.crown_d(z);
         if z > self.f(s.cowl_z) + 0.001 || z < self.f(s.rear_window_base_z) - 0.001 {
@@ -265,14 +305,14 @@ impl<'a> Ctx<'a> {
             + 0.06 * (self.roof_raw(z - 0.07) + self.roof_raw(z + 0.07));
         deck.max(r)
     }
-    fn belt(&self, z: f64) -> f64 {
+    pub(super) fn belt(&self, z: f64) -> f64 {
         self.y_mid + (self.belt_raw(z) - self.y_mid) * self.e_top(z)
     }
-    fn centre(&self, z: f64) -> f64 {
+    pub(super) fn centre(&self, z: f64) -> f64 {
         self.y_mid + (self.centre_raw(z) - self.y_mid) * self.e_top(z)
     }
     /// Évasement de la lèvre des passages de roue.
-    fn flare(&self, z: f64, y: f64) -> f64 {
+    pub(super) fn flare(&self, z: f64, y: f64) -> f64 {
         let mut f = 0.0;
         for za in [self.zfa, self.zra] {
             let d = (z - za).hypot(y - self.yc) - self.ra - 0.025;
@@ -283,7 +323,7 @@ impl<'a> Ctx<'a> {
 
     /// Demi-coupe à la position `z` : remplit `x` et `y` (une valeur par rangée). Renvoie vrai si
     /// la coupe est dans un passage de roue.
-    fn section(&self, z: f64, x: &mut [f64], y: &mut [f64], arch: Option<bool>) -> bool {
+    pub(super) fn section(&self, z: f64, x: &mut [f64], y: &mut [f64], arch: Option<bool>) -> bool {
         let s = self.s;
         let dza = if (z - self.zfa).abs() < (z - self.zra).abs() {
             z - self.zfa
@@ -381,13 +421,13 @@ impl<'a> Ctx<'a> {
 }
 
 /// La grille de la demi-carrosserie : positions et normales par (station, rangée).
-struct Grid {
-    nr: usize,
-    pz: Vec<f64>,
-    px: Vec<f64>,
-    py: Vec<f64>,
-    n: Vec<[f64; 3]>,
-    in_arch: Vec<bool>,
+pub(super) struct Grid {
+    pub(super) nr: usize,
+    pub(super) pz: Vec<f64>,
+    pub(super) px: Vec<f64>,
+    pub(super) py: Vec<f64>,
+    pub(super) n: Vec<[f64; 3]>,
+    pub(super) in_arch: Vec<bool>,
 }
 
 fn stations(c: &Ctx) -> Vec<Pt> {
@@ -583,48 +623,43 @@ fn build_grid(c: &Ctx) -> Grid {
 }
 
 /// Dans quelle pièce tombe le quad (station i, rangée j) ?
-fn classify(c: &Ctx, g: &Grid, i: usize, j: usize) -> Part {
+fn classify(c: &Ctx, g: &Grid, i: usize, j: usize) -> Slot {
     let s = c.s;
     let f = |v: f32| v as f64;
     let zm = (g.pz[i] + g.pz[i + 1]) / 2.0;
-    let arch = g.in_arch[i] || g.in_arch[i + 1];
     let z_bp = f(s.b_pillar_z);
     let sg_f = f(s.cowl_z) - 0.02;
     let sg_r = f(s.side_glass_rear_z);
     let (zf, zr) = (s.z_front() as f64, s.z_rear() as f64);
     let hi = c.lvl == 2;
     let ns_c = ((c.ns as f64 * 0.24).round() as usize).max(1);
-    if j < 2 {
-        return Part::Trim;
-    }
     if j < 5 {
-        return Part::Trim;
+        return Slot::Trim;
     }
-    let _ = arch;
     let end_zone = zm > zf - f(s.nose_radius) * 0.9 || zm < zr + f(s.tail_radius).max(0.3) * 0.9;
     if j == 5 {
-        return if s.cladding { Part::Trim } else { Part::Paint };
+        return if s.cladding { Slot::Trim } else { Slot::Paint };
     }
     if j < c.j_belt {
         if s.cladding && j < c.j_c0 + ns_c {
-            return Part::Trim;
+            return Slot::Trim;
         }
         if end_zone && j < c.j_c0 && hi {
-            return Part::Trim;
+            return Slot::Trim;
         }
-        return Part::Paint;
+        return Slot::Paint;
     }
     if j < c.j_rail {
         if zm > sg_f || zm < sg_r {
-            return Part::Paint;
+            return Slot::Paint;
         }
         if zm > f(s.cowl_z) - 0.22 || (zm - z_bp).abs() < 0.05 {
-            return Part::Trim;
+            return Slot::Trim;
         }
-        return Part::Glass;
+        return Slot::Glass;
     }
     if j < c.j_top {
-        return Part::Paint;
+        return Slot::Paint;
     }
     let (cowl, ws, end, rw) = (
         f(s.cowl_z),
@@ -634,178 +669,116 @@ fn classify(c: &Ctx, g: &Grid, i: usize, j: usize) -> Part {
     );
     if zm > cowl {
         return if zm < cowl + 0.075 {
-            Part::Trim
+            Slot::Trim
         } else {
-            Part::Paint
+            Slot::Paint
         };
     }
     if zm > ws {
-        return Part::Glass;
+        return Slot::Glass;
     }
     if zm > end - 0.02 {
-        return Part::Paint;
+        return Slot::Paint;
     }
     if zm > rw + 0.035 {
         return if !s.rear_glass || j == c.j_top {
-            Part::Paint
+            Slot::Paint
         } else {
-            Part::Glass
+            Slot::Glass
         };
     }
     if c.bed && zm > zr + 0.1 && j > c.j_top {
-        return Part::Trim;
+        return Slot::Trim;
     }
-    Part::Paint
+    Slot::Paint
 }
 
-fn vert(m: &mut MeshData, p: [f64; 3], n: [f64; 3]) -> u32 {
-    m.positions.push([p[0] as f32, p[1] as f32, p[2] as f32]);
-    m.normals.push([n[0] as f32, n[1] as f32, n[2] as f32]);
-    (m.positions.len() - 1) as u32
+/// Surface bombée d'une façade (avant ou arrière) : sert à poser feux, calandre et plaques.
+pub(super) struct CapSurf {
+    pub z0: f64,
+    pub dir: f64,
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub xmax: f64,
+    pub b: f64,
+    pub bv: f64,
+    y_c: f64,
+    h_h: f64,
+    pub y_bot: f64,
+    pub y_belt: f64,
 }
 
-/// Deux triangles (a, b, c) et (a, c, d) ; un triangle d'aire nulle n'est pas émis.
-fn quad(m: &mut MeshData, a: u32, b: u32, c: u32, d: u32) {
-    for t in [[a, b, c], [a, c, d]] {
-        let p = |i: u32| Vec3::from(m.positions[i as usize]);
-        let area = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length();
-        if area > 1e-7 {
-            m.indices.extend(t);
+impl CapSurf {
+    fn new(c: &Ctx, g: &Grid, end: f64) -> CapSurf {
+        let nr = g.nr;
+        let i = if end > 0.0 { g.pz.len() - 1 } else { 0 };
+        let x: Vec<f64> = g.px[i * nr..(i + 1) * nr].to_vec();
+        let y: Vec<f64> = g.py[i * nr..(i + 1) * nr].to_vec();
+        let xmax = x.iter().cloned().fold(0.0, f64::max);
+        let (b, bv) = cap_bulge(c, end);
+        let y_c = lerp(y[2], y[c.j_belt], 0.46);
+        let h_h = (y[c.j_belt] - y[2]) * 0.54;
+        CapSurf {
+            z0: g.pz[i],
+            dir: end,
+            y_bot: y[2],
+            y_belt: y[c.j_belt],
+            x,
+            y,
+            xmax,
+            b,
+            bv,
+            y_c,
+            h_h,
         }
     }
-}
-
-/// Fait la coque, façades comprises. Renvoie la maille et les extrémités réellement atteintes.
-fn shell(c: &Ctx, out: &mut BodyMesh) {
-    let g = build_grid(c);
-    let nst = g.pz.len();
-    let nr = g.nr;
-    for side in [1.0_f64, -1.0] {
-        for i in 0..nst - 1 {
-            let wall = g.pz[i + 1] - g.pz[i] < 1e-6;
-            for j in 0..nr - 1 {
-                let (a, b, cc, d) = (
-                    i * nr + j,
-                    i * nr + j + 1,
-                    (i + 1) * nr + j,
-                    (i + 1) * nr + j + 1,
+    /// Demi-largeur de la façade à la hauteur `yy`.
+    pub fn xe(&self, yy: f64) -> f64 {
+        let nr = self.x.len();
+        for j in 2..nr - 1 {
+            if self.y[j + 1] > self.y[j] + 1e-6 && yy >= self.y[j] && yy <= self.y[j + 1] {
+                return lerp(
+                    self.x[j],
+                    self.x[j + 1],
+                    (yy - self.y[j]) / (self.y[j + 1] - self.y[j]),
                 );
-                let part = if wall {
-                    Part::Trim
-                } else {
-                    classify(c, &g, i, j)
-                };
-                let m = out.part(part);
-                let mk = |m: &mut MeshData, k: usize, z: f64| {
-                    let n = g.n[k];
-                    vert(m, [side * g.px[k], g.py[k], z], [side * n[0], n[1], n[2]])
-                };
-                let va = mk(m, a, g.pz[i]);
-                let vb = mk(m, b, g.pz[i]);
-                let vc = mk(m, cc, g.pz[i + 1]);
-                let vd = mk(m, d, g.pz[i + 1]);
-                if side > 0.0 || wall {
-                    quad(m, va, vb, vd, vc);
-                }
-                if side < 0.0 || wall {
-                    quad(m, va, vc, vd, vb);
-                }
             }
         }
+        if yy < self.y[2] { self.x[2] } else { 0.001 }
     }
-    // façades avant et arrière : un coussin qui bombe en largeur et en hauteur
-    for end in [1.0_f64, -1.0] {
-        cap(c, &g, end, out);
+    fn m_of(&self, e: f64) -> f64 {
+        (e / (0.55 * self.xmax)).min(1.0)
     }
-}
-
-fn cap(c: &Ctx, g: &Grid, end: f64, out: &mut BodyMesh) {
-    let s = c.s;
-    let nr = g.nr;
-    let nst = g.pz.len();
-    let i = if end > 0.0 { nst - 1 } else { 0 };
-    let z0 = g.pz[i];
-    let x: Vec<f64> = g.px[i * nr..(i + 1) * nr].to_vec();
-    let y: Vec<f64> = g.py[i * nr..(i + 1) * nr].to_vec();
-    let xmax = x.iter().cloned().fold(0.0, f64::max);
-    let (b, bv) = cap_bulge(c, end);
-    let m_of = |e: f64| (e / (0.55 * xmax)).min(1.0);
-    let y_c = lerp(y[2], y[c.j_belt], 0.46);
-    let h_h = (y[c.j_belt] - y[2]) * 0.54;
-    let g_of = |yy: f64| (1.0 - ((yy - y_c) / h_h).powi(2)).max(0.0);
-    let dg_of = |yy: f64| {
-        if g_of(yy) > 0.0 {
-            -2.0 * (yy - y_c) / (h_h * h_h)
+    fn g_of(&self, yy: f64) -> f64 {
+        (1.0 - ((yy - self.y_c) / self.h_h).powi(2)).max(0.0)
+    }
+    fn dg_of(&self, yy: f64) -> f64 {
+        if self.g_of(yy) > 0.0 {
+            -2.0 * (yy - self.y_c) / (self.h_h * self.h_h)
         } else {
             0.0
         }
-    };
-    let a_of = |e: f64, yy: f64| b * m_of(e) + bv * g_of(yy) * (e / (0.3 * xmax)).min(1.0);
-    let nxs = [4usize, 8, 14][c.lvl];
-    let front = end > 0.0;
-    let y_lo = lerp(y[2], y[c.j_belt], if front { 0.5 } else { 0.55 });
-    let y_hi = lerp(y[2], y[c.j_belt], if front { 0.86 } else { 0.9 });
-    let y_grille_lo = lerp(y[2], y[c.j_belt], 0.1);
-    let _ = s;
-    for j in 2..nr - 1 {
-        if (y[j + 1] - y[j]).abs() < 1e-5 {
-            continue;
-        }
-        let yc = (y[j] + y[j + 1]) / 2.0;
-        for k in 0..nxs {
-            let s0 = -1.0 + 2.0 * k as f64 / nxs as f64;
-            let s1 = -1.0 + 2.0 * (k + 1) as f64 / nxs as f64;
-            let sm = ((s0 + s1) / 2.0).abs();
-            let part = if j < 5 {
-                Part::Trim
-            } else if sm > 0.55 && yc > y_lo && yc < y_hi {
-                if front {
-                    Part::LampFront
-                } else {
-                    Part::LampRear
-                }
-            } else if front && sm < 0.4 && yc > y_grille_lo && yc < y_lo {
-                Part::Trim
-            } else {
-                Part::Paint
-            };
-            let mesh = out.part(part);
-            let mut ids = [0u32; 4];
-            for (slot, (jj, ss)) in [(j, s0), (j, s1), (j + 1, s1), (j + 1, s0)]
-                .into_iter()
-                .enumerate()
-            {
-                let e = x[jj].max(1e-4);
-                let px = e * ss;
-                let a = a_of(e, y[jj]);
-                let mut n = Vec3::new(
-                    (2.0 * ss * a / e) as f32,
-                    (-(1.0 - ss * ss) * bv * dg_of(y[jj])) as f32,
-                    end as f32,
-                )
-                .normalize();
-                // au bord, la façade prend la normale de la coque : le coin est rond
-                let wv = ((ss.abs() - 0.55) / 0.45).max(0.0);
-                let w2 = (wv * wv) as f32;
-                let gn = g.n[i * nr + jj];
-                let shell_n = Vec3::new(
-                    ss.signum() as f32 * gn[0] as f32,
-                    gn[1] as f32,
-                    gn[2] as f32,
-                );
-                n = (n * (1.0 - w2) + shell_n * w2).normalize_or_zero();
-                ids[slot] = vert(
-                    mesh,
-                    [px, y[jj], z0 + end * (1.0 - ss * ss) * a],
-                    [n.x as f64, n.y as f64, n.z as f64],
-                );
-            }
-            if end > 0.0 {
-                quad(mesh, ids[0], ids[1], ids[2], ids[3]);
-            } else {
-                quad(mesh, ids[0], ids[3], ids[2], ids[1]);
-            }
-        }
+    }
+    fn a_of(&self, e: f64, yy: f64) -> f64 {
+        self.b * self.m_of(e) + self.bv * self.g_of(yy) * (e / (0.3 * self.xmax)).min(1.0)
+    }
+    /// Profondeur (z) de la façade au point (x, y).
+    pub fn z_at(&self, x: f64, yy: f64) -> f64 {
+        let e = self.xe(yy).max(0.02);
+        let sx = (x / e).clamp(-1.0, 1.0);
+        self.z0 + self.dir * (1.0 - sx * sx) * self.a_of(e, yy)
+    }
+    /// Normale (unitaire) de la façade au point (x, y).
+    pub fn n_at(&self, x: f64, yy: f64) -> [f64; 3] {
+        let e = self.xe(yy).max(0.02);
+        let sx = (x / e).clamp(-1.0, 1.0);
+        let n = Vec3::new(
+            (2.0 * sx * self.a_of(e, yy) / e) as f32,
+            (-(1.0 - sx * sx) * self.bv * self.dg_of(yy)) as f32,
+            self.dir as f32,
+        )
+        .normalize();
+        [n.x as f64, n.y as f64, n.z as f64]
     }
 }
 
@@ -821,87 +794,557 @@ fn cap_bulge(c: &Ctx, end: f64) -> (f64, f64) {
     }
 }
 
-/// Caisse en boîte d'un camion : cinq faces, une garniture et des feux à l'arrière.
-fn cargo_box(s: &BodySpec, out: &mut BodyMesh) {
-    let Some(cargo) = s.cargo else {
-        return;
-    };
-    let zr = s.z_rear() as f64;
-    let z1 = zr + cargo.length as f64;
-    let hw = cargo.width as f64 / 2.0;
-    let (y0, y1) = (cargo.floor as f64, cargo.top as f64);
-    let r = |m: &mut MeshData, p: [[f64; 3]; 4], n: [f64; 3]| {
-        let ids: Vec<u32> = p.iter().map(|q| vert(m, *q, n)).collect();
-        quad(m, ids[0], ids[1], ids[2], ids[3]);
-    };
-    // sommets : (x, y, z) ; l'ordre donne le sens de la face (vue de l'extérieur, anti-horaire)
-    let p = |x: f64, y: f64, z: f64| [x, y, z];
-    let m = &mut out.paint;
-    r(
-        m,
-        [p(hw, y0, z1), p(hw, y0, zr), p(hw, y1, zr), p(hw, y1, z1)],
-        [1.0, 0.0, 0.0],
-    );
-    r(
-        m,
-        [
-            p(-hw, y0, zr),
-            p(-hw, y0, z1),
-            p(-hw, y1, z1),
-            p(-hw, y1, zr),
-        ],
-        [-1.0, 0.0, 0.0],
-    );
-    r(
-        m,
-        [p(-hw, y1, z1), p(hw, y1, z1), p(hw, y1, zr), p(-hw, y1, zr)],
-        [0.0, 1.0, 0.0],
-    );
-    r(
-        m,
-        [p(-hw, y1, z1), p(-hw, y0, z1), p(hw, y0, z1), p(hw, y1, z1)],
-        [0.0, 0.0, 1.0],
-    );
-    r(
-        m,
-        [p(hw, y1, zr), p(hw, y0, zr), p(-hw, y0, zr), p(-hw, y1, zr)],
-        [0.0, 0.0, -1.0],
-    );
-    // dessous
-    let t = &mut out.trim;
-    r(
-        t,
-        [p(-hw, y0, zr), p(hw, y0, zr), p(hw, y0, z1), p(-hw, y0, z1)],
-        [0.0, -1.0, 0.0],
-    );
-    // bande de garniture (pare-chocs arrière) et feux sur la face arrière
-    let zb = zr - 0.01;
-    r(
-        &mut out.trim,
-        [
-            p(hw, y0 + 0.02, zb),
-            p(hw, y0 - 0.0, zb),
-            p(-hw, y0 - 0.0, zb),
-            p(-hw, y0 + 0.02, zb),
-        ],
-        [0.0, 0.0, -1.0],
-    );
-    for sx in [1.0, -1.0] {
-        let (xa, xb) = (sx * (hw - 0.05), sx * (hw - 0.3));
-        let (ya, yb) = (y0 + 0.2, y0 + 0.5);
-        r(
-            &mut out.lamps_rear,
-            [p(xa, yb, zb), p(xa, ya, zb), p(xb, ya, zb), p(xb, yb, zb)],
-            [0.0, 0.0, -1.0],
-        );
-        if sx < 0.0 {
-            let _ = (xa, xb);
+/// Une porte avant : pièce à part, avec sa charnière sur le bord avant.
+pub struct Door {
+    /// +1 : côté gauche (x > 0, le conducteur), -1 : côté droit.
+    pub side: f32,
+    /// Point de la charnière (axe vertical, vers le haut).
+    pub hinge: [f32; 3],
+    pub mesh: BodyMesh,
+}
+
+const LINER: [f32; 3] = [0.1, 0.092, 0.085];
+const HEADLINER: [f32; 3] = [0.2, 0.195, 0.19];
+const DOOR_PANEL: [f32; 3] = [0.05, 0.047, 0.045];
+const DOOR_T: f64 = 0.06;
+
+/// La coque, ses façades, ses portes : tout ce qui est « surface », prêt pour les détails.
+pub(super) struct Kit<'a> {
+    pub c: Ctx<'a>,
+    pub g: Grid,
+    pub caps: [CapSurf; 2],
+    pub body: BodyMesh,
+    pub doors: Vec<Door>,
+}
+
+impl<'a> Kit<'a> {
+    pub fn cap(&self, end: f64) -> &CapSurf {
+        if end > 0.0 {
+            &self.caps[0]
+        } else {
+            &self.caps[1]
         }
+    }
+
+    /// Le côté gauche (x > 0) de la coupe à `z`, par rangée.
+    fn rows_at(&self, z: f64) -> (Vec<f64>, Vec<f64>) {
+        let mut x = vec![0.0; self.c.nr];
+        let mut y = vec![0.0; self.c.nr];
+        self.c.section(z, &mut x, &mut y, None);
+        (x, y)
+    }
+
+    /// Point de la surface à la position `z`, rangée fractionnaire `rf`, du côté `side`.
+    pub fn surf(&self, z: f64, rf: f64, side: f64) -> Vec3 {
+        let (x, y) = self.rows_at(z);
+        let j = (rf.floor() as usize).min(self.c.nr - 2);
+        let f = rf - j as f64;
+        Vec3::new(
+            (side * lerp(x[j], x[j + 1], f)) as f32,
+            lerp(y[j], y[j + 1], f) as f32,
+            z as f32,
+        )
+    }
+
+    /// Normale sortante de la surface au même point.
+    pub fn surf_n(&self, z: f64, rf: f64, side: f64) -> Vec3 {
+        let a = self.surf(z, (rf - 0.3).max(0.0), 1.0);
+        let b = self.surf(z, (rf + 0.3).min(self.c.nr as f64 - 1.0), 1.0);
+        let c = self.surf(z - 0.012, rf, 1.0);
+        let d = self.surf(z + 0.012, rf, 1.0);
+        let mut n = (b - a).cross(d - c).normalize_or_zero();
+        n.x *= side as f32;
+        n
+    }
+
+    /// Rangée fractionnaire du flanc qui porte la hauteur `y` à la position `z`.
+    pub fn row_at_y(&self, z: f64, yy: f64) -> f64 {
+        let (_, y) = self.rows_at(z);
+        for j in self.c.j_c0..self.c.j_belt {
+            if yy >= y[j] && yy <= y[j + 1] {
+                return j as f64 + (yy - y[j]) / (y[j + 1] - y[j]).max(1e-6);
+            }
+        }
+        if yy < y[self.c.j_c0] {
+            self.c.j_c0 as f64
+        } else {
+            self.c.j_belt as f64
+        }
+    }
+
+    /// Livrée de la police : noir, avec les portes et le toit blancs.
+    fn paint_color(&self, zm: f64, j: usize) -> Option<[f32; 3]> {
+        if !self.c.s.police() {
+            return None;
+        }
+        let c = &self.c;
+        let s = c.s;
+        let z_d0 = c.zfa - c.ra - 0.11;
+        let z_d2 = c.zra + c.ra + 0.075;
+        let (black, white) = ([0.035, 0.036, 0.04], [1.0, 1.0, 1.0]);
+        let white_on = if j < c.j_top {
+            zm < z_d0 && zm > z_d2 && j >= 5
+        } else {
+            zm < s.windscreen_top_z as f64 + 0.02 && zm > s.roof_end_z as f64 - 0.02
+        };
+        Some(if white_on { white } else { black })
+    }
+
+    /// Construit coque, façades et portes. `zf` et `zr` sont les bouts de la surface lofée.
+    fn build_once(spec: &'a BodySpec, lvl: Lod, zf: f64, zr: f64) -> Kit<'a> {
+        let c = Ctx::new(spec, lvl, zf, zr);
+        let g = build_grid(&c);
+        let caps = [CapSurf::new(&c, &g, 1.0), CapSurf::new(&c, &g, -1.0)];
+        let mut kit = Kit {
+            c,
+            g,
+            caps,
+            body: BodyMesh::default(),
+            doors: Vec::new(),
+        };
+        kit.emit_shell();
+        kit.emit_caps();
+        kit
+    }
+
+    fn emit_shell(&mut self) {
+        let hi = self.c.lvl == 2;
+        let (nst, nr) = (self.g.pz.len(), self.g.nr);
+        let c = &self.c;
+        let s = c.s;
+        let z_bp = s.b_pillar_z as f64;
+        let z_d0 = c.zfa - c.ra - 0.11;
+        let trunk = matches!(s.style, Style::Sedan);
+        let liner_r = if trunk || c.bed {
+            s.rear_window_base_z as f64 - 0.02
+        } else {
+            s.z_rear() as f64 + 0.1
+        };
+        let mut doors = [BodyMesh::default(), BodyMesh::default()];
+        let mut body = BodyMesh::default();
+        for (si, side) in [1.0_f64, -1.0].into_iter().enumerate() {
+            for i in 0..nst - 1 {
+                let wall = self.g.pz[i + 1] - self.g.pz[i] < 1e-6;
+                let zm = (self.g.pz[i] + self.g.pz[i + 1]) / 2.0;
+                for j in 0..nr - 1 {
+                    let (a, b, cc, d) = (
+                        i * nr + j,
+                        i * nr + j + 1,
+                        (i + 1) * nr + j,
+                        (i + 1) * nr + j + 1,
+                    );
+                    let dr = hi
+                        && !wall
+                        && j >= c.j_c0
+                        && j < c.j_rail
+                        && self.g.pz[i] > z_bp - 1e-4
+                        && self.g.pz[i + 1] < z_d0 + 1e-4;
+                    let slot = if wall {
+                        Slot::Trim
+                    } else {
+                        classify(c, &self.g, i, j)
+                    };
+                    let target = if dr { &mut doors[si] } else { &mut body };
+                    let color = if slot == Slot::Paint {
+                        self.paint_color(zm, j)
+                    } else {
+                        None
+                    };
+                    let g = &self.g;
+                    let mk = |m: &mut MeshData, k: usize, z: f64| {
+                        let n = g.n[k];
+                        let p = [side * g.px[k], g.py[k], z];
+                        let nn = [side * n[0], n[1], n[2]];
+                        match color {
+                            Some(col) => vert_c(m, p, nn, col),
+                            None => vert(m, p, nn),
+                        }
+                    };
+                    {
+                        let m = &mut target[slot];
+                        let va = mk(m, a, g.pz[i]);
+                        let vb = mk(m, b, g.pz[i]);
+                        let vc = mk(m, cc, g.pz[i + 1]);
+                        let vd = mk(m, d, g.pz[i + 1]);
+                        if side > 0.0 || wall {
+                            quad(m, va, vb, vd, vc);
+                        }
+                        if side < 0.0 || wall {
+                            quad(m, va, vc, vd, vb);
+                        }
+                    }
+                    if dr && slot == Slot::Glass {
+                        // la vitre d'une porte se voit des deux côtés une fois ouverte
+                        let m = &mut target[Slot::Glass];
+                        let ids: Vec<u32> = [
+                            (a, g.pz[i]),
+                            (b, g.pz[i]),
+                            (cc, g.pz[i + 1]),
+                            (d, g.pz[i + 1]),
+                        ]
+                        .iter()
+                        .map(|&(k, z)| {
+                            let n = g.n[k];
+                            vert(
+                                m,
+                                [side * g.px[k], g.py[k], z],
+                                [-side * n[0], -n[1], -n[2]],
+                            )
+                        })
+                        .collect();
+                        if side > 0.0 {
+                            quad(m, ids[0], ids[2], ids[3], ids[1]);
+                        } else {
+                            quad(m, ids[0], ids[1], ids[3], ids[2]);
+                        }
+                    }
+                    if dr && j < c.j_belt {
+                        // panneau intérieur de la porte, un cran en retrait de la peau
+                        let m = &mut target[Slot::Interior];
+                        let n = [-side, 0.0, 0.0];
+                        let pts = [
+                            (a, g.pz[i]),
+                            (b, g.pz[i]),
+                            (cc, g.pz[i + 1]),
+                            (d, g.pz[i + 1]),
+                        ];
+                        let ids: Vec<u32> = pts
+                            .iter()
+                            .map(|&(k, z)| {
+                                vert_c(m, [side * (g.px[k] - DOOR_T), g.py[k], z], n, DOOR_PANEL)
+                            })
+                            .collect();
+                        if side > 0.0 {
+                            quad(m, ids[0], ids[2], ids[3], ids[1]);
+                        } else {
+                            quad(m, ids[0], ids[1], ids[3], ids[2]);
+                        }
+                    } else if hi
+                        && !wall
+                        && j >= c.j_c0
+                        && slot != Slot::Glass
+                        && zm < s.cowl_z as f64 + 0.03
+                        && zm > liner_r
+                    {
+                        // doublure de l'habitacle : la face intérieure de la coque
+                        let m = &mut target[Slot::Interior];
+                        let o = 0.012;
+                        let col = if j >= c.j_rail { HEADLINER } else { LINER };
+                        let pts = [
+                            (a, g.pz[i]),
+                            (b, g.pz[i]),
+                            (cc, g.pz[i + 1]),
+                            (d, g.pz[i + 1]),
+                        ];
+                        let ids: Vec<u32> = pts
+                            .iter()
+                            .map(|&(k, z)| {
+                                let n = g.n[k];
+                                vert_c(
+                                    m,
+                                    [
+                                        side * (g.px[k] - n[0] * o),
+                                        g.py[k] - n[1] * o,
+                                        z - n[2] * o,
+                                    ],
+                                    [-side * n[0], -n[1], -n[2]],
+                                    col,
+                                )
+                            })
+                            .collect();
+                        if side > 0.0 {
+                            quad(m, ids[0], ids[2], ids[3], ids[1]);
+                        } else {
+                            quad(m, ids[0], ids[1], ids[3], ids[2]);
+                        }
+                    }
+                }
+            }
+        }
+        self.body = body;
+        if hi {
+            self.emit_door_edges(&mut doors);
+            // charnière : sur le bord avant de la porte, à fleur de peau
+            let i_b = (0..nst).filter(|&i| self.g.pz[i] <= z_d0 + 1e-4).max();
+            if let Some(ib) = i_b {
+                for (si, side) in [1.0_f32, -1.0].into_iter().enumerate() {
+                    let x = self.g.px[ib * nr + self.c.j_c0] as f32 * side;
+                    let z = self.g.pz[ib] as f32;
+                    self.doors.push(Door {
+                        side,
+                        hinge: [x, 0.0, z],
+                        mesh: std::mem::take(&mut doors[si]),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Chants des portes et feuillures : la porte est fermée sur ses bords, la caisse garde un
+    /// jambage autour de l'ouverture et une marche de seuil jusqu'au plancher.
+    fn emit_door_edges(&mut self, doors: &mut [BodyMesh; 2]) {
+        let c = &self.c;
+        let nr = self.g.nr;
+        let z_bp = c.s.b_pillar_z as f64;
+        let z_d0 = c.zfa - c.ra - 0.11;
+        let (mut ia, mut ib) = (usize::MAX, usize::MAX);
+        for (i, &z) in self.g.pz.iter().enumerate() {
+            if ia == usize::MAX && z >= z_bp - 1e-4 {
+                ia = i;
+            }
+            if z <= z_d0 + 1e-4 {
+                ib = i;
+            }
+        }
+        if ia == usize::MAX || ib == usize::MAX || ia >= ib {
+            return;
+        }
+        let edge = [0.04, 0.038, 0.037];
+        let jamb = [0.05, 0.047, 0.045];
+        let fy = c.s.ground_clearance as f64 + 0.16;
+        let xi = c.w2 - 0.1;
+        for (si, side) in [1.0_f64, -1.0].into_iter().enumerate() {
+            let g = &self.g;
+            let o = |i: usize, j: usize, d: f64, dz: f64| {
+                [
+                    side * (g.px[i * nr + j] - d),
+                    g.py[i * nr + j],
+                    g.pz[i] + dz,
+                ]
+            };
+            let q2 = |m: &mut MeshData, p: [[f64; 3]; 4], n: [f64; 3], col: [f32; 3]| {
+                let ids: Vec<u32> = p.iter().map(|q| vert_c(m, *q, n, col)).collect();
+                quad(m, ids[0], ids[1], ids[2], ids[3]);
+                quad(m, ids[0], ids[3], ids[2], ids[1]);
+            };
+            for i in ia..ib {
+                let dm = &mut doors[si][Slot::Interior];
+                q2(
+                    dm,
+                    [
+                        o(i, c.j_c0, 0.0, 0.0),
+                        o(i + 1, c.j_c0, 0.0, 0.0),
+                        o(i + 1, c.j_c0, DOOR_T, 0.0),
+                        o(i, c.j_c0, DOOR_T, 0.0),
+                    ],
+                    [0.0, -1.0, 0.0],
+                    edge,
+                );
+                q2(
+                    dm,
+                    [
+                        o(i, c.j_belt, 0.01, 0.0),
+                        o(i + 1, c.j_belt, 0.01, 0.0),
+                        o(i + 1, c.j_belt, DOOR_T, 0.0),
+                        o(i, c.j_belt, DOOR_T, 0.0),
+                    ],
+                    [0.0, 1.0, 0.0],
+                    edge,
+                );
+                let bm = &mut self.body[Slot::Interior];
+                q2(
+                    bm,
+                    [
+                        o(i, c.j_c0, 0.0, 0.0),
+                        o(i + 1, c.j_c0, 0.0, 0.0),
+                        [side * xi, fy, g.pz[i + 1]],
+                        [side * xi, fy, g.pz[i]],
+                    ],
+                    [0.0, 1.0, 0.0],
+                    jamb,
+                );
+                q2(
+                    bm,
+                    [
+                        o(i, c.j_rail, 0.0, 0.0),
+                        o(i + 1, c.j_rail, 0.0, 0.0),
+                        o(i + 1, c.j_rail, 0.07, 0.0),
+                        o(i, c.j_rail, 0.07, 0.0),
+                    ],
+                    [0.0, -1.0, 0.0],
+                    jamb,
+                );
+            }
+            for j in c.j_c0..c.j_rail {
+                if j < c.j_belt {
+                    let dm = &mut doors[si][Slot::Interior];
+                    q2(
+                        dm,
+                        [
+                            o(ia, j, 0.0, 0.0),
+                            o(ia, j + 1, 0.0, 0.0),
+                            o(ia, j + 1, DOOR_T, 0.0),
+                            o(ia, j, DOOR_T, 0.0),
+                        ],
+                        [0.0, 0.0, -1.0],
+                        edge,
+                    );
+                    q2(
+                        dm,
+                        [
+                            o(ib, j, 0.0, 0.0),
+                            o(ib, j + 1, 0.0, 0.0),
+                            o(ib, j + 1, DOOR_T, 0.0),
+                            o(ib, j, DOOR_T, 0.0),
+                        ],
+                        [0.0, 0.0, 1.0],
+                        edge,
+                    );
+                }
+                let bm = &mut self.body[Slot::Interior];
+                q2(
+                    bm,
+                    [
+                        o(ia, j, 0.0, -0.004),
+                        o(ia, j + 1, 0.0, -0.004),
+                        o(ia, j + 1, 0.11, -0.004),
+                        o(ia, j, 0.11, -0.004),
+                    ],
+                    [0.0, 0.0, 1.0],
+                    jamb,
+                );
+                q2(
+                    bm,
+                    [
+                        o(ib, j, 0.0, 0.004),
+                        o(ib, j + 1, 0.0, 0.004),
+                        o(ib, j + 1, 0.11, 0.004),
+                        o(ib, j, 0.11, 0.004),
+                    ],
+                    [0.0, 0.0, -1.0],
+                    jamb,
+                );
+            }
+        }
+    }
+
+    /// Façades avant et arrière : un coussin qui bombe en largeur et en hauteur.
+    fn emit_caps(&mut self) {
+        for end in [1.0_f64, -1.0] {
+            let cap = if end > 0.0 {
+                &self.caps[0]
+            } else {
+                &self.caps[1]
+            };
+            let c = &self.c;
+            let g = &self.g;
+            let nr = g.nr;
+            let i = if end > 0.0 { g.pz.len() - 1 } else { 0 };
+            let (x, y) = (&cap.x, &cap.y);
+            let nxs = [4usize, 8, 14][c.lvl];
+            let front = end > 0.0;
+            let y_lo = lerp(y[2], y[c.j_belt], if front { 0.5 } else { 0.55 });
+            let y_hi = lerp(y[2], y[c.j_belt], if front { 0.86 } else { 0.9 });
+            let y_grille_lo = lerp(y[2], y[c.j_belt], 0.1);
+            for j in 2..nr - 1 {
+                if (y[j + 1] - y[j]).abs() < 1e-5 {
+                    continue;
+                }
+                let yc = (y[j] + y[j + 1]) / 2.0;
+                for k in 0..nxs {
+                    let s0 = -1.0 + 2.0 * k as f64 / nxs as f64;
+                    let s1 = -1.0 + 2.0 * (k + 1) as f64 / nxs as f64;
+                    let sm = ((s0 + s1) / 2.0).abs();
+                    let slot = if j < 5 {
+                        Slot::Trim
+                    } else if sm > 0.55 && yc > y_lo && yc < y_hi {
+                        Slot::Lens
+                    } else if front && sm < 0.4 && yc > y_grille_lo && yc < y_lo {
+                        Slot::Trim
+                    } else {
+                        Slot::Paint
+                    };
+                    let color = if slot == Slot::Paint && c.s.police() {
+                        Some([0.035, 0.036, 0.04])
+                    } else {
+                        None
+                    };
+                    let mesh = &mut self.body[slot];
+                    let mut ids = [0u32; 4];
+                    for (slotn, (jj, ss)) in [(j, s0), (j, s1), (j + 1, s1), (j + 1, s0)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let e = x[jj].max(1e-4);
+                        let px = e * ss;
+                        let a = cap.a_of(e, y[jj]);
+                        let mut n = Vec3::new(
+                            (2.0 * ss * a / e) as f32,
+                            (-(1.0 - ss * ss) * cap.bv * cap.dg_of(y[jj])) as f32,
+                            end as f32,
+                        )
+                        .normalize();
+                        // au bord, la façade prend la normale de la coque : le coin est rond
+                        let wv = ((ss.abs() - 0.55) / 0.45).max(0.0);
+                        let w2 = (wv * wv) as f32;
+                        let gn = g.n[i * nr + jj];
+                        let shell_n = Vec3::new(
+                            ss.signum() as f32 * gn[0] as f32,
+                            gn[1] as f32,
+                            gn[2] as f32,
+                        );
+                        n = (n * (1.0 - w2) + shell_n * w2).normalize_or_zero();
+                        let p = [px, y[jj], cap.z0 + end * (1.0 - ss * ss) * a];
+                        let nn = [n.x as f64, n.y as f64, n.z as f64];
+                        ids[slotn] = match color {
+                            Some(col) => vert_c(mesh, p, nn, col),
+                            None => vert(mesh, p, nn),
+                        };
+                    }
+                    if end > 0.0 {
+                        quad(mesh, ids[0], ids[1], ids[2], ids[3]);
+                    } else {
+                        quad(mesh, ids[0], ids[3], ids[2], ids[1]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Les deux passes (recalage des bouts), puis les arêtes vives.
+    pub fn build(spec: &'a BodySpec, lvl: Lod) -> Kit<'a> {
+        let lvl = lvl.min(2);
+        let (zf, zr) = (spec.z_front() as f64, spec.z_rear() as f64);
+        // 1re passe : bouts de la coque en retrait du bombé de la façade ; on mesure ce qui dépasse.
+        let probe = Ctx::new(spec, lvl, zf, zr);
+        let (bf, _) = cap_bulge(&probe, 1.0);
+        let (br, _) = cap_bulge(&probe, -1.0);
+        let (e0f, e0r) = (
+            zf - (bf + spec.nose_bulge as f64),
+            zr + (br + spec.tail_bulge as f64),
+        );
+        let first = Kit::build_once(spec, lvl, e0f, e0r);
+        let (lo, hi) = extent_z(&first.body);
+        // 2e passe : on recale pour que la longueur soit celle de la fiche
+        let (e1f, e1r) = (e0f + (zf - hi as f64), e0r + (zr - lo as f64));
+        let mut kit = Kit::build_once(spec, lvl, e1f, e1r);
+        let deg = spec.crease_deg;
+        let sharp = |b: &mut BodyMesh| {
+            let mut parts: Vec<&mut MeshData> = b
+                .slots
+                .iter_mut()
+                .enumerate()
+                .filter(|(i, _)| {
+                    matches!(
+                        Slot::ALL[*i],
+                        Slot::Paint | Slot::Glass | Slot::Trim | Slot::Lens
+                    )
+                })
+                .map(|(_, m)| m)
+                .collect();
+            crease_normals(&mut parts, deg);
+        };
+        sharp(&mut kit.body);
+        for d in &mut kit.doors {
+            sharp(&mut d.mesh);
+        }
+        kit
     }
 }
 
 /// Recalcule les normales : une arête plus vive que `crease_deg` reste vive, le reste est lissé.
-/// Les sommets sont rapprochés par position, d'une pièce à l'autre.
+/// Les sommets sont rapprochés par position, d'une pièce à l'autre. Les couleurs et les UV
+/// suivent leur sommet.
 pub fn crease_normals(meshes: &mut [&mut MeshData], crease_deg: f32) {
     use std::collections::HashMap;
     let cos_thr = crease_deg.to_radians().cos();
@@ -942,7 +1385,6 @@ pub fn crease_normals(meshes: &mut [&mut MeshData], crease_deg: f32) {
             }
         }
     }
-    // une normale par (pièce, sommet, face) : on duplique les sommets partagés par plusieurs faces
     let mut new_meshes: Vec<MeshData> = meshes.iter().map(|_| MeshData::default()).collect();
     for f in &faces {
         let m = &*meshes[f.mesh];
@@ -963,6 +1405,12 @@ pub fn crease_normals(meshes: &mut [&mut MeshData], crease_deg: f32) {
             let nm = &mut new_meshes[f.mesh];
             nm.positions.push(pos);
             nm.normals.push(n.to_array());
+            if let Some(c) = m.colors.get(vi as usize) {
+                nm.colors.push(*c);
+            }
+            if let Some(uv) = m.uvs.get(vi as usize) {
+                nm.uvs.push(*uv);
+            }
             base[k] = (nm.positions.len() - 1) as u32;
         }
         new_meshes[f.mesh].indices.extend(base);
@@ -975,246 +1423,11 @@ pub fn crease_normals(meshes: &mut [&mut MeshData], crease_deg: f32) {
 fn extent_z(m: &BodyMesh) -> (f32, f32) {
     let mut lo = f32::MAX;
     let mut hi = f32::MIN;
-    for part in m.parts() {
+    for (_, part) in m.iter() {
         for p in &part.positions {
             lo = lo.min(p[2]);
             hi = hi.max(p[2]);
         }
     }
     (lo, hi)
-}
-
-/// Construit la carrosserie complète au niveau de détail `lvl`.
-pub fn build_body(spec: &BodySpec, lvl: Lod) -> BodyMesh {
-    let lvl = lvl.min(2);
-    let (zf, zr) = (spec.z_front() as f64, spec.z_rear() as f64);
-    // 1re passe : bouts de la coque en retrait du bombé de la façade ; on mesure ce qui dépasse.
-    let probe = Ctx::new(spec, lvl, zf, zr);
-    let (bf, _) = cap_bulge(&probe, 1.0);
-    let (br, _) = cap_bulge(&probe, -1.0);
-    let ends = |df: f64, dr: f64| (zf - df, zr + dr);
-    let (e0f, e0r) = ends(bf + spec.nose_bulge as f64, br + spec.tail_bulge as f64);
-    let mut first = BodyMesh::default();
-    shell(&Ctx::new(spec, lvl, e0f, e0r), &mut first);
-    let (lo, hi) = extent_z(&first);
-    // 2e passe : on recale pour que la longueur soit celle de la fiche
-    let (e1f, e1r) = (e0f + (zf - hi as f64), e0r + (zr - lo as f64));
-    let mut body = BodyMesh::default();
-    shell(&Ctx::new(spec, lvl, e1f, e1r), &mut body);
-    cargo_box(spec, &mut body);
-    let mut parts = body.parts_mut();
-    crease_normals(&mut parts, spec.crease_deg);
-    body
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::vehicle::body::spec::KINDS;
-    use std::collections::HashSet;
-    use std::path::Path;
-
-    fn root() -> &'static Path {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"))
-    }
-
-    fn all_specs() -> Vec<(&'static str, BodySpec)> {
-        KINDS
-            .iter()
-            .map(|k| (*k, BodySpec::load(root(), k).expect("fiche valide")))
-            .collect()
-    }
-
-    fn vertices(b: &BodyMesh) -> impl Iterator<Item = [f32; 3]> + '_ {
-        b.parts()
-            .into_iter()
-            .flat_map(|m| m.positions.iter().copied())
-    }
-
-    #[test]
-    fn measure_counts() {
-        for (k, s) in all_specs() {
-            let c: Vec<usize> = (0..3).map(|l| build_body(&s, l).triangle_count()).collect();
-            println!("{k}: {c:?}");
-        }
-    }
-
-    #[test]
-    fn every_sheet_loads_and_validates() {
-        assert_eq!(all_specs().len(), 10);
-    }
-
-    #[test]
-    fn body_is_mirror_symmetric() {
-        for (k, s) in all_specs() {
-            let b = build_body(&s, 2);
-            let key = |p: [f32; 3]| {
-                (
-                    (p[0] * 500.0).round() as i32,
-                    (p[1] * 500.0).round() as i32,
-                    (p[2] * 500.0).round() as i32,
-                )
-            };
-            let set: HashSet<_> = vertices(&b).map(key).collect();
-            for p in vertices(&b) {
-                let m = key([-p[0], p[1], p[2]]);
-                // un sommet sur l'axe se reflète sur lui-même ; l'arrondi peut décaler d'un cran
-                let near = [-1, 0, 1]
-                    .iter()
-                    .any(|d| set.contains(&(m.0 + d, m.1, m.2)));
-                assert!(near, "{k}: pas de reflet pour {p:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn sheet_dimensions_hold_to_one_centimetre() {
-        for (k, s) in all_specs() {
-            for lvl in 0..3 {
-                let b = build_body(&s, lvl);
-                let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
-                for p in vertices(&b) {
-                    lo = lo.min(p.into());
-                    hi = hi.max(p.into());
-                }
-                let cargo_w = s.cargo.map_or(0.0, |c| c.width);
-                let width = s.width.max(cargo_w);
-                assert!(
-                    (hi.x - lo.x - width).abs() < 0.01,
-                    "{k}/{lvl} largeur {}",
-                    hi.x - lo.x
-                );
-                assert!(
-                    (hi.z - lo.z - s.length).abs() < 0.01,
-                    "{k}/{lvl} longueur {}",
-                    hi.z - lo.z
-                );
-                assert!((hi.y - s.top()).abs() < 0.01, "{k}/{lvl} hauteur {}", hi.y);
-                assert!((lo.z + hi.z).abs() < 0.01, "{k}/{lvl} décentrée");
-            }
-        }
-    }
-
-    #[test]
-    fn wheels_fit_in_their_arches_with_clearance() {
-        for (k, s) in all_specs() {
-            let (zf, zr) = s.axles();
-            let yc = s.wheel_radius + 0.005;
-            let x_in = s.width / 2.0 - s.tyre_width - 0.04;
-            let x_out = s.width / 2.0 - 0.04;
-            for lvl in 0..3 {
-                let b = build_body(&s, lvl);
-                for p in vertices(&b) {
-                    let x = p[0].abs();
-                    if x < x_in || x > x_out {
-                        continue;
-                    }
-                    for za in [zf, zr] {
-                        let d = ((p[2] - za).powi(2) + (p[1] - yc).powi(2)).sqrt();
-                        assert!(
-                            d >= s.wheel_radius + 0.01,
-                            "{k}/{lvl}: sommet {p:?} dans la roue (distance {d:.3} < {})",
-                            s.wheel_radius
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn no_degenerate_triangle_and_unit_normals() {
-        for (k, s) in all_specs() {
-            for lvl in 0..3 {
-                let b = build_body(&s, lvl);
-                for m in b.parts() {
-                    assert_eq!(m.positions.len(), m.normals.len());
-                    for n in &m.normals {
-                        let l = Vec3::from(*n).length();
-                        assert!((l - 1.0).abs() < 1e-3, "{k}/{lvl} normale {n:?}");
-                    }
-                    for t in m.indices.as_chunks::<3>().0.iter() {
-                        let p = |i: u32| Vec3::from(m.positions[i as usize]);
-                        let a = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() / 2.0;
-                        assert!(a > 1e-8, "{k}/{lvl}: triangle dégénéré {t:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn faces_point_outward() {
-        for (k, s) in all_specs() {
-            let b = build_body(&s, 2);
-            let (mut good, mut total) = (0, 0);
-            for m in b.parts() {
-                for t in m.indices.as_chunks::<3>().0.iter() {
-                    let p = |i: u32| Vec3::from(m.positions[i as usize]);
-                    let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
-                    let vn: Vec3 = t.iter().map(|&i| Vec3::from(m.normals[i as usize])).sum();
-                    total += 1;
-                    if n.dot(vn) > 0.0 {
-                        good += 1;
-                    }
-                }
-            }
-            assert!(
-                good as f32 / total as f32 > 0.97,
-                "{k}: {good}/{total} faces vers l'extérieur"
-            );
-        }
-    }
-
-    #[test]
-    fn triangle_counts_are_bounded_per_level() {
-        const MAX: [usize; 3] = [3_000, 7_500, 18_000];
-        for (k, s) in all_specs() {
-            let c: Vec<usize> = (0..3).map(|l| build_body(&s, l).triangle_count()).collect();
-            for l in 0..3 {
-                assert!(
-                    c[l] <= MAX[l],
-                    "{k}: niveau {l} a {} triangles (max {})",
-                    c[l],
-                    MAX[l]
-                );
-            }
-            assert!(
-                c[0] < c[1] && c[1] < c[2],
-                "{k}: les niveaux doivent s'étoffer {c:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_class_is_present_at_full_detail() {
-        for (k, s) in all_specs() {
-            let b = build_body(&s, 2);
-            for (name, m) in [
-                "peinture",
-                "vitre",
-                "garniture",
-                "feux avant",
-                "feux arrière",
-            ]
-            .iter()
-            .zip(b.parts())
-            {
-                assert!(!m.is_empty(), "{k}: aucune pièce « {name} »");
-            }
-        }
-    }
-
-    #[test]
-    fn a_value_out_of_range_is_refused_with_a_clear_message() {
-        let text = std::fs::read_to_string(root().join("vehicles/berline.json")).expect("fiche");
-        let bad = text.replace("\"wheel_radius\": 0.335", "\"wheel_radius\": 0.9");
-        let err = BodySpec::parse(&bad).expect_err("refusée");
-        assert!(
-            err.contains("wheel_radius") && err.contains("hors de"),
-            "{err}"
-        );
-        let unknown = text.replace("\"style\"", "\"stile\"");
-        assert!(BodySpec::parse(&unknown).is_err());
-    }
 }

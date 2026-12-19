@@ -31,5 +31,6 @@
   "nose_bulge": 0.09,
   "tail_bulge": 0.04,
   "b_pillar_z": -0.12,
-  "side_glass_rear_z": -1.52
+  "side_glass_rear_z": -1.52,
+  "spokes": 5
 }

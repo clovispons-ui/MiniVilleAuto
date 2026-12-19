@@ -66,7 +66,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P56 | Chaîne HDR et étalonnage | mergé (19/12/2026) |
 | P57 | Lumière et ombres | mergé (19/12/2026) |
 | P58 | Carrosserie | mergé (19/12/2026) |
-| P59 | Détails, habitacle, portes et roues | à faire |
+| P59 | Détails, habitacle, portes et roues | mergé (19/12/2026) |
 | P60 | Matériaux, niveaux de détail, remplacement des Kenney | à faire |
 | P61 | La nuit en vraie lumière | à faire |
 | P62 | Enseignes, néons et écrans | à faire |
@@ -1929,3 +1929,29 @@ Branche `p58-carrosserie` (19/12/2026), mergée sur `main` en fast-forward.
 - Le niveau 2 coûte 12 à 15 000 triangles par voiture : à regarder avec les voitures garées de P60 (les niveaux 0 et 1 serviront de loin).
 - Le jugement final « a l'air d'une vraie voiture » est à toi : tourne autour de chaque type au showroom. Les coins des feux sont des rectangles (le grain de la façade) ; P59 y met de vrais blocs optiques.
 - Sans carte d'environnement (voir P57), la peinture ne reflète pas le ciel dans le showroom.
+
+## P59 — Détails, habitacle, portes et roues
+
+Branche `p59-details-habitacle` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- `vehicle/body/loft.rs` refait autour de `Slot` (18 emplacements de matériau : peinture, vitre, garniture, boîtier de feu, phare, feux de jour, feu arrière, stop, recul, clignotant, chrome, noir mat, plaque, lettres, habitacle, gyrophare rouge, gyrophare bleu, enseigne de taxi) et de `Kit`, qui garde la surface pour y poser des pièces (`surf`, `surf_n`, `row_at_y`, façades `CapSurf`).
+- **Portes avant** (niveau 2) : pièces à part (`Door { side, hinge, mesh }`), découpées de la sortie de caisse au montant central, avec leur panneau intérieur, leurs chants, un jambage et un seuil sur la caisse. La charnière est sur le bord avant de la porte, axe vertical. Aux niveaux 0 et 1, elles restent dans la coque.
+- `vehicle/body/wheel.rs` : pneu à flanc bombé, jante à 5, 6 ou 10 branches (champ `spokes`) ou roue en tôle (0), disque et étrier ; trois pièces (`tyre`, `rim`, `brake`) et `wheel_mounts` (4 positions, `flip` pour le côté droit).
+- `vehicle/body/details.rs` : `build_car(spec, niveau)` assemble tout. Feux posés sur les façades (deux phares ronds avec lunette chromée, feux de jour, clignotants, feux arrière, stop, recul, troisième stop), calandre à barres, plaques au format inventé (30 × 15 cm, avec UV), échappements, rétroviseurs, poignées, trait de la porte arrière, essuie-glaces, caisse du camion. Habitacle : plancher, tableau de bord, volant à gauche, sièges avant et banquette, doublure de caisse.
+- **Police** : rampe de gyrophares (moitié rouge, moitié bleue) et livrée noire et blanche par couleurs de sommet, avec « POLICE » écrit en petits blocs sur les deux portes (police de 5 × 7, aucun logo). **Taxi** : enseigne sur le toit. Champ `equipment` de la fiche.
+- `vehicle/body/mesh.rs` : outils (boîte, cylindre, tour de révolution, tore, ajout transformé).
+- Showroom : une pièce par emplacement avec un matériau d'essai (verre translucide pour voir le volant), roues réelles, touche **O** : les portes s'ouvrent sur leur charnière ; `--open` les ouvre au lancement.
+
+### Vérifié
+
+- fmt, clippy `-D warnings`, tests (14 pour la carrosserie, dans `body/tests.rs`) : 4 roues de la taille de la fiche, 2 portes avec charnière sur le bord avant (3 mm), tous les emplacements de feux remplis sur les 10 types et 3 niveaux, équipement police et taxi (et absent ailleurs), habitacle non vide avec le volant côté conducteur, attributs cohérents, aucun triangle dégénéré, faces vers l'extérieur, triangles bornés (coque ≤ 4 000, 9 500, 26 000 ; roue ≤ 500, 2 000, 3 500).
+- Triangles mesurés (niveaux 0, 1, 2) : berline 2 504 / 6 192 / 18 578 ; police 2 876 / 6 564 / 18 950 ; camionnette 2 604 / 6 400 / 24 196 ; une roue 472 / 1 548 / 3 004.
+- Captures du showroom (portes fermées et ouvertes, trois angles) regardées.
+
+### Limites
+
+- Le niveau 2 dépasse 18 000 triangles par voiture (plus les 4 roues) : à ne montrer que de près (P60 choisit le niveau selon la distance).
+- Les portes arrière n'existent pas (trait seulement). Les feux sont des rectangles et des disques, pas des optiques dessinées. Les essuie-glaces sont des rubans.
+- Un cabriolet ou une porte « papillon » (`doorHinge: 'up'` du JS) n'est pas pris en charge.

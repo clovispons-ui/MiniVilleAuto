@@ -36,6 +36,16 @@ pub enum Style {
 }
 
 /// Caisse en boîte d'un camion, derrière la cabine.
+/// Équipement propre à un usage : livrée et gyrophare de la police, enseigne du taxi.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Equipment {
+    #[default]
+    None,
+    Police,
+    Taxi,
+}
+
 #[derive(Deserialize, Clone, Copy, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Cargo {
@@ -105,6 +115,15 @@ pub struct BodySpec {
     pub crease_deg: f32,
     #[serde(default)]
     pub cargo: Option<Cargo>,
+    /// Branches des jantes : 5, 6 ou 10 (alliage) ; 0 pour une roue en tôle (taxi, camions).
+    #[serde(default = "default_spokes")]
+    pub spokes: u8,
+    #[serde(default)]
+    pub equipment: Equipment,
+}
+
+fn default_spokes() -> u8 {
+    5
 }
 
 fn yes() -> bool {
@@ -125,6 +144,9 @@ fn bounds(errors: &mut Vec<String>, name: &str, v: f32, lo: f32, hi: f32) {
 }
 
 impl BodySpec {
+    pub fn police(&self) -> bool {
+        self.equipment == Equipment::Police
+    }
     pub fn z_front(&self) -> f32 {
         self.length / 2.0
     }
@@ -181,6 +203,12 @@ impl BodySpec {
         bounds(&mut e, "nose_roll", self.nose_roll, 0.1, 1.0);
         bounds(&mut e, "arch_gap", self.arch_gap, 0.02, 0.15);
         bounds(&mut e, "crease_deg", self.crease_deg, 5.0, 80.0);
+        if !matches!(self.spokes, 0 | 5 | 6 | 10) {
+            e.push(format!(
+                "`spokes` = {} : seuls 0, 5, 6 et 10 sont possibles",
+                self.spokes
+            ));
+        }
         let half = l / 2.0;
         for (n, v) in [
             ("cowl_z", self.cowl_z),

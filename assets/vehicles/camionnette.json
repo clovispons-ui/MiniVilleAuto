@@ -33,5 +33,6 @@
   "b_pillar_z": -0.2,
   "side_glass_rear_z": -0.15,
   "rear_glass": false,
-  "cladding": true
+  "cladding": true,
+  "spokes": 0
 }
