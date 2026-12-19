@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "game"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "avian3d",
  "bevy",
@@ -4339,7 +4339,7 @@ dependencies = [
 
 [[package]]
 name = "mapgen"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "geo",
  "petgraph",

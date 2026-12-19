@@ -18,8 +18,10 @@ cp LICENSE "$STAGE/LICENSE"
 cat > "$STAGE/README.txt" <<'EOF'
 MiniVilleAuto - Linux x86_64 (Vulkan)
 
-Libourne, la nuit : vole les voitures garées de la bastide et livre-les au
-receleur des quais avant la fin du chrono (12 min), sans te faire arrêter.
+Libourne en monde libre : explore la bastide à pied ou en voiture, vole des
+voitures, entre dans les boutiques, braque, tire, fuis la police (5 étoiles),
+fais six missions, des courses de rue, des livraisons et du taxi.
+La partie est sauvegardée automatiquement.
 
 Dépendances (Ubuntu 24.04 et plus récent) :
     sudo apt install libasound2t64 libudev1 libwayland-client0 libxkbcommon0 \
@@ -33,13 +35,15 @@ Lancer (depuis ce dossier) :
 Contrôles :
     Menus : flèches ou ZQSD, Entrée pour valider, Échap pour revenir (souris aussi)
     ZQSD (AZERTY) / WASD (QWERTY) ou flèches : marcher, conduire
-    Maj : courir            E : monter / descendre d'une voiture
+    Maj : courir            E : monter / descendre, parler, entrer, acheter
     Espace : frein à main   R : se replacer sur la route si bloqué
-    Souris : caméra (clic pour capturer)
+    Souris : caméra (clic pour capturer), clic droit viser, clic gauche tirer / frapper
+    F : poing   X : coup de pied   1 2 3 / 0 / molette : armes
+    H : klaxon (voiture) ou trousse de soins   J : vivre   G : garage
+    Q : radio   M : carte   P : téléphone (puis 1 à 5)
     Échap : pause           F3 : compteur de fps
-    Entrée : rejouer à la fin du chrono
 
-Options : ~/.local/share/minivilleauto/settings.json.
+Fichiers : ~/.local/share/minivilleauto/ (options, save.json, records.json).
 Télémétrie : un CSV par session dans playtests/<date>/ (dossier de lancement,
 heures UTC). Aucune donnée personnelle, rien n'est envoyé sur le réseau.
 

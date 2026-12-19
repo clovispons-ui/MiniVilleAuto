@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 19/12/2026 (P49 mergé).
+Dernière mise à jour : 19/12/2026 (P50 mergé, v2.0.0).
 
 ## Prompts
 
@@ -56,15 +56,41 @@ Dernière mise à jour : 19/12/2026 (P49 mergé).
 | P47 | Moteur de missions | mergé (19/12/2026) |
 | P48 | Missions et mise en scène | mergé (19/12/2026) |
 | P49 | Activités annexes | mergé (19/12/2026) |
-| P50 | Perf, playtest n°3, v2.0.0 | à faire |
+| P50 | Perf, playtest n°3, v2.0.0 | mergé (19/12/2026) — playtest n°3 et R4 restent à faire par l'humain |
 
-Prompts mergés sur `main` : 49/50 (Avancement — projet : 98 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 50/50 (Avancement — projet : 100 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P50 — Perf, playtest n°3, v2.0.0
+
+Branche `p50-perf-v2`, mergée en local (sans push), tag local `v2.0.0`.
+
+- Passe de perf (banc `--bench --no-vsync`, 15 endroits, Iris Xe, machine bruitée). Nuit et pluie forte (`--hour=22 --rain`) : 43,8 à 59,9 fps moyens selon l'endroit, 51,7 en moyenne sur les 15, jamais moins de 25,9 fps ponctuels, au plus 361 draw calls. Midi : 42,2 à 58,8 fps avant correction. Seul vrai coût trouvé : la carte entière (touche M) redessinée à chaque image, 42 fps moyens et 17 fps au minimum. Elle l'est maintenant 10 fois par seconde (`FULL_MAP_PERIOD`, `hud/minimap/mod.rs`) : 58,6 fps moyens, 42 au minimum. Mesure finale à midi : 47,0 à 58,6 fps selon l'endroit, 53,7 en moyenne sur les 15, aucun endroit sous 47 ; les minimums de 20 à 40 fps viennent des pics ponctuels (fusillade à 5 étoiles : 20,3 ; voiture en feu : 26,9). `Quality::Low` n'a pas été nécessaire, il reste disponible (`--low`).
+- Pas de population de trafic ou de piétons réduite : les plafonds de P34 et P35 tiennent déjà le budget. Les endroits du banc contiennent trafic, piétons, nuit, pluie, police, hélicoptère et intérieurs.
+- Version 2.0.0 (`Cargo.toml` du workspace, `Cargo.lock`). README réécrit pour le monde libre (but, contrôles complets, fichiers écrits). Texte de l'archive (`tools/package.sh`) mis à jour. `docs/PLAYTEST.md` : protocole du playtest n°3 en monde libre (consigne de 20 min, observations et 6 questions supplémentaires, modèle de notes).
+- Archive : `tools/package.sh` produit `dist/minivilleauto-2.0.0-linux-x86_64.tar.gz` (68 Mo). Testée dans un dossier vierge avec un `HOME` vide : elle se décompresse, le jeu se lance depuis son dossier (menu 45 s sans erreur), et le banc tourne avec les assets de l'archive (53 fps sur la première place). Non testée sur une autre machine que celle de développement.
+- Playtest n°3 et réglages R4 : **non faits, ils demandent des testeurs humains**. Quand les CSV et les notes seront dans `playtests/<date>/`, lancer le prompt R4 pour en tirer des réglages. Réglages candidats déjà connus : difficulté des missions 5 et 6 (4 et 5 tireurs puis 3 étoiles), précision des voyous, prix des activités, vitesse de référence de la course (15 m/s).
+
+### Bilan de la phase 2 par rapport à PLAN2.md
+
+| Jalon | Prompts | Résultat |
+|---|---|---|
+| M4 — ville qui ressemble à une ville | P26 à P32 | Fait : enseignes et vitrines, routes avec marquages, trottoirs et passages, arbres et mobilier, façades, jour et nuit, ciel, pluie, dix modèles de voitures avec classes et luxe, conduite avec dérapage, dégâts, fumée et feu. |
+| M5 — ville vivante | P33 à P36 | Fait : minimap et carte entière avec GPS, trafic sur le graphe avec feux, piétons qui réagissent, sons d'ambiance, radio, klaxons. |
+| M6 — monde libre, argent, lieux | P37 à P40 | Fait : fin de la session de 12 min, argent et sauvegarde, magasins, intérieurs, planques à acheter, garage, banque, armurerie. |
+| M7 — combat et police complète | P41 à P44 | Fait : santé et mort avec réveil à l'hôpital, corps à corps, trois armes à feu, IA de combat, voitures qui explosent, police à 5 étoiles (barrages, hélicoptère, unités d'élite, zone de recherche). |
+| M8 — braquages et missions | P45 à P50 | Fait : braquage de boutique et de banque, moteur de missions en JSON, six missions en arc narratif avec scènes et sous-titres, trois activités rejouables avec records, téléphone, perf et livraison 2.0. |
+
+- Contraintes tenues : aucune dépendance ajoutée hors tableau de CLAUDE.md (`serde` avec `derive` au P47, déjà dans le tableau) ; aucune version de Bevy, d'avian3d ni de l'inspecteur changée ; marques, lieux et personnages inventés ; police fictive ; enseignes génériques ; assets CC0 listés dans `assets/CREDITS.md` ; aucun accès réseau au runtime ; budget de rendu respecté (moins de 500 draw calls, une seule lumière à ombres, ni SSAO ni bloom).
+- Écarts au plan : P42 et P44 demandaient de s'arrêter pour des téléchargements, la consigne permanente de l'humain (« télécharge ce que tu veux, sans t'interrompre ») a primé ; pas de modèle d'hélicoptère ni d'armes CC0 réalistes (formes générées, comme le plan le permettait) ; la progression des missions et les achats de missions ne sont pas sauvegardés (seuls l'argent, les propriétés, le garage et l'équipement le sont) ; les records sont dans un fichier séparé ; `core.rs` a évolué à chaque jalon (voir chaque prompt).
+- Ce qui n'a jamais été joué à la main : les six missions en entier, les trois activités en entier, le braquage de banque complet, l'explosion et l'hélicoptère à l'écran en conditions réelles. Les tests unitaires, les tests de bout en bout des systèmes et le banc les couvrent, pas un joueur. C'est l'objet du playtest n°3.
+- Hors phase 2, non prévu : deux héros, carte géante, nage, avions, bateaux, ragdoll, déformation de carrosserie, multijoueur, doublage.
+- Chiffres : 31 400 lignes de Rust, 317 tests dans `game` et 38 dans `mapgen`, 38 commits depuis `v1.0.0`.
 
 ## P49 — Activités annexes
 

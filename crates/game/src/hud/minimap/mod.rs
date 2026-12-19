@@ -23,6 +23,8 @@ const MINI_PX: usize = 208;
 const MINI_MPP: f32 = 1.1;
 /// Carte entière : côté de l'image (px) et de son affichage (% du plus petit côté de la fenêtre).
 const FULL_PX: usize = 768;
+/// Intervalle (s) entre deux redessins de la carte entière.
+const FULL_MAP_PERIOD: f32 = 0.1;
 const FULL_VMIN: f32 = 86.0;
 const MARGIN: f32 = 10.0;
 const TEXT_PX: f32 = 18.0;
@@ -406,7 +408,8 @@ fn draw_minimap(
     }
 }
 
-/// Carte entière (si ouverte) : redessinée à chaque image, puisque le joueur et la police bougent.
+/// Carte entière (si ouverte) : redessinée 10 fois par seconde (P50 : à chaque image, elle coûtait
+/// jusqu'à 30 fps sur l'Iris Xe), puisque le joueur et la police bougent.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn draw_full_map(
     time: Res<Time>,
@@ -424,11 +427,16 @@ fn draw_full_map(
     zone: Res<crate::police::SearchZone>,
     givers: Res<MissionMarks>,
     mut base: Local<Option<Vec<u8>>>,
+    mut last_draw: Local<f32>,
 ) {
     if !open.0 {
         *base = None;
         return;
     }
+    if time.elapsed_secs() - *last_draw < FULL_MAP_PERIOD {
+        return;
+    }
+    *last_draw = time.elapsed_secs();
     let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
         return;
     };

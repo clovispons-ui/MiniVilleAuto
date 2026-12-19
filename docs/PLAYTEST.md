@@ -7,8 +7,9 @@
 | Playtest n°1, fin S6 (M2) | 3 à 5 personnes, dont au moins 1 qui connaît Libourne | 1 session de 12 min chacun (le temps est noté par l'observateur : il n'y a plus de chrono dans le jeu), observation silencieuse, puis 5 questions |
 | Playtest n°2, fin S9 | 3 à 5 **nouvelles** personnes | Même protocole, résultats comparés au n°1, vérification des 3 piliers |
 | S10 | 1 ou 2 personnes | Build finale sur une machine propre : installation, lancement, crash, crédits visibles |
+| Playtest n°3, fin de la phase 2 (P50, v2.0.0) | 3 à 5 personnes, dont au moins 2 qui n'ont jamais vu le jeu | Monde libre : 20 min de jeu libre (§2 bis), mêmes observations et questions complétées (§3 et §4 bis). Les CSV et les notes alimentent le prompt R4 (réglages) |
 
-Mesures tirées des CSV de télémétrie : temps avant le premier vol, nombre de poursuites, taux d'évasion, arrestations, livraisons, fps minimum et moyen, blocages (touche R).
+Mesures tirées des CSV de télémétrie (n°3 : la télémétrie ne relève ni missions ni activités ; elles se notent à la main) : temps avant le premier vol, nombre de poursuites, taux d'évasion, arrestations, livraisons, fps minimum et moyen, blocages (touche R).
 Mesures tirées des questions : notes de 1 à 5 (conduite, tension de la fuite, envie de rejouer) et reconnaissance des lieux.
 Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 
@@ -51,6 +52,22 @@ Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 > Contrôles : ZQSD ou les flèches pour marcher et conduire, Maj pour courir, E pour monter ou descendre d'une voiture, Espace pour le frein à main, la souris pour la caméra (clique dans la fenêtre d'abord). Si tu es coincé, R te remet sur la route.
 > Je ne peux plus t'aider une fois que tu as commencé. Pense à voix haute si tu veux. C'est le jeu qu'on teste, pas toi.
 
+## 2 bis. Consigne du playtest n°3 (monde libre, 20 min)
+
+> Tu es à Libourne, en monde libre, de jour. Fais ce que tu veux : te balader, voler des voitures, entrer dans les boutiques, acheter une arme, braquer, fuir la police, ou suivre l'histoire (les personnages marqués d'un « ! » jaune sur la minimap te donnent des missions). Le téléphone (touche P) propose des activités : course, livraison, taxi. Ton argent et ta partie sont sauvegardés.
+> Contrôles : ZQSD ou les flèches pour marcher et conduire, Maj pour courir, E pour monter, descendre, parler, entrer, Espace pour le frein à main, clic droit pour viser et clic gauche pour tirer ou frapper, 1 à 3 pour les armes, la souris pour la caméra (clique dans la fenêtre d'abord). R te remet sur la route si tu es coincé, M ouvre la carte.
+> Je ne peux plus t'aider une fois que tu as commencé. Pense à voix haute. C'est le jeu qu'on teste, pas toi.
+
+À noter en plus pour le n°3, avec le chrono de l'observateur :
+
+- Ce qu'il fait dans les 5 premières minutes (se balader, voler, parler à quelqu'un) et s'il remarque le « ! » jaune tout seul.
+- Le moment où il comprend le téléphone, et l'activité qu'il choisit en premier.
+- Les 3 premières missions : lance-t-il, comprend-il l'objectif, rate-t-il, recommence-t-il, abandonne-t-il ? Lit-il les sous-titres ?
+- Les combats : trouve-t-il l'armurerie, comprend-il la visée, meurt-il, comprend-il où il se réveille ?
+- Les poursuites à 3 étoiles ou plus : comprend-il les barrages, l'hélicoptère ? Sème-t-il la police ?
+- Les saccades visibles : la nuit, sous la pluie, en ville dense, en voiture rapide.
+- Un test à part, sur 2 ou 3 testeurs : fermer le jeu en cours de partie, le relancer, vérifier que l'argent et la position sont revenus.
+
 ## 3. Ce que j'observe, sans aider
 
 Je ne réponds à aucune question pendant la partie (« Je te dirai après »). Je note avec le chrono du jeu :
@@ -71,6 +88,15 @@ Je ne réponds à aucune question pendant la partie (« Je te dirai après »). 
 3. Envie de rejouer : note de 1 à 5.
 4. « Où étais-tu quand… ? » Je choisis 2 ou 3 moments notés pendant la partie (premier vol, arrestation, livraison) et je demande le lieu réel (nom de rue, place, bâtiment). Je compare avec la position `x,z` du CSV.
 5. « Qu'est-ce qui t'a frustré ? »
+
+### Questions supplémentaires du n°3 (monde libre)
+
+6. Ville : « La ville te paraît-elle vivante ? » Note de 1 à 5, et ce qui manque.
+7. Histoire : « Qui est Valmont, et que voulait-il ? » (a-t-il suivi les sous-titres ?)
+8. Missions : laquelle était la meilleure, laquelle la plus pénible, et pourquoi ?
+9. Activités : course, livraison, taxi, laquelle rejouerait-il ? La récompense est-elle juste ?
+10. Combat : le tir, la visée, la mort : note de 1 à 5 et ce qui gêne.
+11. Qu'aurait-il envie de faire que le jeu ne permet pas ?
 
 ## 5. Modèle de `playtests/<date>/notes.md`
 
@@ -112,6 +138,8 @@ CSV : session_<date>_<heure>.csv
 | fps moyen / min | | | | | |
 | Touche R | | | | | |
 | Notes conduite / fuite / rejouer | | | | | |
+| Ville vivante / combat (1-5) | | | | | |
+| Missions finies / activités faites | | | | | |
 | Lieux reconnus | | | | | |
 
 ### 3 problèmes prioritaires pour R4

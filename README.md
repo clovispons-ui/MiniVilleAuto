@@ -1,18 +1,21 @@
 # MiniVilleAuto
 
-**Libourne, la nuit.** Vole les voitures garées dans les ruelles de la bastide et livre-les au receleur des quais avant la fin du chrono. Chaque vol peut alerter la police : il faut la semer dans les vraies rues de la ville.
+**Libourne, en monde libre.** Une ville entière à explorer à pied ou en voiture : vole des véhicules, entre dans les boutiques, braque, tire, fuis la police, fais des missions, des courses et des livraisons. Du lever au coucher du soleil, par tous les temps.
 
 Jeu solo en monde ouvert, inspiré des jeux de conduite en ville et simplifié, sur la carte réelle de la bastide de Libourne (Gironde) : bâtiments de la BD TOPO® de l'IGN, rues d'OpenStreetMap. Écrit en Rust avec Bevy. Linux x86_64 uniquement.
 
-![Capture d'écran : la bastide de Libourne la nuit](docs/screenshot.png)
+![Capture d'écran : la bastide de Libourne](docs/screenshot.png)
 
-## Le but
+## Ce qu'on y fait
 
-- Une session dure **12 minutes**.
-- Monte dans une voiture garée (touche **E**). Un vol qui déclenche l'alarme (une fois sur deux) ou vu par la police te vaut une étoile de recherche (3 au plus). Percuter la police en ajoute une.
-- La police apparaît et te poursuit. Reste hors de sa vue : les étoiles retombent une à une. Si tu restes presque à l'arrêt près d'une voiture de police (ou à pied, trop près), tu es arrêté.
-- Livre la voiture au **garage du receleur, sur les quais** (sa distance s'affiche en haut de l'écran). Chaque livraison rapporte de l'argent. Le receleur refuse la voiture tant que tu es recherché.
-- À la fin du chrono : ton score et ton meilleur score. **Entrée** pour rejouer.
+- **Se promener** : une ville vivante (trafic, piétons, feux, jour et nuit, pluie), des boutiques, une banque, des maisons à acheter, un garage pour ranger ses voitures.
+- **Voler des voitures** (touche **E**) et en conduire une dizaine de modèles. Les revendre au receleur des quais (cylindre vert sur la minimap).
+- **Se battre** : poings et pied, puis pistolet, pistolet-mitrailleur et fusil à pompe achetés à l'armurerie. Les piétons fuient, les voitures abîmées prennent feu puis explosent.
+- **Braquer** une boutique ou la banque, arme en main : plus on reste, plus le butin grossit… et plus la police s'énerve.
+- **Échapper à la police**, de 1 à 5 étoiles : voitures, agents à pied, barrages, hélicoptère, unités d'élite. Elle perd ta trace si tu restes caché assez longtemps.
+- **Faire six missions** qui racontent une histoire à Libourne (donneurs repérés par un « ! » jaune et un point jaune sur la minimap).
+- **Activités à l'infini** : course de rue chronométrée (médailles et record), livraisons, taxi. Tout se lance depuis le **téléphone** (touche **P**).
+- L'argent et la partie sont sauvegardés automatiquement.
 
 ## Installation (archive)
 
@@ -32,8 +35,8 @@ Il faut un GPU compatible Vulkan (Intel, AMD ou NVIDIA avec son pilote).
 3. Décompresse l'archive et lance le jeu depuis son dossier :
 
    ```
-   tar xzf minivilleauto-1.0.0-linux-x86_64.tar.gz
-   cd minivilleauto-1.0.0-linux-x86_64
+   tar xzf minivilleauto-2.0.0-linux-x86_64.tar.gz
+   cd minivilleauto-2.0.0-linux-x86_64
    ./minivilleauto
    ```
 
@@ -55,19 +58,35 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`).
 |---|---|
 | Marcher, conduire | ZQSD (AZERTY) ou WASD (QWERTY), ou les flèches |
 | Courir | Maj |
-| Monter dans une voiture, en descendre | E |
+| Monter dans une voiture, en descendre ; parler, entrer, acheter | E |
 | Frein à main | Espace |
+| Klaxon (en voiture) | H |
 | Se replacer sur la route si bloqué | R |
 | Caméra | souris (clic dans la fenêtre pour capturer le curseur) |
+| Frapper (poing) / coup de pied | F ou clic gauche / X |
+| Choisir une arme | 1, 2, 3 (0 : mains nues) ou molette |
+| Viser / tirer | clic droit / clic gauche |
+| Trousse de soins / vivre (à pied) | H / J |
+| Ranger ou sortir une voiture (garage d'une planque) | G |
+| Radio (en voiture) | Q |
+| Téléphone : mission, course, livraison, taxi | P puis 1 à 5 |
+| Carte entière | M |
 | Pause | Échap |
 | Compteur d'images par seconde | F3 |
-| Rejouer à la fin du chrono | Entrée |
+| Passer une scène de mission | E ou Espace |
 
 Dans les menus : flèches ou ZQSD pour choisir, Entrée pour valider, gauche/droite pour régler une option, Échap pour revenir. La souris marche aussi (survol et clic).
+
+## Conseils pour commencer
+
+1. Marche jusqu'à un « ! » jaune pour lancer la première mission (le téléphone, touche **P** puis 1, pose la destination sur la carte).
+2. Une arme se trouve à l'armurerie ; une arrestation te coûte 20 % de ton argent.
+3. Une voiture volée alerte parfois la police : sème-la avant de la livrer au receleur.
 
 ## Fichiers écrits sur ta machine
 
 - Options (qualité, volume, sensibilité de la souris) : `~/.local/share/minivilleauto/settings.json`.
+- Partie (argent, position, heure, propriétés, garage, équipement) : `~/.local/share/minivilleauto/save.json`. Records des activités : `records.json` au même endroit.
 - Télémétrie de test : un fichier CSV par session dans `playtests/<date>/`, dans le dossier d'où tu lances le jeu. Aucune donnée personnelle, rien n'est envoyé sur le réseau. Le jeu n'utilise jamais le réseau.
 
 ## Licences
