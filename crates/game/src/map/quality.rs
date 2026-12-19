@@ -2,13 +2,22 @@
 //! tonemapping AgX, étalonnage, bloom, vignette, netteté et passe « look ».
 
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
+use bevy::anti_alias::smaa::Smaa;
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Hdr;
-use bevy::light::CascadeShadowConfigBuilder;
-use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
+use bevy::light::{
+    CascadeShadowConfigBuilder, DirectionalLightShadowMap, FogVolume, VolumetricFog,
+    VolumetricLight,
+};
+use bevy::pbr::{
+    DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
+};
 use bevy::post_process::bloom::Bloom;
 use bevy::post_process::effect_stack::Vignette;
 use bevy::prelude::*;
-use bevy::render::view::{ColorGrading, Tonemapping};
+use bevy::render::camera::{MipBias, TemporalJitter};
+use bevy::render::view::{ColorGrading, Msaa, Tonemapping};
 
 use crate::world::{LookSettings, vignette};
 
@@ -18,8 +27,13 @@ pub const FOG_COLOR: Color = Color::srgb(0.16, 0.18, 0.27);
 const SUN_COLOR: Color = Color::srgb(1.0, 0.78, 0.52);
 /// Ambiante bleutée.
 const AMBIENT_COLOR: Color = Color::srgb(0.55, 0.65, 0.95);
-/// Distance d'ombre (une seule cascade) en Medium.
-const SHADOW_DISTANCE: f32 = 80.0;
+/// Ombres : Moyenne garde une cascade jusqu'à 80 m ; Haute et Ultra en ont 3 et 4 jusqu'à 230 m.
+const SHADOW_DISTANCE_MEDIUM: f32 = 80.0;
+const SHADOW_DISTANCE_HIGH: f32 = 230.0;
+/// Haute et Ultra : le brouillard s'éclaire de la couleur du soleil quand on le regarde en face
+/// (halo chaud), concentré par l'exposant.
+const SUN_GLOW: Color = Color::srgb(1.0, 0.85, 0.6);
+const SUN_GLOW_EXPONENT: f32 = 24.0;
 /// Marge entre la fin du brouillard et le plan lointain de la caméra.
 const FAR_MARGIN: f32 = 10.0;
 
@@ -96,6 +110,51 @@ pub fn sharpen_on(q: Quality) -> bool {
     q == Quality::Ultra
 }
 
+/// Nombre de cascades d'ombre du soleil.
+pub fn shadow_cascades(q: Quality) -> usize {
+    match q {
+        Quality::Low | Quality::Medium => 1,
+        Quality::High => 3,
+        Quality::Ultra => 4,
+    }
+}
+
+/// Distance (m) jusqu'où le soleil projette des ombres.
+pub fn shadow_distance(q: Quality) -> f32 {
+    if hdr_on(q) {
+        SHADOW_DISTANCE_HIGH
+    } else {
+        SHADOW_DISTANCE_MEDIUM
+    }
+}
+
+/// Taille de la carte d'ombre, par cascade (puissance de deux) : 4096 en Ultra.
+pub fn shadow_map_size(q: Quality) -> usize {
+    if q == Quality::Ultra { 4096 } else { 2048 }
+}
+
+/// Ultra : anti-crénelage temporel (TAA). Haute : SMAA. Les deux exigent `Msaa::Off`, comme la
+/// SSAO ; Basse et Moyenne gardent le MSAA 4x.
+pub fn taa_on(q: Quality) -> bool {
+    q == Quality::Ultra
+}
+
+/// Ultra : brouillard volumétrique, rayons du soleil dans l'air (surtout au coucher).
+pub fn volumetric_on(q: Quality) -> bool {
+    q == Quality::Ultra
+}
+
+/// Pas de raymarching du brouillard volumétrique (Bevy en met 64 par défaut : trop pour l'Iris Xe).
+const VOLUMETRIC_STEPS: u32 = 24;
+/// Densité de l'air chargé de poussière : assez pour voir les rayons, pas pour noyer la rue.
+const VOLUMETRIC_DENSITY: f32 = 0.006;
+/// Boîte de brouillard autour de la caméra : large dans le plan, haute comme les toits.
+const VOLUMETRIC_BOX: Vec3 = Vec3::new(400.0, 60.0, 400.0);
+
+/// Boîte de brouillard volumétrique, recentrée sur la caméra à chaque image.
+#[derive(Component)]
+pub struct SunFogVolume;
+
 /// Plan lointain : juste après le brouillard, pour ne pas dessiner ce qu'on ne voit plus.
 pub fn far_plane(q: Quality) -> f32 {
     fog_end(q) + FAR_MARGIN
@@ -133,22 +192,50 @@ pub fn apply_quality(
     new_cameras: Query<(), Added<Camera3d>>,
     mut cameras: Query<(Entity, &mut Projection), With<Camera3d>>,
     mut suns: Query<(Entity, &mut DirectionalLight), With<Sun>>,
+    volumes: Query<Entity, With<SunFogVolume>>,
 ) {
     if !quality.is_changed() && new_cameras.is_empty() {
         return;
     }
     let q = *quality;
+    if volumetric_on(q) {
+        if volumes.is_empty() {
+            commands.spawn((
+                Name::new("Brouillard volumétrique"),
+                SunFogVolume,
+                FogVolume {
+                    density_factor: VOLUMETRIC_DENSITY,
+                    // Pas d'absorption : elle assombrirait toute la rue au lieu d'ajouter des rayons.
+                    absorption: 0.0,
+                    ..default()
+                },
+                Transform::from_scale(VOLUMETRIC_BOX),
+            ));
+        }
+    } else {
+        for v in &volumes {
+            commands.entity(v).despawn();
+        }
+    }
     for (sun, mut light) in &mut suns {
         light.shadow_maps_enabled = shadows_on(q);
+        if volumetric_on(q) {
+            commands.entity(sun).insert(VolumetricLight);
+        } else {
+            commands.entity(sun).remove::<VolumetricLight>();
+        }
         commands.entity(sun).insert(
             CascadeShadowConfigBuilder {
-                num_cascades: 1,
-                maximum_distance: SHADOW_DISTANCE,
+                num_cascades: shadow_cascades(q),
+                maximum_distance: shadow_distance(q),
                 ..default()
             }
             .build(),
         );
     }
+    commands.insert_resource(DirectionalLightShadowMap {
+        size: shadow_map_size(q),
+    });
     for (camera, mut projection) in &mut cameras {
         if let Projection::Perspective(p) = projection.as_mut() {
             p.far = far_plane(q);
@@ -156,11 +243,12 @@ pub fn apply_quality(
         let mut cam = commands.entity(camera);
         cam.insert(DistanceFog {
             color: FOG_COLOR,
+            directional_light_color: if hdr_on(q) { SUN_GLOW } else { Color::NONE },
+            directional_light_exponent: SUN_GLOW_EXPONENT,
             falloff: FogFalloff::Linear {
                 start: fog_end(q) * 0.5,
                 end: fog_end(q),
             },
-            ..default()
         });
         if hdr_on(q) {
             // `Bloom` exige déjà `Hdr`, on l'écrit quand même pour que ce soit lisible.
@@ -170,17 +258,75 @@ pub fn apply_quality(
                 Bloom::NATURAL,
                 vignette(),
                 LookSettings::new(),
+                // SSAO : DepthPrepass et NormalPrepass viennent avec (`#[require]`) ; Bevy
+                // l'ignore avec le MSAA, d'où `Msaa::Off` et un anti-crénelage en post-traitement.
+                Msaa::Off,
+                ScreenSpaceAmbientOcclusion {
+                    quality_level: if taa_on(q) {
+                        ScreenSpaceAmbientOcclusionQualityLevel::High
+                    } else {
+                        ScreenSpaceAmbientOcclusionQualityLevel::Medium
+                    },
+                    ..default()
+                },
             ));
+            if taa_on(q) {
+                cam.remove::<Smaa>().insert(TemporalAntiAliasing::default());
+            } else {
+                cam.remove::<(
+                    TemporalAntiAliasing,
+                    TemporalJitter,
+                    MipBias,
+                    MotionVectorPrepass,
+                )>()
+                .insert(Smaa::default());
+            }
         } else {
             // Rendu d'avant P56 : LDR, tonemapping par défaut de Bevy, aucun effet.
-            cam.insert((Tonemapping::default(), ColorGrading::default()))
-                .remove::<(Hdr, Bloom, Vignette, LookSettings)>();
+            cam.insert((
+                Tonemapping::default(),
+                ColorGrading::default(),
+                Msaa::Sample4,
+            ))
+            .remove::<(
+                Hdr,
+                Bloom,
+                Vignette,
+                LookSettings,
+                ScreenSpaceAmbientOcclusion,
+                Smaa,
+                TemporalAntiAliasing,
+                TemporalJitter,
+                MipBias,
+                MotionVectorPrepass,
+                DepthPrepass,
+                NormalPrepass,
+            )>();
+        }
+        if volumetric_on(q) {
+            cam.insert(VolumetricFog {
+                step_count: VOLUMETRIC_STEPS,
+                ..default()
+            });
+        } else {
+            cam.remove::<VolumetricFog>();
         }
         if sharpen_on(q) {
             cam.insert(ContrastAdaptiveSharpening::default());
         } else {
             cam.remove::<ContrastAdaptiveSharpening>();
         }
+    }
+}
+
+/// Garde la boîte de brouillard centrée sur la caméra (Y = mi-hauteur de la boîte).
+pub fn follow_camera(
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    mut volumes: Query<&mut Transform, With<SunFogVolume>>,
+) {
+    let c = camera.translation();
+    for mut t in &mut volumes {
+        t.translation = Vec3::new(c.x, VOLUMETRIC_BOX.y * 0.5, c.z);
     }
 }
 
@@ -204,6 +350,23 @@ mod tests {
         let hdr: Vec<_> = Quality::ALL.into_iter().filter(|&q| hdr_on(q)).collect();
         assert_eq!(hdr, [Quality::High, Quality::Ultra]);
         assert!(sharpen_on(Quality::Ultra) && !sharpen_on(Quality::High));
+    }
+
+    #[test]
+    fn shadows_reach_further_and_sharper_with_quality() {
+        assert_eq!(shadow_cascades(Quality::Medium), 1);
+        assert_eq!(shadow_distance(Quality::Medium), 80.0);
+        assert_eq!(shadow_cascades(Quality::High), 3);
+        assert_eq!(shadow_cascades(Quality::Ultra), 4);
+        for q in [Quality::High, Quality::Ultra] {
+            assert_eq!(shadow_distance(q), 230.0);
+        }
+        for q in Quality::ALL {
+            assert!(shadow_map_size(q).is_power_of_two());
+        }
+        assert_eq!(shadow_map_size(Quality::Ultra), 4096);
+        assert_eq!(shadow_map_size(Quality::High), 2048);
+        assert!(taa_on(Quality::Ultra) && !taa_on(Quality::High));
     }
 
     #[test]

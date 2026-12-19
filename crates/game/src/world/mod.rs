@@ -4,6 +4,7 @@
 //! Le soleil reste la seule lumière à ombre ; la nuit il joue le rôle de la lune.
 //! Lancement : `--hour=22` fige l'heure, `--rain` force une pluie forte (mesures et captures).
 
+mod env;
 mod look;
 mod sky;
 mod weather;
@@ -13,7 +14,7 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 
 use crate::core::{DrivenBy, Pause, Player, TimeOfDay};
-use crate::map::{NightLit, Quality, Sun, fog_end};
+use crate::map::{NightLit, Quality, Sun, fog_end, hdr_on};
 pub use look::{LookSettings, vignette};
 pub use weather::Weather;
 
@@ -81,6 +82,7 @@ impl Plugin for WorldPlugin {
             Weather::default()
         };
         look::plugin(app);
+        env::plugin(app);
         app.insert_resource(weather)
             .register_type::<Weather>()
             .init_resource::<Ambience>()
@@ -132,7 +134,12 @@ fn apply_sky(
     light.color = rgb(s.light_color);
     light.illuminance = s.lux;
     ambient.color = rgb(s.ambient_color);
-    ambient.brightness = s.ambient;
+    ambient.brightness = s.ambient
+        * if hdr_on(*quality) && env::enabled() {
+            env::AMBIENT_SCALE
+        } else {
+            1.0
+        };
     clear.0 = rgb(s.sky);
     let end = fog_end(*quality) * s.fog_scale;
     for mut fog in &mut fogs {

@@ -14,8 +14,8 @@ mod roof;
 pub(crate) mod shops;
 
 pub(crate) use facade::mip_chain;
-pub use quality::{Quality, Sun, fog_end};
-use quality::{apply_quality, spawn_lights};
+pub use quality::{Quality, Sun, fog_end, hdr_on};
+use quality::{apply_quality, follow_camera, spawn_lights};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,7 +102,7 @@ impl Plugin for MapPlugin {
         app.init_resource::<Quality>()
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
-            .add_systems(Update, (apply_quality, update_lenses))
+            .add_systems(Update, (apply_quality, follow_camera, update_lenses))
             // Une seule fois : revenir au menu ou dans `Playing` (nouvelle session) garde la map.
             .add_systems(
                 OnTransition {

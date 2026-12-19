@@ -30,6 +30,7 @@ Tous les assets tiers sont sous licence CC0. Chaque asset ajouté au dépôt est
 | Asphalt 031 (chaussée), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Asphalt031 | CC0 1.0 | `textures/asphalt.png` |
 | Paving Stones 037 (trottoirs), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones037 | CC0 1.0 | `textures/sidewalk.png` |
 | Paving Stones 126 A (sol, places), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones126A | CC0 1.0 | `textures/ground.png` |
+| Kloofendal 48d Partly Cloudy (Pure Sky), ciel HDRI 1K (carte d'environnement, option `--env`) | Poly Haven (Greg Zaal, retouches Jarod Guest) | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky | CC0 1.0 | `hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr` |
 | Kenney Fonts (police du HUD : Kenney Future Narrow, accents français et « € ») | Kenney | https://kenney.nl/assets/kenney-fonts | CC0 1.0 | `fonts/kenney_future_narrow.ttf`, `fonts/License.txt` |
 
 ## Code tiers porté (licence MIT)

@@ -68,7 +68,12 @@ impl Plugin for BenchPlugin {
         }
         app.insert_resource(draws);
         // `min_fps` part de l'infini : le `Default` mettrait 0 et fausserait le minimum.
+        // `--bench-from=N` : démarre à l'endroit N (0 = le premier), pour rejouer un seul endroit.
+        let from = std::env::args()
+            .find_map(|a| a.strip_prefix("--bench-from=").and_then(|v| v.parse().ok()))
+            .unwrap_or(0);
         app.insert_resource(Bench {
+            spot: from,
             min_fps: f32::INFINITY,
             ..default()
         })

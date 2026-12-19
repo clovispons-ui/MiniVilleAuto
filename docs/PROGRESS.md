@@ -64,7 +64,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P54 | Retour du jeu vers le téléphone, appairage en jeu | mergé (19/12/2026) — QR en jeu non fait (crate `qrcode` à accepter) |
 | P55 | Profil de ville | mergé (19/12/2026) |
 | P56 | Chaîne HDR et étalonnage | mergé (19/12/2026) |
-| P57 | Lumière et ombres | à faire |
+| P57 | Lumière et ombres | mergé (19/12/2026) |
 | P58 | Carrosserie | à faire |
 | P59 | Détails, habitacle, portes et roues | à faire |
 | P60 | Matériaux, niveaux de détail, remplacement des Kenney | à faire |
@@ -1866,3 +1866,35 @@ Branche `p56-hdr-etalonnage` (19/12/2026), mergée sur `main` en fast-forward.
 - Les captures « avant » (Moyenne) et « après » (Haute) sont à regarder à la main : la pluie est aléatoire d'une capture à l'autre (`--rain` la force).
 - Le grain est sensible au goût : constante `GRAIN` (0,018) dans `world/look.rs`. Les teintes (`SHADOW_TINT`, `HIGHLIGHT_TINT`) et la vignette aussi.
 - Le flou à 10 px laisse voir un motif en spirale (16 prises) ; assez pour une pause, à lisser si on veut plus.
+
+## P57 — Lumière et ombres
+
+Branche `p57-lumiere-ombres` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- **Ombres en cascade** (`map/quality.rs`) : Moyenne 1 cascade jusqu'à 80 m ; Haute 3 cascades jusqu'à 230 m ; Ultra 4 cascades jusqu'à 230 m, carte d'ombres 4096 (2048 sinon). Fonctions pures `shadow_cascades`, `shadow_distance`, `shadow_map_size`, testées.
+- **SSAO** en Haute (niveau Moyen) et Ultra (niveau Haut) : `ScreenSpaceAmbientOcclusion`, avec `Msaa::Off` (Bevy ignore la SSAO avec le MSAA). Basse et Moyenne gardent le MSAA 4x.
+- **Anti-crénelage** : Haute `Smaa`, Ultra `TemporalAntiAliasing` (`taa_on`). Basse et Moyenne retirent tout cela au changement de qualité.
+- **Brouillard chaud** : en Haute et Ultra, `DistanceFog` prend la couleur du soleil quand on le regarde en face (`SUN_GLOW`, exposant 24).
+- **Ultra : brouillard volumétrique** : `VolumetricFog` (24 pas) sur la caméra, `VolumetricLight` sur le soleil, une boîte `FogVolume` de 400 × 60 × 400 m recentrée sur la caméra (`follow_camera`), densité 0,006, **absorption 0** (avec l'absorption par défaut, toute la rue devenait noire).
+- **Carte d'environnement** (`world/env.rs`) : ciel HDRI Poly Haven (CC0, `assets/hdri/`, crédité dans `CREDITS.md`) converti sur le CPU en cubemap diffuse 32 × 32 et en reflets 64 px sur 7 niveaux de rugosité, une seule fois au chargement ; `EnvironmentMapLight` dont l'intensité suit la luminosité du ciel de P30. 8 tests (directions des faces, panorama, filtrage, f16).
+- `--bench-from=N` : le banc commence au spot N (utile pour isoler un plantage).
+
+### Problème connu : la carte d'environnement est désactivée par défaut
+
+Sur l'Iris Xe (Mesa), **`EnvironmentMapLight` + `Hdr` fait perdre le périphérique** (`DeviceLost`) au bout de quelques secondes, toujours dans les mêmes spots du banc. Isolé par élimination : le plantage reste avec Bevy `GeneratedEnvironmentMapLight` comme avec notre carte pré-filtrée, avec une intensité 0 ou 0,05, avec un seul niveau de reflet, sans SSAO, sans SMAA, sans bloom/vignette/passe look, avec `Msaa::Sample4`. `Hdr` seul + la carte suffit à planter ; la Moyenne (sans `Hdr`) avec la carte tient les spots 3 à 5. Je n'ai pas trouvé de contournement.
+- Décision : la carte n'est active qu'avec **`--env`** (`world::env::enabled`). Sans l'option, rien n'est chargé, la lumière ambiante reste celle de P30 (avec `--env`, elle est réduite de moitié en Haute et Ultra : `AMBIENT_SCALE`).
+- **Critère d'acceptation non tenu** : « reflets du ciel sur les vitres ». À reprendre sur une autre carte graphique, ou après une mise à jour de Mesa/wgpu.
+
+### Vérifié
+
+- fmt, clippy `-D warnings`, 355 tests jeu et 41 tests mapgen. Le grep « ville » ne donne qu'une ligne (`DEFAULT_CITY`).
+- Banc `--release`, 15 spots, sans erreur, fps moyens à midi : **Moyenne** 42 à 53 (plus bas : Intérieur banque 41,9) ; **Haute** 37 à 43 (plus bas : Fusillade 36,8) ; **Ultra** 24 à 34 (plus bas : Quais 23,8). La Haute coûte environ 5 à 8 fps de plus qu'en P56 (cascades à 230 m, SSAO, SMAA). Aucun seuil bloquant.
+- Captures : ombres nettes jusqu'au bout de la rue, assombrissement des coins de rue (SSAO), brume dorée en Ultra à 17 h.
+
+### Limites
+
+- Les rayons de soleil de l'Ultra sont discrets : densité 0,006 (constante `VOLUMETRIC_DENSITY`), à régler au goût. À 18 h 20 le soleil est déjà sous l'horizon, on ne voit presque rien.
+- TAA : pas de traînées vues sur les captures, mais seule une partie en mouvement le montrerait ; à vérifier en conduisant. En cas de traînées, passer Ultra sur `Smaa`.
+- Réglages à l'œil : `SUN_GLOW`, `SUN_GLOW_EXPONENT`, `VOLUMETRIC_*` en haut de `map/quality.rs`.
