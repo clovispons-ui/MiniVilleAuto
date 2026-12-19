@@ -29,7 +29,8 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use geometry::{MeshData, chunk_of, ring_centroid};
+pub(crate) use geometry::MeshData;
+use geometry::{chunk_of, ring_centroid};
 use mapgen::types::MapFile;
 
 use crate::core::{AppState, GameLayer, MapData, RoadGraph, SignalPhase, TrafficLights};
@@ -195,7 +196,7 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
 }
 
 /// Convertit un `MeshData` en `Mesh` Bevy.
-fn to_mesh(d: MeshData) -> Mesh {
+pub(crate) fn to_mesh(d: MeshData) -> Mesh {
     let mut m = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),

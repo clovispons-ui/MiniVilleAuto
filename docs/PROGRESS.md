@@ -65,7 +65,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P55 | Profil de ville | mergé (19/12/2026) |
 | P56 | Chaîne HDR et étalonnage | mergé (19/12/2026) |
 | P57 | Lumière et ombres | mergé (19/12/2026) |
-| P58 | Carrosserie | à faire |
+| P58 | Carrosserie | mergé (19/12/2026) |
 | P59 | Détails, habitacle, portes et roues | à faire |
 | P60 | Matériaux, niveaux de détail, remplacement des Kenney | à faire |
 | P61 | La nuit en vraie lumière | à faire |
@@ -1898,3 +1898,34 @@ Sur l'Iris Xe (Mesa), **`EnvironmentMapLight` + `Hdr` fait perdre le périphéri
 - Les rayons de soleil de l'Ultra sont discrets : densité 0,006 (constante `VOLUMETRIC_DENSITY`), à régler au goût. À 18 h 20 le soleil est déjà sous l'horizon, on ne voit presque rien.
 - TAA : pas de traînées vues sur les captures, mais seule une partie en mouvement le montrerait ; à vérifier en conduisant. En cas de traînées, passer Ultra sur `Smaa`.
 - Réglages à l'œil : `SUN_GLOW`, `SUN_GLOW_EXPONENT`, `VOLUMETRIC_*` en haut de `map/quality.rs`.
+
+## P58 — Carrosserie
+
+Branche `p58-carrosserie` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- `src/vehicle/body/spec.rs` : fiche de proportions `BodySpec` (35 nombres, en mètres, plus quelques options), lue dans `assets/vehicles/<type>.json` et **validée** : une valeur hors bornes, un profil dans le désordre (le pare-brise derrière le toit), une roue qui sort de la caisse ou un champ inconnu sont refusés avec un message en français, par exemple « `wheel_radius` = 0.9 est hors de [0.25, 0.55] ». Dix fiches : citadine, berline, sportive, suv, suv_luxe, course, taxi, police, camionnette, camion.
+- `src/vehicle/body/loft.rs` : fonctions pures sans Bevy, port de `buildBody` (`body.js`). Demi-coupe de 25 à 34 points, stations aux endroits critiques puis tous les 55, 20 ou 8,5 cm (niveaux 0, 1, 2), passages de roue découpés par un cercle, reflet de l'autre moitié, façades avant et arrière bombées. Chaque quad est rangé dans une pièce : **peinture, vitre, garniture, feux avant, feux arrière**. Normales lisses, arêtes plus vives que `crease_deg` (25° par défaut, 22° pour la course) gardées vives (`crease_normals`, port de `creaseNormals`).
+- Camionnette : toit long et haut, arrière vertical, pas de lunette (`rear_glass: false`). Camion : la cabine est sur la même surface (plateau arrière bas, `style: truck`), plus une caisse en boîte (`cargo`) posée dessus.
+- `cargo run -p game --features dev -- --showroom` : les 10 types sur deux rangées de plateaux qui tournent. ← → choisit une voiture, Échap revient à la vue d'ensemble, 1 2 3 changent le niveau de détail ; la légende donne le nombre de triangles. `--shot=<dossier>` prend 31 captures (ensemble + trois angles par type) puis quitte. Les roues y sont des cylindres provisoires (P59 fait les vraies).
+- En jeu, les Kenney sont toujours là : rien d'autre n'a changé (`map::MeshData` et `map::to_mesh` deviennent visibles du crate).
+
+### Écarts avec le JS
+
+- Pas de portes séparées, de joints entre panneaux, d'habitacle ni de hooks propres à la supercar (P59). Les formes de la course et de la sportive viennent de simples chiffres de fiche, pas des hooks de `supercar_v2.js`.
+- Les bouts de la coque sont recalés en deux passes pour que la longueur de la fiche soit tenue au centimètre (la façade bombée dépassait de 10 à 15 cm) ; la lèvre évasée des passages de roue est bornée à la largeur de la fiche.
+- Taxi et police ont la silhouette de la berline : l'enseigne et le gyrophare arrivent en P59.
+
+### Vérifié
+
+- fmt, clippy `-D warnings` et tests. Nouveaux tests : fiches valides, valeur hors bornes refusée, symétrie, longueur/largeur/hauteur à 1 cm près (3 niveaux), roue dans son passage avec 1 cm de jeu, aucun triangle dégénéré et normales unitaires, faces vers l'extérieur (>97 %), nombre de triangles borné par niveau (≤ 3 000, 7 500 et 18 000), toutes les pièces présentes.
+- Banc `--release` (Haute, 15 spots, sans erreur) : 41,7 à 56 fps moyens (le plus bas : Fusillade) ; le jeu n'a pas changé.
+- Triangles mesurés (niveaux 0, 1, 2) : citadine 2 212 / 5 320 / 12 196 ; berline 2 304 / 5 472 / 12 752 ; suv_luxe 2 108 / 5 452 / 13 804 ; camionnette 2 416 / 5 724 / 14 400 ; camion 2 542 / 6 218 / 15 506.
+- Captures du showroom regardées : chaque type se reconnaît (citadine à hayon, berline, sportive basse, SUV haut, SUV de luxe, course très basse, taxi, police, camionnette au toit haut, camion à caisse).
+
+### Limites
+
+- Le niveau 2 coûte 12 à 15 000 triangles par voiture : à regarder avec les voitures garées de P60 (les niveaux 0 et 1 serviront de loin).
+- Le jugement final « a l'air d'une vraie voiture » est à toi : tourne autour de chaque type au showroom. Les coins des feux sont des rectangles (le grain de la façade) ; P59 y met de vrais blocs optiques.
+- Sans carte d'environnement (voir P57), la peinture ne reflète pas le ciel dans le showroom.

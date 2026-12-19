@@ -35,12 +35,17 @@ fn asset_root() -> String {
 
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits),
 /// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--city=<id>` (profil de ville),
-/// `--quality=low|medium|high|ultra` (qualité graphique), `--blur=<px>` (flou de l'écran, essais).
+/// `--quality=low|medium|high|ultra` (qualité graphique), `--blur=<px>` (flou de l'écran, essais),
+/// `--showroom` (les voitures générées côte à côte, voir `vehicle::body::showroom`).
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if let Some(id) = city::id_from_args(&args) {
         city::choose(&id);
+    }
+    if has("--showroom") {
+        vehicle::body::showroom::run(&args, asset_root());
+        return;
     }
     let present_mode = if has("--no-vsync") {
         PresentMode::AutoNoVsync
