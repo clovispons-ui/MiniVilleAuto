@@ -185,7 +185,7 @@ pub(crate) fn bench_squad(commands: &mut Commands, assets: &OfficerAssets, at: V
         spawn_officer(
             commands,
             assets,
-            at + Vec3::new(k as f32 * 2.0, 0.0, k as f32 * -1.0),
+            at + Vec3::new(k as f32 * 2.0, 0.0, -(k as f32)),
         );
     }
 }

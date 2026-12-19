@@ -276,7 +276,7 @@ fn run_bench(
 
 /// Pendant le banc, « vole » la voiture garée la plus proche de la cible pour montrer les effets
 /// de conduite de P32 (le banc ne conduit pas). Une seule fois par endroit.
-#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 fn demo_cars(
     mut commands: Commands,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -294,21 +294,22 @@ fn demo_cars(
         done[SPOT_INTERIOR] = true;
         crate::interior::bench_room(&mut commands, &mut meshes, &mut materials);
     }
-    if bench.spot == SPOT_SHOOTOUT && !done[SPOT_SHOOTOUT] {
-        if let (Some(assets), Ok((mut tf, mut pos))) = (officers, player.single_mut()) {
-            done[SPOT_SHOOTOUT] = true;
-            let target = SPOTS[SPOT_SHOOTOUT].2;
-            let at = Vec3::new(target.x, tf.translation.y, target.z);
-            tf.translation = at;
-            pos.0 = at;
-            wanted.stars = 3;
-            wanted.seen_timer = 0.0;
-            crate::police::bench_squad(
-                &mut commands,
-                &assets,
-                (at + Vec3::new(-14.0, 0.0, 3.0)).with_y(0.0),
-            );
-        }
+    if bench.spot == SPOT_SHOOTOUT
+        && !done[SPOT_SHOOTOUT]
+        && let (Some(assets), Ok((mut tf, mut pos))) = (officers, player.single_mut())
+    {
+        done[SPOT_SHOOTOUT] = true;
+        let target = SPOTS[SPOT_SHOOTOUT].2;
+        let at = Vec3::new(target.x, tf.translation.y, target.z);
+        tf.translation = at;
+        pos.0 = at;
+        wanted.stars = 3;
+        wanted.seen_timer = 0.0;
+        crate::police::bench_squad(
+            &mut commands,
+            &assets,
+            (at + Vec3::new(-14.0, 0.0, 3.0)).with_y(0.0),
+        );
     }
     // Une destination dès le départ ; la carte entière s'ouvre au dernier endroit.
     waypoint.0.get_or_insert(BENCH_WAYPOINT);
