@@ -72,7 +72,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P62 | Enseignes, néons et écrans | mergé (19/12/2026) |
 | P63 | Route mouillée et pluie v2 | mergé (19/12/2026) |
 | P64 | Détails de rue | mergé (19/12/2026) |
-| P65 | Façades v3 | à faire |
+| P65 | Façades v3 | en cours (branche `p65-facades-v3`, non mergée) |
 | P66 | Horizon et lointain | à faire |
 | P67 | Personnages réalistes CC0 | à faire |
 | P68 | Animation procédurale | à faire |
@@ -2111,3 +2111,33 @@ En cherchant d'où venaient des rubans sombres qui traversaient parfois l'écran
 
 ### Banc (Haute, `--hour=12`)
 43,1 à 56,5 fps de moyenne : Place 56,5, Quais 53,9, Bord est 52,8, Camionnette 51,4, Fusillade 43,1, Intérieur banque 45,3 ; draw calls 4 à 353. Aucune baisse mesurable. 412 tests au total (dont 7 pour `decals.rs`, 2 pour les terrasses et 1 pour `to_mesh`).
+
+## P65 — Façades v3 (EN COURS, non mergé)
+
+Branche `p65-facades-v3`, commitée le 19/12/2026. Arrêt demandé par l'humain avant la fin : le code compile, fmt, clippy `-D warnings` et les 462 tests passent, mais la validation visuelle et le banc complet ne sont pas finis.
+
+### Fait
+- **Style de façade dans le profil** (`mapgen/src/city.rs`) : le champ réservé `facade_style` devient une vraie structure `FacadeStyle` (fenêtres en profondeur oui/non, part de volets et leurs couleurs, part de balcons, part de vitrines en retrait et profondeur du retrait, couleurs de pièces, part de pièces allumées, de télés, de rideaux). Un profil sans ce champ reste valide (options éteintes). Valeurs réglées pour Libourne dans `assets/cities/libourne.json`. Validation avec message clair, 1 test.
+- **Choix par bâtiment** (`map/facade.rs`) : `style_for(hash, style)` tire volets (et leur couleur), balcon et vitrine en retrait avec un sel différent par option, donc des tirages indépendants. Fonction pure testée : parts respectées à ±4 %, stable, 0 = rien, 1 = tout.
+- **Fenêtres en profondeur** (`assets/shaders/facade.wesl`, `map/facade_mat.rs`) : les murs sont un `ExtendedMaterial<StandardMaterial, FacadeExt>`. Chaque vitre est une fenêtre sur une pièce de 4 m (interior mapping : rayon contre une boîte). Papier peint tiré dans le profil, sol en lames, plafonnier, buffet, cadre, télé, rideaux tirés ou ouverts. La nuit, une part des pièces s'allume (apparition progressive au crépuscule), dont quelques-unes avec une télé bleutée qui clignote. De loin (> 35 m), la pièce se fond dans sa couleur moyenne.
+- **Volets** dessinés par le shader, couleur du profil par bâtiment ; sans volets, le shader remplit les côtés de pierre. Le choix arrive dans l'alpha de la couleur de sommet (`style_alpha`).
+- **Vitrines en retrait** : le mur est percé à la place de la vitrine d'un commerce (`geometry::Recess`, `add_facade`), quatre embrasures en pierre, la vitre recule de `recess_depth` (0,3 m).
+- **Balcons en fer forgé** (`map/balcony.rs`) : dalle et garde-corps sur le plus long mur, devant les fenêtres de l'étage (pas celles aux volets fermés, pas sous une enseigne). Barreaux par texture à transparence (`AlphaMode::Mask`), un mesh par chunk.
+- `world/mod.rs::apply_night` règle la lumière des pièces ; l'atlas émissif ne sert plus que si `interior_windows` est faux.
+- `map::atlas_image` déduit maintenant le côté de la texture depuis ses niveaux (il supposait 512).
+
+### Vu à l'écran (Haute)
+Jour et nuit : on voit des pièces derrière les vitres, rideaux, pièces allumées, volets colorés. Un balcon est visible de loin sur une capture. **Pas encore regardé de près** : balcons, vitrines en retrait (la capture de test visait un point dans un mur), télés qui clignotent.
+
+### Reste à faire
+1. Regarder de près un balcon et une vitrine en retrait (positions de test : balcon vers `-139, 63` face `(0.8, -0.6)` ; vitrine vers `-117, -10` face `(-0.6, -0.8)`, œil à 5 m devant le mur).
+2. Vérifier les télés bleues, les volets sans couleur, le fondu de loin.
+3. Banc complet Haute de jour (`--hour=12`) et chiffrer le coût. Mesure de nuit faite, Haute, `--hour=22` : 34,7 à 44,4 fps de moyenne (Quais 34,7, Fusillade 35,2, intérieur 44,4), draw calls 8 à 382. Le coût est probablement dû aux pièces des vitres et aux murs percés ; non comparé à P64 de nuit.
+4. Réglages à l'œil : luminosité des pièces de jour (`0.30` dans `room_colour`), force du plafonnier (`7.0`), part de pièces allumées.
+5. Mettre à jour `docs/CHANGER_DE_VILLE.md` (le champ `facade_style` n'est plus réservé) et le README si besoin, puis passer la ligne du tableau à « mergé » et merger.
+
+### Points d'attention
+- Le shader et `facade.rs` partagent les rectangles de l'atlas (fenêtre, volets, vitrine) : changer l'atlas oblige à changer `facade.wesl`.
+- Le prepass (SSAO) utilise le matériau de base : sans écart visible, car le shader ne découpe rien.
+- Les balcons n'ont pas de collider (on passe dessous, ils sont à 3 m).
+- Du code de test temporaire (surcharge `BENCH_EYE`/`BENCH_TARGET`, `eprintln!` de positions) a été retiré avant le commit.

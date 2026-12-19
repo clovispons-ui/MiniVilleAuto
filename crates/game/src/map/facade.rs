@@ -73,6 +73,64 @@ pub fn building_hash(id: &str) -> u64 {
     })
 }
 
+/// Choix d'options d'un bâtiment (P65), tirés de son hash et du `facade_style` du profil.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildingStyle {
+    /// Couleur des volets (indice dans `shutter_colors`), ou `None` : fenêtres sans volets.
+    pub shutters: Option<usize>,
+    /// Balcons en fer forgé à l'étage.
+    pub balcony: bool,
+    /// Vitrine des commerces en retrait du mur.
+    pub recessed: bool,
+}
+
+/// Nombre tiré dans [0, 1) du hash `h` et d'un `salt` (SplitMix64) : chaque option a son sel,
+/// donc ses tirages sont indépendants les uns des autres.
+fn unit(h: u64, salt: u64) -> f32 {
+    let mut z = h.wrapping_add(salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// Options du bâtiment de hash `h` : une part `*_share` du profil de bâtiments en reçoit chacune.
+/// Même hash, même profil, même résultat : la ville ne change pas d'une partie à l'autre.
+pub fn style_for(h: u64, s: &mapgen::city::FacadeStyle) -> BuildingStyle {
+    let shutters = (!s.shutter_colors.is_empty() && unit(h, 1) < s.shutter_share)
+        .then(|| (unit(h, 2) * s.shutter_colors.len() as f32) as usize % s.shutter_colors.len());
+    BuildingStyle {
+        shutters,
+        balcony: unit(h, 3) < s.balcony_share,
+        recessed: unit(h, 4) < s.recessed_shop_share,
+    }
+}
+
+/// Alpha de la couleur de sommet des murs : il porte le choix de volets au shader.
+/// 1,0 = pas une façade (pignon, corniche : le shader n'y touche pas) ; sinon `1 - L / 8` avec
+/// `L` = 1 (fenêtres sans volets) ou 2 à 5 (volets, couleur d'indice `L - 2`).
+pub fn style_alpha(shutters: Option<usize>) -> f32 {
+    let level = shutters.map_or(1, |i| 2 + i.min(3));
+    1.0 - level as f32 / 8.0
+}
+
+/// Positions (m le long du mur, de 0 à `len`) des balcons d'un mur de longueur `len` dont les
+/// travées sont décalées de `offset` : au centre d'une fenêtre ordinaire (cellules 0, 1 et 3 de
+/// l'atlas, pas la cellule 2 aux volets fermés), à plus de `BALCONY_MARGIN` des bords.
+pub fn balcony_bays(len: f32, offset: f32) -> Vec<f32> {
+    let first = (offset - 0.5).ceil() as i32; // plus petite travée dont le centre est ≥ 0
+    (first..)
+        .map(|m| BAY_W * (m as f32 + 0.5 - offset))
+        .take_while(|&a| a <= len - BALCONY_MARGIN)
+        .zip(first..)
+        .filter(|&(a, m)| a >= BALCONY_MARGIN && m.rem_euclid(ATLAS_COLS as i32) != 2)
+        .map(|(a, _)| a)
+        .collect()
+}
+
+/// Marge entre un balcon et le bord du mur (m) : demi-largeur du balcon plus un peu d'air.
+pub const BALCONY_MARGIN: f32 = 1.4;
+
 /// Pixels RGBA (sRGB) de l'atlas, puis ses niveaux de mipmap à la suite (moyenne 2 × 2),
 /// jusqu'à 1 × 1. Renvoie `(données, nombre de niveaux)`.
 pub fn facade_atlas() -> (Vec<u8>, u32) {
@@ -378,5 +436,92 @@ mod tests {
             px(64, 256 + 5) > 200,
             "pierre attendue en haut d'une cellule d'étage"
         );
+    }
+
+    fn style(shutter: f32, balcony: f32, recessed: f32) -> mapgen::city::FacadeStyle {
+        mapgen::city::FacadeStyle {
+            shutter_share: shutter,
+            shutter_colors: vec![[0.5; 3]; 3],
+            balcony_share: balcony,
+            recessed_shop_share: recessed,
+            ..Default::default()
+        }
+    }
+
+    fn ids() -> impl Iterator<Item = u64> {
+        (0..4000).map(|i| building_hash(&format!("BATIMENT{i:07}")))
+    }
+
+    #[test]
+    fn style_shares_are_respected_and_independent() {
+        let s = style(0.65, 0.2, 0.4);
+        let all: Vec<_> = ids().map(|h| style_for(h, &s)).collect();
+        let share = |f: &dyn Fn(&BuildingStyle) -> bool| {
+            all.iter().filter(|b| f(b)).count() as f32 / all.len() as f32
+        };
+        assert!((share(&|b| b.shutters.is_some()) - 0.65).abs() < 0.04);
+        assert!((share(&|b| b.balcony) - 0.2).abs() < 0.04);
+        assert!((share(&|b| b.recessed) - 0.4).abs() < 0.04);
+        // Indépendance : parmi les bâtiments à balcon, la part de volets reste la même.
+        let with_balcony: Vec<_> = all.iter().filter(|b| b.balcony).collect();
+        let part = with_balcony.iter().filter(|b| b.shutters.is_some()).count() as f32
+            / with_balcony.len() as f32;
+        assert!((part - 0.65).abs() < 0.08, "{part}");
+        // Les trois couleurs de volets sont toutes utilisées.
+        let colors: std::collections::HashSet<_> = all.iter().filter_map(|b| b.shutters).collect();
+        assert_eq!(colors.len(), 3);
+    }
+
+    #[test]
+    fn style_is_stable_and_follows_the_profile() {
+        let s = style(0.5, 0.5, 0.5);
+        for h in ids().take(50) {
+            assert_eq!(style_for(h, &s), style_for(h, &s));
+        }
+        // Parts à 0 : rien. Parts à 1 : tout.
+        let none = style(0.0, 0.0, 0.0);
+        assert!(ids().all(|h| style_for(h, &none)
+            == BuildingStyle {
+                shutters: None,
+                balcony: false,
+                recessed: false
+            }));
+        let all = style(1.0, 1.0, 1.0);
+        assert!(ids().all(|h| {
+            let b = style_for(h, &all);
+            b.shutters.is_some() && b.balcony && b.recessed
+        }));
+        // Sans couleur de volet, pas de volets même avec une part de 1.
+        let bare = mapgen::city::FacadeStyle {
+            shutter_share: 1.0,
+            ..Default::default()
+        };
+        assert!(ids().all(|h| style_for(h, &bare).shutters.is_none()));
+    }
+
+    #[test]
+    fn style_alpha_is_decoded_by_the_shader_formula() {
+        // Le shader lit L = round((1 - alpha) * 8) : 1 sans volets, 2 à 5 avec.
+        let level = |s: Option<usize>| ((1.0 - style_alpha(s)) * 8.0).round() as i32;
+        assert_eq!(level(None), 1);
+        assert_eq!(level(Some(0)), 2);
+        assert_eq!(level(Some(3)), 5);
+        assert!(style_alpha(Some(3)) < 1.0 && style_alpha(None) < 1.0);
+    }
+
+    #[test]
+    fn balconies_sit_at_window_centres_and_skip_closed_bays() {
+        for offset in [0.0, 1.0, 2.0, 3.0] {
+            let bays = balcony_bays(30.0, offset);
+            assert!(!bays.is_empty());
+            for a in bays {
+                assert!((BALCONY_MARGIN..=30.0 - BALCONY_MARGIN).contains(&a));
+                // Centre de fenêtre : milieu de cellule, jamais la cellule 2 (volets fermés).
+                let cell_pos = a / BAY_W + offset;
+                assert!((cell_pos.fract() - 0.5).abs() < 1e-4, "{a}");
+                assert_ne!((cell_pos.floor() as i32).rem_euclid(ATLAS_COLS as i32), 2);
+            }
+        }
+        assert!(balcony_bays(2.0, 0.0).is_empty(), "mur trop court");
     }
 }

@@ -17,7 +17,7 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 
 use crate::core::{Pause, TimeOfDay};
-use crate::map::{NightLit, Quality, Sun, fog_end, hdr_on};
+use crate::map::{FacadeMaterial, NightLit, Quality, Sun, fog_end, hdr_on};
 pub use look::{LookSettings, vignette};
 pub use weather::{Weather, grip_factor};
 
@@ -150,6 +150,7 @@ fn apply_night(
     ambience: Res<Ambience>,
     lit: Option<Res<NightLit>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut walls: ResMut<Assets<FacadeMaterial>>,
     mut last: Local<f32>,
 ) {
     let Some(lit) = lit else { return };
@@ -158,8 +159,14 @@ fn apply_night(
     }
     *last = ambience.night;
     let on = ((ambience.night - LIGHTS_ON_FROM) / LIGHTS_RAMP).clamp(0.0, 1.0);
+    // Murs : le shader des façades éclaire les pièces ; l'atlas émissif ne sert que sans lui.
+    if let Some(mut m) = walls.get_mut(&lit.walls) {
+        m.extension.set_light(on, 1.0 - ambience.night);
+        if m.base.emissive_texture.is_some() {
+            m.base.emissive = LinearRgba::gray(1.6 * on);
+        }
+    }
     for (handle, color) in [
-        (&lit.walls, LinearRgba::gray(1.6 * on)),
         (&lit.shops, LinearRgba::gray(3.0 * on)),
         (&lit.lamps, LinearRgba::rgb(8.0, 3.7, 1.1) * on),
     ] {

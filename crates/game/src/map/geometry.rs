@@ -2,7 +2,7 @@
 //!
 //! Repère : Y vers le haut, X vers l'est, Z vers le sud. Les points 2D sont `[x, z]`.
 
-use super::facade::{facade_bands, facade_u};
+use super::facade::{CORNICE_V, facade_bands, facade_u};
 
 /// Taille d'un chunk (m) : les bâtiments d'un même carré de 100 m sont fusionnés.
 pub const CHUNK_SIZE: f32 = 100.0;
@@ -104,6 +104,7 @@ impl MeshData {
     /// Murs texturés d'un bâtiment : un quad par arête et par bande d'étage (`facade_bands`).
     /// u suit la distance cumulée le long du contour (pas d'étirement, pas de saut aux coins),
     /// décalé de `offset` travées. Couleur `tint`, ou `cornice` pour le bandeau du haut.
+    /// `recesses` : vitrines en retrait (P65), le mur est alors percé et garni d'embrasures.
     pub fn add_facade(
         &mut self,
         ring: &[[f32; 2]],
@@ -111,6 +112,7 @@ impl MeshData {
         offset: f32,
         tint: [f32; 4],
         cornice: [f32; 4],
+        recesses: &[Recess],
     ) {
         let bands = facade_bands(height);
         let mut along = 0.0;
@@ -121,21 +123,112 @@ impl MeshData {
             if len < 1e-4 {
                 continue;
             }
-            let n = [-dz / len, 0.0, dx / len];
+            let (dir, n) = ([dx / len, dz / len], [-dz / len, 0.0, dx / len]);
             let (ua, ub) = (facade_u(along, offset), facade_u(along + len, offset));
             for band in &bands {
                 let color = if band.cornice { cornice } else { tint };
-                self.push_quad(
+                let hole = recesses
+                    .iter()
+                    .find(|r| r.edge == i && !band.cornice && r.y0 >= band.y0 && r.y1 <= band.y1);
+                let Some(r) = hole else {
+                    self.push_quad(
+                        [
+                            [a[0], band.y0, a[1]],
+                            [b[0], band.y0, b[1]],
+                            [b[0], band.y1, b[1]],
+                            [a[0], band.y1, a[1]],
+                        ],
+                        [[ua, band.v0], [ub, band.v0], [ub, band.v1], [ua, band.v1]],
+                        n,
+                        color,
+                    );
+                    continue;
+                };
+                // Mur percé : quatre morceaux autour de l'ouverture.
+                let v_at =
+                    |y: f32| band.v0 + (y - band.y0) / (band.y1 - band.y0) * (band.v1 - band.v0);
+                let pos = |s: f32, y: f32, off: f32| {
                     [
-                        [a[0], band.y0, a[1]],
-                        [b[0], band.y0, b[1]],
-                        [b[0], band.y1, b[1]],
-                        [a[0], band.y1, a[1]],
-                    ],
-                    [[ua, band.v0], [ub, band.v0], [ub, band.v1], [ua, band.v1]],
-                    n,
-                    color,
-                );
+                        a[0] + dir[0] * s + n[0] * off,
+                        y,
+                        a[1] + dir[1] * s + n[2] * off,
+                    ]
+                };
+                let u_at = |s: f32| facade_u(along + s, offset);
+                for (s0, s1, y0, y1) in [
+                    (0.0, r.s0, band.y0, band.y1),
+                    (r.s1, len, band.y0, band.y1),
+                    (r.s0, r.s1, band.y0, r.y0),
+                    (r.s0, r.s1, r.y1, band.y1),
+                ] {
+                    if s1 - s0 < 1e-4 || y1 - y0 < 1e-4 {
+                        continue;
+                    }
+                    self.push_quad(
+                        [
+                            pos(s0, y0, 0.0),
+                            pos(s1, y0, 0.0),
+                            pos(s1, y1, 0.0),
+                            pos(s0, y1, 0.0),
+                        ],
+                        [
+                            [u_at(s0), v_at(y0)],
+                            [u_at(s1), v_at(y0)],
+                            [u_at(s1), v_at(y1)],
+                            [u_at(s0), v_at(y1)],
+                        ],
+                        n,
+                        color,
+                    );
+                }
+                // Embrasures : pierre claire (bandeau de l'atlas), du mur jusqu'au fond.
+                let stone = |s: f32| [u_at(s), CORNICE_V];
+                let d = -r.depth;
+                let sides = [
+                    (
+                        [
+                            pos(r.s0, r.y0, 0.0),
+                            pos(r.s0, r.y0, d),
+                            pos(r.s0, r.y1, d),
+                            pos(r.s0, r.y1, 0.0),
+                        ],
+                        [dir[0], 0.0, dir[1]],
+                        r.s0,
+                    ),
+                    (
+                        [
+                            pos(r.s1, r.y0, d),
+                            pos(r.s1, r.y0, 0.0),
+                            pos(r.s1, r.y1, 0.0),
+                            pos(r.s1, r.y1, d),
+                        ],
+                        [-dir[0], 0.0, -dir[1]],
+                        r.s1,
+                    ),
+                    (
+                        [
+                            pos(r.s0, r.y1, 0.0),
+                            pos(r.s1, r.y1, 0.0),
+                            pos(r.s1, r.y1, d),
+                            pos(r.s0, r.y1, d),
+                        ],
+                        [0.0, -1.0, 0.0],
+                        r.s0,
+                    ),
+                    (
+                        [
+                            pos(r.s0, r.y0, d),
+                            pos(r.s1, r.y0, d),
+                            pos(r.s1, r.y0, 0.0),
+                            pos(r.s0, r.y0, 0.0),
+                        ],
+                        [0.0, 1.0, 0.0],
+                        r.s0,
+                    ),
+                ];
+                for (quad, normal, s) in sides {
+                    self.push_quad(quad, [stone(s); 4], normal, tint);
+                }
             }
             along += len;
         }
@@ -157,6 +250,19 @@ impl MeshData {
             self.push_triangle([p(t[0]), p(t[1]), p(t[2])], [0.0, 1.0, 0.0]);
         }
     }
+}
+
+/// Ouverture percée dans un mur (P65) : une vitrine en retrait. Coordonnées le long de l'arête
+/// `edge` du contour (`s0` à `s1`, en mètres depuis son début) et en hauteur (`y0` à `y1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Recess {
+    pub edge: usize,
+    pub s0: f32,
+    pub s1: f32,
+    pub y0: f32,
+    pub y1: f32,
+    /// Retrait du fond par rapport au mur (m).
+    pub depth: f32,
 }
 
 /// Chunk `(cx, cz)` qui contient le point `[x, z]`.
@@ -245,7 +351,7 @@ mod tests {
         // Triangle en biais avec un côté court : u / mètre identique sur chaque mur.
         let ring = [[0.0, 0.0], [7.0, -3.0], [1.0, -1.5]];
         let mut m = MeshData::default();
-        m.add_facade(&ring, 7.0, 0.0, [1.0; 4], [1.0; 4]);
+        m.add_facade(&ring, 7.0, 0.0, [1.0; 4], [1.0; 4], &[]);
         assert_eq!(m.uvs.len(), m.positions.len());
         assert_eq!(m.colors.len(), m.positions.len());
         for q in 0..m.positions.len() / 4 {
@@ -278,5 +384,45 @@ mod tests {
     fn chunks_use_floor() {
         assert_eq!(chunk_of([5.0, -5.0]), (0, -1));
         assert_eq!(chunk_of([-0.1, 100.0]), (-1, 1));
+    }
+
+    #[test]
+    fn recessed_facade_is_pierced_and_lined() {
+        // Mur de 10 m le long de +x ; ouverture de 3 à 6 m, de 0,35 à 2,45 m, retrait de 0,3 m.
+        let ring = [[0.0, 0.0], [10.0, 0.0], [10.0, -5.0], [0.0, -5.0]];
+        let hole = Recess {
+            edge: 0,
+            s0: 3.0,
+            s1: 6.0,
+            y0: 0.35,
+            y1: 2.45,
+            depth: 0.3,
+        };
+        let (white, mut plain, mut pierced) = ([1.0; 4], MeshData::default(), MeshData::default());
+        plain.add_facade(&ring, 7.0, 0.0, white, white, &[]);
+        pierced.add_facade(&ring, 7.0, 0.0, white, white, &[hole]);
+        // Le bas du mur passe de 1 quad à 4 morceaux, plus 4 embrasures : 7 quads de plus.
+        assert_eq!(pierced.positions.len(), plain.positions.len() + 7 * 4);
+        // Aucun morceau de mur ne recouvre l'ouverture sur le plan du mur (z = 0, y entre les bords).
+        for q in pierced.positions.chunks(4) {
+            if q.iter().all(|p| p[2].abs() < 1e-5) {
+                let (x0, x1) = (q[0][0].min(q[2][0]), q[0][0].max(q[2][0]));
+                let (y0, y1) = (q[0][1].min(q[2][1]), q[0][1].max(q[2][1]));
+                let covers =
+                    x0 < 6.0 - 1e-4 && x1 > 3.0 + 1e-4 && y0 < 2.45 - 1e-4 && y1 > 0.35 + 1e-4;
+                assert!(!covers, "{q:?} recouvre la vitrine");
+            }
+        }
+        // Les embrasures s'enfoncent de 0,3 m côté intérieur (z de 0 vers -0,3 : normale sortante +z).
+        let deepest = pierced
+            .positions
+            .iter()
+            .filter(|p| (3.0..=6.0).contains(&p[0]) && p[2] > -1.0)
+            .map(|p| p[2])
+            .fold(0.0f32, f32::min);
+        assert!((deepest + 0.3).abs() < 1e-5, "fond à {deepest}");
+        // Normales d'embrasure tournées vers l'ouverture.
+        let n = &pierced.normals;
+        assert!(n.iter().any(|v| v[1] == 1.0) && n.iter().any(|v| v[1] == -1.0));
     }
 }

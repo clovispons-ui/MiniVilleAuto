@@ -82,6 +82,95 @@ pub struct Signs {
     pub banks: [String; 3],
 }
 
+/// Nombre maximal de couleurs de volets et de pièces : le shader des façades les reçoit dans
+/// des tableaux de taille fixe.
+pub const MAX_SHUTTER_COLORS: usize = 4;
+pub const MAX_ROOM_COLORS: usize = 6;
+
+/// Style des façades (P65) : les options du matériau de façade, réglées par ville. Chaque part
+/// (`*_share`) est une probabilité de 0 à 1 tirée bâtiment par bâtiment d'après son identifiant.
+/// Les couleurs sont en sRGB, de 0 à 1.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct FacadeStyle {
+    /// Les fenêtres montrent une pièce en profondeur (sinon : vitre plate de la texture).
+    pub interior_windows: bool,
+    /// Part des bâtiments dont les fenêtres ont des volets (les autres : fenêtres nues).
+    pub shutter_share: f32,
+    /// Couleurs de volets (1 à 4 si `shutter_share` > 0) ; une par bâtiment.
+    pub shutter_colors: Vec<[f32; 3]>,
+    /// Part des bâtiments qui ont des balcons en fer forgé à l'étage.
+    pub balcony_share: f32,
+    /// Part des commerces dont la vitrine est en retrait du mur.
+    pub recessed_shop_share: f32,
+    /// Profondeur du retrait des vitrines (m).
+    pub recess_depth: f32,
+    /// Couleurs des murs des pièces (1 à 6) : papiers peints et peintures.
+    pub room_colors: Vec<[f32; 3]>,
+    /// Part maximale des pièces allumées en pleine nuit.
+    pub lit_share: f32,
+    /// Part des pièces allumées où la télé clignote.
+    pub tv_share: f32,
+    /// Part des pièces aux rideaux tirés.
+    pub curtain_share: f32,
+}
+
+impl Default for FacadeStyle {
+    fn default() -> Self {
+        Self {
+            interior_windows: true,
+            shutter_share: 0.0,
+            shutter_colors: Vec::new(),
+            balcony_share: 0.0,
+            recessed_shop_share: 0.0,
+            recess_depth: 0.3,
+            room_colors: vec![[0.85, 0.80, 0.70], [0.70, 0.74, 0.76], [0.80, 0.72, 0.62]],
+            lit_share: 0.45,
+            tv_share: 0.12,
+            curtain_share: 0.4,
+        }
+    }
+}
+
+impl FacadeStyle {
+    fn validate(&self) -> Result<(), String> {
+        let shares = [
+            ("shutter_share", self.shutter_share),
+            ("balcony_share", self.balcony_share),
+            ("recessed_shop_share", self.recessed_shop_share),
+            ("lit_share", self.lit_share),
+            ("tv_share", self.tv_share),
+            ("curtain_share", self.curtain_share),
+        ];
+        if let Some((name, v)) = shares.iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
+            return Err(format!(
+                "facade_style.{name} : une part va de 0 à 1 (reçu {v})"
+            ));
+        }
+        if !(0.0..=0.6).contains(&self.recess_depth) {
+            return Err("facade_style.recess_depth : entre 0 et 0,6 m".into());
+        }
+        let lists = [
+            ("shutter_colors", &self.shutter_colors, MAX_SHUTTER_COLORS),
+            ("room_colors", &self.room_colors, MAX_ROOM_COLORS),
+        ];
+        for (name, list, max) in lists {
+            if list.len() > max || list.iter().flatten().any(|c| !(0.0..=1.0).contains(c)) {
+                return Err(format!(
+                    "facade_style.{name} : au plus {max} couleurs, composantes de 0 à 1"
+                ));
+            }
+        }
+        if self.shutter_share > 0.0 && self.shutter_colors.is_empty() {
+            return Err("facade_style.shutter_colors : au moins une couleur de volet".into());
+        }
+        if self.interior_windows && self.room_colors.is_empty() {
+            return Err("facade_style.room_colors : au moins une couleur de pièce".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct CityProfile {
     pub id: String,
@@ -109,10 +198,11 @@ pub struct CityProfile {
     pub estates: Vec<Estate>,
     pub venues: Vec<Venue>,
     pub signs: Signs,
-    // Champs réservés, vides pour l'instant : style des façades (P65), relief de l'horizon et sa
-    // zone de données (P66), plans de l'écran titre (P77).
+    /// Style des façades (P65).
     #[serde(default)]
-    pub facade_style: Option<serde_json::Value>,
+    pub facade_style: FacadeStyle,
+    // Champs réservés, vides pour l'instant : relief de l'horizon et sa zone de données (P66),
+    // plans de l'écran titre (P77).
     #[serde(default)]
     pub horizon: Option<serde_json::Value>,
     #[serde(default)]
@@ -218,6 +308,7 @@ impl CityProfile {
                 v.name, v.stock
             ));
         }
+        self.facade_style.validate()?;
         if !matches!(self.buildings_source.as_str(), "bdtopo") {
             return Err(format!(
                 "buildings_source « {} » inconnue (seule « bdtopo » est codée)",
@@ -293,6 +384,7 @@ mod tests {
         assert!(p.race_circuit.len() >= 3);
         assert_eq!(p.map_path(), format!("assets/map/{}.json", p.id));
         assert_eq!(p.horizon, None, "champs réservés vides");
+        assert_eq!(p.facade_style.recess_depth, 0.3);
     }
 
     #[test]
@@ -377,5 +469,31 @@ mod tests {
             .map(|v| v.parse().expect("nombre"))
             .collect();
         assert_eq!(parts, p.data_bbox.array());
+    }
+
+    #[test]
+    fn facade_style_is_read_and_checked() {
+        let p = default();
+        assert!(p.facade_style.shutter_share > 0.0 && !p.facade_style.shutter_colors.is_empty());
+        // Un profil sans le champ reste valide : toutes les options sont éteintes.
+        let mut j = json();
+        j.as_object_mut().expect("objet").remove("facade_style");
+        let q = parse(&j.to_string()).expect("profil sans facade_style");
+        assert_eq!(q.facade_style.shutter_share, 0.0);
+        assert_eq!(q.facade_style.balcony_share, 0.0);
+
+        let mut j = json();
+        j["facade_style"]["balcony_share"] = serde_json::json!(1.5);
+        let err = parse(&j.to_string()).expect_err("part > 1");
+        assert!(err.contains("balcony_share"), "{err}");
+
+        let mut j = json();
+        j["facade_style"]["shutter_colors"] = serde_json::json!([]);
+        let err = parse(&j.to_string()).expect_err("volets sans couleur");
+        assert!(err.contains("shutter_colors"), "{err}");
+
+        let mut j = json();
+        j["facade_style"]["room_colors"] = serde_json::json!([[2.0, 0.0, 0.0]]);
+        assert!(parse(&j.to_string()).is_err());
     }
 }

@@ -1,11 +1,13 @@
 //! Chargement de la map et rendu : un mesh fusionné par chunk de 100 m et par matériau.
 //! Avec la feature `dev`, F2 dessine le graphe routier (`debug`).
 
+mod balcony;
 mod bounds;
 #[cfg(feature = "dev")]
 mod debug;
 mod decals;
 mod facade;
+mod facade_mat;
 mod geometry;
 mod landmarks;
 mod neon;
@@ -110,6 +112,7 @@ impl Plugin for MapPlugin {
             .add_systems(Update, (apply_quality, follow_camera, update_lenses))
             .add_plugins(neon::plugin)
             .add_plugins(MaterialPlugin::<RoadMaterial>::default())
+            .add_plugins(MaterialPlugin::<FacadeMaterial>::default())
             // Une seule fois : revenir au menu ou dans `Playing` (nouvelle session) garde la map.
             .add_systems(
                 OnTransition {
@@ -126,6 +129,7 @@ impl Plugin for MapPlugin {
     }
 }
 
+pub use facade_mat::FacadeMaterial;
 pub use puddles::{RoadMaterial, puddle_amount};
 
 /// Un matériau qu'on peut poser sur une entité de mesh : standard, ou celui de la chaussée.
@@ -134,6 +138,12 @@ trait Paint {
 }
 
 impl Paint for Handle<StandardMaterial> {
+    fn put(&self, e: &mut EntityCommands) {
+        e.insert(MeshMaterial3d(self.clone()));
+    }
+}
+
+impl Paint for Handle<FacadeMaterial> {
     fn put(&self, e: &mut EntityCommands) {
         e.insert(MeshMaterial3d(self.clone()));
     }
@@ -153,7 +163,8 @@ pub struct LampPosts(pub Vec<Vec3>);
 /// matériaux du sol qui se mouillent sous la pluie (avec leur couleur sèche).
 #[derive(Resource)]
 pub struct NightLit {
-    pub walls: Handle<StandardMaterial>,
+    /// Les murs : matériau étendu (fenêtres en profondeur), allumé par `world/` la nuit.
+    pub walls: Handle<FacadeMaterial>,
     pub shops: Handle<StandardMaterial>,
     pub lamps: Handle<StandardMaterial>,
     pub wet: Vec<(Handle<StandardMaterial>, Color)>,
@@ -343,11 +354,13 @@ fn facade_emissive_image() -> Image {
     image
 }
 
-/// Image d'un atlas généré dans le code (enseignes, affiches), avec ses mipmaps.
+/// Image d'un atlas généré dans le code (enseignes, affiches, fer forgé), avec ses mipmaps.
+/// Le côté se déduit des niveaux : une chaîne complète va de `2^(niveaux - 1)` à 1 pixel.
 fn atlas_image((data, levels): (Vec<u8>, u32)) -> Image {
+    let side = 1 << (levels - 1);
     let size = Extent3d {
-        width: shops::ATLAS_SIZE,
-        height: shops::ATLAS_SIZE,
+        width: side,
+        height: side,
         depth_or_array_layers: 1,
     };
     let mut image = Image::new_uninit(
@@ -395,6 +408,48 @@ fn wall_collider(d: &MeshData) -> Option<Collider> {
         .ok()
 }
 
+/// Pose les balcons d'un bâtiment sur son plus long mur, devant les fenêtres de l'étage, sauf
+/// devant une enseigne de commerce (le balcon cacherait le haut de l'enseigne et son néon).
+fn add_balconies(
+    out: &mut HashMap<(i32, i32), MeshData>,
+    b: &mapgen::types::Building,
+    bi: usize,
+    offset: f32,
+    placed: &[shops::Placed],
+) {
+    let ring = &b.outer;
+    let edge = |i: usize| (ring[i], ring[(i + 1) % ring.len()]);
+    let length = |i: usize| (edge(i).1[0] - edge(i).0[0]).hypot(edge(i).1[1] - edge(i).0[1]);
+    let Some(ei) = (0..ring.len()).max_by(|&i, &j| length(i).total_cmp(&length(j))) else {
+        return;
+    };
+    let (a, e) = edge(ei);
+    let len = length(ei);
+    if len < 2.0 * facade::BALCONY_MARGIN {
+        return;
+    }
+    let dir = [(e[0] - a[0]) / len, (e[1] - a[1]) / len];
+    let n = [-dir[1], dir[0]];
+    // La travée de décalage `offset` est celle des murs de ce bâtiment (`add_facade`).
+    for s in facade::balcony_bays(len, offset) {
+        let under_sign = placed.iter().any(|p| {
+            p.edge == (bi, ei) && (p.along - s).abs() < p.width / 2.0 + balcony::WIDTH / 2.0
+        });
+        if under_sign {
+            continue;
+        }
+        let at = [a[0] + dir[0] * s, a[1] + dir[1] * s];
+        balcony::add_balcony(
+            out.entry(chunk_of(at)).or_default(),
+            a,
+            dir,
+            n,
+            s,
+            balcony::SLAB_TOP,
+        );
+    }
+}
+
 /// Construit tous les meshes de la ville.
 fn spawn_map(
     mut commands: Commands,
@@ -402,14 +457,32 @@ fn spawn_map(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut road_materials: ResMut<Assets<RoadMaterial>>,
+    mut facade_materials: ResMut<Assets<FacadeMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche.
-    let wall = materials.add(StandardMaterial {
-        base_color_texture: Some(images.add(facade_image())),
-        emissive_texture: Some(images.add(facade_emissive_image())),
-        emissive: LinearRgba::BLACK, // `world/` l'allume la nuit
-        perceptual_roughness: 0.95,
+    // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche. Le style des façades
+    // (volets, pièces derrière les vitres) vient du profil de ville. Sans fenêtres en profondeur,
+    // les vitres s'allument par l'atlas émissif, comme avant P65.
+    let style = &crate::city::profile().facade_style;
+    let wall = facade_materials.add(FacadeMaterial {
+        base: StandardMaterial {
+            base_color_texture: Some(images.add(facade_image())),
+            emissive_texture: (!style.interior_windows)
+                .then(|| images.add(facade_emissive_image())),
+            emissive: LinearRgba::BLACK, // `world/` l'allume la nuit
+            perceptual_roughness: 0.95,
+            ..default()
+        },
+        extension: facade_mat::FacadeExt::from_style(style),
+    });
+    // Balcons : fer forgé, barreaux découpés par la transparence de la texture.
+    let balcony_material = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(atlas_image(balcony::atlas()))),
+        alpha_mode: AlphaMode::Mask(0.5),
+        double_sided: true,
+        cull_mode: None,
+        perceptual_roughness: 0.55,
+        metallic: 0.4,
         ..default()
     });
     let mut mat = |color| {
@@ -523,17 +596,55 @@ fn spawn_map(
     let mut buildings: HashMap<(i32, i32), [MeshData; 3]> = HashMap::new();
     let mut gabled = 0;
     // Commerces (P29) : enseignes et vitrines ; les bâtiments de banque changent de teinte.
-    let placed = shops::place(&map);
+    let mut placed = shops::place(&map);
+    let stone: Vec<&str> = landmarks::stone_buildings(&map)
+        .iter()
+        .map(|b| b.id.as_str())
+        .collect();
+    // Options de façade (P65) : choisies par bâtiment d'après son hash et le profil de ville.
+    let styles: HashMap<&str, facade::BuildingStyle> = map
+        .buildings
+        .iter()
+        .map(|b| {
+            (
+                b.id.as_str(),
+                facade::style_for(facade::building_hash(&b.id), style),
+            )
+        })
+        .collect();
+    // Vitrines en retrait : le mur est percé à la place de la vitrine, qui recule au fond.
+    let mut recesses: HashMap<usize, Vec<geometry::Recess>> = HashMap::new();
+    for p in placed.iter_mut() {
+        let (Some(glass), true) = (p.glass.as_mut(), styles[p.building.as_str()].recessed) else {
+            continue;
+        };
+        let depth = style.recess_depth;
+        let (bi, ei) = p.edge;
+        let ring = &map.buildings[bi].outer;
+        let (a, e) = (ring[ei], ring[(ei + 1) % ring.len()]);
+        let len = (e[0] - a[0]).hypot(e[1] - a[1]);
+        let dir = [(e[0] - a[0]) / len, (e[1] - a[1]) / len];
+        let s_of = |c: [f32; 3]| (c[0] - a[0]) * dir[0] + (c[2] - a[1]) * dir[1];
+        recesses.entry(bi).or_default().push(geometry::Recess {
+            edge: ei,
+            s0: s_of(glass[0]),
+            s1: s_of(glass[1]),
+            y0: glass[0][1],
+            y1: glass[3][1],
+            depth,
+        });
+        for c in glass.iter_mut() {
+            c[0] -= p.normal[0] * depth;
+            c[2] -= p.normal[2] * depth;
+        }
+    }
     let banks: Vec<&str> = placed
         .iter()
         .filter(|p| p.bank)
         .map(|p| p.building.as_str())
         .collect();
-    let stone: Vec<&str> = landmarks::stone_buildings(&map)
-        .iter()
-        .map(|b| b.id.as_str())
-        .collect();
-    for b in &map.buildings {
+    let mut balconies: HashMap<(i32, i32), MeshData> = HashMap::new();
+    for (bi, b) in map.buildings.iter().enumerate() {
         let [walls, plain, roofs] = buildings
             .entry(chunk_of(ring_centroid(&b.outer)))
             .or_default();
@@ -548,9 +659,24 @@ fn spawn_map(
         });
         let cornice = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * CORNICE_LIGHTEN);
         let offset = ((h >> 8) % facade::ATLAS_COLS as u64) as f32;
-        for ring in std::iter::once(&b.outer).chain(&b.holes) {
-            walls.add_facade(ring, b.wall_h, offset, tint, cornice);
+        let option = styles[b.id.as_str()];
+        // L'alpha de la couleur de sommet porte le choix de volets au shader des façades.
+        let mut wall_tint = tint;
+        wall_tint[3] = facade::style_alpha(option.shutters);
+        let holes = recesses.get(&bi).map_or(&[][..], Vec::as_slice);
+        for (k, ring) in std::iter::once(&b.outer).chain(&b.holes).enumerate() {
+            walls.add_facade(
+                ring,
+                b.wall_h,
+                offset,
+                wall_tint,
+                cornice,
+                if k == 0 { holes } else { &[] },
+            );
             plain.add_walls(ring, b.wall_h);
+        }
+        if option.balcony && b.wall_h >= balcony::MIN_WALL_H {
+            add_balconies(&mut balconies, b, bi, offset, &placed);
         }
         let tile = linear(if landmark {
             landmarks::SLATE
@@ -567,6 +693,9 @@ fn spawn_map(
     }
     info!("toits : {gabled} à deux pans sur {}", map.buildings.len());
     let mut wall_colliders = Vec::new();
+    for ((cx, cz), d) in balconies {
+        spawn(&format!("Balconies {cx},{cz}"), d, &balcony_material, true);
+    }
     for ((cx, cz), [walls, plain, roofs]) in buildings {
         if let Some(c) = wall_collider(&plain) {
             wall_colliders.push((format!("Wall collider {cx},{cz}"), c));

@@ -341,7 +341,29 @@
    "CAISSE DORDOGNE"
   ]
  },
- "facade_style": null,
+ "facade_style": {
+  "interior_windows": true,
+  "shutter_share": 0.65,
+  "shutter_colors": [
+   [0.45, 0.56, 0.58],
+   [0.33, 0.45, 0.38],
+   [0.55, 0.60, 0.64],
+   [0.38, 0.26, 0.20]
+  ],
+  "balcony_share": 0.2,
+  "recessed_shop_share": 0.4,
+  "recess_depth": 0.3,
+  "room_colors": [
+   [0.86, 0.80, 0.68],
+   [0.74, 0.78, 0.80],
+   [0.80, 0.68, 0.60],
+   [0.70, 0.76, 0.66],
+   [0.88, 0.86, 0.82]
+  ],
+  "lit_share": 0.45,
+  "tv_share": 0.14,
+  "curtain_share": 0.45
+ },
  "horizon": null,
  "horizon_bbox": null,
  "title_shots": []
