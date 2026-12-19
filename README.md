@@ -96,27 +96,27 @@ Branche-la, elle marche tout de suite. Les liaisons sont dans `crates/game/src/i
 | Pause / carte | Start / Select |
 | Menus | stick gauche ou croix pour choisir, A pour valider, B pour revenir |
 
-Pas encore sur la manette : téléphone, choix des armes, radio, garage (clavier seulement).
+Pas encore sur la manette : téléphone (touche P), choix des armes, radio, garage (clavier seulement).
 
 ## Manette sur téléphone
 
-Rien à installer sur le téléphone : il suffit de son navigateur (Chrome ou Safari), connecté au même Wi-Fi que le PC. Le PC transforme les appuis du téléphone en clavier et souris virtuels. Linux seulement.
+Rien à installer sur le téléphone : son navigateur (Chrome ou Safari) suffit, sur le même Wi-Fi que le PC. Linux, Python 3 et `openssl` sont nécessaires sur le PC (le QR code dans le terminal demande en plus `sudo apt install qrencode`, facultatif).
 
-Une seule fois, autorise le clavier virtuel et ouvre le port du pare-feu :
+Une seule fois, ouvre le port du pare-feu :
 
 ```
-echo 'KERNEL=="uinput", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-uinput.rules
-sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput
 sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp
 ```
 
 Ensuite, à chaque partie :
 
-1. Lance `python3 tools/phone_pad.py`. Le script affiche une adresse comme `http://192.168.1.82:8765/?t=…`.
-2. Ouvre cette adresse sur le téléphone, puis tourne-le en paysage.
-3. Lance le jeu et touche « Tir » pour capturer le curseur. Un clic dans la fenêtre fait la même chose.
+1. Lance `python3 tools/phone_pad.py`. Il affiche un **code d'appairage** de 8 caractères (gardé d'un lancement à l'autre) et une adresse `https://192.168.1.82:8765/?c=CODE`, avec un QR code si `qrencode` est installé.
+2. Ouvre cette adresse sur le téléphone. Le navigateur dit que le certificat n'est pas reconnu : c'est normal (il est auto-signé, créé par `openssl` et refait si l'adresse IP du PC change). Accepte, puis tourne le téléphone en paysage.
+3. Lance le jeu. Le joystick de gauche marche et braque en analogique, glisser à droite tourne la caméra, « Gaz » et « Frein » conduisent.
 
-Le joystick de gauche sert à marcher et conduire. Glisser à droite tourne la caméra. Pour changer la sensibilité, ajoute `&s=3` à l'adresse. Le jeton change à chaque lancement : personne d'autre sur le Wi-Fi ne peut piloter le PC sans lui.
+Un seul téléphone à la fois : le plus récent prend la main, l'ancien affiche « Remplacé ». Si le téléphone se tait plus de 0,45 s (Wi-Fi coupé), tout est relâché.
+
+Sécurité : le relais est le seul programme exposé au Wi-Fi, en HTTPS et derrière le code. Il parle au jeu en UDP sur `127.0.0.1:47821` seulement (`ss -ulpn` le montre). Rien ne sort vers Internet. Le design de la page (inclinaison, retour du jeu, réglages) arrive en P53 et P54.
 
 ## Conseils pour commencer
 

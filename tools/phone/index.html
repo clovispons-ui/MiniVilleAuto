@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Manette MiniVilleAuto</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{height:100%;background:#111;color:#eee;font:600 14px system-ui,sans-serif;overflow:hidden;touch-action:none}
+#stick{position:fixed;left:0;top:0;width:40%;height:100%;border-right:1px solid #333}
+#look{position:fixed;right:0;top:0;width:60%;height:100%}
+#knob{position:absolute;width:70px;height:70px;margin:-35px 0 0 -35px;border-radius:50%;background:#4a8;opacity:.8;display:none}
+.help{position:absolute;bottom:8px;width:100%;text-align:center;color:#666;font-size:12px}
+#btns{position:absolute;right:6px;top:6px;display:grid;grid-template-columns:repeat(4,64px);gap:6px}
+button{height:52px;border:0;border-radius:10px;background:#2a2a2a;color:#eee;font:inherit;touch-action:none}
+button.on{background:#4a8;color:#000}
+#rot{display:none;position:fixed;inset:0;background:#111;align-items:center;justify-content:center;font-size:18px}
+@media (orientation:portrait){#rot{display:flex}}
+#st{position:fixed;left:6px;top:6px;font-size:12px;color:#c55}
+</style></head><body>
+<div id="stick"><div id="knob"></div><div class="help">Joystick : marcher / braquer</div></div>
+<div id="look"><div class="help">Glisse ici : caméra</div>
+<div id="btns">
+<button data-b="interact">Entrer</button><button data-b="handbrake">Frein à main</button><button data-b="sprint" data-toggle>Courir</button><button data-b="pause">Pause</button>
+<button data-b="fire">Tir</button><button data-b="aim">Viser</button><button data-b="melee">Frapper</button><button data-b="confirm">Valider</button>
+<button data-b="horn">Klaxon</button><button data-b="medkit">Soins</button><button data-b="rescue">Replacer</button><button data-b="map">Carte</button>
+<button data-axis="throttle">Gaz</button><button data-axis="brake">Frein</button><button data-b="slot1">1</button><button data-b="slot2">2</button>
+</div></div>
+<div id="st"></div>
+<div id="rot">Tourne le téléphone en paysage</div>
+<script src="phone.js"></script>
+</body></html>

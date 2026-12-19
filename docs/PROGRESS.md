@@ -58,8 +58,8 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P49 | Activités annexes | mergé (19/12/2026) |
 | P50 | Perf, playtest n°3, v2.0.0 | mergé (19/12/2026) — playtest n°3 et R4 restent à faire par l'humain |
 | Étape 0 (phase 3) | « OK merge » de `outil-manette-telephone`, puis de `phase3-plan` | fait (19/12/2026) |
-| P51 | Entrées unifiées | fait sur la branche `p51-entrees-unifiees` (19/12/2026), en attente du « OK merge » |
-| P52 | Relais téléphone v2 | à faire |
+| P51 | Entrées unifiées | mergé (19/12/2026) |
+| P52 | Relais téléphone v2 | fait sur la branche `p52-relais-telephone` (19/12/2026) |
 | P53 | Page téléphone v2, le design | à faire |
 | P54 | Retour du jeu vers le téléphone, appairage en jeu | à faire |
 | P55 | Profil de ville | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 50/80 (Avancement — projet : 62 %). Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 51/80 (Avancement — projet : 64 %). Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -124,9 +124,45 @@ Branche `outil-manette-telephone`, mergée le 19/12/2026. Le jeu n'est pas modif
   - Le joystick est tout ou rien : le jeu ne lit que des touches.
   - La molette n'est pas gérée. Les armes passent par les boutons 1, 2 et 3.
 
+## P52 — Relais téléphone v2
+
+Branche `p52-relais-telephone` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- `tools/phone_pad.py` réécrit : HTTPS (certificat auto-signé créé par `openssl` dans `~/.config/minivilleauto/`, avec l'IP locale et `localhost`, refait si l'IP change ou après 335 jours), code d'appairage de 8 caractères (alphabet sans O, I, 0, 1) gardé dans un fichier en `0600`, un seul téléphone à la fois (le plus récent gagne, l'ancien reçoit HTTP 409 « remplacé »), relais UDP vers `127.0.0.1:47821`, paquets JSON numérotés, « tout relâché » envoyé après 450 ms de silence. Voie uinput et règle udev supprimées. QR dans le terminal avec `qrencode` s'il est installé.
+- `tools/phone/` : `index.html` et `phone.js`, la page de P51 adaptée au nouveau protocole (joystick analogique, regard, boutons par nom d'action, Gaz et Frein). P53 refait le design. Seuls les fichiers de ce dossier sont servis, par nom (jamais un chemin) ; la page demande le code, les fichiers statiques non.
+- Jeu : `src/input/remote.rs` (`UdpSocket` non bloquant sur loopback, `serde_json`, aucun crate de plus). Décodage borné (NaN et infinis à 0, stick limité à 1, regard ±500 px, 32 boutons, noms inconnus ignorés), paquet plus vieux ou égal au dernier ignoré, tout relâché après 450 ms. Le téléphone se branche dans `read_devices` comme une manette de plus (stick, gâchettes, regard, boutons).
+- `Action::from_name` : la liste blanche des noms. Les touches de dev (F1 à F4) n'y sont pas.
+- Petit ajout : Tir (souris, manette ou téléphone) recapture aussi le curseur après une pause, comme le clic gauche.
+- README : section manette téléphone réécrite (HTTPS, code, plus de commande udev).
+
+### Réglages choisis
+
+- Ports : HTTPS 8765 (`--port`), UDP du jeu 47821 (`GAME_PORT` en Python et en Rust, `--game-port`).
+- Corps de POST ≤ 2048 octets, délai de lecture 10 s par connexion, poignée de main TLS faite dans le fil de la requête.
+- Le relais renumérote les paquets (numéro croissant, tous téléphones confondus) : le jeu n'a pas à gérer les changements de téléphone.
+
+### Vérifié
+
+- `python3 -m unittest tools/test_phone_pad.py` : 10 tests (bornes, liste blanche, accord des noms avec le Rust, code persistant en 0600, ordre des paquets, un seul téléphone, relâchement, serveur HTTP réel : code, fichiers servis, 409, corps trop gros).
+- Rust : 330 tests du jeu, dont décodage, ordre des paquets, expiration à 450 ms, et un test d'intégration (paquet vers `Axes` et `ButtonInput<Action>`, puis silence).
+- Essai réel : relais en HTTPS avec `curl -k` (page 200, POST 200), certificat avec `DNS:localhost, IP:192.168.1.82, IP:127.0.0.1`, paquet UDP reçu, paquet « tout relâché » environ 0,5 s plus tard.
+- `ss -ulpn` avec le jeu lancé : `127.0.0.1:47821` seulement.
+- Banc `--release` : 44 à 57 fps moyens sur 15 spots (Fusillade 44,0 ; Activité 45,0).
+- Clippy `-D warnings`, fmt, grep « ville » : 57 lignes.
+
+### Reste et limites
+
+- Pas testé sur un vrai téléphone (acceptation « joystick déplace le joueur » et « couper le Wi-Fi relâche en moins de 0,5 s ») : à faire par l'humain. Le règlement du pare-feu (`ufw`) reste à lancer par l'humain.
+- Un navigateur peut refuser un certificat auto-signé sans proposer de continuer (iOS demande parfois d'ajouter une exception puis de recharger).
+- La réponse au POST est `{}` : l'état du jeu et les vibrations arrivent en P54.
+- L'inclinaison, la vibration et les réglages sont pour P53 et P54.
+- Deux jeux lancés en même temps : le second n'a pas de téléphone (port pris, message dans le log).
+
 ## P51 — Entrées unifiées
 
-Branche `p51-entrees-unifiees` (19/12/2026), en attente du « OK merge ».
+Branche `p51-entrees-unifiees`, mergée sur `main` en fast-forward le 19/12/2026 (`CLAUDE.md` §10 et §11 changés ce jour-là : plus de « OK merge » à attendre).
 
 ### Fait
 

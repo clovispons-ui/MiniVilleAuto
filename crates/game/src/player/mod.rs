@@ -486,7 +486,7 @@ fn cursor_toggle(keys: Res<ButtonInput<Action>>, mut cursor: Single<&mut CursorO
     if keys.just_pressed(Action::Pause) {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
-    } else if keys.just_pressed(Action::Pick) {
+    } else if keys.just_pressed(Action::Pick) || keys.just_pressed(Action::Fire) {
         cursor.visible = false;
         cursor.grab_mode = CursorGrabMode::Locked;
     }

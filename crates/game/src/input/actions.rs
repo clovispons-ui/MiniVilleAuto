@@ -44,6 +44,43 @@ pub enum Action {
     DebugPolice,
 }
 
+impl Action {
+    /// Nom d'une action dans un paquet du téléphone (liste blanche : tout autre nom est ignoré).
+    pub fn from_name(name: &str) -> Option<Action> {
+        Some(match name {
+            "move_up" => Action::MoveUp,
+            "move_down" => Action::MoveDown,
+            "move_left" => Action::MoveLeft,
+            "move_right" => Action::MoveRight,
+            "sprint" => Action::Sprint,
+            "interact" => Action::Interact,
+            "confirm" => Action::Confirm,
+            "pause" => Action::Pause,
+            "back" => Action::Back,
+            "map" => Action::Map,
+            "phone" => Action::Phone,
+            "fire" => Action::Fire,
+            "aim" => Action::Aim,
+            "melee" => Action::Melee,
+            "kick" => Action::Kick,
+            "medkit" => Action::Medkit,
+            "snack" => Action::Snack,
+            "slot0" => Action::Slot0,
+            "slot1" => Action::Slot1,
+            "slot2" => Action::Slot2,
+            "slot3" => Action::Slot3,
+            "slot4" => Action::Slot4,
+            "slot5" => Action::Slot5,
+            "handbrake" => Action::Handbrake,
+            "horn" => Action::Horn,
+            "rescue" => Action::Rescue,
+            "garage" => Action::Garage,
+            "radio" => Action::Radio,
+            _ => return None,
+        })
+    }
+}
+
 /// Quand une liaison compte. Sert à repérer les conflits, et à ne lire les boutons de manette
 /// que dans le bon mode (la gâchette droite accélère en voiture mais tire à pied).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +302,19 @@ mod tests {
                 assert!(!clash, "conflit entre {:?} et {:?}", x.action, y.action);
             }
         }
+    }
+
+    #[test]
+    fn every_bound_gameplay_action_has_a_phone_name() {
+        let named = |n: &str| Action::from_name(n);
+        assert_eq!(named("fire"), Some(Action::Fire));
+        assert_eq!(named("slot5"), Some(Action::Slot5));
+        assert_eq!(
+            named("debug_fps"),
+            None,
+            "les touches de dev ne passent pas par le téléphone"
+        );
+        assert_eq!(named("Fire"), None);
     }
 
     #[test]

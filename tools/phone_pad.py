@@ -1,296 +1,296 @@
 #!/usr/bin/env python3
-"""Manette sur téléphone pour MiniVilleAuto.
+"""Relais manette téléphone pour MiniVilleAuto (P52).
 
-Sert une page web (joystick + boutons) au téléphone, sur le Wi-Fi local, et
-rejoue ce qu'il envoie comme un vrai clavier et une vraie souris virtuels
-(/dev/uinput). Le jeu n'est pas modifié : il croit recevoir du clavier/souris.
+Sert la page de tools/phone/ au téléphone en HTTPS (certificat auto-signé créé avec openssl),
+derrière un code d'appairage, et transmet ses entrées au jeu en UDP sur 127.0.0.1.
+Seul ce relais est exposé au Wi-Fi local ; le jeu n'écoute que sur la boucle locale.
 
-Usage : python3 tools/phone_pad.py [--port 8765] [--dry-run]
-Bibliothèque standard seulement. Linux uniquement (uinput).
+Usage : python3 tools/phone_pad.py [--port 8765] [--game-port 47821] [--dry-run]
+Bibliothèque standard seulement (+ openssl et, au choix, qrencode pour le QR).
 """
 
 import argparse
-import fcntl
 import json
 import os
 import secrets
+import shutil
 import socket
-import struct
+import ssl
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 # Réglages
 PORT = 8765
-TIMEOUT_S = 0.3  # sans nouvelle du téléphone : tout est relâché
-DEAD_ZONE = 0.3  # zone morte du joystick (rayon 0..1)
+GAME_PORT = 47821  # même valeur que GAME_PORT dans crates/game/src/input/remote.rs
+TIMEOUT_S = 0.45  # sans paquet du téléphone : le relais envoie « tout relâché »
 MAX_BODY = 2048
-
-# Codes evdev (linux/input-event-codes.h). Scancodes physiques : la disposition
-# AZERTY ne compte pas, comme dans Bevy (KeyCode = touche physique).
-KEYS = {
-    "W": 17, "A": 30, "S": 31, "D": 32,
-    "E": 18, "SPACE": 57, "SHIFT": 42, "F": 33, "X": 45, "R": 19,
-    "H": 35, "J": 36, "G": 34, "Q": 16, "P": 25, "M": 50,
-    "ESC": 1, "ENTER": 28,
-    "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "0": 11,
-    "LMB": 0x110, "RMB": 0x111,
+MAX_LOOK = 500
+MAX_BUTTONS = 32
+CODE_LEN = 8
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans O, I, 0, 1
+CERT_DAYS = 365
+STATE_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "minivilleauto"
+STATIC_DIR = Path(__file__).parent / "phone"
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
 }
-EV_SYN, EV_KEY, EV_REL = 0, 1, 2
-REL_X, REL_Y = 0, 1
-UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT = 0x40045564, 0x40045565, 0x40045566
-UI_DEV_CREATE, UI_DEV_DESTROY = 0x5501, 0x5502
+
+# Noms d'actions acceptés (liste blanche, voir Action::from_name côté jeu).
+BUTTONS = frozenset(
+    "move_up move_down move_left move_right sprint interact confirm pause back map phone "
+    "fire aim melee kick medkit snack slot0 slot1 slot2 slot3 slot4 slot5 handbrake horn "
+    "rescue garage radio".split()
+)
 
 
-def stick_keys(x, y):
-    """Joystick (x vers la droite, y vers le bas, -1..1) -> touches WASD, 8 directions."""
-    if x * x + y * y < DEAD_ZONE * DEAD_ZONE:
-        return set()
-    keys = set()
-    # tan(22,5°) ≈ 0,414 : une diagonale n'est prise qu'entre deux axes.
-    if y < 0 and abs(x) < -y / 0.414:
-        keys.add("W")
-    if y > 0 and abs(x) < y / 0.414:
-        keys.add("S")
-    if x > 0 and abs(y) < x / 0.414:
-        keys.add("D")
-    if x < 0 and abs(y) < -x / 0.414:
-        keys.add("A")
-    return keys
+def clamp(v, lo, hi):
+    """Borne un nombre ; tout ce qui n'est pas un nombre fini vaut 0."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or abs(v) == float("inf"):
+        return 0.0
+    return max(lo, min(hi, float(v)))
 
 
-def diff(prev, new):
-    """Touches à relâcher puis à appuyer pour passer de `prev` à `new`."""
-    return sorted(prev - new), sorted(new - prev)
+def build_packet(data, seq):
+    """Instantané du téléphone (dict) -> paquet pour le jeu. Bornes et liste blanche ici."""
+    mx, my = clamp(data.get("mx"), -1, 1), clamp(data.get("my"), -1, 1)
+    length = (mx * mx + my * my) ** 0.5
+    if length > 1:
+        mx, my = mx / length, my / length
+    buttons = data.get("btn", [])
+    if not isinstance(buttons, list):
+        buttons = []
+    return {
+        "seq": seq,
+        "mx": round(mx, 3),
+        "my": round(my, 3),
+        "lx": round(clamp(data.get("lx"), -MAX_LOOK, MAX_LOOK), 1),
+        "ly": round(clamp(data.get("ly"), -MAX_LOOK, MAX_LOOK), 1),
+        "steer": round(clamp(data.get("steer"), -1, 1), 3),
+        "throttle": round(clamp(data.get("throttle"), 0, 1), 3),
+        "brake": round(clamp(data.get("brake"), 0, 1), 3),
+        "btn": sorted({b for b in buttons[:MAX_BUTTONS] if isinstance(b, str) and b in BUTTONS}),
+    }
 
 
-def parse_snapshot(body):
-    """JSON du téléphone -> (touches tenues filtrées, dx, dy). Lève ValueError si invalide."""
-    data = json.loads(body)
-    keys = {k for k in data.get("keys", []) if isinstance(k, str) and k in KEYS}
-    keys |= stick_keys(float(data.get("sx", 0)), float(data.get("sy", 0)))
-    clamp = lambda v: max(-500, min(500, int(v)))
-    return keys, clamp(data.get("dx", 0)), clamp(data.get("dy", 0))
+def make_code():
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LEN))
 
 
-class Device:
-    """Clavier + souris virtuels via /dev/uinput (ou affichage seul en dry-run)."""
+def valid_code(code):
+    return len(code) == CODE_LEN and all(c in CODE_ALPHABET for c in code)
 
-    def __init__(self, dry_run):
-        self.fd = None
-        if dry_run:
-            return
-        self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
-        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
-        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_REL)
-        for code in KEYS.values():
-            fcntl.ioctl(self.fd, UI_SET_KEYBIT, code)
-        fcntl.ioctl(self.fd, UI_SET_RELBIT, REL_X)
-        fcntl.ioctl(self.fd, UI_SET_RELBIT, REL_Y)
-        # struct uinput_user_dev : nom[80], input_id (bus, vendor, product, version),
-        # ff_effects_max, absmax/absmin/absfuzz/absflat[64].
-        dev = struct.pack("80sHHHHI", b"MiniVilleAuto phone pad", 0x06, 1, 1, 1, 0)
-        os.write(self.fd, dev + bytes(4 * 64 * 4))
-        fcntl.ioctl(self.fd, UI_DEV_CREATE)
 
-    def emit(self, events):
-        if not events:
-            return
-        if self.fd is None:
-            print("evdev", events, flush=True)
-            return
-        data = b"".join(struct.pack("llHHi", 0, 0, t, c, v) for t, c, v in events)
-        os.write(self.fd, data + struct.pack("llHHi", 0, 0, EV_SYN, 0, 0))
+def load_code(path):
+    """Code d'appairage gardé entre deux lancements (fichier lisible par moi seul)."""
+    try:
+        code = path.read_text().strip()
+        if valid_code(code):
+            return code
+    except OSError:
+        pass
+    code = make_code()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(code + "\n")
+    return code
 
-    def close(self):
-        if self.fd is not None:
-            fcntl.ioctl(self.fd, UI_DEV_DESTROY)
-            os.close(self.fd)
+
+def local_ips():
+    """IP du PC sur le réseau local (aucun paquet envoyé : UDP non connecté), plus la boucle locale."""
+    ips = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.168.0.1", 9))
+            ips.append(s.getsockname()[0])
+        except OSError:
+            pass
+    return ips + ["127.0.0.1"] if ips else ["127.0.0.1"]
+
+
+def ensure_cert(state_dir, ips):
+    """Certificat auto-signé couvrant `ips` ; refait si l'IP change ou s'il expire bientôt."""
+    cert, key, stamp = state_dir / "cert.pem", state_dir / "key.pem", state_dir / "cert.ips"
+    wanted = ",".join(sorted(ips))
+    fresh = (
+        cert.exists()
+        and key.exists()
+        and stamp.exists()
+        and stamp.read_text() == wanted
+        and time.time() - cert.stat().st_mtime < (CERT_DAYS - 30) * 86400
+    )
+    if not fresh:
+        if not shutil.which("openssl"):
+            raise SystemExit("openssl est introuvable : sudo apt install openssl")
+        state_dir.mkdir(parents=True, exist_ok=True)
+        san = ",".join(["DNS:localhost"] + [f"IP:{ip}" for ip in ips])
+        subprocess.run(
+            [
+                "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                "-nodes", "-days", str(CERT_DAYS), "-subj", "/CN=MiniVilleAuto",
+                "-addext", f"subjectAltName={san}", "-keyout", str(key), "-out", str(cert),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        os.chmod(key, 0o600)
+        stamp.write_text(wanted)
+    return cert, key
 
 
 class Pad:
-    """État partagé : touches tenues et date du dernier instantané."""
+    """Un seul téléphone à la fois : le plus récent gagne. Numérote les paquets vers le jeu."""
 
-    def __init__(self, device):
-        self.device = device
-        self.held = set()
-        self.last = 0.0
+    def __init__(self, send):
+        self.send = send  # fonction(dict) : envoie un paquet au jeu
         self.lock = threading.Lock()
+        self.active = None  # identifiant du téléphone actif
+        self.retired = set()  # téléphones remplacés : ils reçoivent « remplacé » et se taisent
+        self.phone_seq = 0  # dernier numéro vu du téléphone actif
+        self.out_seq = 0  # numéros croissants vers le jeu, tous téléphones confondus
+        self.last = 0.0
+        self.idle = True
 
-    def apply(self, keys, dx, dy):
+    def apply(self, cid, phone_seq, data):
+        """Rend 'ok', 'stale' (paquet plus vieux : ignoré) ou 'replaced' (un autre téléphone a pris la main)."""
         with self.lock:
-            self.last = time.monotonic()
-            self._set(keys)
-            rel = [(EV_REL, REL_X, dx)] if dx else []
-            rel += [(EV_REL, REL_Y, dy)] if dy else []
-            self.device.emit(rel)
+            if cid in self.retired:
+                return "replaced"
+            if cid != self.active:  # nouveau téléphone : il prend la place de l'ancien
+                if self.active is not None:
+                    self.retired.add(self.active)
+                self.active, self.phone_seq = cid, 0
+            if phone_seq <= self.phone_seq:
+                return "stale"
+            self.phone_seq, self.last, self.idle = phone_seq, time.monotonic(), False
+            self.out_seq += 1
+            self.send(build_packet(data, self.out_seq))
+            return "ok"
 
-    def _set(self, keys):
-        up, down = diff(self.held, keys)
-        self.device.emit([(EV_KEY, KEYS[k], 0) for k in up] + [(EV_KEY, KEYS[k], 1) for k in down])
-        self.held = set(keys)
+    def release_if_silent(self):
+        with self.lock:
+            if not self.idle and time.monotonic() - self.last > TIMEOUT_S:
+                self.idle = True
+                self.out_seq += 1
+                self.send(build_packet({}, self.out_seq))
 
     def watchdog(self):
         while True:
             time.sleep(0.1)
-            with self.lock:
-                if self.held and time.monotonic() - self.last > TIMEOUT_S:
-                    self._set(set())
+            self.release_if_silent()
 
 
-def make_handler(pad, token):
+def make_handler(pad, code):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 10  # un client qui se tait ne garde pas un fil
 
         def log_message(self, *args):
             pass
 
-        def reply(self, code, body=b"", ctype="text/plain"):
-            self.send_response(code)
+        def reply(self, status, body=b"", ctype="text/plain; charset=utf-8"):
+            self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
 
-        def authorized(self):
+        def parsed(self):
             url = urlparse(self.path)
-            given = parse_qs(url.query).get("t", [""])[0]
-            return url.path, secrets.compare_digest(given, token)
+            given = parse_qs(url.query).get("c", [""])[0]
+            return url.path, secrets.compare_digest(given.upper().encode(), code.encode())
 
         def do_GET(self):
-            path, ok = self.authorized()
-            if path != "/" or not ok:
-                return self.reply(403, b"jeton invalide")
-            self.reply(200, PAGE.encode(), "text/html; charset=utf-8")
+            path, ok = self.parsed()
+            name = "index.html" if path == "/" else path.lstrip("/")
+            # Seuls les fichiers de tools/phone/ sont servis : un nom, jamais un chemin.
+            if "/" in name or name.startswith(".") or not (STATIC_DIR / name).is_file():
+                return self.reply(404)
+            if name == "index.html" and not ok:
+                return self.reply(403, "Code d'appairage invalide.".encode())
+            ctype = CONTENT_TYPES.get(Path(name).suffix, "application/octet-stream")
+            self.reply(200, (STATIC_DIR / name).read_bytes(), ctype)
 
         def do_POST(self):
-            path, ok = self.authorized()
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(min(length, MAX_BODY))
-            if path != "/s" or not ok or length > MAX_BODY:
+            path, ok = self.parsed()
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                length = MAX_BODY + 1
+            if path != "/s" or not ok or not 0 < length <= MAX_BODY:
+                self.close_connection = True
                 return self.reply(403)
             try:
-                pad.apply(*parse_snapshot(body))
-            except (ValueError, TypeError, AttributeError):
+                data = json.loads(self.rfile.read(length))
+                cid, seq = data["cid"], data["seq"]
+                if not isinstance(cid, str) or not 4 <= len(cid) <= 32 or not isinstance(seq, int):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
                 return self.reply(400)
-            self.reply(204)
+            if pad.apply(cid, seq, data) == "replaced":
+                return self.reply(409, b'{"replaced":true}', "application/json")
+            self.reply(200, b"{}", "application/json")
 
     return Handler
 
 
-def local_ip():
-    """IP du PC sur le réseau local (aucun paquet envoyé : UDP non connecté)."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        try:
-            s.connect(("192.168.0.1", 9))
-            return s.getsockname()[0]
-        except OSError:
-            return "127.0.0.1"
+class QuietServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass  # poignées de main TLS refusées, téléphones qui coupent : rien à dire
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Manette sur téléphone pour MiniVilleAuto")
+    parser = argparse.ArgumentParser(description="Relais manette téléphone pour MiniVilleAuto")
     parser.add_argument("--port", type=int, default=PORT)
-    parser.add_argument("--dry-run", action="store_true", help="affiche les évènements sans uinput")
+    parser.add_argument("--game-port", type=int, default=GAME_PORT)
+    parser.add_argument("--dry-run", action="store_true", help="affiche les paquets au lieu de les envoyer")
     args = parser.parse_args()
-    try:
-        device = Device(args.dry_run)
-    except PermissionError:
-        raise SystemExit(
-            "Pas le droit d'écrire dans /dev/uinput. Lance une fois les commandes sudo "
-            "de la section « Manette sur téléphone » du README, puis réessaie."
-        )
-    pad = Pad(device)
+
+    if args.dry_run:
+        send = lambda p: print("paquet", json.dumps(p), flush=True)
+    else:
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        send = lambda p: udp.sendto(json.dumps(p, separators=(",", ":")).encode(), ("127.0.0.1", args.game_port))
+    pad = Pad(send)
     threading.Thread(target=pad.watchdog, daemon=True).start()
-    token = secrets.token_urlsafe(8)
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(pad, token))
-    print(f"Sur le téléphone (même Wi-Fi), ouvre : http://{local_ip()}:{args.port}/?t={token}")
+
+    ips = local_ips()
+    cert, key = ensure_cert(STATE_DIR, ips)
+    code = load_code(STATE_DIR / "code")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    server = QuietServer(("0.0.0.0", args.port), make_handler(pad, code))
+    # Poignée de main dans le fil de la requête, pas dans la boucle d'acceptation.
+    server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+
+    url = f"https://{ips[0]}:{args.port}/?c={code}"
+    print(f"Code d'appairage : {code}")
+    print(f"Sur le téléphone (même Wi-Fi), ouvre : {url}")
+    print("Le navigateur prévient que le certificat n'est pas reconnu : c'est normal (auto-signé), accepte.")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", url])
+    else:
+        print("(sudo apt install qrencode pour afficher un QR code ici)")
     print("Ctrl+C pour arrêter.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        with pad.lock:
-            pad._set(set())
-        device.close()
+        pad.send(build_packet({}, pad.out_seq + 1))
 
-
-PAGE = r"""<!DOCTYPE html>
-<html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>Manette MiniVilleAuto</title>
-<style>
-*{box-sizing:border-box;margin:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
-html,body{height:100%;background:#111;color:#eee;font:600 14px system-ui,sans-serif;overflow:hidden;touch-action:none}
-#stick{position:fixed;left:0;top:0;width:40%;height:100%;border-right:1px solid #333}
-#look{position:fixed;right:0;top:0;width:60%;height:100%}
-#knob{position:absolute;width:70px;height:70px;margin:-35px 0 0 -35px;border-radius:50%;background:#4a8;opacity:.8;display:none}
-.help{position:absolute;bottom:8px;width:100%;text-align:center;color:#666;font-size:12px}
-#btns{position:absolute;right:6px;top:6px;display:grid;grid-template-columns:repeat(4,64px);gap:6px}
-button{height:52px;border:0;border-radius:10px;background:#2a2a2a;color:#eee;font:inherit;touch-action:none}
-button.on{background:#4a8;color:#000}
-#rot{display:none;position:fixed;inset:0;background:#111;align-items:center;justify-content:center;font-size:18px}
-@media (orientation:portrait){#rot{display:flex}}
-#st{position:fixed;left:6px;top:6px;font-size:12px;color:#c55}
-</style></head><body>
-<div id="stick"><div id="knob"></div><div class="help">Joystick : marcher / conduire</div></div>
-<div id="look"><div class="help">Glisse ici : caméra</div>
-<div id="btns">
-<button data-k="E">E<br>Entrer</button><button data-k="SPACE">Frein</button><button data-k="SHIFT" data-toggle>Courir</button><button data-k="ESC">Pause</button>
-<button data-k="LMB">Tir</button><button data-k="RMB">Viser</button><button data-k="F">Frapper</button><button data-k="ENTER">Valider</button>
-<button data-k="H">Klaxon<br>Soins</button><button data-k="R">Replacer</button><button data-k="Q">Radio</button><button data-k="M">Carte</button>
-<button data-k="P">Tél.</button><button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
-</div></div>
-<div id="st"></div>
-<div id="rot">Tourne le téléphone en paysage</div>
-<script>
-const q = new URLSearchParams(location.search), T = q.get('t'), SENS = +(q.get('s') || 2);
-const held = new Set(); let sx = 0, sy = 0, dx = 0, dy = 0, busy = false;
-document.body.addEventListener('pointerdown', () => document.documentElement.requestFullscreen?.().catch(() => {}), {once: true});
-document.addEventListener('contextmenu', e => e.preventDefault());
-
-// Joystick : centre = premier point touché.
-const stick = document.getElementById('stick'), knob = document.getElementById('knob');
-let sid = null, ox = 0, oy = 0; const R = 60;
-stick.addEventListener('pointerdown', e => { sid = e.pointerId; ox = e.clientX; oy = e.clientY;
-  stick.setPointerCapture(sid); knob.style.display = 'block'; move(e); });
-stick.addEventListener('pointermove', e => { if (e.pointerId === sid) move(e); });
-function move(e) { let x = (e.clientX - ox) / R, y = (e.clientY - oy) / R, l = Math.hypot(x, y);
-  if (l > 1) { x /= l; y /= l; } sx = x; sy = y;
-  knob.style.left = (ox + x * R) + 'px'; knob.style.top = (oy + y * R) + 'px'; }
-const endStick = e => { if (e.pointerId === sid) { sid = null; sx = sy = 0; knob.style.display = 'none'; } };
-stick.addEventListener('pointerup', endStick); stick.addEventListener('pointercancel', endStick);
-
-// Zone caméra : glissement relatif -> mouvement de souris.
-const look = document.getElementById('look'), last = new Map();
-look.addEventListener('pointerdown', e => { if (e.target.tagName === 'BUTTON') return;
-  look.setPointerCapture(e.pointerId); last.set(e.pointerId, [e.clientX, e.clientY]); });
-look.addEventListener('pointermove', e => { const p = last.get(e.pointerId); if (!p) return;
-  dx += (e.clientX - p[0]) * SENS; dy += (e.clientY - p[1]) * SENS; last.set(e.pointerId, [e.clientX, e.clientY]); });
-const endLook = e => last.delete(e.pointerId);
-look.addEventListener('pointerup', endLook); look.addEventListener('pointercancel', endLook);
-
-// Boutons : maintenus tant que le doigt est dessus ; « Courir » bascule.
-for (const b of document.querySelectorAll('button')) {
-  const k = b.dataset.k, set = on => { on ? held.add(k) : held.delete(k); b.classList.toggle('on', on); };
-  b.addEventListener('pointerdown', e => { e.stopPropagation(); b.releasePointerCapture?.(e.pointerId);
-    set('toggle' in b.dataset ? !held.has(k) : true); navigator.vibrate?.(10); });
-  if (!('toggle' in b.dataset)) for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, () => set(false));
-}
-
-// Instantané complet ~30 fois par seconde.
-const st = document.getElementById('st');
-setInterval(async () => { if (busy) return; busy = true;
-  const body = JSON.stringify({keys: [...held], sx, sy, dx: Math.round(dx), dy: Math.round(dy)}); dx = dy = 0;
-  try { const r = await fetch('/s?t=' + encodeURIComponent(T), {method: 'POST', body});
-    st.textContent = r.ok ? '' : 'Refusé (' + r.status + ')'; }
-  catch { st.textContent = 'PC injoignable'; }
-  busy = false; }, 33);
-</script></body></html>
-"""
 
 if __name__ == "__main__":
     main()

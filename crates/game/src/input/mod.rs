@@ -5,6 +5,7 @@
 //! Clavier au repos et manette absente : le jeu se comporte comme avant P51.
 
 pub mod actions;
+pub mod remote;
 pub mod rules;
 
 use std::collections::HashSet;
@@ -58,7 +59,14 @@ impl Plugin for InputPlugin {
             .init_resource::<Axes>()
             .init_resource::<LastDevice>()
             .init_resource::<Held>()
-            .add_systems(PreUpdate, read_devices.after(bevy::input::InputSystems));
+            .init_resource::<remote::Remote>()
+            .add_systems(Startup, remote::open_socket)
+            .add_systems(
+                PreUpdate,
+                (remote::poll, read_devices)
+                    .chain()
+                    .after(bevy::input::InputSystems),
+            );
     }
 }
 
@@ -102,6 +110,7 @@ fn read_devices(
     mut held: ResMut<Held>,
     mut axes: ResMut<Axes>,
     mut last: ResMut<LastDevice>,
+    remote: Res<remote::Remote>,
 ) {
     let mode = *mode.get();
     actions.clear();
@@ -125,12 +134,21 @@ fn read_devices(
         ));
     }
 
+    // Le téléphone se comporte comme une manette de plus (paquets UDP, voir `remote`).
+    let phone = &remote.state;
+    if phone.movement.length() > stick.length() {
+        stick = phone.movement;
+    }
+    rt = rt.max(phone.throttle);
+    lt = lt.max(phone.brake);
+
     // Actions : les appareils d'abord, puis le stick gauche vu comme quatre flèches (menus).
     let mut now: HashSet<Action> = TABLE
         .iter()
         .filter(|row| binding_down(row, &keys, &mouse, &pads, mode))
         .map(|row| row.action)
         .collect();
+    now.extend(phone.buttons.iter().copied());
     let [up, down, left, right] = rules::stick_arrows(stick);
     for (on, action) in [
         (up, Action::MoveUp),
@@ -163,8 +181,14 @@ fn read_devices(
     axes.movement = merge_move(stick, key_move);
     axes.look_mouse = motion.delta;
     axes.scroll = wheel.delta.y;
-    axes.look_pad = rules::look_from_stick(right_stick, time.delta_secs());
-    axes.steer = if stick.x == 0.0 { key_move.x } else { stick.x };
+    axes.look_pad = rules::look_from_stick(right_stick, time.delta_secs()) + phone.look;
+    axes.steer = if phone.steer != 0.0 {
+        phone.steer
+    } else if stick.x == 0.0 {
+        key_move.x
+    } else {
+        stick.x
+    };
     axes.throttle = if rt > 0.0 {
         rt
     } else {
@@ -181,7 +205,8 @@ fn read_devices(
         || stick != Vec2::ZERO
         || right_stick.length() > rules::STICK_DEADZONE
         || rt > 0.0
-        || lt > 0.0;
+        || lt > 0.0
+        || *phone != remote::RemoteState::default();
     let kb_used = keys.get_just_pressed().next().is_some()
         || mouse.get_just_pressed().next().is_some()
         || motion.delta != Vec2::ZERO;
@@ -191,4 +216,58 @@ fn read_devices(
         *last = LastDevice::Gamepad;
     }
     held.0 = now;
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::state::app::StatesPlugin;
+
+    use super::*;
+
+    /// Un paquet du téléphone arrive dans `Axes` et `ButtonInput<Action>`, puis le silence relâche tout.
+    #[test]
+    fn phone_drives_axes_and_buttons() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<PlayerMode>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<ButtonInput<Action>>()
+            .init_resource::<Axes>()
+            .init_resource::<LastDevice>()
+            .init_resource::<Held>()
+            .init_resource::<remote::Remote>()
+            .add_systems(PreUpdate, read_devices);
+        let (_, state) = remote::decode(
+            br#"{"seq":1,"mx":0.25,"my":1,"steer":-0.5,"throttle":0.8,"lx":12,"btn":["fire"]}"#,
+        )
+        .expect("paquet valide");
+        app.world_mut()
+            .resource_mut::<remote::Remote>()
+            .accept(1, state, 0.0);
+        app.update();
+        let axes = *app.world().resource::<Axes>();
+        assert!(axes.movement.x > 0.2 && axes.movement.y > 0.9);
+        assert_eq!(
+            (axes.steer, axes.throttle, axes.look_pad.x),
+            (-0.5, 0.8, 12.0)
+        );
+        assert!(
+            app.world()
+                .resource::<ButtonInput<Action>>()
+                .just_pressed(Action::Fire)
+        );
+        assert_eq!(*app.world().resource::<LastDevice>(), LastDevice::Gamepad);
+
+        app.world_mut().resource_mut::<remote::Remote>().expire(1.0);
+        app.update();
+        assert_eq!(app.world().resource::<Axes>().movement, Vec2::ZERO);
+        assert!(
+            app.world()
+                .resource::<ButtonInput<Action>>()
+                .just_released(Action::Fire)
+        );
+    }
 }
