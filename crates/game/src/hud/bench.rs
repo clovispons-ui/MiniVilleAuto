@@ -35,7 +35,7 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
 /// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
 /// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 13] = [
+const SPOTS: [(&str, Vec3, Vec3); 14] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -111,11 +111,19 @@ const SPOTS: [(&str, Vec3, Vec3); 13] = [
         Vec3::new(-138.1, 1.8, 12.5),
         Vec3::new(0.0, 1.0, 0.0),
     ),
+    // Le 14e (P48) joue la scène d'introduction d'une mission : plan de caméra scripté, bandes
+    // noires et sous-titres (la caméra du banc se tait pendant la scène).
+    (
+        "Scène de mission",
+        Vec3::new(-138.1, 1.8, 12.5),
+        Vec3::new(-120.0, 1.0, 5.0),
+    ),
 ];
 
 /// Destination posée par le banc dès le début (elle apparaît sur la minimap de toutes les captures).
 const BENCH_WAYPOINT: [f32; 2] = [60.0, 150.0];
 const SPOT_MAP: usize = 12;
+const SPOT_SCENE: usize = 13;
 const SPOT_SHOOTOUT: usize = 11;
 const SPOT_INTERIOR: usize = 10;
 
@@ -204,10 +212,12 @@ struct Bench {
 }
 
 /// Déplace la caméra (après la logique de la caméra en `Update`) et relève les fps.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn run_bench(
     mut bench: ResMut<Bench>,
     time: Res<Time>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
+    scene: Res<crate::player::Cutscene>,
     meshes: Query<(&ViewVisibility, Has<NotShadowCaster>), With<Mesh3d>>,
     draws: Res<DrawCalls>,
     mut commands: Commands,
@@ -220,8 +230,10 @@ fn run_bench(
         }
         return;
     };
-    for mut cam in &mut cameras {
-        *cam = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+    if !scene.freezes() {
+        for mut cam in &mut cameras {
+            *cam = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+        }
     }
     if !bench.started {
         bench.started = true;
@@ -289,11 +301,22 @@ fn demo_cars(
     mut player: Query<(&mut Transform, &mut avian3d::prelude::Position), With<crate::core::Player>>,
     officers: Option<Res<crate::police::OfficerAssets>>,
     thugs: Option<Res<crate::mission::ThugAssets>>,
+    mut scene: ResMut<crate::player::Cutscene>,
     mut done: Local<[bool; SPOTS.len()]>,
 ) {
     if bench.spot == SPOT_INTERIOR && !done[SPOT_INTERIOR] {
         done[SPOT_INTERIOR] = true;
         crate::interior::bench_room(&mut commands, &mut meshes, &mut materials);
+    }
+    if bench.spot == SPOT_SCENE && !done[SPOT_SCENE] {
+        done[SPOT_SCENE] = true;
+        keys.press(KeyCode::KeyM); // referme la carte du spot précédent
+        let missions = crate::mission::script::load_all();
+        // Deux introductions bout à bout : la scène dure plus longtemps que la mesure.
+        let mut lines = crate::mission::script::lines(&missions[1].intro);
+        lines.extend(crate::mission::script::lines(&missions[5].intro));
+        let giver = Vec3::new(-120.0, 0.0, 5.0);
+        scene.play(&lines, Some(crate::player::Shot::around(giver, 0.5)));
     }
     if bench.spot == SPOT_SHOOTOUT
         && !done[SPOT_SHOOTOUT]

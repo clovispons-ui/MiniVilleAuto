@@ -106,7 +106,7 @@ fn validate(def: &MissionDef) -> Result<(), String> {
 
 /// Les missions du jeu, dans l'ordre des fichiers.
 pub fn load_all() -> Vec<MissionDef> {
-    const FILES: [(&str, &str); 3] = [
+    const FILES: [(&str, &str); 6] = [
         (
             "01_colis_du_quai",
             include_str!("../../../../assets/missions/01_colis_du_quai.json"),
@@ -119,12 +119,33 @@ pub fn load_all() -> Vec<MissionDef> {
             "03_reglement_de_comptes",
             include_str!("../../../../assets/missions/03_reglement_de_comptes.json"),
         ),
+        (
+            "04_le_carnet_de_valmont",
+            include_str!("../../../../assets/missions/04_le_carnet_de_valmont.json"),
+        ),
+        (
+            "05_le_depot_de_lest",
+            include_str!("../../../../assets/missions/05_le_depot_de_lest.json"),
+        ),
+        (
+            "06_fin_de_partie",
+            include_str!("../../../../assets/missions/06_fin_de_partie.json"),
+        ),
     ];
     FILES
         .iter()
         .map(|(name, text)| {
             parse(text).unwrap_or_else(|e| panic!("mission {name} illisible : {e}"))
         })
+        .collect()
+}
+
+/// Les lignes de sous-titres d'un texte de mission (une par ligne du JSON, sans les vides).
+pub fn lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -189,7 +210,7 @@ mod tests {
     #[test]
     fn shipped_missions_parse_and_chain_in_order() {
         let all = load_all();
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 6);
         let ids: Vec<&str> = all.iter().map(|d| d.id.as_str()).collect();
         let mut sorted = ids.clone();
         sorted.sort_unstable();
@@ -298,6 +319,38 @@ mod tests {
             "voiture intacte : même étape"
         );
         assert_eq!(restart_index(&def.steps, 2, false), 2);
+    }
+
+    #[test]
+    fn the_six_missions_form_one_chain_with_growing_rewards() {
+        let all = load_all();
+        assert_eq!(all[0].requires, None);
+        for pair in all.windows(2) {
+            assert_eq!(
+                pair[1].requires.as_deref(),
+                Some(pair[0].id.as_str()),
+                "{} suit {}",
+                pair[1].id,
+                pair[0].id
+            );
+            assert!(pair[1].reward > pair[0].reward, "{}", pair[1].id);
+        }
+        // Chaque mission se joue en un à quatre plans de texte : de quoi sous-titrer sans noyer.
+        for def in &all {
+            for text in [&def.intro, &def.outro] {
+                let n = lines(text).len();
+                assert!((1..=4).contains(&n), "{} : {n} lignes", def.id);
+            }
+        }
+        // L'histoire nomme son méchant dans les trois premiers actes puis le poursuit.
+        let story: String = all.iter().map(|d| d.intro.clone() + &d.outro).collect();
+        assert!(story.matches("Valmont").count() >= 8);
+    }
+
+    #[test]
+    fn subtitle_lines_skip_blanks_and_trim() {
+        assert_eq!(lines(" a \n\n  b\n"), vec!["a", "b"]);
+        assert!(lines("").is_empty());
     }
 
     #[test]

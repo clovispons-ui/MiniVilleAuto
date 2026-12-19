@@ -4,24 +4,33 @@
   "giver": {
     "name": "Mireille Castan",
     "role": "Brocanteuse",
-    "at": [-120.0, 5.0]
+    "at": [
+      -120.0,
+      5.0
+    ]
   },
-  "intro": "Mireille : « J'ai un paquet qui attend sur les quais, côté Dordogne. Va le chercher, et apporte-le vite cours Tourny. Pas de questions. »",
-  "outro": "Mireille : « Tu as fait vite. Voilà pour ta peine. »",
+  "intro": "Mireille : « Tu cherches du travail ? Un paquet m'attend sur les quais, côté Dordogne. »\n« Porte-le à Lucien, cours Tourny. Ne l'ouvre pas, et ne traîne pas. »",
+  "outro": "Mireille (au téléphone) : « Lucien m'a appelée : le colis est bien arrivé. »\n« Tiens, voilà ta part. Il aura peut-être autre chose pour toi. »",
   "reward": 400,
   "requires": null,
   "steps": [
     {
       "kind": "goto",
       "text": "Retrouve le colis sur les quais",
-      "at": [-412.0, 150.0],
+      "at": [
+        -412.0,
+        150.0
+      ],
       "radius": 12.0,
       "limit_secs": 150.0
     },
     {
       "kind": "goto",
       "text": "Porte-le cours Tourny",
-      "at": [272.0, -62.0],
+      "at": [
+        272.0,
+        -62.0
+      ],
       "radius": 12.0,
       "limit_secs": 180.0
     }

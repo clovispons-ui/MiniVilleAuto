@@ -1,0 +1,51 @@
+{
+  "id": "fin_de_partie",
+  "title": "Fin de partie",
+  "giver": {
+    "name": "Mireille Castan",
+    "role": "Brocanteuse",
+    "at": [
+      -120.0,
+      5.0
+    ]
+  },
+  "intro": "Mireille : « Valmont attend son bateau sur les quais, avec ses derniers hommes. »\n« Toute la ville compte sur toi, ce soir. »\n« Fais ça proprement, puis reviens me voir ici. »",
+  "outro": "Mireille : « Valmont est arrêté. La police a trouvé son carnet, et tout le monde est tombé avec lui. »\n« Libourne respire, grâce à toi. Merci. »\n« Reviens quand tu veux : la ville a toujours du travail pour toi. »",
+  "reward": 6000,
+  "requires": "depot_est",
+  "steps": [
+    {
+      "kind": "goto",
+      "text": "Rejoins les quais, armé",
+      "at": [
+        -412.0,
+        150.0
+      ],
+      "radius": 30.0,
+      "limit_secs": 240.0
+    },
+    {
+      "kind": "eliminate",
+      "text": "Élimine les hommes de Valmont",
+      "count": 5,
+      "at": [
+        -412.0,
+        150.0
+      ],
+      "radius": 28.0,
+      "limit_secs": 200.0
+    },
+    {
+      "kind": "lose_cops",
+      "text": "Disparais avant que la police te trouve",
+      "stars": 3
+    },
+    {
+      "kind": "goto",
+      "text": "Retrouve Mireille, place Abel-Surchamp",
+      "at": "spawn",
+      "radius": 15.0,
+      "limit_secs": 240.0
+    }
+  ]
+}

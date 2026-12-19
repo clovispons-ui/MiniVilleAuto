@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 19/12/2026 (P47 mergé).
+Dernière mise à jour : 19/12/2026 (P48 mergé).
 
 ## Prompts
 
@@ -54,17 +54,28 @@ Dernière mise à jour : 19/12/2026 (P47 mergé).
 | P45 | Braquage de magasin | mergé (19/12/2026) |
 | P46 | Braquage de banque | mergé (19/12/2026) |
 | P47 | Moteur de missions | mergé (19/12/2026) |
-| P48 | Missions et mise en scène | à faire |
+| P48 | Missions et mise en scène | mergé (19/12/2026) |
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 47/50 (Avancement — projet : 94 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 48/50 (Avancement — projet : 96 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P48 — Missions et mise en scène
+
+Branche `p48-missions-scenario`, mergée en local (sans push).
+
+- Trois missions de plus (fichiers `assets/missions/04_*.json` à `06_*.json`), qui forment avec les trois premières un arc en six actes contre un notable inventé, Gaspard Valmont : 1) « Le colis du quai » (Mireille) ; 2) « Une Corvane pour Lucien » (Lucien : le client s'appelle Valmont) ; 3) « Règlement de comptes » (Odile : les racketteurs travaillent pour Valmont) ; 4) « Le carnet de Valmont » (Lucien : voler sa Royal au nord-ouest, la livrer au garage, semer la police, 2 200 €) ; 5) « Le dépôt de l'est » (Odile : voler un camion Cargo près du cours Tourny, le conduire au dépôt à l'est, abattre 4 gardes, échapper à 3 étoiles, 3 500 €) ; 6) « Fin de partie » (Mireille : rejoindre les quais armé, abattre 5 hommes, disparaître à 3 étoiles, revenir place Abel-Surchamp, 6 000 €). Chaque mission demande la précédente et paie plus qu'elle ; les textes de fin des missions 1 à 5 sont des appels téléphoniques qui annoncent la suite.
+- Scènes (`player/cutscene.rs`, ressource `Cutscene`) : à la prise de la mission, la caméra tourne autour du donneur (plan `Shot` : tour de 0,5 rad avec approche de 20 %), deux bandes noires encadrent l'écran et les lignes de l'introduction défilent en sous-titres (2,6 à 7 s par ligne, selon sa longueur). Le jeu ne démarre qu'à la fin de la scène. À la fin de la mission, même mise en scène autour du joueur, avec une dernière ligne « MISSION RÉUSSIE · +n € ». E ou Espace passe la scène (après 0,5 s). Le joueur à pied est figé pendant un plan (la marche `walk` est coupée) ; en voiture, la scène se limite aux sous-titres, sans plan ni blocage.
+- Les textes d'introduction et de fin des missions du JSON sont maintenant une ligne de sous-titre par saut de ligne (`script::lines`). Les donneurs se tournent vers le joueur à moins de 14 m.
+- Hors périmètre touché : `hud/bench.rs` (14e endroit « Scène de mission » ; la caméra du banc se tait pendant un plan), `player/mod.rs` (système `cutscene::drive` dans la chaîne de la caméra, ressource `Cutscene`). Pas de changement de `core.rs`.
+- Mesures : clippy propre, 299 tests (+38 mapgen), dont 5 pour la scène (maths du plan, rythme des sous-titres) et 3 de plus pour l'arc (six missions chaînées, récompenses croissantes, 1 à 4 lignes par texte). Bench : 43 à 58 fps moyens, aucun conflit de requêtes ; la capture « Scène de mission » montre le plan, les bandes noires et le sous-titre.
+- Limites : la progression des missions n'est toujours pas sauvegardée ; aucune des six missions n'a été jouée en entier à la main (seuls la logique, les scènes et l'affichage ont été vérifiés) ; le plan de caméra traverse les murs si le donneur est collé à un bâtiment ; pas de doublage, pas de musique de scène ; les personnages sont immobiles et muets ; la mission 5 suppose qu'un camion Cargo soit trouvable ou remplaçable près de (292, 76) (sinon la voiture la plus proche est remplacée) ; difficulté des missions 5 et 6 non réglée (4 à 5 tireurs puis 3 étoiles).
 
 ## P47 — Moteur de missions
 

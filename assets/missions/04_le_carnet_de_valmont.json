@@ -1,0 +1,39 @@
+{
+  "id": "carnet_valmont",
+  "title": "Le carnet de Valmont",
+  "giver": {
+    "name": "Lucien Barraud",
+    "role": "Mécanicien",
+    "at": [
+      272.0,
+      -62.0
+    ]
+  },
+  "intro": "Lucien : « J'ai fait mon enquête. Valmont range ses comptes dans le coffre de sa Royal. »\n« Elle est garée dans les beaux quartiers, au nord-ouest. Prends-la, rapporte-la au garage. »\n« Avec ce carnet, on saura qui il paie. »",
+  "outro": "Lucien (au téléphone) : « Le carnet est entre de bonnes mains : des commerçants, des policiers… tout le monde y est. »\n« Valmont a un dépôt à l'est de la bastide. C'est là que dorment ses hommes. »",
+  "reward": 2200,
+  "requires": "reglement_de_comptes",
+  "steps": [
+    {
+      "kind": "steal",
+      "text": "Vole la Royal de Valmont",
+      "model": "Royal",
+      "near": [
+        -463.0,
+        -253.0
+      ]
+    },
+    {
+      "kind": "deliver",
+      "text": "Rapporte-la au garage de recel",
+      "at": "garage",
+      "radius": 10.0,
+      "limit_secs": 260.0
+    },
+    {
+      "kind": "lose_cops",
+      "text": "Sème la police",
+      "stars": 0
+    }
+  ]
+}

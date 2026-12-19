@@ -8,6 +8,7 @@
 //! reviennent pas dans la même partie, mais reviennent à la partie suivante).
 
 use avian3d::prelude::*;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::script::{self, Clock, Goal, MissionDef, Place};
@@ -18,19 +19,20 @@ use crate::core::{
 };
 use crate::hud::minimap::{MissionMarks, Waypoint};
 use crate::interior::Inside;
+use crate::player::{Cutscene, Shot};
 use crate::session::SaveNow;
 use crate::vehicle::catalog::{self, SPECS};
 
 /// On parle à un donneur à moins de cette distance (m).
 const TALK_RANGE: f32 = 3.5;
-/// Durée d'affichage d'un message de début ou de fin, et d'un échec (s).
-const BANNER_SECS: f32 = 9.0;
 /// Pause après un échec, avant de recommencer l'étape (s).
 const RETRY_SECS: f32 = 3.0;
 /// Une voiture à voler est cherchée parmi les voitures garées à cette distance du point (m).
 const CAR_SEARCH: f32 = 60.0;
 /// Les voyous apparaissent à ce rapport du rayon de l'étape, face au centre.
 const THUG_RING: f32 = 0.7;
+/// Un donneur se tourne vers le joueur à moins de cette distance (m).
+const FACE_RANGE: f32 = 14.0;
 const MARK_HEIGHT: f32 = 2.7;
 const MARK_BOB: f32 = 0.12;
 const MARK_SPIN: f32 = 1.6;
@@ -89,7 +91,11 @@ pub(super) struct Run {
     thugs: Vec<Entity>,
 }
 
-/// Messages à l'écran : bandeau (début, fin, échec) et invite « E : parler ».
+/// Messages à l'écran : bandeau d'échec et invite « E : parler ».
+/// Mission dont la scène d'introduction est en cours (elle démarre quand la scène se termine).
+#[derive(Resource, Default)]
+pub(super) struct Pending(Option<usize>);
+
 #[derive(Resource, Default)]
 struct Screen {
     banner: Option<(String, f32)>,
@@ -122,11 +128,19 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<Done>()
         .init_resource::<Points>()
         .init_resource::<Current>()
+        .init_resource::<Pending>()
         .init_resource::<Screen>()
         .add_systems(OnEnter(AppState::Playing), setup)
         .add_systems(
             Update,
-            (refresh_givers, talk, enter_step, run_mission)
+            (
+                refresh_givers,
+                face_player,
+                talk,
+                begin_run,
+                enter_step,
+                run_mission,
+            )
                 .chain()
                 .in_set(GameSet::Simulation)
                 .run_if(in_state(AppState::Playing)),
@@ -147,6 +161,7 @@ fn setup(
     mut done: ResMut<Done>,
     mut points: ResMut<Points>,
     mut current: ResMut<Current>,
+    mut pending: ResMut<Pending>,
     mut screen: ResMut<Screen>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -154,6 +169,7 @@ fn setup(
     defs.0 = script::load_all();
     *done = Done::default();
     *current = Current::default();
+    *pending = Pending::default();
     *screen = Screen::default();
     *points = Points {
         garage: Vec2::from(map.garage),
@@ -262,10 +278,11 @@ fn refresh_givers(
     defs: Res<Defs>,
     done: Res<Done>,
     current: Res<Current>,
+    pending: Res<Pending>,
     mut marks: ResMut<MissionMarks>,
     mut givers: Query<(&mut Giver, &mut Visibility, &Transform)>,
 ) {
-    let free = current.0.is_none();
+    let free = current.0.is_none() && pending.0.is_none();
     let open = script::available(&defs.0, &done.0);
     marks.0.clear();
     for (mut giver, mut vis, tf) in &mut givers {
@@ -288,6 +305,20 @@ fn refresh_givers(
     }
 }
 
+/// Un donneur proche se tourne vers le joueur (à pied ou en voiture : sa position gelée suffit).
+fn face_player(
+    player: Single<&Transform, With<Player>>,
+    mut givers: Query<(&Giver, &mut Transform), Without<Player>>,
+) {
+    for (giver, mut tf) in &mut givers {
+        let to = player.translation - tf.translation;
+        let flat = Vec3::new(to.x, 0.0, to.z);
+        if giver.active && flat.length() < FACE_RANGE && flat.length() > 0.1 {
+            tf.look_to(flat, Vec3::Y);
+        }
+    }
+}
+
 /// À pied, près d'un donneur disponible : invite, puis E lance la mission.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource
 fn talk(
@@ -297,11 +328,18 @@ fn talk(
     defs: Res<Defs>,
     player: Single<&Transform, With<Player>>,
     givers: Query<(&Giver, &Transform), Without<Player>>,
-    mut current: ResMut<Current>,
+    current: Res<Current>,
+    mut pending: ResMut<Pending>,
+    mut cutscene: ResMut<Cutscene>,
     mut screen: ResMut<Screen>,
 ) {
     screen.prompt = None;
-    if current.0.is_some() || inside.0.is_some() || *mode.get() != PlayerMode::OnFoot {
+    if current.0.is_some()
+        || pending.0.is_some()
+        || cutscene.playing()
+        || inside.0.is_some()
+        || *mode.get() != PlayerMode::OnFoot
+    {
         return;
     }
     let me = Vec2::new(player.translation.x, player.translation.z);
@@ -310,13 +348,15 @@ fn talk(
         .filter(|(g, _)| g.active)
         .map(|(g, tf)| {
             (
-                g,
+                (g, tf),
                 Vec2::new(tf.translation.x, tf.translation.z).distance(me),
             )
         })
         .filter(|(_, d)| *d <= TALK_RANGE)
         .min_by(|a, b| a.1.total_cmp(&b.1));
-    let Some((giver, _)) = near else { return };
+    let Some(((giver, giver_tf), _)) = near else {
+        return;
+    };
     let Some(def) = defs.0.get(giver.def) else {
         return;
     };
@@ -325,19 +365,30 @@ fn talk(
         def.giver.name, def.giver.role
     ));
     if keys.just_pressed(KeyCode::KeyE) {
-        screen.banner = Some((def.intro.clone(), BANNER_SECS));
         screen.prompt = None;
-        current.0 = Some(Run {
-            def: giver.def,
-            step: 0,
-            t: 0.0,
-            attempts: 0,
-            entered: false,
-            retry: 0.0,
-            car: None,
-            thugs: Vec::new(),
-        });
+        let shot = Shot::around(giver_tf.translation.with_y(0.0), 0.5);
+        cutscene.play(&script::lines(&def.intro), Some(shot));
+        pending.0 = Some(giver.def);
     }
+}
+
+/// L'introduction est finie : la mission commence.
+fn begin_run(cutscene: Res<Cutscene>, mut pending: ResMut<Pending>, mut current: ResMut<Current>) {
+    let Some(def) = pending.0 else { return };
+    if cutscene.playing() {
+        return;
+    }
+    pending.0 = None;
+    current.0 = Some(Run {
+        def,
+        step: 0,
+        t: 0.0,
+        attempts: 0,
+        entered: false,
+        retry: 0.0,
+        car: None,
+        thugs: Vec::new(),
+    });
 }
 
 /// Met en place l'étape qui commence : voiture à voler, voyous, recherche de police.
@@ -475,6 +526,14 @@ fn failure(
 }
 
 /// Fait avancer la mission : réussite d'étape, échec (on recommence), fin et récompense.
+/// Ce que `run_mission` montre au joueur : bandeau d'échec, scène de fin, mode de déplacement.
+#[derive(SystemParam)]
+struct Presentation<'w> {
+    screen: ResMut<'w, Screen>,
+    cutscene: ResMut<'w, Cutscene>,
+    mode: Res<'w, State<PlayerMode>>,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
 fn run_mission(
     mut commands: Commands,
@@ -483,7 +542,7 @@ fn run_mission(
     points: Res<Points>,
     mut done: ResMut<Done>,
     mut current: ResMut<Current>,
-    mut screen: ResMut<Screen>,
+    mut ui: Presentation,
     player: Single<(Entity, &Transform, &Health), With<Player>>,
     driven: Query<(&DrivenBy, &Transform), Without<Player>>,
     mission_cars: Query<
@@ -542,7 +601,7 @@ fn run_mission(
         run.entered = false;
         run.attempts += 1;
         run.retry = RETRY_SECS;
-        screen.banner = Some((
+        ui.screen.banner = Some((
             format!("Échec : {reason}. L'étape recommence."),
             RETRY_SECS + 1.0,
         ));
@@ -603,14 +662,15 @@ fn run_mission(
     // Mission accomplie.
     money.0 = money.0.saturating_add(def.reward);
     save.write(SaveNow);
-    screen.banner = Some((
-        format!(
-            "{}\nMISSION RÉUSSIE · +{} €",
-            def.outro,
-            crate::session::logic::format_money(def.reward)
-        ),
-        BANNER_SECS,
+    let mut lines = script::lines(&def.outro);
+    lines.push(format!(
+        "MISSION RÉUSSIE · +{} €",
+        crate::session::logic::format_money(def.reward)
     ));
+    // En voiture, on ne fige pas le jeu : sous-titres seuls.
+    let shot = (*ui.mode.get() == PlayerMode::OnFoot)
+        .then(|| Shot::around(player.1.translation.with_y(0.0), -0.5));
+    ui.cutscene.play(&lines, shot);
     done.0.push(def.id.clone());
     waypoint.0 = None;
     current.0 = None;
@@ -736,6 +796,9 @@ mod tests {
             .init_resource::<Points>()
             .init_resource::<Current>()
             .init_resource::<Screen>()
+            .init_resource::<Pending>()
+            .init_resource::<Cutscene>()
+            .insert_resource(State::new(PlayerMode::OnFoot))
             .init_resource::<Money>()
             .init_resource::<WantedLevel>()
             .init_resource::<Waypoint>()
@@ -797,8 +860,38 @@ mod tests {
         assert!(app.world().resource::<Current>().0.is_none());
         assert_eq!(app.world().resource::<Money>().0, 250);
         assert_eq!(app.world().resource::<Done>().0, vec!["t".to_owned()]);
-        let banner = &app.world().resource::<Screen>().banner;
-        assert!(banner.as_ref().is_some_and(|(m, _)| m.contains("fini")));
+        // La scène de fin : une ligne du texte, puis la récompense ; le joueur à pied est figé.
+        let scene = app.world().resource::<Cutscene>();
+        assert!(scene.playing() && scene.freezes());
+        assert_eq!(scene.line_count(), 2);
+    }
+
+    #[test]
+    fn the_run_only_begins_when_the_introduction_scene_is_over() {
+        let (mut app, _) = app_with(TWO_GOTOS);
+        app.world_mut().resource_mut::<Current>().0 = None;
+        app.world_mut().resource_mut::<Pending>().0 = Some(0);
+        app.world_mut()
+            .resource_mut::<Cutscene>()
+            .play(&["Bonjour.".to_owned()], None);
+        app.add_systems(
+            Update,
+            (
+                |time: Res<Time>, mut scene: ResMut<Cutscene>| scene.advance(time.delta_secs()),
+                begin_run,
+            )
+                .chain(),
+        );
+        tick(&mut app, 4);
+        assert!(
+            app.world().resource::<Current>().0.is_none(),
+            "scène en cours"
+        );
+        tick(&mut app, 14); // 3,5 s > 2,6 s de lecture minimale
+        let current = app.world().resource::<Current>();
+        let run = current.0.as_ref().expect("la mission a commencé");
+        assert_eq!((run.def, run.step), (0, 0));
+        assert!(app.world().resource::<Pending>().0.is_none());
     }
 
     #[test]

@@ -1,0 +1,53 @@
+{
+  "id": "depot_est",
+  "title": "Le dépôt de l'est",
+  "giver": {
+    "name": "Odile Marchal",
+    "role": "Patronne de bar",
+    "at": [
+      -280.0,
+      60.0
+    ]
+  },
+  "intro": "Odile : « Le dépôt de Valmont, à l'est : une grille, quatre hommes armés. »\n« Il y a un camion Cargo garé près du cours Tourny. Défonce la grille avec, puis nettoie le dépôt. »\n« Prends de quoi te défendre. Ça va chauffer. »",
+  "outro": "Odile (au téléphone) : « Le dépôt est vide. On y a trouvé un plan : Valmont embarque cette nuit, depuis les quais. »\n« C'est ta dernière chance de l'arrêter. »",
+  "reward": 3500,
+  "requires": "carnet_valmont",
+  "steps": [
+    {
+      "kind": "steal",
+      "text": "Vole un camion Cargo",
+      "model": "Cargo",
+      "near": [
+        292.0,
+        76.0
+      ]
+    },
+    {
+      "kind": "deliver",
+      "text": "Amène-le au dépôt, à l'est",
+      "at": [
+        540.0,
+        0.0
+      ],
+      "radius": 18.0,
+      "limit_secs": 240.0
+    },
+    {
+      "kind": "eliminate",
+      "text": "Élimine les gardes du dépôt",
+      "count": 4,
+      "at": [
+        540.0,
+        0.0
+      ],
+      "radius": 28.0,
+      "limit_secs": 180.0
+    },
+    {
+      "kind": "lose_cops",
+      "text": "Échappe à la police",
+      "stars": 3
+    }
+  ]
+}

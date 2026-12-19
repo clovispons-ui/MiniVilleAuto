@@ -1,6 +1,8 @@
 //! Joueur à pied : capsule (modèle Kenney animé), monter/descendre d'un véhicule, caméra 3e personne à la souris.
 
+mod cutscene;
 mod feel;
+pub(crate) use cutscene::{Cutscene, Shot};
 pub mod logic;
 
 use std::time::Duration;
@@ -198,6 +200,7 @@ impl Plugin for PlayerPlugin {
                     on_busted,
                     orbit_camera,
                     feel::camera_feel,
+                    cutscene::drive,
                 )
                     .chain()
                     .in_set(GameSet::Simulation)
@@ -212,8 +215,10 @@ impl Plugin for PlayerPlugin {
             .add_systems(
                 FixedUpdate,
                 walk.run_if(in_state(AppState::Playing))
-                    .run_if(in_state(PlayerMode::OnFoot)),
+                    .run_if(in_state(PlayerMode::OnFoot))
+                    .run_if(|scene: Res<Cutscene>| !scene.freezes()),
             );
+        cutscene::plugin(app);
     }
 }
 

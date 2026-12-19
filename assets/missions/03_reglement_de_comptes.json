@@ -4,17 +4,23 @@
   "giver": {
     "name": "Odile Marchal",
     "role": "Patronne de bar",
-    "at": [-280.0, 60.0]
+    "at": [
+      -280.0,
+      60.0
+    ]
   },
-  "intro": "Odile : « Trois types de la bande de Sauveterre rackettent mes clients cours Tourny. Prends une arme, fais-les partir. Pour de bon. La police va rappliquer, alors prépare ta sortie. »",
-  "outro": "Odile : « Plus personne ne viendra nous embêter. Merci, vraiment. »",
+  "intro": "Odile : « Trois types rackettent mes clients cours Tourny. Ils disent travailler pour Valmont. »\n« Prends une arme, fais-les partir. La police va rappliquer : prépare ta sortie. »",
+  "outro": "Odile (au téléphone) : « Ils sont partis. L'un d'eux a lâché un nom avant de s'enfuir : Valmont. »\n« Le même qui a pris ta Corvane. Il tient la ville par la peur. »",
   "reward": 1500,
   "requires": "corvane_lucien",
   "steps": [
     {
       "kind": "goto",
       "text": "Rends-toi cours Tourny, armé",
-      "at": [272.0, -62.0],
+      "at": [
+        272.0,
+        -62.0
+      ],
       "radius": 30.0,
       "limit_secs": 240.0
     },
@@ -22,7 +28,10 @@
       "kind": "eliminate",
       "text": "Élimine les trois racketteurs",
       "count": 3,
-      "at": [272.0, -62.0],
+      "at": [
+        272.0,
+        -62.0
+      ],
       "radius": 25.0,
       "limit_secs": 150.0
     },

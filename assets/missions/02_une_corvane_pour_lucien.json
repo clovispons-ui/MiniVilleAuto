@@ -4,10 +4,13 @@
   "giver": {
     "name": "Lucien Barraud",
     "role": "Mécanicien",
-    "at": [272.0, -62.0]
+    "at": [
+      272.0,
+      -62.0
+    ]
   },
-  "intro": "Lucien : « Un client veut une Corvane, bleue de préférence. Il y en a une qui dort du côté de la place. Ramène-la au garage de recel avant la nuit, et sème la police si elle s'en mêle. »",
-  "outro": "Lucien : « Elle est en parfait état ! Le client sera content. »",
+  "intro": "Lucien : « Le colis ? Des papiers, rien de plus. Merci. »\n« Un client, un certain Valmont, veut une Corvane. Il y en a une qui dort du côté de la place. »\n« Ramène-la au garage de recel. Si la police s'en mêle, sème-la. »",
+  "outro": "Lucien (au téléphone) : « Parfait. Valmont est ravi, un peu trop même. »\n« Il compte quitter la ville dès que ça chauffera. Garde ça pour toi. »",
   "reward": 900,
   "requires": "colis_du_quai",
   "steps": [
@@ -15,7 +18,10 @@
       "kind": "steal",
       "text": "Vole une Corvane",
       "model": "Corvane",
-      "near": [-120.0, 5.0]
+      "near": [
+        -120.0,
+        5.0
+      ]
     },
     {
       "kind": "deliver",
