@@ -61,6 +61,14 @@ const BEAM_HALF_WIDTH: f32 = 4.5;
 const BEAM_ALPHA: f32 = 0.35;
 /// Taille des halos (m) : cœur, halo, voile. Elle grossit avec la distance (lisibilité de loin).
 const GLOW_DIST_GROWTH: f32 = 1.0 / 60.0;
+/// Traînées de reflet sur route mouillée (P63) : hauteur au-dessus du sol (m), largeur de base (m),
+/// longueur maximale (m), distance au-delà de laquelle elles s'estompent (m).
+const STREAK_Y: f32 = 0.04;
+const STREAK_WIDTH: f32 = 0.5;
+const STREAK_MAX_LEN: f32 = 16.0;
+const STREAK_FADE: f32 = 90.0;
+/// Éclat des traînées (HDR : dépasse 1 pour le bloom).
+const STREAK_GAIN: f32 = 2.4;
 /// Le voile des lampadaires grossit avec la pluie (brouillard de gouttes).
 const VEIL_RAIN_GROWTH: f32 = 2.0;
 /// Les feux stop, de recul et clignotants restent visibles de jour, en plus discrets.
@@ -551,6 +559,24 @@ struct HaloSlot {
     layer: usize,
 }
 
+/// Traînée de reflet au sol, une par halo de la réserve (P63).
+#[derive(Component)]
+struct Streak(usize);
+
+#[derive(Resource)]
+struct StreakAssets {
+    /// Un matériau par teinte.
+    mats: [Handle<StandardMaterial>; 5],
+}
+
+/// Longueur et largeur (m) de la traînée d'une source à la hauteur `light_h`, vue d'un œil à la
+/// hauteur `eye_h` depuis `dist` mètres (horizontaux) : le reflet d'une source sur une route
+/// mouillée s'étire du pied de la source vers l'observateur, de `dist * light_h / (eye_h + light_h)`.
+fn streak_dims(dist: f32, light_h: f32, eye_h: f32) -> (f32, f32) {
+    let len = (dist * light_h / (eye_h.max(0.3) + light_h)).clamp(0.0, STREAK_MAX_LEN);
+    (len, STREAK_WIDTH * (0.6 + 0.12 * light_h.min(6.0)))
+}
+
 #[derive(Resource)]
 struct HaloAssets {
     /// Par teinte puis par couche (cœur, halo, voile).
@@ -724,6 +750,35 @@ fn spawn_pools(
         }
     }
     commands.insert_resource(HaloAssets { mats });
+
+    // Traînées : un quad à plat par halo, texture de faisceau (opaque près de la source).
+    let streak_tex = images.add(beam_image());
+    let streak_mats = HUES.map(|h| {
+        let c = h.rgb();
+        materials.add(StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba::rgb(
+                c[0] * STREAK_GAIN,
+                c[1] * STREAK_GAIN,
+                c[2] * STREAK_GAIN,
+            )),
+            base_color_texture: Some(streak_tex.clone()),
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
+            ..default()
+        })
+    });
+    for slot in 0..HALO_POOL {
+        commands.spawn((
+            Name::new("Traînée de reflet"),
+            Streak(slot),
+            Mesh3d(quad.clone()),
+            MeshMaterial3d(streak_mats[0].clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            NotShadowCaster,
+        ));
+    }
+    commands.insert_resource(StreakAssets { mats: streak_mats });
 }
 
 /// Lumière de la réserve → entité : position, couleur, intensité × fondu.
@@ -836,6 +891,65 @@ fn apply_halos(
     }
 }
 
+/// Traînées de reflet sous chaque source quand le sol est mouillé : quads à plat, étirés du pied de
+/// la source vers la caméra. Plus le sol est mouillé, plus elles sont larges et longues.
+fn apply_streaks(
+    pools: Res<Pools>,
+    assets: Res<StreakAssets>,
+    weather: Res<Weather>,
+    cam: Single<&GlobalTransform, With<Camera3d>>,
+    mut streaks: Query<(
+        &Streak,
+        &mut Transform,
+        &mut Visibility,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
+) {
+    let eye = cam.translation();
+    let wet = smooth(weather.wet.clamp(0.0, 1.0));
+    for (st, mut tf, mut vis, mut mat) in &mut streaks {
+        let s = &pools.halo.slots()[st.0];
+        let Some(g) = s
+            .data
+            .as_ref()
+            .filter(|g| s.level > 0.004 && !g.veil && g.pos.y > 0.2 && wet > 0.02)
+        else {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let foot = Vec3::new(g.pos.x, STREAK_Y, g.pos.z);
+        let to_eye = Vec3::new(eye.x - foot.x, 0.0, eye.z - foot.z);
+        let dist = to_eye.length();
+        let strength = g.power * smooth(s.level) * wet * (1.0 - dist / STREAK_FADE).clamp(0.0, 1.0);
+        if dist < 2.0 || strength < 0.03 {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let (len, width) = streak_dims(dist, g.pos.y, eye.y);
+        let (len, width) = (
+            len * (0.5 + 0.5 * strength.min(1.0)),
+            width * strength.min(1.0).sqrt(),
+        );
+        if len < 0.2 {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let d = to_eye / dist;
+        // Axes locaux : +Y vers la source (bout opaque de la texture), +Z vers le haut (face visible).
+        let y = -d;
+        let z = Vec3::Y;
+        let x = y.cross(z);
+        tf.rotation = Quat::from_mat3(&Mat3::from_cols(x, y, z));
+        tf.translation = foot + d * (len / 2.0);
+        tf.scale = Vec3::new(width, len, 1.0);
+        let hue = HUES.iter().position(|h| *h == g.hue).unwrap_or(0);
+        if mat.0 != assets.mats[hue] {
+            mat.0 = assets.mats[hue].clone();
+        }
+        vis.set_if_neq(Visibility::Visible);
+    }
+}
+
 /// Adoucit le fondu (démarrage et fin en douceur).
 fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
@@ -847,7 +961,13 @@ pub fn plugin(app: &mut App) {
         (
             gather,
             update_pools,
-            (apply_points, apply_spots, apply_beams, apply_halos),
+            (
+                apply_points,
+                apply_spots,
+                apply_beams,
+                apply_halos,
+                apply_streaks,
+            ),
         )
             .chain()
             .after(super::apply_sky),
@@ -862,6 +982,19 @@ mod tests {
 
     fn level_of(p: &Pool<u32, ()>, id: u32) -> Option<f32> {
         p.slots().iter().find(|s| s.id == Some(id)).map(|s| s.level)
+    }
+
+    /// La traînée d'un reflet s'étire vers l'observateur, plus pour une source haute et lointaine.
+    #[test]
+    fn streak_stretches_with_height_and_distance() {
+        let (near, _) = streak_dims(10.0, 6.0, 1.7);
+        let (far, _) = streak_dims(40.0, 6.0, 1.7);
+        let (low, _) = streak_dims(10.0, 0.7, 1.7);
+        assert!(far > near && near > low, "{low} < {near} < {far}");
+        // Borne : jamais plus de STREAK_MAX_LEN.
+        assert!(streak_dims(500.0, 8.0, 1.7).0 <= STREAK_MAX_LEN);
+        // Valeur géométrique : 10 × 6 / (1,7 + 6).
+        assert!((near - 60.0 / 7.7).abs() < 1e-4);
     }
 
     /// Une source nouvelle démarre à 0 et monte progressivement : aucune ne s'allume d'un coup.

@@ -8,6 +8,7 @@ mod env;
 mod lights;
 pub use lights::lights_on;
 mod look;
+mod ripples;
 mod sky;
 mod weather;
 
@@ -18,7 +19,7 @@ use bevy::prelude::*;
 use crate::core::{Pause, TimeOfDay};
 use crate::map::{NightLit, Quality, Sun, fog_end, hdr_on};
 pub use look::{LookSettings, vignette};
-pub use weather::Weather;
+pub use weather::{Weather, grip_factor};
 
 /// Traits de pluie en Medium (la moitié en Low), rayon et hauteur du volume autour de la caméra (m).
 const RAIN_DROPS: usize = 500;
@@ -70,12 +71,14 @@ impl Plugin for WorldPlugin {
                 rain: 1.0,
                 target: 1.0,
                 timer: f32::MAX,
+                wet: 1.0,
             }
         } else {
             Weather::default()
         };
         look::plugin(app);
         lights::plugin(app);
+        ripples::plugin(app);
         env::plugin(app);
         app.insert_resource(weather)
             .register_type::<Weather>()
@@ -166,25 +169,37 @@ fn apply_night(
     }
 }
 
-/// Sol mouillé : couleur plus sombre et rugosité plus basse selon l'intensité de la pluie.
+/// Sol mouillé : couleur plus sombre et rugosité plus basse selon l'humidité du sol (`Weather::wet`,
+/// en retard sur la pluie : 25 s pour mouiller, 60 s pour sécher). La chaussée reçoit en plus
+/// l'humidité pour ses flaques (shader `road.wesl`).
 fn apply_wet(
     weather: Res<Weather>,
     lit: Option<Res<NightLit>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut roads: ResMut<Assets<crate::map::RoadMaterial>>,
     mut last: Local<f32>,
 ) {
     let Some(lit) = lit else { return };
-    if (weather.rain - *last).abs() < 0.01 {
+    if (weather.wet - *last).abs() < 0.005 {
         return;
     }
-    *last = weather.rain;
-    let k = 1.0 - WET_DARKEN * weather.rain;
+    *last = weather.wet;
+    let k = 1.0 - WET_DARKEN * weather.wet;
+    let rough = DRY_ROUGHNESS + (WET_ROUGHNESS - DRY_ROUGHNESS) * weather.wet;
+    let tint = |dry: &Color| {
+        let c = dry.to_srgba();
+        Color::srgb(c.red * k, c.green * k, c.blue * k)
+    };
     for (handle, dry) in &lit.wet {
         if let Some(mut m) = materials.get_mut(handle) {
-            let c = dry.to_srgba();
-            m.base_color = Color::srgb(c.red * k, c.green * k, c.blue * k);
-            m.perceptual_roughness = DRY_ROUGHNESS + (WET_ROUGHNESS - DRY_ROUGHNESS) * weather.rain;
+            m.base_color = tint(dry);
+            m.perceptual_roughness = rough;
         }
+    }
+    if let Some(mut m) = roads.get_mut(&lit.road) {
+        m.base.base_color = tint(&crate::map::ASPHALT_TINT);
+        m.base.perceptual_roughness = rough;
+        m.extension.wet = Vec4::new(weather.wet, 0.0, 0.0, 0.0);
     }
 }
 

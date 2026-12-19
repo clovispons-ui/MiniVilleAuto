@@ -82,6 +82,8 @@ pub(super) struct Rig {
     smoke: f32,
     damage_smoke: f32,
     fire: f32,
+    /// Minuterie des gerbes d'eau des roues arrière (route mouillée).
+    spray: f32,
 }
 
 impl Rig {
@@ -105,6 +107,7 @@ impl Rig {
             smoke: 0.0,
             damage_smoke: 0.0,
             fire: 0.0,
+            spray: 0.0,
         }
     }
 }
@@ -262,6 +265,17 @@ fn spawn_puff(
     ));
 }
 
+/// Vitesse (m/s) au-delà de laquelle une voiture lève des gerbes sur sol mouillé : 40 km/h.
+const SPRAY_SPEED: f32 = 40.0 / 3.6;
+/// Humidité du sol minimale, et délai entre deux gerbes (s).
+const SPRAY_MIN_WET: f32 = 0.3;
+const SPRAY_EVERY: f32 = 0.07;
+
+/// Vrai si une voiture à la vitesse longitudinale `vf` lève des gerbes sur un sol d'humidité `wet`.
+pub fn spray_wanted(vf: f32, wet: f32) -> bool {
+    vf.abs() > SPRAY_SPEED && wet > SPRAY_MIN_WET
+}
+
 /// Traces des roues arrière et fumée de dérapage ; fumée et feu d'une voiture abîmée.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 pub(super) fn emit_fx(
@@ -269,6 +283,7 @@ pub(super) fn emit_fx(
     time: Res<Time>,
     mut fx: ResMut<FxAssets>,
     mut rng: ResMut<GameRng>,
+    weather: Res<crate::world::Weather>,
     cars: Query<(CarData, Option<&VehicleHealth>), Without<CarScene>>,
     mut rigs: Query<&mut Rig, With<CarScene>>,
     live: Query<(), With<Puff>>,
@@ -328,6 +343,35 @@ pub(super) fn emit_fx(
         }
         if rig.smoke <= 0.0 {
             rig.smoke = 0.05;
+        }
+        // Route mouillée : gerbes d'eau derrière les roues arrière au-delà de 40 km/h.
+        rig.spray -= dt;
+        if spray_wanted(vf, weather.wet) && rig.spray <= 0.0 {
+            rig.spray = SPRAY_EVERY;
+            for (i, rear) in rig.rear.into_iter().enumerate() {
+                if puffs >= MAX_PUFFS {
+                    break;
+                }
+                puffs += 1;
+                let mut p = car_tf.transform_point(rear);
+                p.y = MARK_Y + 0.1;
+                let back = -*car_tf.forward() * vf.signum();
+                let side = *car_tf.right() * (if i == 0 { -1.0 } else { 1.0 });
+                let jitter = Vec3::new(rng.0.next_f32() - 0.5, 0.0, rng.0.next_f32() - 0.5) * 0.5;
+                spawn_puff(
+                    &mut commands,
+                    &fx,
+                    fx.white.clone(),
+                    p,
+                    Puff {
+                        life: 0.55,
+                        max_life: 0.55,
+                        velocity: Vec3::Y * 1.1 + back * (vf.abs() * 0.12) + side * 0.5 + jitter,
+                        from: 0.15,
+                        to: 0.6,
+                    },
+                );
+            }
         }
         // Voiture abîmée : fumée sombre au capot, puis flammes.
         let condition = hp.map_or(Condition::Sound, |h| health::condition(h.hp));
@@ -404,6 +448,17 @@ pub(super) fn update_puffs(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spray_needs_speed_and_a_wet_road() {
+        use super::spray_wanted;
+        assert!(
+            spray_wanted(12.0, 0.8) && spray_wanted(-12.0, 0.8),
+            "aussi en marche arrière"
+        );
+        assert!(!spray_wanted(10.0, 0.8), "moins de 40 km/h");
+        assert!(!spray_wanted(20.0, 0.1), "sol presque sec");
+    }
+
     use super::*;
 
     #[test]

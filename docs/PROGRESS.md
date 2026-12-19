@@ -70,7 +70,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P60 | Matériaux, niveaux de détail, remplacement des Kenney | mergé (19/12/2026) |
 | P61 | La nuit en vraie lumière | mergé (19/12/2026) |
 | P62 | Enseignes, néons et écrans | mergé (19/12/2026) |
-| P63 | Route mouillée et pluie v2 | à faire |
+| P63 | Route mouillée et pluie v2 | mergé (19/12/2026) |
 | P64 | Détails de rue | à faire |
 | P65 | Façades v3 | à faire |
 | P66 | Horizon et lointain | à faire |
@@ -2054,3 +2054,32 @@ Branche `p62-enseignes-neons` (19/12/2026), mergée sur `main` en fast-forward.
 ### Problèmes connus
 - **Bande bleu marine intermittente** : sur 2 des 9 passages du banc, une grande bande sombre a traversé la vue du premier endroit. Elle n'a pas de lien avec `neon.rs` (géométrie vérifiée, aucune échelle anormale) et ne revenait pas aux passages suivants ; très probablement une voiture de la circulation passée tout près de la caméra du banc. À surveiller en jeu.
 - Environ 240 avertissements « Vertex_Uv has a different vertex count » au chargement : ils existaient déjà avant P62 (meshes de décor sans UV).
+
+## P63 — Route mouillée et pluie v2
+
+Branche `p63-pluie-route-mouillee` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+- **Rythme de la météo** (`world/weather.rs`, fonctions pures testées) : la pluie arrive en 6 s (`RAIN_RATE` 1/6 par seconde, avant 20 s). Nouveau champ `Weather::wet` : le sol mouille en 25 s tant qu'il pleut (plus de 0,05) et sèche en 60 s ensuite (`step_wet`). `--rain` démarre avec le sol déjà détrempé. `apply_wet` (`world/mod.rs`) assombrit et lisse trottoirs, sol et bordures d'après `wet` et non plus d'après la pluie.
+- **Flaques** : la chaussée est un `ExtendedMaterial<StandardMaterial, RoadExt>` (`map/puddles.rs`, shader `assets/shaders/road.wesl`). Le shader lit l'humidité (uniforme au binding 100) et, là où le bruit à deux échelles dépasse un seuil qui baisse avec l'humidité, assombrit l'asphalte, met la rugosité à 0,04 et la réflectance à 1. **Le même bruit est calculé côté CPU** (`puddle_amount(x, z, wet)`, mêmes formules que le shader, hash de Dave Hoskins) : la voiture sait si elle roule dans une flaque. À humidité 1, environ 8 à 50 % de la chaussée est en flaque (test), et 0 % à sec.
+- **Reflets** (`world/lights.rs`) : une traînée par halo de la réserve (96), à plat sur la route, étirée du pied de la source vers la caméra sur `distance × hauteur / (hauteur œil + hauteur source)` (mètres, plafonnés à 16). Teinte du halo, texture de faisceau, additif. Elle grandit avec l'humidité du sol et s'estompe à 90 m.
+- **Peinture mouillée** (`Fleet::apply_wet`) : vernis de 0,20 à 0,05 de rugosité et fond de peinture un peu plus lisse, pour toutes les peintures (palette, police, taxi), seulement quand `wet` change de plus de 0,01.
+- **Ronds de pluie** (`world/ripples.rs`) : 48 anneaux qui grandissent de 6 cm à 1 m de diamètre en 0,5 à 1 s autour de la caméra (rayon 14 m), visibles seulement si pluie > 0,15 et sol > 0,2.
+- **Gerbes** (`vehicle/visual.rs`) : au-delà de 40 km/h sur sol à plus de 0,3, deux bouffées bleutées par 0,07 s derrière les roues arrière, avec la limite de bouffées existante.
+- **Adhérence** (`vehicle/mod.rs::drive`) : multipliée par `grip_factor(wet, flaque)` : ×0,85 sur sol détrempé, encore −5 % dans une flaque (mesurée au centre de la voiture).
+
+### Écarts avec le plan
+- **Pas de SSR en Ultra.** Il faudrait passer la chaussée et la caméra en rendu différé (`DeferredPrepass`), ce qui change tout le chemin de rendu (MSAA, matériaux). Je ne l'ai pas tenté : les traînées et les flaques à rugosité 0,04 suffisent à l'image. À reprendre si besoin.
+- **« Saleté qui ressort » non fait** : la peinture mouillée est seulement plus brillante.
+- Pas de réflexion du ciel dans les flaques : la carte d'environnement reste désactivée (P57). Les flaques reflètent les lumières ponctuelles et le soleil, pas le décor.
+- Les gerbes n'ont pas de matériau propre : ce sont les bouffées blanches de la fumée de dérapage, plus petites et plus courtes.
+
+### Valeurs de réglage
+`RAIN_RATE` 1/6, `WET_RATE` 1/25, `DRY_RATE` 1/60, `WET_GRIP_LOSS` 0,15, `PUDDLE_GRIP_LOSS` 0,05 (`weather.rs`) ; `STREAK_*` (`lights.rs`) ; `RIPPLES` 48, `RADIUS` 14 (`ripples.rs`) ; `SPRAY_*` (`visual.rs`) ; seuil de flaque `0,80 − 0,22 × wet` (shader et `puddles.rs`).
+
+### Banc (Haute, `--hour=22 --rain`)
+44,4 à 56,4 fps de moyenne : Place 56,4, Quais 51,2, Bord est 52,5, Camionnette 50,7, Fusillade 44,4, Intérieur banque 46,0. Draw calls 114 à 410. Les captures montrent des reflets de lampadaire allongés sur l'asphalte et des anneaux de pluie. 402 tests au total (9 nouveaux : étapes de la pluie et du sol, adhérence, masque de flaques, traînées, anneaux, gerbes).
+
+### À savoir
+- Les valeurs du shader et de `puddles.rs` doivent rester identiques. Un test vérifie que le hash est stable, pas qu'il est égal à celui du GPU : à vérifier à l'œil si on touche aux formules.
+- La chaussée utilise un matériau étendu : `NightLit.road` remplace l'ancienne entrée du tableau `wet`.

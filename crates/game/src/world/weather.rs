@@ -2,8 +2,16 @@
 
 use bevy::prelude::*;
 
-/// Vitesse de variation de l'intensité (par seconde) : ≈ 20 s de 0 à 1.
-pub const RAIN_RATE: f32 = 0.05;
+/// Vitesse de variation de l'intensité (par seconde) : la pluie arrive en 6 s.
+pub const RAIN_RATE: f32 = 1.0 / 6.0;
+/// Le sol mouille en 25 s et sèche en 60 s (variation de `wet` par seconde).
+pub const WET_RATE: f32 = 1.0 / 25.0;
+pub const DRY_RATE: f32 = 1.0 / 60.0;
+/// En dessous de cette intensité de pluie, le sol ne se mouille plus : il sèche.
+pub const WETTING_RAIN: f32 = 0.05;
+/// Adhérence perdue sur sol entièrement mouillé (×0,85), et en plus dans une flaque.
+pub const WET_GRIP_LOSS: f32 = 0.15;
+pub const PUDDLE_GRIP_LOSS: f32 = 0.05;
 /// Probabilité qu'une nouvelle période soit pluvieuse.
 pub const RAIN_CHANCE: f32 = 0.3;
 /// Durée d'une période de météo stable : de 90 à 240 s.
@@ -19,6 +27,24 @@ pub struct Weather {
     pub target: f32,
     /// Secondes avant le prochain tirage.
     pub timer: f32,
+    /// Humidité du sol, de 0 (sec) à 1 (détrempé) : en retard sur la pluie (`step_wet`).
+    pub wet: f32,
+}
+
+/// Humidité du sol après `dt` secondes : monte en 25 s tant qu'il pleut, redescend en 60 s sinon.
+pub fn step_wet(wet: f32, rain: f32, dt: f32) -> f32 {
+    let next = if rain > WETTING_RAIN {
+        wet + WET_RATE * dt
+    } else {
+        wet - DRY_RATE * dt
+    };
+    next.clamp(0.0, 1.0)
+}
+
+/// Multiplicateur d'adhérence : 1 sur sol sec, 0,85 sur sol détrempé, un peu moins dans une flaque
+/// (`puddle` de 0 à 1).
+pub fn grip_factor(wet: f32, puddle: f32) -> f32 {
+    1.0 - WET_GRIP_LOSS * wet.clamp(0.0, 1.0) - PUDDLE_GRIP_LOSS * puddle.clamp(0.0, 1.0)
 }
 
 /// Avance la météo de `dt` secondes. `r1` et `r2` sont deux tirages uniformes dans [0, 1[ :
@@ -35,6 +61,7 @@ pub fn step(w: &mut Weather, dt: f32, r1: f32, r2: f32) {
     }
     let max = RAIN_RATE * dt;
     w.rain = (w.rain + (w.target - w.rain).clamp(-max, max)).clamp(0.0, 1.0);
+    w.wet = step_wet(w.wet, w.rain, dt);
 }
 
 #[cfg(test)]
@@ -47,6 +74,10 @@ mod tests {
         step(&mut w, 1.0, 0.1, 0.5); // 0,1 < 0,3 : pluie, cible 0,67
         assert!((w.target - 0.667).abs() < 0.01 && w.timer > 90.0);
         assert!((w.rain - RAIN_RATE).abs() < 1e-6, "monte doucement");
+        assert!(
+            w.wet > 0.0 && w.wet < 0.05,
+            "le sol, lui, mouille lentement"
+        );
         for _ in 0..60 {
             step(&mut w, 1.0, 0.9, 0.9);
         }
@@ -58,6 +89,47 @@ mod tests {
             step(&mut w, 1.0, 0.9, 0.9);
         }
         assert_eq!(w.rain, 0.0);
+    }
+
+    #[test]
+    fn rain_arrives_in_six_seconds() {
+        let mut w = Weather {
+            target: 1.0,
+            timer: f32::MAX,
+            ..default()
+        };
+        for _ in 0..60 {
+            step(&mut w, 0.1, 0.5, 0.5);
+        }
+        assert!((w.rain - 1.0).abs() < 1e-4, "{}", w.rain);
+    }
+
+    #[test]
+    fn ground_wets_in_25_seconds_and_dries_in_60() {
+        let mut wet = 0.0;
+        for _ in 0..250 {
+            wet = step_wet(wet, 1.0, 0.1);
+        }
+        assert!((wet - 1.0).abs() < 1e-4, "{wet}");
+        assert!(step_wet(0.5, 1.0, 1.0) > 0.5);
+        // À 24 s de pluie, il reste un peu de sec ; à 26 s, c'est détrempé.
+        const { assert!(WET_RATE * 24.0 < 1.0 && WET_RATE * 26.0 > 1.0) };
+        for _ in 0..590 {
+            wet = step_wet(wet, 0.0, 0.1);
+        }
+        assert!(wet > 0.0 && wet < 0.02, "{wet}");
+        wet = step_wet(wet, 0.0, 1.0);
+        assert!(wet < 1e-4, "{wet}");
+        // Un crachin sous le seuil ne mouille pas.
+        assert_eq!(step_wet(0.0, 0.04, 10.0), 0.0);
+    }
+
+    #[test]
+    fn grip_drops_to_85_percent_when_soaked() {
+        assert_eq!(grip_factor(0.0, 0.0), 1.0);
+        assert!((grip_factor(1.0, 0.0) - 0.85).abs() < 1e-6);
+        assert!(grip_factor(1.0, 1.0) < 0.85);
+        assert!(grip_factor(5.0, 5.0) > 0.0, "valeurs hors plage bornées");
     }
 
     #[test]

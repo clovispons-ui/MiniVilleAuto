@@ -398,6 +398,22 @@ impl Fleet {
         }
     }
 
+    /// Peinture mouillée (P63) : plus l'humidité `wet` monte, plus le vernis est brillant et lisse.
+    pub fn apply_wet(&self, materials: &mut Assets<StandardMaterial>, wet: f32) {
+        let wet = wet.clamp(0.0, 1.0);
+        let all = self
+            .paints
+            .iter()
+            .flatten()
+            .chain([&self.police_paint, &self.taxi_paint]);
+        for h in all {
+            if let Some(mut m) = materials.get_mut(h) {
+                m.clearcoat_perceptual_roughness = CLEARCOAT_ROUGHNESS * (1.0 - 0.75 * wet);
+                m.perceptual_roughness = 0.35 * (1.0 - 0.4 * wet);
+            }
+        }
+    }
+
     /// Matériau de peinture `paint` (indice de la palette) pour une pièce de peinture existante.
     pub(super) fn repaint_material(
         &self,

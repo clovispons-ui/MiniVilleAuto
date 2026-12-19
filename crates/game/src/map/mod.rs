@@ -9,6 +9,7 @@ mod geometry;
 mod landmarks;
 mod neon;
 mod props;
+mod puddles;
 mod quality;
 mod roads;
 mod roof;
@@ -58,7 +59,7 @@ const GROUND_TILE: f32 = 4.0;
 const GRASS_COLOR: Color = Color::srgb(0.30, 0.45, 0.20);
 const GRASS_Y: f32 = 0.01;
 /// Teintes multipliées aux textures : asphalte un peu assombri, dalles de trottoir.
-const ASPHALT_TINT: Color = Color::srgb(0.55, 0.55, 0.57);
+pub const ASPHALT_TINT: Color = Color::srgb(0.55, 0.55, 0.57);
 const SIDEWALK_TINT: Color = Color::srgb(0.85, 0.83, 0.80);
 const CURB_COLOR: Color = Color::srgb(0.72, 0.71, 0.68);
 const MARKING_COLOR: Color = Color::srgb(0.92, 0.92, 0.90);
@@ -105,6 +106,7 @@ impl Plugin for MapPlugin {
             .register_type::<Quality>()
             .add_systems(Update, (apply_quality, follow_camera, update_lenses))
             .add_plugins(neon::plugin)
+            .add_plugins(MaterialPlugin::<RoadMaterial>::default())
             // Une seule fois : revenir au menu ou dans `Playing` (nouvelle session) garde la map.
             .add_systems(
                 OnTransition {
@@ -121,6 +123,25 @@ impl Plugin for MapPlugin {
     }
 }
 
+pub use puddles::{RoadMaterial, puddle_amount};
+
+/// Un matériau qu'on peut poser sur une entité de mesh : standard, ou celui de la chaussée.
+trait Paint {
+    fn put(&self, e: &mut EntityCommands);
+}
+
+impl Paint for Handle<StandardMaterial> {
+    fn put(&self, e: &mut EntityCommands) {
+        e.insert(MeshMaterial3d(self.clone()));
+    }
+}
+
+impl Paint for Handle<RoadMaterial> {
+    fn put(&self, e: &mut EntityCommands) {
+        e.insert(MeshMaterial3d(self.clone()));
+    }
+}
+
 /// Position de chaque tête de lampadaire (m) : lue par `world/lights.rs` pour poser les lumières de la nuit.
 #[derive(Resource, Default)]
 pub struct LampPosts(pub Vec<Vec3>);
@@ -133,6 +154,8 @@ pub struct NightLit {
     pub shops: Handle<StandardMaterial>,
     pub lamps: Handle<StandardMaterial>,
     pub wet: Vec<(Handle<StandardMaterial>, Color)>,
+    /// La chaussée : matériau étendu, mouillé comme `wet` plus l'humidité envoyée au shader.
+    pub road: Handle<RoadMaterial>,
 }
 
 /// Lentille d'un feu tricolore : sa couleur suit `TrafficLights` (nœud et groupe d'approches).
@@ -342,6 +365,7 @@ fn spawn_map(
     map: Res<MapData>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche.
@@ -375,24 +399,32 @@ fn spawn_map(
             ..default()
         })
     };
-    let asphalt = textured("textures/asphalt.png", ASPHALT_TINT);
     let sidewalk = textured("textures/sidewalk.png", SIDEWALK_TINT);
     let ground = textured("textures/ground.png", GROUND_TINT);
+    // La chaussée est un matériau étendu (flaques, P63) : même texture, même teinte.
+    let asphalt = road_materials.add(RoadMaterial {
+        base: StandardMaterial {
+            base_color: ASPHALT_TINT,
+            base_color_texture: Some(images.add(tiled_texture("textures/asphalt.png"))),
+            perceptual_roughness: 0.95,
+            ..default()
+        },
+        extension: puddles::RoadExt::default(),
+    });
 
     // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
-    let mut spawn =
-        |name: &str, data: MeshData, material: &Handle<StandardMaterial>, casts_shadow: bool| {
-            if !data.is_empty() {
-                let mut e = commands.spawn((
-                    Name::new(name.to_string()),
-                    Mesh3d(meshes.add(to_mesh(data))),
-                    MeshMaterial3d(material.clone()),
-                ));
-                if !casts_shadow {
-                    e.insert(NotShadowCaster);
-                }
+    let mut spawn = |name: &str, data: MeshData, material: &dyn Paint, casts_shadow: bool| {
+        if !data.is_empty() {
+            let mut e = commands.spawn((
+                Name::new(name.to_string()),
+                Mesh3d(meshes.add(to_mesh(data))),
+            ));
+            material.put(&mut e);
+            if !casts_shadow {
+                e.insert(NotShadowCaster);
             }
-        };
+        }
+    };
 
     // Sol et eau : quelques gros polygones, un mesh chacun (les trous sont gérés par earcut).
     let areas = |areas: &[mapgen::types::Area], y| {
@@ -626,11 +658,11 @@ fn spawn_map(
         shops: shop_material.clone(),
         lamps: lamp_material.clone(),
         wet: vec![
-            (asphalt.clone(), ASPHALT_TINT),
             (sidewalk.clone(), SIDEWALK_TINT),
             (ground.clone(), GROUND_TINT),
             (curb.clone(), CURB_COLOR),
         ],
+        road: asphalt.clone(),
     });
     info!("décor : {tris} triangles, {} feux", props.lenses.len());
 

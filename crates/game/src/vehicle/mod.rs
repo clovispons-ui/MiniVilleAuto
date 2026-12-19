@@ -35,7 +35,8 @@ impl Plugin for VehiclePlugin {
             .add_systems(Startup, (visual::setup_fx, fleet::setup_fleet))
             .add_systems(
                 Update,
-                (civilian::apply_repaint, fleet::update_detail).run_if(in_state(AppState::Playing)),
+                (civilian::apply_repaint, fleet::update_detail, wet_paint)
+                    .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 Update,
@@ -204,16 +205,33 @@ pub(crate) struct Intended {
 /// Un déplacement plus grand que ça en un pas est une téléportation (touche R, police) : pas un choc.
 const TELEPORT_DIST: f32 = 2.0;
 
+/// Peinture mouillée : met à jour les matériaux de carrosserie quand l'humidité du sol change.
+fn wet_paint(
+    weather: Res<crate::world::Weather>,
+    fleet: Option<Res<fleet::Fleet>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut last: Local<f32>,
+) {
+    let Some(fleet) = fleet else { return };
+    if (weather.wet - *last).abs() < 0.01 {
+        return;
+    }
+    *last = weather.wet;
+    fleet.apply_wet(&mut materials, weather.wet);
+}
+
 /// Contrôleur : lit `VehicleInput` et écrit les vitesses du corps rigide (pas fixe). Mesure aussi
 /// les chocs de la voiture conduite : dégâts (`VehicleHealth`) et message `VehicleCrash`.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn drive(
     time: Res<Time>,
     tuning: Res<VehicleTuning>,
+    weather: Option<Res<crate::world::Weather>>,
     mut crashes: MessageWriter<VehicleCrash>,
     mut cars: Query<DriveData>,
 ) {
     let dt = time.delta_secs();
+    let wet = weather.map_or(0.0, |w| w.wet);
     for (tf, input, handling, driven, mut intended, mut health, mut lin, mut ang) in &mut cars {
         if let Some(prev) = intended.as_deref() {
             let dv = (lin.0 - prev.velocity).length();
@@ -237,7 +255,10 @@ fn drive(
         } else {
             *input
         };
-        let tuning = tuning.with(&handling.copied().unwrap_or_default());
+        let mut tuning = tuning.with(&handling.copied().unwrap_or_default());
+        // Sol mouillé : adhérence ×0,85, un peu moins encore dans une flaque (même masque que le shader).
+        let puddle = crate::map::puddle_amount(tf.translation.x, tf.translation.z, wet);
+        tuning.grip *= crate::world::grip_factor(wet, puddle);
         let (fwd, right) = (*tf.forward(), *tf.right());
         let vf = step_speed(lin.dot(fwd), input.throttle, input.handbrake, dt, &tuning);
         let vl = step_lateral(lin.dot(right), input.handbrake, dt, &tuning);
