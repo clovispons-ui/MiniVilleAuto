@@ -141,6 +141,13 @@ pub fn flee_dir(car: Vec2, vel: Vec2, ped: Vec2) -> Vec2 {
     side * if lateral < 0.0 { -1.0 } else { 1.0 }
 }
 
+/// Direction de fuite d'un piéton en `ped` qui entend un coup de feu tiré en `shot`, `None` s'il
+/// est hors de portée (`range`, m). Il s'éloigne en ligne droite du tireur.
+pub fn gunshot_flee(shot: Vec2, ped: Vec2, range: f32) -> Option<Vec2> {
+    let to = ped - shot;
+    (to.length() <= range).then(|| to.normalize_or(Vec2::X))
+}
+
 /// La voiture (rectangle de demi-longueur `half_len`, demi-largeur `half_wid` autour de `car`,
 /// avant dans la direction `fwd`) touche-t-elle le piéton (rayon `radius`) ?
 pub fn struck(car: Vec2, fwd: Vec2, half_len: f32, half_wid: f32, ped: Vec2, radius: f32) -> bool {
@@ -166,6 +173,16 @@ mod tests {
 
     fn v(x: f32, y: f32) -> Vec2 {
         Vec2::new(x, y)
+    }
+
+    #[test]
+    fn gunshot_scares_only_within_range_and_away_from_the_shooter() {
+        let shot = Vec2::new(0.0, 0.0);
+        let near = gunshot_flee(shot, Vec2::new(10.0, 0.0), 40.0).expect("à portée");
+        assert!((near - Vec2::X).length() < 1e-5, "{near:?}");
+        assert_eq!(gunshot_flee(shot, Vec2::new(41.0, 0.0), 40.0), None);
+        // Pile sur le tireur : une direction quelconque, jamais nulle.
+        assert_eq!(gunshot_flee(shot, shot, 40.0), Some(Vec2::X));
     }
 
     #[test]

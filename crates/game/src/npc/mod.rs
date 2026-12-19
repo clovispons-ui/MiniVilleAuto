@@ -10,6 +10,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 
+use crate::combat::GunShot;
 use crate::combat::rules::PED_HP;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
@@ -17,8 +18,8 @@ use crate::core::{
 };
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
 use rules::{
-    EndIndex, LINK_RADIUS, WALL_MARGIN, flee_dir, launch_height, launch_velocity, length,
-    path_from, route_onto, should_flee, sidewalk_offset, struck, walkable_class,
+    EndIndex, LINK_RADIUS, WALL_MARGIN, flee_dir, gunshot_flee, launch_height, launch_velocity,
+    length, path_from, route_onto, should_flee, sidewalk_offset, struck, walkable_class,
 };
 
 // --- Réglages -------------------------------------------------------------------------------
@@ -47,6 +48,9 @@ const FLEE_SPEED: f32 = 4.6;
 const FLEE_TIME: f32 = 3.5;
 const FLEE_MIN_CAR_SPEED: f32 = 6.0;
 const FLEE_RANGE: f32 = 22.0;
+/// Un coup de feu s'entend à cette distance (m) ; le piéton fuit plus longtemps qu'un coup de poing.
+const SHOT_HEARING: f32 = 45.0;
+const SHOT_FLEE_TIME: f32 = 6.0;
 /// Impact : vitesse minimale de la voiture (m/s), demi-dimensions de sa boîte (m), rayon du piéton.
 const HIT_MIN_SPEED: f32 = 2.5;
 const CAR_HALF_LEN: f32 = 2.3;
@@ -184,6 +188,7 @@ impl Plugin for NpcPlugin {
                 manage_peds,
                 react_to_vehicles,
                 ped_damage,
+                flee_gunshots,
                 move_peds,
                 animate_peds,
             )
@@ -499,6 +504,25 @@ fn ped_damage(
     }
 }
 
+/// Un coup de feu (le joueur, la police, une explosion) fait fuir les piétons qui l'entendent.
+fn flee_gunshots(mut shots: MessageReader<GunShot>, mut peds: Query<(&Transform, &mut Ped)>) {
+    for shot in shots.read() {
+        let at = Vec2::new(shot.pos.x, shot.pos.z);
+        for (tf, mut ped) in &mut peds {
+            if !matches!(ped.state, State::Walk | State::Flee { .. }) {
+                continue;
+            }
+            let pos = Vec2::new(tf.translation.x, tf.translation.z);
+            if let Some(dir) = gunshot_flee(at, pos, SHOT_HEARING) {
+                ped.state = State::Flee {
+                    dir,
+                    left: SHOT_FLEE_TIME,
+                };
+            }
+        }
+    }
+}
+
 /// Tronçon suivant, tiré parmi ceux qui commencent ou finissent près de `pos` (de préférence pas
 /// celui qu'on vient de finir : on évite les demi-tours).
 fn next_path(
@@ -768,5 +792,36 @@ mod tests {
         assert!(z < -0.5, "poussé vers -Z : {z}");
         hit(&mut app); // à terre : plus de coups pris
         assert_eq!(app.world().get::<Health>(ped).map(|h| h.hp), Some(0.0));
+    }
+
+    /// Un coup de feu fait fuir les piétons proches, pas ceux qui sont loin.
+    #[test]
+    fn gunshots_scare_nearby_pedestrians_only() {
+        let mut app = App::new();
+        app.add_message::<GunShot>()
+            .add_systems(Update, flee_gunshots);
+        let spawn = |app: &mut App, x: f32| {
+            app.world_mut()
+                .spawn((
+                    Transform::from_xyz(x, 0.0, 0.0),
+                    Ped {
+                        state: State::Walk,
+                        speed: 1.4,
+                        scale: 0.65,
+                        path: Vec::new(),
+                        idx: 0,
+                        seg: 0,
+                        yaw: 0.0,
+                        anim: Anim::Walk,
+                    },
+                ))
+                .id()
+        };
+        let (near, far) = (spawn(&mut app, 20.0), spawn(&mut app, 200.0));
+        app.world_mut().write_message(GunShot { pos: Vec3::ZERO });
+        app.update();
+        let state = |app: &App, e: Entity| app.world().get::<Ped>(e).expect("piéton").state;
+        assert!(matches!(state(&app, near), State::Flee { dir, .. } if dir.x > 0.9));
+        assert_eq!(state(&app, far), State::Walk);
     }
 }

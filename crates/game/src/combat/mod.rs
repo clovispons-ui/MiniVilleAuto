@@ -6,7 +6,7 @@
 //! Les dégâts qui touchent le joueur viennent des chocs de voiture (conducteur) et des voitures
 //! lancées sur lui à pied.
 
-mod guns;
+pub(crate) mod guns;
 pub mod rules;
 
 use avian3d::prelude::*;
@@ -48,12 +48,19 @@ struct DeathBanner;
 #[derive(Component)]
 struct DeathFade;
 
+/// Un coup de feu (joueur ou police) à `pos` : les piétons proches s'enfuient.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct GunShot {
+    pub pos: Vec3,
+}
+
 pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         guns::plugin(app);
-        app.init_resource::<Swing>()
+        app.add_message::<GunShot>()
+            .init_resource::<Swing>()
             .init_resource::<Death>()
             .add_systems(OnEnter(AppState::Playing), (reset, spawn_death_ui))
             .add_systems(

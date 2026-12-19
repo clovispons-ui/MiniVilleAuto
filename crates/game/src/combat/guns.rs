@@ -14,11 +14,12 @@ use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
+use super::GunShot;
 use super::rules::{self, WEAPONS, Weapon};
 use crate::audio::AudioSettings;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameRng, GameSet, Health,
-    Player, PlayerAction, PlayerMode, Pose, Vehicle,
+    Player, PlayerAction, PlayerMode, Police, Pose, Vehicle, VehicleHealth,
 };
 use crate::interior::Inside;
 use crate::map::Boundary;
@@ -52,7 +53,7 @@ struct Fire {
 }
 
 #[derive(Resource)]
-struct FxAssets {
+pub(crate) struct FxAssets {
     cube: Handle<Mesh>,
     tracer: Handle<StandardMaterial>,
     flash: Handle<StandardMaterial>,
@@ -374,6 +375,7 @@ struct Output<'w, 's> {
     settings: Option<Res<'w, AudioSettings>>,
     damage: MessageWriter<'w, Damage>,
     crimes: MessageWriter<'w, CrimeCommitted>,
+    shots: MessageWriter<'w, GunShot>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
@@ -390,6 +392,7 @@ fn fire_weapon(
     cars: Query<(Entity, &DrivenBy, &Transform), (With<Vehicle>, Without<Player>)>,
     targets: Query<(Entity, &Transform, &Health), (Without<Player>, Without<Camera3d>)>,
     boundaries: Query<Entity, With<Boundary>>,
+    mut vehicles: Query<(&mut VehicleHealth, Has<Police>)>,
     spatial: SpatialQuery,
     mut rng: ResMut<GameRng>,
 ) {
@@ -406,6 +409,7 @@ fn fire_weapon(
         settings,
         damage,
         crimes,
+        shots,
     } = &mut out;
     let dt = time.delta_secs();
     fire.cooldown = (fire.cooldown - dt).max(0.0);
@@ -463,6 +467,7 @@ fn fire_weapon(
     let base = (aim_point - muzzle).normalize_or(*cam_dir);
 
     let mut hit_ids: Vec<(Entity, Vec3)> = Vec::new();
+    let mut hit_cars: Vec<Vec3> = Vec::new();
     let mut tracers = 0;
     for _ in 0..weapon.pellets {
         let d = Vec3::from(rules::spread_dir(
@@ -472,9 +477,8 @@ fn fire_weapon(
             rng.next_f32(),
         ));
         let Ok(dir) = Dir3::new(d) else { continue };
-        let wall = spatial
-            .cast_ray(muzzle, dir, weapon.range, true, &filter)
-            .map(|h| h.distance);
+        let wall_hit = spatial.cast_ray(muzzle, dir, weapon.range, true, &filter);
+        let wall = wall_hit.map(|h| h.distance);
         let wall_d = wall.unwrap_or(weapon.range);
         let mut best: Option<(Entity, f32, Vec3)> = None;
         for (e, tf, health) in &targets {
@@ -525,10 +529,25 @@ fn fire_weapon(
                 Vec3::splat(0.16),
                 0.3,
             );
-        } else if wall.is_some() {
+        } else if let Some(hit) = wall_hit {
+            // Une balle abîme la voiture touchée (P43) ; sur une voiture de police, c'est un crime.
+            if let Ok((mut car, police)) = vehicles.get_mut(hit.entity) {
+                car.hp = (car.hp - weapon.damage * rules::CAR_BULLET_FACTOR).max(0.0);
+                if police {
+                    hit_cars.push(end_point);
+                }
+            }
             spawn_fx(commands, fx, &fx.dust, end_point, d, Vec3::splat(0.14), 0.3);
         }
     }
+    for pos in hit_cars.into_iter().take(1) {
+        crimes.write(CrimeCommitted {
+            kind: CrimeKind::Assault,
+            pos,
+            alarm: false,
+        });
+    }
+    shots.write(GunShot { pos: muzzle });
     for (_, pos) in hit_ids {
         crimes.write(CrimeCommitted {
             kind: CrimeKind::Assault,
@@ -581,6 +600,24 @@ fn spawn_fx(
             .with_scale(scale),
         bevy::light::NotShadowCaster,
     ));
+}
+
+/// Trace lumineuse d'un tir de `from` à `to` (aussi utilisée par la police).
+pub(crate) fn spawn_tracer(commands: &mut Commands, fx: &FxAssets, from: Vec3, to: Vec3) {
+    let d = to - from;
+    let len = d.length();
+    if len < 0.1 {
+        return;
+    }
+    spawn_fx(
+        commands,
+        fx,
+        &fx.tracer,
+        (from + to) / 2.0,
+        d / len,
+        Vec3::new(0.03, 0.03, len),
+        0.07,
+    );
 }
 
 /// Les effets rétrécissent puis disparaissent.

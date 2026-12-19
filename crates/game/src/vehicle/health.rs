@@ -17,6 +17,20 @@ pub fn crash_damage(dv: f32) -> f32 {
     (dv - MIN_DV).max(0.0) * DAMAGE_PER_MS
 }
 
+/// Une voiture qui tombe à 0 PV explose : rayon (m) du souffle et dégâts maximaux au centre.
+pub const BLAST_RADIUS: f32 = 9.0;
+pub const BLAST_DAMAGE_PEOPLE: f32 = 60.0;
+/// Le conducteur de la voiture qui explose est protégé par la carlingue.
+pub const BLAST_DAMAGE_DRIVER: f32 = 25.0;
+/// Dégâts du souffle sur une autre voiture (au centre) et vitesse de projection (m/s).
+pub const BLAST_DAMAGE_CAR: f32 = 55.0;
+pub const BLAST_PUSH: f32 = 9.0;
+
+/// Part (0 à 1) de la force du souffle à la distance `dist` : pleine au centre, nulle au bord.
+pub fn blast_falloff(dist: f32) -> f32 {
+    (1.0 - dist / BLAST_RADIUS).clamp(0.0, 1.0)
+}
+
 /// État visible d'une voiture selon sa santé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Condition {
@@ -43,6 +57,14 @@ pub fn condition(hp: f32) -> Condition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blast_is_strongest_at_the_center_and_zero_at_the_edge() {
+        assert_eq!(blast_falloff(0.0), 1.0);
+        assert!((blast_falloff(BLAST_RADIUS / 2.0) - 0.5).abs() < 1e-6);
+        assert_eq!(blast_falloff(BLAST_RADIUS), 0.0);
+        assert_eq!(blast_falloff(BLAST_RADIUS * 3.0), 0.0);
+    }
 
     #[test]
     fn small_bumps_do_nothing_and_damage_grows_with_speed() {

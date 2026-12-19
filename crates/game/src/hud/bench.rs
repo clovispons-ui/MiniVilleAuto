@@ -35,7 +35,7 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
 /// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
 /// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 12] = [
+const SPOTS: [(&str, Vec3, Vec3); 13] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -98,7 +98,14 @@ const SPOTS: [(&str, Vec3, Vec3); 12] = [
         Vec3::new(5994.5, 2.9, 6003.6),
         Vec3::new(6001.0, 0.6, 5997.5),
     ),
-    // Le 12e (P33) ouvre la carte entière (touche M simulée) avec une destination posée.
+    // Le 12e (P43) met en scène une fusillade : trois agents de police à pied tirent sur le
+    // joueur, posé au point visé (voir `demo_cars`).
+    (
+        "Fusillade",
+        Vec3::new(-138.1, 1.8, 12.5),
+        Vec3::new(-114.0, 1.0, 12.0),
+    ),
+    // Le 13e (P33) ouvre la carte entière (touche M simulée) avec une destination posée.
     (
         "Carte entière",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -108,7 +115,8 @@ const SPOTS: [(&str, Vec3, Vec3); 12] = [
 
 /// Destination posée par le banc dès le début (elle apparaît sur la minimap de toutes les captures).
 const BENCH_WAYPOINT: [f32; 2] = [60.0, 150.0];
-const SPOT_MAP: usize = 11;
+const SPOT_MAP: usize = 12;
+const SPOT_SHOOTOUT: usize = 11;
 const SPOT_INTERIOR: usize = 10;
 
 /// Indices des endroits où `demo_cars` met en scène la voiture garée la plus proche de la cible :
@@ -274,14 +282,33 @@ fn demo_cars(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut waypoint: ResMut<super::minimap::Waypoint>,
     bench: Res<Bench>,
-    parked: Query<(Entity, &Transform), With<crate::core::Parked>>,
+    parked: Query<(Entity, &Transform), (With<crate::core::Parked>, Without<crate::core::Player>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut wanted: ResMut<crate::core::WantedLevel>,
+    mut player: Query<(&mut Transform, &mut avian3d::prelude::Position), With<crate::core::Player>>,
+    officers: Option<Res<crate::police::OfficerAssets>>,
     mut done: Local<[bool; SPOTS.len()]>,
 ) {
     if bench.spot == SPOT_INTERIOR && !done[SPOT_INTERIOR] {
         done[SPOT_INTERIOR] = true;
         crate::interior::bench_room(&mut commands, &mut meshes, &mut materials);
+    }
+    if bench.spot == SPOT_SHOOTOUT && !done[SPOT_SHOOTOUT] {
+        if let (Some(assets), Ok((mut tf, mut pos))) = (officers, player.single_mut()) {
+            done[SPOT_SHOOTOUT] = true;
+            let target = SPOTS[SPOT_SHOOTOUT].2;
+            let at = Vec3::new(target.x, tf.translation.y, target.z);
+            tf.translation = at;
+            pos.0 = at;
+            wanted.stars = 3;
+            wanted.seen_timer = 0.0;
+            crate::police::bench_squad(
+                &mut commands,
+                &assets,
+                (at + Vec3::new(-14.0, 0.0, 3.0)).with_y(0.0),
+            );
+        }
     }
     // Une destination dès le départ ; la carte entière s'ouvre au dernier endroit.
     waypoint.0.get_or_insert(BENCH_WAYPOINT);

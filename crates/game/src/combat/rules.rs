@@ -158,6 +158,9 @@ pub const WEAPONS: [Weapon; 3] = [
 ];
 
 /// Plafond de munitions par arme.
+/// Part des dégâts d'une balle qui abîme une voiture (le reste est absorbé par la tôle).
+pub const CAR_BULLET_FACTOR: f32 = 0.6;
+
 pub const MAX_AMMO: u32 = 999;
 
 /// Distance (m) à laquelle le rayon `origin` + `dir` (unitaire) touche le cylindre vertical

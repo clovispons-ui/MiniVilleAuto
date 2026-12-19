@@ -3,6 +3,7 @@
 pub(crate) mod catalog;
 pub mod civilian;
 mod control;
+mod explosion;
 mod health;
 mod horn;
 pub mod model;
@@ -70,6 +71,13 @@ impl Plugin for VehiclePlugin {
                     parked::steal,
                     parked::blink_alarm,
                 )
+                    .in_set(GameSet::Simulation)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                Update,
+                (explosion::explode_wrecks, explosion::tick_fireballs)
+                    .chain()
                     .in_set(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
             )

@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P42 mergé).
+Dernière mise à jour : 18/12/2026 (P43 mergé).
 
 ## Prompts
 
@@ -49,7 +49,7 @@ Dernière mise à jour : 18/12/2026 (P42 mergé).
 | P40 | Magasins, concession, carrosserie | mergé (18/12/2026) |
 | P41 | Santé, corps à corps, mort | mergé (18/12/2026) |
 | P42 | Armes à feu et visée | mergé (18/12/2026) |
-| P43 | IA de combat | à faire |
+| P43 | IA de combat | mergé (19/12/2026) |
 | P44 | Police 5 étoiles | à faire |
 | P45 | Braquage de magasin | à faire |
 | P46 | Braquage de banque | à faire |
@@ -58,13 +58,26 @@ Dernière mise à jour : 18/12/2026 (P42 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 42/50 (Avancement — projet : 84 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 43/50 (Avancement — projet : 86 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P43 — IA de combat
+
+Branche `p43-ia-combat`, mergée en local (sans push).
+
+- Fuite : un coup de feu (joueur, police, explosion) envoie le message `combat::GunShot` ; les piétons qui l'entendent à moins de 45 m fuient 6 s en s'éloignant du tireur (`npc::rules::gunshot_flee`, testé).
+- Balles et voitures : une balle qui touche une voiture lui retire 60 % de ses dégâts en PV de voiture (`CAR_BULLET_FACTOR`). Toucher une voiture de police est une agression. Les voitures de police ont maintenant des PV (`VehicleHealth`) ; une voiture de police détruite ne compte plus dans le quota (la police en renvoie une autre).
+- Explosion (`vehicle/explosion.rs`) : une voiture qui tombe à 0 PV explose une seule fois (`Exploded`). Souffle de 9 m, dégâts décroissants : 60 aux gens (piétons, agents, joueur à pied), 25 au conducteur, 55 aux autres voitures qui sont aussi poussées de 9 m/s (une voiture voisine peut exploser à son tour). Boule de feu de 0,6 s, son `crash.ogg` ralenti, piétons en fuite. La carcasse reste et brûle (P32).
+- Agents à pied (`police/officers.rs`) : à 3 étoiles ou plus, une voiture de police à moins de 35 m du joueur dépose 2 agents (4 au maximum en même temps). Ils marchent vers le joueur, s'arrêtent à 12 m, visent 0,7 s puis tirent toutes les 1,1 s. Précision : 50 % à bout portant, 10 % à 32 m, ×0,6 contre une cible qui court. Une balle fait 7 dégâts (×0,4 si le joueur est dans sa voiture, qui perd 4 PV). Ils ont 40 PV, le joueur les touche comme un piéton, ils tombent puis disparaissent au bout de 8 s. Ils disparaissent aussi sans recherche, à plus de 170 m ou après 15 s sans ligne de vue. Ils sont faits de boîtes (pas de modèle animé) ; seules les jambes bougent. Règles pures dans `police/rules.rs` (`should_dismount`, `hit_chance`), testées.
+- Bench : nouvel endroit « Fusillade » (3 agents tirent sur le joueur sur la place Abel-Surchamp) ; la carte entière passe en 13e position.
+- Hors périmètre touché : `hud/bench.rs` (nouvel endroit), `combat/guns.rs` (dégâts aux voitures, `GunShot`, `FxAssets` et `spawn_tracer` rendus accessibles).
+- Mesures : clippy propre, 260 tests (+38 mapgen). Bench « Fusillade » : 48 fps moyens, minimum 26 fps ; le joueur perd environ 50 PV en 12 s sous le feu de 3 agents.
+- Limites : les agents n'ont pas de pathfinding (ils contournent un mur par des écarts de cap, un bâtiment large les bloque, ils disparaissent alors après 15 s) ; le mobilier urbain arrête leurs balles comme celles du joueur ; pas de renfort quand les agents sont tués ; l'explosion n'a été vérifiée que par un test unitaire (pas de capture) ; pas de dégâts de balle sur le conducteur d'une voiture de trafic ; le tir n'a pas été testé à la main.
 
 ## P42 — Armes à feu et visée
 

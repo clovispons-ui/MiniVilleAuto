@@ -16,6 +16,46 @@ pub const ARREST_CAR_DIST: f32 = 5.0;
 pub const ARREST_CAR_SECS: f32 = 2.0;
 pub const ARREST_FOOT_DIST: f32 = 4.0;
 
+/// Agents à pied (P43). À `DISMOUNT_STARS` étoiles ou plus, une voiture de police qui arrive à
+/// moins de `DISMOUNT_DIST` (m) du joueur dépose `OFFICERS_PER_CAR` agents, dans la limite de
+/// `MAX_OFFICERS` agents en même temps.
+pub const DISMOUNT_STARS: u8 = 3;
+pub const DISMOUNT_DIST: f32 = 35.0;
+pub const OFFICERS_PER_CAR: usize = 2;
+pub const MAX_OFFICERS: usize = 4;
+/// Un agent a `OFFICER_HP` points de vie (le pistolet du joueur en retire 12 par balle).
+pub const OFFICER_HP: f32 = 40.0;
+/// Tir : portée (m), distance à laquelle l'agent cesse d'avancer (m), cadence (s entre deux
+/// tirs), délai de visée avant le premier tir (s) et dégâts d'une balle qui touche.
+pub const FIRE_RANGE: f32 = 32.0;
+pub const STANDOFF: f32 = 12.0;
+pub const FIRE_INTERVAL: f32 = 1.1;
+pub const AIM_DELAY: f32 = 0.7;
+pub const OFFICER_DAMAGE: f32 = 7.0;
+/// Précision : probabilité de toucher à bout portant, puis à `FIRE_RANGE`. Une cible qui court
+/// (plus de `MOVING_SPEED` m/s) est touchée `MOVING_PENALTY` fois moins souvent.
+pub const HIT_CHANCE_CLOSE: f32 = 0.5;
+pub const HIT_CHANCE_FAR: f32 = 0.1;
+pub const MOVING_SPEED: f32 = 3.0;
+pub const MOVING_PENALTY: f32 = 0.6;
+
+/// Une voiture de police à `dist` m du joueur doit-elle déposer ses agents ? `officers` : agents
+/// déjà sur le terrain.
+pub fn should_dismount(stars: u8, dist: f32, officers: usize) -> bool {
+    stars >= DISMOUNT_STARS && dist <= DISMOUNT_DIST && officers + OFFICERS_PER_CAR <= MAX_OFFICERS
+}
+
+/// Probabilité qu'une balle d'agent touche une cible à `dist` m qui va à `speed` m/s.
+pub fn hit_chance(dist: f32, speed: f32) -> f32 {
+    let t = (dist / FIRE_RANGE).clamp(0.0, 1.0);
+    let base = HIT_CHANCE_CLOSE + (HIT_CHANCE_FAR - HIT_CHANCE_CLOSE) * t;
+    if speed > MOVING_SPEED {
+        base * MOVING_PENALTY
+    } else {
+        base
+    }
+}
+
 /// Avance le compteur d'arrestation de `dt`. `car_speed` : vitesse de la voiture conduite, `None`
 /// à pied ; `cop_dist` : distance à la police la plus proche. Renvoie `(compteur, arrêté)`.
 pub fn arrest_step(timer: f32, dt: f32, car_speed: Option<f32>, cop_dist: f32) -> (f32, bool) {
@@ -91,6 +131,27 @@ pub fn tick(state: WantedLevel, dt: f32, seen: bool) -> WantedLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn officers_get_out_only_at_high_level_and_close_by_and_within_the_cap() {
+        assert!(should_dismount(3, 20.0, 0));
+        assert!(!should_dismount(2, 20.0, 0), "pas assez d'étoiles");
+        assert!(!should_dismount(3, 80.0, 0), "trop loin");
+        assert!(should_dismount(3, 20.0, MAX_OFFICERS - OFFICERS_PER_CAR));
+        assert!(
+            !should_dismount(3, 20.0, MAX_OFFICERS - 1),
+            "plafond d'agents"
+        );
+    }
+
+    #[test]
+    fn accuracy_drops_with_distance_and_against_a_runner() {
+        assert_eq!(hit_chance(0.0, 0.0), HIT_CHANCE_CLOSE);
+        assert!((hit_chance(FIRE_RANGE, 0.0) - HIT_CHANCE_FAR).abs() < 1e-6);
+        assert!((hit_chance(FIRE_RANGE * 3.0, 0.0) - HIT_CHANCE_FAR).abs() < 1e-6);
+        assert!(hit_chance(10.0, 8.0) < hit_chance(10.0, 0.0));
+        assert!(hit_chance(10.0, 0.0) > hit_chance(25.0, 0.0));
+    }
 
     fn at(stars: u8) -> WantedLevel {
         WantedLevel {

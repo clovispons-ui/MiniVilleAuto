@@ -4,7 +4,10 @@
 
 pub mod ai;
 mod livery;
+mod officers;
 pub mod rules;
+
+pub(crate) use officers::{OfficerAssets, bench_squad};
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -12,7 +15,7 @@ use mapgen::parking::{ParkingSpot, overlaps_building};
 
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Player,
-    PlayerBusted, Police, RoadGraph, VehicleInput, WantedLevel,
+    PlayerBusted, Police, RoadGraph, VehicleHealth, VehicleInput, WantedLevel,
 };
 use crate::vehicle::VehicleTuning;
 use crate::vehicle::model::POLICE as MODEL;
@@ -70,6 +73,7 @@ pub struct PolicePlugin;
 
 impl Plugin for PolicePlugin {
     fn build(&self, app: &mut App) {
+        officers::plugin(app);
         app.register_type::<Police>()
             .init_resource::<Arrest>()
             .add_systems(OnEnter(AppState::Playing), setup_police_assets)
@@ -377,11 +381,13 @@ fn spawn_police(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     cam: Single<&Transform, With<Camera3d>>,
-    cops: Query<&Transform, With<PoliceAi>>,
+    cops: Query<(&Transform, &VehicleHealth), With<PoliceAi>>,
     mut wait: Local<f32>,
 ) {
     *wait -= time.delta_secs();
-    if cops.iter().count() >= wanted.stars as usize || *wait > 0.0 {
+    // Une voiture détruite ne compte plus : la police en envoie une autre.
+    let active = cops.iter().filter(|(_, hp)| hp.hp > 0.0).count();
+    if active >= wanted.stars as usize || *wait > 0.0 {
         return;
     }
     *wait = SPAWN_INTERVAL;
@@ -393,7 +399,7 @@ fn spawn_police(
         crate::map::is_playable(&map, n.into(), SPAWN_EDGE_MARGIN)
             && cops
                 .iter()
-                .all(|t| xz(t.translation).distance(n) > SPAWN_CLEARANCE)
+                .all(|(t, _)| xz(t.translation).distance(n) > SPAWN_CLEARANCE)
     };
     let behind = SPAWN_MIN_ANGLE_DEG.to_radians();
     let mut candidates: Vec<usize> =
@@ -457,6 +463,7 @@ fn spawn_police(
             Name::new("Police IA"),
             Police,
             PoliceAi::default(),
+            VehicleHealth::default(),
             VehicleInput::default(),
             Transform::from_translation(at).looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
             Visibility::default(),
