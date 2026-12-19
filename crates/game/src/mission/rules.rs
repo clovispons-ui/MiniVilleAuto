@@ -86,6 +86,154 @@ pub fn stars_for(t: f32) -> u8 {
     }
 }
 
+// --- Braquage de banque (P46) ----------------------------------------------------------------
+
+/// Maîtriser les otages : viser la salle pendant `SECURE_SECS` ; si on baisse l'arme plus de
+/// `PANIC_SECS` de suite, quelqu'un déclenche l'alarme.
+pub const SECURE_SECS: f32 = 20.0;
+pub const PANIC_SECS: f32 = 4.0;
+/// Percer le coffre demande `DRILL_SECS` secondes passées devant lui (le progrès est gardé si on
+/// s'éloigne). L'alarme discrète sonne entre ces deux instants du perçage.
+pub const DRILL_SECS: f32 = 150.0;
+pub const DRILL_ALARM: (f32, f32) = (40.0, 90.0);
+/// Les forces d'intervention entrent `SWAT_SECS` secondes après l'alarme : échec.
+pub const SWAT_SECS: f32 = 130.0;
+/// Recherche : 3 étoiles à l'alarme, 4 après `FOURTH_STAR_AFTER` secondes.
+pub const BANK_STARS: u8 = 3;
+pub const FOURTH_STAR_AFTER: f32 = 60.0;
+/// Butin du coffre (€), tiré entre ces bornes.
+pub const BANK_LOOT: (u32, u32) = (6000, 10000);
+/// Amende (€) quand les forces d'intervention sortent le joueur.
+pub const SWAT_FINE: u32 = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Otages à maîtriser.
+    Hostages,
+    /// Coffre en cours de perçage.
+    Drilling,
+    /// Coffre ouvert : il faut ressortir avec le butin.
+    Open,
+    /// Les forces d'intervention sont entrées.
+    Failed,
+}
+
+/// Ce qui vient de se passer pendant un pas de la machine à états.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Secured,
+    Alarm,
+    VaultOpen,
+    Swat,
+}
+
+/// Un braquage de banque : la machine à états, sans Bevy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BankHeist {
+    pub phase: Phase,
+    pub secure: f32,
+    pub unaimed: f32,
+    pub progress: f32,
+    pub alarm_at: f32,
+    /// Secondes depuis l'alarme, `None` tant qu'elle n'a pas sonné.
+    pub since_alarm: Option<f32>,
+    pub loot: u32,
+}
+
+impl BankHeist {
+    /// `roll_alarm` et `roll_loot` : deux tirages entre 0 et 1.
+    pub fn new(roll_alarm: f32, roll_loot: f32) -> Self {
+        let lerp = |lo: f32, hi: f32, t: f32| lo + (hi - lo) * t.clamp(0.0, 1.0);
+        Self {
+            phase: Phase::Hostages,
+            secure: 0.0,
+            unaimed: 0.0,
+            progress: 0.0,
+            alarm_at: lerp(DRILL_ALARM.0, DRILL_ALARM.1, roll_alarm),
+            since_alarm: None,
+            loot: (lerp(BANK_LOOT.0 as f32, BANK_LOOT.1 as f32, roll_loot) / 100.0).round() as u32
+                * 100,
+        }
+    }
+
+    fn ring(&mut self, events: &mut Vec<Event>) {
+        if self.since_alarm.is_none() {
+            self.since_alarm = Some(0.0);
+            events.push(Event::Alarm);
+        }
+    }
+
+    /// Avance de `dt`. `aiming` : le joueur vise (arme en main) ; `at_vault` : il est devant le coffre.
+    pub fn step(&mut self, dt: f32, aiming: bool, at_vault: bool) -> Vec<Event> {
+        let mut events = Vec::new();
+        if self.phase == Phase::Failed {
+            return events;
+        }
+        if let Some(s) = &mut self.since_alarm {
+            *s += dt;
+            if *s >= SWAT_SECS {
+                self.phase = Phase::Failed;
+                events.push(Event::Swat);
+                return events;
+            }
+        }
+        match self.phase {
+            Phase::Hostages => {
+                if aiming {
+                    self.secure += dt;
+                    self.unaimed = 0.0;
+                } else {
+                    self.unaimed += dt;
+                    if self.unaimed >= PANIC_SECS {
+                        self.ring(&mut events);
+                    }
+                }
+                if self.secure >= SECURE_SECS {
+                    self.phase = Phase::Drilling;
+                    events.push(Event::Secured);
+                }
+            }
+            Phase::Drilling => {
+                if at_vault {
+                    self.progress += dt;
+                }
+                if self.progress >= self.alarm_at {
+                    self.ring(&mut events);
+                }
+                if self.progress >= DRILL_SECS {
+                    self.phase = Phase::Open;
+                    events.push(Event::VaultOpen);
+                }
+            }
+            Phase::Open | Phase::Failed => {}
+        }
+        events
+    }
+
+    /// Étoiles à imposer au joueur : rien avant l'alarme, puis 3, puis 4.
+    pub fn stars(&self) -> u8 {
+        match self.since_alarm {
+            None => 0,
+            Some(s) if s < FOURTH_STAR_AFTER => BANK_STARS,
+            Some(_) => BANK_STARS + 1,
+        }
+    }
+
+    /// Butin touché si le joueur ressort maintenant (rien tant que le coffre est fermé).
+    pub fn payout(&self) -> u32 {
+        if self.phase == Phase::Open {
+            self.loot
+        } else {
+            0
+        }
+    }
+
+    /// Progression du perçage, de 0 à 1.
+    pub fn drill_fraction(&self) -> f32 {
+        (self.progress / DRILL_SECS).clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +289,97 @@ mod tests {
         let rich = Heist::new(Some(Stock::Dealer), 0.0);
         let poor = Heist::new(Some(Stock::Care), 0.0);
         assert!(rich.rate > poor.rate);
+    }
+
+    /// Joue le braquage idéal : on vise tout le temps et on reste devant le coffre.
+    fn run(h: &mut BankHeist, secs: f32, aiming: bool, at_vault: bool) -> Vec<Event> {
+        let mut all = Vec::new();
+        let mut t = 0.0;
+        while t < secs {
+            all.extend(h.step(0.1, aiming, at_vault));
+            t += 0.1;
+        }
+        all
+    }
+
+    #[test]
+    fn a_clean_bank_heist_goes_through_every_phase_in_about_three_minutes() {
+        let mut h = BankHeist::new(0.5, 0.5);
+        let mut events = run(&mut h, SECURE_SECS + 1.0, true, false);
+        assert_eq!(events, vec![Event::Secured]);
+        assert_eq!(h.phase, Phase::Drilling);
+        assert_eq!(h.payout(), 0, "coffre fermé");
+        events = run(&mut h, DRILL_SECS + 1.0, true, true);
+        assert_eq!(events, vec![Event::Alarm, Event::VaultOpen]);
+        assert_eq!(h.phase, Phase::Open);
+        assert!(h.stars() >= BANK_STARS, "3 étoiles au moins à la fuite");
+        assert!((6000..=10000).contains(&h.payout()));
+        assert_eq!(h.payout() % 100, 0);
+        // Durée minimale : maîtriser puis percer (hors trajets) entre 2,5 et 4 minutes.
+        const { assert!(SECURE_SECS + DRILL_SECS >= 150.0 && SECURE_SECS + DRILL_SECS < 240.0) }
+    }
+
+    #[test]
+    fn lowering_the_gun_lets_a_hostage_raise_the_alarm_early() {
+        let mut h = BankHeist::new(0.0, 0.0);
+        let events = run(&mut h, PANIC_SECS + 0.5, false, false);
+        assert_eq!(events, vec![Event::Alarm]);
+        assert_eq!(h.stars(), BANK_STARS);
+        // Reprendre la salle en joue ne l'éteint pas.
+        let again = run(&mut h, 1.0, true, false);
+        assert!(!again.contains(&Event::Alarm), "une seule alarme");
+        assert_eq!(h.phase, Phase::Hostages);
+    }
+
+    #[test]
+    fn drilling_only_advances_in_front_of_the_vault_and_keeps_its_progress() {
+        let mut h = BankHeist::new(1.0, 0.0);
+        run(&mut h, SECURE_SECS + 0.5, true, false);
+        run(&mut h, 30.0, true, true);
+        let p = h.progress;
+        run(&mut h, 20.0, true, false);
+        assert_eq!(h.progress, p, "loin du coffre, rien ne perce");
+        run(&mut h, 10.0, true, true);
+        assert!(h.progress > p);
+    }
+
+    #[test]
+    fn the_swat_storms_in_if_the_vault_is_not_open_in_time() {
+        let mut h = BankHeist::new(0.0, 0.0);
+        // Alarme tout de suite (otages non maîtrisés) : impossible de finir à temps.
+        run(&mut h, PANIC_SECS + 0.5, false, false);
+        let events = run(&mut h, SWAT_SECS, true, false);
+        assert!(events.contains(&Event::Swat));
+        assert_eq!(h.phase, Phase::Failed);
+        assert_eq!(h.payout(), 0);
+        assert!(
+            run(&mut h, 10.0, true, true).is_empty(),
+            "plus rien après l'échec"
+        );
+    }
+
+    #[test]
+    fn staying_long_after_the_alarm_brings_a_fourth_star() {
+        let mut h = BankHeist::new(0.0, 0.0);
+        run(&mut h, SECURE_SECS + 0.5, true, false);
+        run(&mut h, DRILL_ALARM.0 + 1.0, true, true);
+        assert_eq!(h.stars(), BANK_STARS);
+        run(&mut h, FOURTH_STAR_AFTER, true, true);
+        assert_eq!(h.stars(), BANK_STARS + 1);
+        const {
+            assert!(FOURTH_STAR_AFTER < SWAT_SECS);
+        }
+    }
+
+    #[test]
+    fn a_normal_bank_heist_can_always_finish_before_the_swat() {
+        // Pire alarme de perçage : il reste DRILL_SECS - 90 s à percer, moins que le délai.
+        const {
+            assert!(DRILL_SECS - DRILL_ALARM.1 < SWAT_SECS);
+        }
+        // Meilleure : on a encore le temps de finir.
+        const {
+            assert!(DRILL_SECS - DRILL_ALARM.0 < SWAT_SECS);
+        }
     }
 }

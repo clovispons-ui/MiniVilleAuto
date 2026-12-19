@@ -24,7 +24,7 @@ use crate::map::shops::{self, SIGNS};
 use crate::player::OrbitCamera;
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
-use layout::{BED, COUNTER, COUNTER_RANGE, EXIT_RANGE, Kind, Room, SLEEP_RANGE, room};
+use layout::{BED, COUNTER, COUNTER_RANGE, EXIT_RANGE, Kind, Room, SLEEP_RANGE, VAULT, room};
 use props::PROPERTIES;
 use shop::{Menu, ShopMenu, Stock, stock_for};
 use venues::VENUES;
@@ -146,6 +146,7 @@ impl Plugin for InteriorPlugin {
             .init_resource::<Flash>()
             .init_resource::<ShopMenu>()
             .init_resource::<PropertyMarks>()
+            .add_message::<ForceExit>()
             .add_systems(OnEnter(AppState::Playing), (build_doors, spawn_ui))
             .add_systems(OnExit(AppState::Playing), leave_all)
             .add_systems(
@@ -153,6 +154,7 @@ impl Plugin for InteriorPlugin {
                 (
                     shop::menu_keys,
                     interact,
+                    force_exit,
                     garage::garage_keys,
                     shop::bodyshop_open,
                     shop::bodyshop_apply,
@@ -345,6 +347,101 @@ pub fn bench_room(
         &room(Kind::Bank),
         accent_of("BANQUE BASTIDE"),
     );
+    spawn_hostages(commands, meshes, materials);
+}
+
+/// Fait sortir le joueur de force d'un intérieur (les forces d'intervention entrent, P46).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct ForceExit;
+
+fn force_exit(
+    mut requests: MessageReader<ForceExit>,
+    inside: Res<Inside>,
+    mut transition: ResMut<Transition>,
+) {
+    if requests.read().count() > 0 && inside.0.is_some() && transition.goal.is_none() {
+        *transition = Transition {
+            goal: Some(Goal::Exit),
+            ..default()
+        };
+    }
+}
+
+/// Devant le coffre de la banque (plan XZ monde) : on y perce la porte (P46).
+pub fn vault_world() -> Vec2 {
+    world_of(VAULT).xz()
+}
+
+/// Un otage de la banque (P46) : debout tant que le braquage n'est pas maîtrisé, puis couché.
+#[derive(Component)]
+pub struct Hostage;
+
+/// Les personnes de la banque : deux clients, un employé, un vigile.
+fn spawn_hostages(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mut mat = |c: [f32; 3]| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(c[0], c[1], c[2]),
+            perceptual_roughness: 0.9,
+            ..default()
+        })
+    };
+    let skin = mat([0.85, 0.66, 0.52]);
+    let body = mesh_cube(meshes);
+    // (place, couleur de la tenue) : deux clients dans la salle d'attente, un employé devant le
+    // comptoir, un vigile près de la porte.
+    for (at, color) in [
+        ([-3.5_f32, 1.0_f32], [0.55, 0.30, 0.25]),
+        ([3.2, 0.6], [0.30, 0.35, 0.55]),
+        ([-1.2, -0.9], [0.65, 0.65, 0.60]),
+        ([2.0, 2.6], [0.12, 0.12, 0.16]),
+    ] {
+        let shirt = mat(color);
+        let part = |center: Vec3, size: Vec3, m: &Handle<StandardMaterial>| {
+            (
+                Mesh3d(body.clone()),
+                MeshMaterial3d(m.clone()),
+                Transform::from_translation(center).with_scale(size),
+            )
+        };
+        commands.spawn((
+            Name::new("Otage"),
+            InteriorPart,
+            Hostage,
+            Transform::from_translation(ORIGIN + Vec3::new(at[0], 0.0, at[1])),
+            Visibility::default(),
+            children![
+                part(
+                    Vec3::new(0.0, 0.45, 0.0),
+                    Vec3::new(0.34, 0.9, 0.22),
+                    &shirt
+                ),
+                part(Vec3::new(0.0, 1.25, 0.0), Vec3::new(0.5, 0.7, 0.28), &shirt),
+                part(
+                    Vec3::new(0.0, 1.78, 0.0),
+                    Vec3::new(0.24, 0.26, 0.24),
+                    &skin
+                ),
+                part(
+                    Vec3::new(-0.33, 1.35, 0.0),
+                    Vec3::new(0.12, 0.55, 0.12),
+                    &shirt
+                ),
+                part(
+                    Vec3::new(0.33, 1.35, 0.0),
+                    Vec3::new(0.12, 0.55, 0.12),
+                    &shirt
+                ),
+            ],
+        ));
+    }
+}
+
+fn mesh_cube(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+    meshes.add(Cuboid::new(1.0, 1.0, 1.0))
 }
 
 /// Où se tient le client au comptoir (plan XZ monde) : le braquage s'y déclenche (P45).
@@ -590,8 +687,10 @@ fn run_transition(
                     site.venue
                         .map_or_else(|| accent_of(site.label), |v| VENUES[v].accent),
                 );
-                if site.kind == Kind::Shop {
-                    spawn_cashier(&mut commands, &mut meshes, &mut materials);
+                match site.kind {
+                    Kind::Shop => spawn_cashier(&mut commands, &mut meshes, &mut materials),
+                    Kind::Bank => spawn_hostages(&mut commands, &mut meshes, &mut materials),
+                    _ => {}
                 }
                 inside.0 = Some(Presence {
                     kind: site.kind,

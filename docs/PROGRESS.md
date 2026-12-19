@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P45 mergé).
+Dernière mise à jour : 18/12/2026 (P46 mergé).
 
 ## Prompts
 
@@ -52,19 +52,31 @@ Dernière mise à jour : 18/12/2026 (P45 mergé).
 | P43 | IA de combat | mergé (19/12/2026) |
 | P44 | Police 5 étoiles | mergé (19/12/2026) |
 | P45 | Braquage de magasin | mergé (19/12/2026) |
-| P46 | Braquage de banque | à faire |
+| P46 | Braquage de banque | mergé (19/12/2026) |
 | P47 | Moteur de missions | à faire |
 | P48 | Missions et mise en scène | à faire |
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 45/50 (Avancement — projet : 90 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 46/50 (Avancement — projet : 92 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P46 — Braquage de banque
+
+Branche `p46-braquage-banque`, mergée en local (sans push).
+
+- Déroulé (machine à états pure `mission::rules::BankHeist`, 6 tests) : 1) entrer dans une banque arme en main et viser (clic droit) : le braquage commence ; 2) maîtriser les otages en gardant la salle en joue pendant 20 s (si l'arme est baissée plus de 4 s d'affilée, un otage déclenche l'alarme) ; 3) percer le coffre en restant à moins de 1,9 m de lui pendant 150 s (le progrès est gardé si on s'éloigne) ; l'alarme discrète sonne entre 40 s et 90 s de perçage (3 étoiles au moins, 4 après 60 s d'alarme) ; 4) ressortir avec le butin (6 000 à 10 000 €, arrondi à 100). Durée : 170 s de jeu minimum, 3 à 5 minutes avec les trajets.
+- Échec possible : les forces d'intervention entrent 130 s après l'alarme si le coffre n'est pas ouvert (message `interior::ForceExit` : le joueur est sorti de force, perd le butin et 500 € d'amende, les étoiles restent) ; ressortir avant l'ouverture du coffre = abandon sans butin ; abattu = rien. Laisser les otages paniquer rend la réussite impossible (130 s ne suffisent plus pour 20 s + 150 s).
+- Une banque ne se braque qu'une fois par jour de jeu (clé = devant la porte ; jour compté par `GameDay`, qui avance au passage de minuit ou en dormant jusqu'au matin). Une tentative, même ratée ou abandonnée, compte.
+- Salle : quatre personnes en boîtes (deux clients, un employé, un vigile) debout, puis couchées une fois les otages maîtrisés (`interior::Hostage`). Le comptoir de la banque a maintenant un passage de 1,6 m à chaque bout (il en avait 0,8 m, trop étroit pour le joueur) pour atteindre le coffre au fond (`layout::VAULT`). Texte à l'écran : progression des otages, du perçage, compte à rebours de l'alarme.
+- Hors périmètre touché : `interior/` (otages, passages du comptoir, `ForceExit`, `vault_world`), `bench_room` (otages visibles dans la capture « Intérieur banque »). Pas de changement de `core.rs` ni de `police/`.
+- Mesures : clippy propre, 280 tests (+38 mapgen) dont 2 de bout en bout (`mission/bank.rs` : braquage complet payé puis refusé le même jour et accepté le lendemain ; échec avec sortie forcée et amende). Bench banque : 49 à 51 fps.
+- Limites : la police ne se poste pas devant la banque (les agents ne tirent pas à l'intérieur et disparaissent s'ils n'ont plus de ligne de vue) ; les otages ne bougent pas ni ne parlent ; pas de ramassage visuel du butin ; le perçage n'a ni son ni animation ; le jeu entier du braquage n'a pas été essayé à la main.
 
 ## P45 — Braquage de magasin
 

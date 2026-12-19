@@ -61,6 +61,9 @@ pub const SLEEP_RANGE: f32 = 2.6;
 /// Le comptoir d'une boutique : le point où se tient le client, devant le comptoir (P40).
 pub const COUNTER: [f32; 2] = [-0.6, -0.3];
 pub const COUNTER_RANGE: f32 = 2.8;
+/// Devant la porte du coffre de la banque, et la distance à laquelle on le perce (P46).
+pub const VAULT: [f32; 2] = [0.0, -3.3];
+pub const VAULT_RANGE: f32 = 1.9;
 
 impl Room {
     /// Où le joueur apparaît : devant la porte, dans l'axe.
@@ -138,11 +141,11 @@ pub fn room(kind: Kind) -> Room {
             ceiling: [0.96, 0.96, 0.94],
             lights: vec![[-3.5, 0.0], [3.5, 0.0]],
             items: vec![
-                // Guichets : comptoir continu surmonté de vitres, coffre au fond, bancs d'attente.
-                accent([-5.2, 0.0, -2.0], [5.2, 1.1, -1.4]),
-                solid([-5.2, 1.1, -2.0], [-3.2, 2.2, -1.95], GLASS),
+                // Guichets : comptoir surmonté de vitres (un passage de 1,6 m à chaque bout, vers le coffre), coffre au fond, bancs d'attente.
+                accent([-4.4, 0.0, -2.0], [4.4, 1.1, -1.4]),
+                solid([-4.4, 1.1, -2.0], [-3.2, 2.2, -1.95], GLASS),
                 solid([-1.0, 1.1, -2.0], [1.0, 2.2, -1.95], GLASS),
-                solid([3.2, 1.1, -2.0], [5.2, 2.2, -1.95], GLASS),
+                solid([3.2, 1.1, -2.0], [4.4, 2.2, -1.95], GLASS),
                 deco([-1.6, 0.0, -3.95], [1.6, 2.6, -3.85], [0.35, 0.37, 0.40]),
                 solid([-4.5, 0.0, 1.6], [-2.5, 0.5, 2.2], DARK_WOOD),
                 solid([2.5, 0.0, 1.6], [4.5, 0.5, 2.2], DARK_WOOD),
