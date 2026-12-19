@@ -35,7 +35,7 @@ const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench
 /// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
 /// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
 /// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 14] = [
+const SPOTS: [(&str, Vec3, Vec3); 15] = [
     (
         "Place Abel-Surchamp",
         Vec3::new(-138.1, 1.8, 12.5),
@@ -118,12 +118,19 @@ const SPOTS: [(&str, Vec3, Vec3); 14] = [
         Vec3::new(-138.1, 1.8, 12.5),
         Vec3::new(-120.0, 1.0, 5.0),
     ),
+    // Le 15e (P49) lance une course de rue : la colonne lumineuse marque la ligne de départ.
+    (
+        "Activité (course)",
+        Vec3::new(-158.0, 2.2, 30.0),
+        Vec3::new(-138.0, 6.0, 12.0),
+    ),
 ];
 
 /// Destination posée par le banc dès le début (elle apparaît sur la minimap de toutes les captures).
 const BENCH_WAYPOINT: [f32; 2] = [60.0, 150.0];
 const SPOT_MAP: usize = 12;
 const SPOT_SCENE: usize = 13;
+const SPOT_ACTIVITY: usize = 14;
 const SPOT_SHOOTOUT: usize = 11;
 const SPOT_INTERIOR: usize = 10;
 
@@ -302,11 +309,19 @@ fn demo_cars(
     officers: Option<Res<crate::police::OfficerAssets>>,
     thugs: Option<Res<crate::mission::ThugAssets>>,
     mut scene: ResMut<crate::player::Cutscene>,
+    mut jobs: MessageWriter<crate::mission::ActivityRequest>,
     mut done: Local<[bool; SPOTS.len()]>,
 ) {
     if bench.spot == SPOT_INTERIOR && !done[SPOT_INTERIOR] {
         done[SPOT_INTERIOR] = true;
         crate::interior::bench_room(&mut commands, &mut meshes, &mut materials);
+    }
+    if bench.spot == SPOT_ACTIVITY && !done[SPOT_ACTIVITY] {
+        done[SPOT_ACTIVITY] = true;
+        scene.play(&[], None); // coupe la scène du spot précédent
+        jobs.write(crate::mission::ActivityRequest::Start(
+            crate::mission::Kind::Race,
+        ));
     }
     if bench.spot == SPOT_SCENE && !done[SPOT_SCENE] {
         done[SPOT_SCENE] = true;

@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 19/12/2026 (P48 mergé).
+Dernière mise à jour : 19/12/2026 (P49 mergé).
 
 ## Prompts
 
@@ -55,16 +55,30 @@ Dernière mise à jour : 19/12/2026 (P48 mergé).
 | P46 | Braquage de banque | mergé (19/12/2026) |
 | P47 | Moteur de missions | mergé (19/12/2026) |
 | P48 | Missions et mise en scène | mergé (19/12/2026) |
-| P49 | Activités annexes | à faire |
+| P49 | Activités annexes | mergé (19/12/2026) |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 48/50 (Avancement — projet : 96 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 49/50 (Avancement — projet : 98 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P49 — Activités annexes
+
+Branche `p49-activites`, mergée en local (sans push).
+
+- Téléphone (`hud/phone.rs`) : P l'ouvre ou le ferme (pas à l'intérieur d'un lieu ni pendant une scène) ; les chiffres choisissent : 1 = situer la prochaine mission (destination posée sur le donneur), 2 = course de rue, 3 = livraison, 4 = taxi, 5 = annuler l'activité en cours. Le contenu vient de `mission::PhoneInfo`, mis à jour chaque image. Choix et textes en fonctions pures testées (3 tests). Une activité ne se lance pas pendant une mission et une mission ne se lance pas pendant une activité.
+- Les trois activités (`mission/activity.rs`, règles pures dans `mission/jobs.rs`, 8 tests ; déroulé pur `step`, 4 tests), rejouables à volonté ; une colonne lumineuse cyan et la destination de la minimap marquent le point visé ; le résultat s'affiche 7 s :
+  - Course de rue : circuit de 6 points calés sur les routes les plus proches (tour de la bastide, départ et arrivée place Abel-Surchamp, environ 1,8 km). Le chrono démarre quand on franchit la ligne en voiture ; temps de référence = longueur / 15 m/s ; médaille or (≤ référence, 1 500 €), argent (≤ ×1,25, 900 €), bronze (≤ ×1,6, 450 €), arrivée (150 €). Abandon : plus de 8 s hors de la voiture, joueur à terre ou 6 min dépassées. Le record est gardé.
+  - Livraison : un colis à un nœud du graphe routier à 60–220 m, un dépôt à 250–700 m du colis ; à pied ou en voiture ; temps imparti = distance / 7 m/s + 30 s (au moins 90 s). Paiement 0,9 €/m, plus jusqu'à 50 % pour une arrivée en avance (arrondi à 10 €, plancher 60 €). Raté si le temps est écoulé.
+  - Taxi : un client (figure en boîtes, un bras levé) attend à un nœud proche ; il faut s'arrêter à moins de 8 m en voiture à moins de 3 m/s pour l'embarquer, puis le déposer de la même façon. Prix : 40 € + 0,35 €/m ; pourboire de 20 % si la course est vive (plus de 8 m/s de moyenne), réduit de 2 % par point de vie perdu par la voiture. Quitter la voiture plus de 8 s abandonne.
+- Records (`mission/records.rs`, 3 tests) : meilleur temps de course et nombre de réussites de chaque activité, dans `~/.local/share/minivilleauto/records.json`, à côté de la sauvegarde (fichier séparé, `SaveData` n'a pas changé ; pas d'écriture pendant `--bench`). Le gain est versé tout de suite et déclenche `SaveNow`.
+- Hors périmètre touché : `vehicle/mod.rs` (une ligne : `nearest_road_point` devient publique pour caler le circuit), `hud/bench.rs` (15e endroit « Activité (course) » : la colonne et le texte sont visibles sur la capture). Pas de changement de `core.rs`.
+- Mesures : clippy propre, 317 tests (+38 mapgen), bench 43 à 58 fps moyens, aucun conflit de requêtes.
+- Limites : aucune activité n'a été jouée en entier à la main (logique testée, affichage de la course vu au banc) ; pas de concurrents ni de décompte avant la course ; les chiffres 1 à 5 du téléphone changent aussi l'arme équipée (1 à 3) tant qu'on n'a pas désactivé cette sélection ; le téléphone ne se manipule qu'au clavier ; la livraison n'a pas de véhicule imposé ; le client du taxi n'entre pas visiblement dans la voiture (il disparaît) ; points de ramassage choisis au hasard sur le graphe routier (pas forcément devant une boutique) ; pas d'écran de statistiques des compteurs de records.
 
 ## P48 — Missions et mise en scène
 

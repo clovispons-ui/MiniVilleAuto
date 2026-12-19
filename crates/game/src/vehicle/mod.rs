@@ -13,8 +13,8 @@ mod visual;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
-pub use control::{Handling, VehicleTuning};
-use control::{nearest_road_dir, nearest_road_point, step_lateral, step_speed, yaw_rate};
+pub use control::{Handling, VehicleTuning, nearest_road_point};
+use control::{nearest_road_dir, step_lateral, step_speed, yaw_rate};
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,

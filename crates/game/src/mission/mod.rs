@@ -1,13 +1,17 @@
 //! Missions et braquages (phase 2, P45 à P50). `rules` : règles pures ; `heist` : braquage de
 //! magasin (P45) ; `bank` : braquage de banque (P46).
 
+mod activity;
 mod bank;
 mod heist;
+pub mod jobs;
+pub mod records;
 pub mod rules;
 mod runner;
 pub mod script;
 mod thugs;
 
+pub(crate) use activity::{ActivityRequest, Kind, PhoneInfo};
 pub(crate) use thugs::{ThugAssets, spawn_thug};
 
 use bevy::prelude::*;
@@ -19,6 +23,7 @@ impl Plugin for MissionPlugin {
         heist::plugin(app);
         bank::plugin(app);
         runner::plugin(app);
+        activity::plugin(app);
         thugs::plugin(app);
     }
 }

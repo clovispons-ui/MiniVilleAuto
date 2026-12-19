@@ -8,6 +8,7 @@ mod fps;
 mod health;
 mod menu;
 pub(crate) mod minimap;
+mod phone;
 mod session;
 mod settings;
 mod stars;
@@ -76,6 +77,7 @@ impl Plugin for HudPlugin {
         settings::insert(app);
         menu::plugin(app);
         minimap::plugin(app);
+        phone::plugin(app);
         app.init_resource::<FpsStats>()
             .add_systems(Startup, (set_ui_font, spawn_hud).chain())
             .add_systems(

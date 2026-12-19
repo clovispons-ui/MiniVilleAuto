@@ -57,7 +57,7 @@ pub(super) struct Points {
 }
 
 impl Points {
-    fn resolve(&self, place: &Place) -> Vec2 {
+    pub(super) fn resolve(&self, place: &Place) -> Vec2 {
         match place {
             Place::Xz([x, z]) => Vec2::new(*x, *z),
             Place::Named(name) => match name.as_str() {
@@ -94,7 +94,7 @@ pub(super) struct Run {
 /// Messages à l'écran : bandeau d'échec et invite « E : parler ».
 /// Mission dont la scène d'introduction est en cours (elle démarre quand la scène se termine).
 #[derive(Resource, Default)]
-pub(super) struct Pending(Option<usize>);
+pub(super) struct Pending(pub Option<usize>);
 
 #[derive(Resource, Default)]
 struct Screen {
@@ -329,6 +329,7 @@ fn talk(
     player: Single<&Transform, With<Player>>,
     givers: Query<(&Giver, &Transform), Without<Player>>,
     current: Res<Current>,
+    activity: Res<super::activity::Activity>,
     mut pending: ResMut<Pending>,
     mut cutscene: ResMut<Cutscene>,
     mut screen: ResMut<Screen>,
@@ -336,6 +337,7 @@ fn talk(
     screen.prompt = None;
     if current.0.is_some()
         || pending.0.is_some()
+        || activity.0.is_some()
         || cutscene.playing()
         || inside.0.is_some()
         || *mode.get() != PlayerMode::OnFoot
