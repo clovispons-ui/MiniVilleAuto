@@ -30,7 +30,7 @@ const WALK_SPEED: f32 = 4.0;
 const SPRINT_SPEED: f32 = 7.0;
 /// Distance max (centre à centre, en plan) pour monter ; vitesse max du véhicule pour descendre.
 const ENTER_RANGE: f32 = 3.0;
-const EXIT_MAX_SPEED: f32 = 3.0;
+pub(crate) const EXIT_MAX_SPEED: f32 = 3.0;
 /// Écart latéral du joueur au centre du véhicule à la sortie (demi-largeur 0,9 + rayon + marge).
 const EXIT_SIDE: f32 = 1.6;
 // Caméra.
@@ -527,17 +527,24 @@ fn request_enter(
     if !keys.just_pressed(Action::Interact) {
         return;
     }
-    let flat = |t: &Transform| t.translation.with_y(0.0);
-    let nearest = cars
-        .iter()
-        // Une voiture du trafic ne se vole qu'à l'arrêt (car-jacking, P34).
-        .filter(|(_, _, v, traffic)| !traffic || v.length() < crate::traffic::JACK_MAX_SPEED)
-        .map(|(e, t, _, _)| (e, flat(t).distance(flat(&player))))
-        .filter(|(_, d)| *d <= ENTER_RANGE)
-        .min_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((vehicle, _)) = nearest {
+    if let Some(vehicle) = nearest_enterable(player.translation, cars.iter()) {
         out.write(EnterVehicleRequest { vehicle });
     }
+}
+
+/// La voiture la plus proche où le joueur peut monter (à moins de `ENTER_RANGE`). Une voiture du
+/// trafic ne se vole qu'à l'arrêt (car-jacking, P34). Sert aussi à allumer « Monter » sur le
+/// téléphone.
+pub(crate) fn nearest_enterable<'a>(
+    player: Vec3,
+    cars: impl Iterator<Item = (Entity, &'a Transform, &'a LinearVelocity, bool)>,
+) -> Option<Entity> {
+    let flat = |p: Vec3| p.with_y(0.0);
+    cars.filter(|(_, _, v, traffic)| !traffic || v.length() < crate::traffic::JACK_MAX_SPEED)
+        .map(|(e, t, _, _)| (e, flat(t.translation).distance(flat(player))))
+        .filter(|(_, d)| *d <= ENTER_RANGE)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(e, _)| e)
 }
 
 /// E en voiture : si elle roule à moins de `EXIT_MAX_SPEED`, descend côté gauche, sinon droit,

@@ -61,7 +61,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P51 | Entrées unifiées | mergé (19/12/2026) |
 | P52 | Relais téléphone v2 | mergé (19/12/2026) |
 | P53 | Page téléphone v2, le design | mergé (19/12/2026) |
-| P54 | Retour du jeu vers le téléphone, appairage en jeu | à faire |
+| P54 | Retour du jeu vers le téléphone, appairage en jeu | mergé (19/12/2026) — QR en jeu non fait (crate `qrcode` à accepter) |
 | P55 | Profil de ville | à faire |
 | P56 | Chaîne HDR et étalonnage | à faire |
 | P57 | Lumière et ombres | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 53/80 (Avancement — projet : 66 %). Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 54/80 (Avancement — projet : 68 %). M9 (manette, P51 à P54) terminée. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -123,6 +123,32 @@ Branche `outil-manette-telephone`, mergée le 19/12/2026. Le jeu n'est pas modif
 - Problèmes connus :
   - Le joystick est tout ou rien : le jeu ne lit que des touches.
   - La molette n'est pas gérée. Les armes passent par les boutons 1, 2 et 3.
+
+## P54 — Retour du jeu vers le téléphone, appairage en jeu
+
+Branche `p54-retour-telephone` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- `src/input/feedback.rs` : le jeu envoie son état en UDP au relais (`127.0.0.1:47822`) : mode (`title`, `menu`, `foot`, `car`, `dead`), vie, étoiles ; en voiture km/h et « peut sortir » (vitesse < 3 m/s, comme la sortie réelle) ; à pied arme, munitions et « peut monter » ; à la mort le mot « HORS SERVICE ». Limiteur : un message différent au plus toutes les 60 ms, un message au moins par seconde. Le relais le renvoie dans la réponse au POST (`{"game":…,"state":…,"vibrate":[…]}`) ; un état de plus de 3 s veut dire « jeu absent ».
+- Vibrations : choc `20 + km/h` ms (≤ 140, au-dessus de 8 km/h, d'après `VehicleCrash`), mort `[180, 70, 180]`, tir 12 ms (`GunShot`), plus de 3 PV perdus 35 ms (`Damage` sur le joueur). Elles partent au téléphone (`navigator.vibrate`, Android) et à la manette physique par `GamepadRumbleRequest` (deux moteurs à 0,7 ; les motifs avec pauses sont découpés en créneaux).
+- Relais : écoute le jeu (UDP loopback), nettoie l'état (champs connus, bornés, textes de 40 caractères imprimables) et les vibrations (≤ 8 entiers de 0 à 500, ≤ 8 en attente, perdues sans téléphone), annonce son URL et son code au jeu toutes les 5 s.
+- Page : la disposition suit le mode du jeu ; le choix à la main de P53 reste en secours (il tient jusqu'au prochain changement de mode du jeu) ; vie, étoiles, km/h, arme et munitions affichés, « Monter » et « Sortir » éclairés ou grisés, mot de mort, vibrations. Le ping est mesuré à chaque POST (moyenne lissée), donc plus souvent que toutes les 2 s.
+- Messages « Téléphone connecté » (premier paquet) et « Téléphone déconnecté » (2 s sans paquet) dans le bandeau du HUD (`Notice`). Touche K : panneau d'appairage (`hud/pairing.rs`) avec l'adresse et le code, ou la commande à lancer si le relais ne tourne pas. Nouvelle action `Action::Pairing`.
+- Petit refactor hors périmètre, signalé : `player::nearest_enterable` (partagé par « E » et par l'état « peut monter »), `EXIT_MAX_SPEED` en `pub(crate)`.
+
+### Vérifié
+
+- Tests : encodage de l'état par mode, limiteur de débit, règles de vibration, modes et créneaux de la manette, lien connecté/déconnecté, décodage de l'annonce d'appairage, texte du panneau ; côté Python, nettoyage de l'état et des vibrations, livraison unique, état périmé, réponse HTTP. 336 tests Rust, 15 Python, 6 JS.
+- Essai réel : relais + jeu `--release` : le POST reçoit `{"game":true,"state":{"mode":"title"}…}` au menu, puis `{"mode":"foot","hp":100,"hpmax":100,"stars":0,"enter":false,"weapon":"Mains nues"}` en jeu.
+- Banc : les 4 premiers spots mesurés pendant l'essai (44 à 50 fps moyens) ; pas de banc complet relancé pour ce prompt (le changement est léger).
+
+### Reste et limites
+
+- **QR en jeu non fait** : il demande le crate `qrcode`. Le panneau K est en texte ; le relais affiche un QR dans le terminal si `qrencode` est installé. Dis-moi si j'ajoute `qrcode`.
+- Pas testé sur un vrai téléphone ni avec une vraie manette (vibrations, montée en voiture automatique). Les vibrations iOS n'existent pas.
+- Une seconde instance du jeu n'a ni téléphone ni retour (port UDP déjà pris).
+- Les évènements du HUD de connexion ne s'affichent que pendant une partie (le bandeau n'existe pas au menu principal).
 
 ## P53 — Page téléphone v2, le design
 

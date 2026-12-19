@@ -12,6 +12,8 @@ use crate::session::logic::format_money;
 const BANNER_SECS: f32 = 2.0;
 const FADE_IN_SECS: f32 = 0.5;
 const BANNER_PX: f32 = 56.0;
+/// Messages du système (téléphone connecté, déconnecté).
+const NOTICE_COLOR: Color = Color::srgb(0.95, 0.7, 0.25);
 const BUSTED_COLOR: Color = Color::srgb(0.95, 0.2, 0.15);
 const ESCAPED_COLOR: Color = Color::srgb(0.3, 0.95, 0.4);
 const LOOT_COLOR: Color = Color::srgb(1.0, 0.8, 0.15);
@@ -78,6 +80,7 @@ pub(super) fn update_banner(
     mut busted: MessageReader<PlayerBusted>,
     mut delivered: MessageReader<CarDelivered>,
     mut refused: MessageReader<DeliveryRefused>,
+    mut notices: MessageReader<crate::input::feedback::Notice>,
     mut state: Local<BannerState>,
     mut fade: Single<&mut BackgroundColor, With<Fade>>,
     mut banner: Single<(&mut Text, &mut TextColor, &mut Visibility), With<Banner>>,
@@ -93,6 +96,8 @@ pub(super) fn update_banner(
             "Le receleur refuse : sème la police".to_string(),
             REFUSED_COLOR,
         ))
+    } else if let Some(n) = notices.read().last() {
+        Some((n.0.clone(), NOTICE_COLOR))
     } else if score.escapes > state.escapes {
         Some(("SEMÉ !".to_string(), ESCAPED_COLOR))
     } else {

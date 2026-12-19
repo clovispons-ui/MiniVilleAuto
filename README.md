@@ -72,6 +72,7 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`).
 | Téléphone : mission, course, livraison, taxi | P puis 1 à 5 |
 | Carte entière | M |
 | Pause | Échap |
+| Panneau d'appairage de la manette téléphone | K |
 | Compteur d'images par seconde | F3 |
 | Passer une scène de mission | E ou Espace |
 
@@ -113,7 +114,7 @@ Ensuite, à chaque partie :
 1. Lance `python3 tools/phone_pad.py`. Il affiche un **code d'appairage** de 8 caractères (gardé d'un lancement à l'autre) et une adresse `https://192.168.1.82:8765/?c=CODE`, avec un QR code si `qrencode` est installé.
 2. Ouvre cette adresse sur le téléphone. Le navigateur dit que le certificat n'est pas reconnu : c'est normal (il est auto-signé, créé par `openssl` et refait si l'adresse IP du PC change). Accepte, puis tourne le téléphone en paysage.
 3. Touche « Commencer » : ce geste autorise l'inclinaison (iPhone), le plein écran, l'écran allumé et la vibration. Lance le jeu.
-4. La barre du haut montre le ping, le mode (touche-le pour changer : À pied, Voiture, Menu, Titre, Mort) et, plus tard, la vie, les étoiles et les km/h. **Jusqu'à P54 le mode se choisit à la main** ; ensuite le jeu l'enverra.
+4. La barre du haut montre le ping, le mode, la vie, les étoiles et les km/h. **Le téléphone suit le jeu** : il passe seul en mode volant quand tu montes dans une voiture, en menu quand tu mets en pause, etc. « Monter » et « Sortir » s'allument quand c'est possible. Si besoin, toucher le mode le change à la main (jusqu'au prochain changement du jeu).
 
 | Mode | Ce qu'on a sous les doigts |
 |---|---|
@@ -123,9 +124,13 @@ Ensuite, à chaque partie :
 
 La roue dentée ouvre les réglages, gardés dans le téléphone : vitesse du regard, braquage, inclinaison ou glissé, braquage inversé, vibration, page à l'envers. Si le téléphone est verrouillé en portrait, la page se tourne toute seule d'un quart de tour (case « Page à l'envers » si c'est le mauvais sens).
 
+Le téléphone vibre (Android seulement, Safari ne sait pas) à un choc de voiture (20 ms + 1 ms par km/h, au plus 140 ms, au-dessus de 8 km/h), à un tir (12 ms), à plus de 3 PV perdus (35 ms) et à la mort. Une manette physique vibre pareil.
+
+Dans le jeu, **K** ouvre un panneau avec l'adresse et le code d'appairage (le relais doit tourner), et le HUD affiche « Téléphone connecté » et « Téléphone déconnecté ».
+
 Un seul téléphone à la fois : le plus récent prend la main, l'ancien affiche « Remplacé ». Si le téléphone se tait plus de 0,45 s (Wi-Fi coupé), tout est relâché.
 
-Sécurité : le relais est le seul programme exposé au Wi-Fi, en HTTPS et derrière le code. Il parle au jeu en UDP sur `127.0.0.1:47821` seulement (`ss -ulpn` le montre). Rien ne sort vers Internet. Le design de la page (inclinaison, retour du jeu, réglages) arrive en P53 et P54.
+Sécurité : le relais est le seul programme exposé au Wi-Fi, en HTTPS et derrière le code. Il parle au jeu en UDP sur `127.0.0.1` seulement : le jeu écoute sur le port 47821, le relais sur le port 47822 (`ss -ulpn` le montre). Rien ne sort vers Internet. 
 
 ## Conseils pour commencer
 

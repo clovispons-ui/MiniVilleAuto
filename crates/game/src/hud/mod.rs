@@ -8,6 +8,7 @@ mod fps;
 mod health;
 mod menu;
 pub(crate) mod minimap;
+mod pairing;
 mod phone;
 mod session;
 mod settings;
@@ -82,6 +83,7 @@ impl Plugin for HudPlugin {
         phone::plugin(app);
         app.init_resource::<FpsStats>()
             .add_systems(Startup, (set_ui_font, spawn_hud).chain())
+            .add_systems(Update, pairing::toggle_pairing)
             .add_systems(
                 Update,
                 (
@@ -115,6 +117,7 @@ fn spawn_hud(mut commands: Commands) {
     session::spawn_session_hud(&mut commands, MARGIN);
     health::spawn_health(&mut commands, MARGIN);
     street::spawn_street(&mut commands);
+    pairing::spawn_pairing(&mut commands);
     let font = TextFont {
         font_size: FontSize::Px(FONT_SIZE),
         ..default()

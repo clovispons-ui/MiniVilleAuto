@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import phone_pad  # noqa: E402
-from phone_pad import BUTTONS, Pad, build_packet, load_code, make_code, valid_code  # noqa: E402
+from phone_pad import BUTTONS, Pad, build_packet, clean_state, clean_vibration, load_code, make_code, valid_code  # noqa: E402
 
 
 class PacketTest(unittest.TestCase):
@@ -80,6 +80,47 @@ class PadTest(unittest.TestCase):
         self.assertEqual(self.sent[-1]["btn"], [])
 
 
+class FeedbackTest(unittest.TestCase):
+    def test_state_is_cleaned(self):
+        raw = {"mode": "car", "hp": 5000000, "kmh": -4, "stars": True, "exit": True, "weapon": "Pisto\nlet" * 20,
+               "inconnu": 1}
+        s = clean_state(raw)
+        self.assertEqual((s["mode"], s["hp"], s["kmh"], s["exit"]), ("car", 9999, 0, True))
+        self.assertNotIn("stars", s, "un booléen n'est pas un nombre")
+        self.assertNotIn("inconnu", s)
+        self.assertLessEqual(len(s["weapon"]), 40)
+        self.assertNotIn("\n", s["weapon"])
+        self.assertIsNone(clean_state({"mode": "hack"}))
+        self.assertIsNone(clean_state("foot"))
+
+    def test_vibration_is_cleaned(self):
+        self.assertEqual(clean_vibration([180, 70, 99999]), [180, 70, 500])
+        for bad in ([], "x", [1, "a"], [True], list(range(20)), None):
+            self.assertIsNone(clean_vibration(bad))
+
+    def test_reply_carries_state_once_and_drains_vibrations(self):
+        sent = []
+        pad = Pad(sent.append)
+        pad.apply("aaaa", 1, {})
+        pad.feed({"state": {"mode": "foot", "hp": 80}})
+        pad.feed({"vibrate": [20]})
+        pad.feed({"vibrate": [180, 70, 180]})
+        r = pad.feedback()
+        self.assertEqual((r["game"], r["state"]["hp"], r["vibrate"]), (True, 80, [[20], [180, 70, 180]]))
+        self.assertEqual(pad.feedback()["vibrate"], [], "livrées une seule fois")
+
+    def test_stale_state_means_game_gone(self):
+        pad = Pad(lambda p: None)
+        pad.feed({"state": {"mode": "foot"}})
+        pad.game_at -= phone_pad.STATE_FRESH_S + 1
+        self.assertEqual((pad.feedback()["game"], pad.feedback()["state"]), (False, None))
+
+    def test_no_vibration_without_phone(self):
+        pad = Pad(lambda p: None)
+        pad.feed({"vibrate": [20]})
+        self.assertEqual(pad.feedback()["vibrate"], [])
+
+
 class ServerTest(unittest.TestCase):
     """Serveur HTTP réel (sans TLS, le chiffrement ne change pas la logique)."""
 
@@ -101,6 +142,11 @@ class ServerTest(unittest.TestCase):
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             return e.code, b""
+
+    def post_json(self, path, body):
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST")
+        with urllib.request.urlopen(req) as r:
+            return json.loads(r.read())
 
     def post(self, path, body):
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST")
@@ -128,9 +174,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.post("/s", ok), 403, "sans code")
         self.assertEqual(self.post("/s?c=ABCD2345", {"seq": 1}), 400, "sans cid")
         self.assertEqual(self.post("/s?c=ABCD2345", ok), 200)
+        self.pad.feed({"state": {"mode": "car", "kmh": 42}})
+        self.assertEqual(self.post_json("/s?c=ABCD2345", {**ok, "seq": 2})["state"]["kmh"], 42)
         self.assertEqual(self.sent[-1]["mx"], 1)
-        self.assertEqual(self.post("/s?c=ABCD2345", {**ok, "cid": "phone-2"}), 200)
-        self.assertEqual(self.post("/s?c=ABCD2345", {**ok, "seq": 2}), 409, "ancien téléphone remplacé")
+        self.assertEqual(self.post("/s?c=ABCD2345", {**ok, "cid": "phone-2", "seq": 1}), 200)
+        self.assertEqual(self.post("/s?c=ABCD2345", {**ok, "seq": 3}), 409, "ancien téléphone remplacé")
         big = {"cid": "phone-2", "seq": 9, "pad": "x" * 5000}
         self.assertEqual(self.post("/s?c=ABCD2345", big), 403, "corps trop gros")
 

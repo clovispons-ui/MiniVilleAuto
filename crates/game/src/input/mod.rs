@@ -5,6 +5,7 @@
 //! Clavier au repos et manette absente : le jeu se comporte comme avant P51.
 
 pub mod actions;
+pub mod feedback;
 pub mod remote;
 pub mod rules;
 
@@ -60,7 +61,18 @@ impl Plugin for InputPlugin {
             .init_resource::<LastDevice>()
             .init_resource::<Held>()
             .init_resource::<remote::Remote>()
+            .init_resource::<feedback::Haptics>()
+            .add_message::<feedback::Notice>()
             .add_systems(Startup, remote::open_socket)
+            .add_systems(
+                Update,
+                (
+                    feedback::send_state,
+                    feedback::vibration_events,
+                    feedback::rumble_pads,
+                    feedback::link_notices,
+                ),
+            )
             .add_systems(
                 PreUpdate,
                 (remote::poll, read_devices)

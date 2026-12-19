@@ -13,8 +13,13 @@ use super::Action;
 
 /// Port UDP du jeu (loopback). Le relais l'a en dur aussi (`GAME_PORT` dans `phone_pad.py`).
 pub const GAME_PORT: u16 = 47821;
+/// Port UDP du relais (loopback) : le jeu lui envoie son état et ses vibrations. Même valeur que
+/// `RELAY_PORT` dans `phone_pad.py`.
+pub const RELAY_PORT: u16 = 47822;
 /// Sans paquet pendant ce délai, tout est relâché.
 pub const TIMEOUT_S: f32 = 0.45;
+/// Sans paquet pendant ce délai, le téléphone est considéré comme déconnecté.
+pub const DISCONNECT_S: f32 = 2.0;
 /// Taille maximale d'un paquet accepté.
 const MAX_PACKET: usize = 2048;
 /// Regard : pixels de souris par paquet, au plus.
@@ -59,6 +64,35 @@ fn finite(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
+/// Ce que le relais envoie d'autre que des entrées : l'adresse et le code d'appairage (touche K).
+#[derive(Deserialize)]
+struct PairPacket {
+    pair: PairInfo,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PairInfo {
+    pub url: String,
+    pub code: String,
+}
+
+/// Décode un paquet du relais qui annonce l'adresse d'appairage. Textes bornés.
+pub fn decode_pair(bytes: &[u8]) -> Option<PairInfo> {
+    if bytes.len() > MAX_PACKET || bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let p: PairPacket = serde_json::from_slice(bytes).ok()?;
+    let ok = |s: &str| s.len() <= 200 && s.chars().all(|c| !c.is_control());
+    (ok(&p.pair.url) && ok(&p.pair.code)).then_some(p.pair)
+}
+
+/// Changement d'état du lien avec le téléphone, pour les messages du HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Connected,
+    Disconnected,
+}
+
 /// Décode un paquet UDP. `None` si ce n'est pas du JSON valide du bon format.
 pub fn decode(bytes: &[u8]) -> Option<(u64, RemoteState)> {
     // serde accepterait aussi un tableau `[1,2]` pour une structure : on exige un objet.
@@ -91,6 +125,9 @@ pub struct Remote {
     socket: Option<UdpSocket>,
     last_seq: u64,
     last_rx: f32,
+    online: bool,
+    link: Option<Link>,
+    pub pair: Option<PairInfo>,
     pub state: RemoteState,
 }
 
@@ -104,6 +141,10 @@ impl Remote {
         self.last_seq = seq;
         self.last_rx = now;
         self.state = state;
+        if !self.online {
+            self.online = true;
+            self.link = Some(Link::Connected);
+        }
         true
     }
 
@@ -120,6 +161,22 @@ impl Remote {
     pub fn expire(&mut self, now: f32) {
         if now - self.last_rx > TIMEOUT_S && self.state != RemoteState::default() {
             self.state = RemoteState::default();
+        }
+        if self.online && now - self.last_rx > DISCONNECT_S {
+            self.online = false;
+            self.link = Some(Link::Disconnected);
+        }
+    }
+
+    /// Dernier changement d'état du lien, lu une seule fois.
+    pub fn take_link(&mut self) -> Option<Link> {
+        self.link.take()
+    }
+
+    /// Envoie un message au relais (état, vibrations). Sans relais, l'erreur est ignorée.
+    pub fn send_to_relay(&self, bytes: &[u8]) {
+        if let Some(socket) = &self.socket {
+            let _ = socket.send_to(bytes, ("127.0.0.1", RELAY_PORT));
         }
     }
 }
@@ -147,7 +204,9 @@ pub fn poll(time: Res<Time<Real>>, mut remote: ResMut<Remote>) {
         if !from.ip().is_loopback() {
             continue;
         }
-        if let Some((seq, state)) = decode(&buf[..n]) {
+        if let Some(pair) = decode_pair(&buf[..n]) {
+            remote.pair = Some(pair);
+        } else if let Some((seq, state)) = decode(&buf[..n]) {
             remote.accept(seq, state, now);
         }
     }
@@ -194,6 +253,24 @@ mod tests {
         assert!(!r.accept(5, RemoteState::default(), 1.1), "même numéro");
         assert_eq!(r.state.steer, 1.0);
         assert!(r.accept(6, RemoteState::default(), 1.2));
+    }
+
+    #[test]
+    fn link_messages_and_pair_info() {
+        let mut r = Remote::default();
+        assert_eq!(r.take_link(), None);
+        r.accept(1, RemoteState::default(), 0.0);
+        assert_eq!(r.take_link(), Some(Link::Connected));
+        r.accept(2, RemoteState::default(), 0.5);
+        assert_eq!(r.take_link(), None, "un seul message par connexion");
+        r.expire(0.5 + DISCONNECT_S - 0.1);
+        assert_eq!(r.take_link(), None);
+        r.expire(0.5 + DISCONNECT_S + 0.1);
+        assert_eq!(r.take_link(), Some(Link::Disconnected));
+        let ok = br#"{"pair":{"url":"https://192.168.1.2:8765/?c=ABCD2345","code":"ABCD2345"}}"#;
+        assert_eq!(decode_pair(ok).map(|p| p.code), Some("ABCD2345".into()));
+        assert!(decode_pair(br#"{"pair":{"url":"x\u0000","code":"y"}}"#).is_none());
+        assert!(decode_pair(b"{}").is_none());
     }
 
     #[test]

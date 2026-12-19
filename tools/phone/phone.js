@@ -67,7 +67,7 @@ visualViewport?.addEventListener('resize', layout);
 addEventListener('orientationchange', () => setTimeout(layout, 60));
 setInterval(layout, 500);
 
-// ---- Mode : à la main jusqu'à P54 (ensuite le jeu l'enverra) -----------------------------------
+// ---- Mode : celui du jeu ; toucher la pastille le change à la main, en secours ---------------
 const MODES = [['foot', 'À pied'], ['car', 'Voiture'], ['menu', 'Menu'], ['title', 'Titre'], ['dead', 'Mort']];
 let mode = 'foot';
 function setMode(m) {
@@ -79,7 +79,8 @@ function setMode(m) {
   releaseAll();
   if (m === 'car') drawWheel();
 }
-$('#mode').addEventListener('click', () => setMode(MODES[(MODES.findIndex((x) => x[0] === mode) + 1) % MODES.length][0]));
+let manual = false, gameMode = null;  // le choix à la main tient jusqu'à ce que le jeu change de mode
+$('#mode').addEventListener('click', () => { manual = true; setMode(MODES[(MODES.findIndex((x) => x[0] === mode) + 1) % MODES.length][0]); });
 
 // ---- Ce qui est tenu ---------------------------------------------------------------------------
 const held = new Set();
@@ -118,6 +119,7 @@ async function send() {
     else if (!r.ok) statusEl.textContent = 'Erreur ' + r.status;
     else {
       statusEl.textContent = '';
+      applyFeedback(await r.json().catch(() => null));
       ping = ping ? ping * 0.8 + (performance.now() - t0) * 0.2 : performance.now() - t0;
       $('#ping').textContent = Math.round(ping) + ' ms'; $('#ping').classList.toggle('bad', ping > 150);
     }
@@ -125,6 +127,24 @@ async function send() {
   inflight--;
 }
 setInterval(send, 33);
+
+// ---- Retour du jeu : mode, vie, étoiles, vitesse, vibrations (P54) ---------------------------
+const setGauge = (id, v) => { $(id).textContent = v === undefined ? '—' : v; };
+const flag = (el, v) => { el.classList.toggle('ready', v === true); el.classList.toggle('dim', v === false); };
+function applyFeedback(fb) {
+  if (!fb) return;
+  const s = fb.game ? fb.state : null;
+  if (!s) { // jeu absent : jauges vides, mode laissé tel quel
+    for (const id of ['#life-v', '#stars-v', '#speed-v']) setGauge(id); gameMode = null; return;
+  }
+  if (s.mode !== gameMode) { gameMode = s.mode; manual = false; }
+  if (!manual && s.mode !== mode) setMode(s.mode);
+  setGauge('#life-v', s.hp); setGauge('#stars-v', s.stars); setGauge('#speed-v', s.kmh);
+  if (s.mode === 'dead' && s.word) $('#banner-t').textContent = s.word;
+  flag($('#b-enter'), s.enter); flag($('#b-exit'), s.exit);
+  $('#b-weapon').innerHTML = s.weapon ? s.weapon + '<br><small>' + (s.ammo === undefined ? 'mains nues' : s.ammo + ' balles') + '</small>' : 'Arme<br><small>suivante</small>';
+  for (const pattern of fb.vibrate || []) buzz(pattern);
+}
 
 // ---- Boutons -----------------------------------------------------------------------------------
 // Lecture du regard : pixels de surface -> pixels de souris du jeu. Un glissé rapide va un peu plus

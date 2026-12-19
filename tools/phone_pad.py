@@ -26,6 +26,10 @@ from urllib.parse import parse_qs, urlparse
 # Réglages
 PORT = 8765
 GAME_PORT = 47821  # même valeur que GAME_PORT dans crates/game/src/input/remote.rs
+RELAY_PORT = 47822  # le jeu y envoie son état et ses vibrations (RELAY_PORT côté Rust)
+PAIR_EVERY_S = 5.0  # le relais annonce son adresse et son code au jeu (touche K)
+STATE_FRESH_S = 3.0  # un état plus vieux que ça : le jeu n'est plus là
+MAX_VIBRATIONS = 8
 TIMEOUT_S = 0.45  # sans paquet du téléphone : le relais envoie « tout relâché »
 MAX_BODY = 2048
 MAX_LOOK = 500
@@ -79,6 +83,40 @@ def build_packet(data, seq):
         "brake": round(clamp(data.get("brake"), 0, 1), 3),
         "btn": sorted({b for b in buttons[:MAX_BUTTONS] if isinstance(b, str) and b in BUTTONS}),
     }
+
+
+MODES = frozenset(["title", "menu", "foot", "car", "dead"])
+STATE_INTS = {"hp": 9999, "hpmax": 9999, "stars": 9, "kmh": 999, "ammo": 99999}
+STATE_BOOLS = ("exit", "enter")
+STATE_TEXTS = ("weapon", "word")
+
+
+def clean_state(raw):
+    """État envoyé par le jeu -> dict sûr pour la page : champs connus, bornés. None si invalide."""
+    if not isinstance(raw, dict) or raw.get("mode") not in MODES:
+        return None
+    out = {"mode": raw["mode"]}
+    for key, top in STATE_INTS.items():
+        v = raw.get(key)
+        if isinstance(v, int) and not isinstance(v, bool):
+            out[key] = max(0, min(top, v))
+    for key in STATE_BOOLS:
+        if isinstance(raw.get(key), bool):
+            out[key] = raw[key]
+    for key in STATE_TEXTS:
+        v = raw.get(key)
+        if isinstance(v, str):
+            out[key] = "".join(c for c in v if c.isprintable())[:40]
+    return out
+
+
+def clean_vibration(raw):
+    """Motif de vibration (ms, alternant vibre et pause) -> liste d'entiers bornés, ou None."""
+    if not isinstance(raw, list) or not 0 < len(raw) <= 8:
+        return None
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in raw):
+        return None
+    return [max(0, min(500, v)) for v in raw]
 
 
 def make_code():
@@ -159,6 +197,29 @@ class Pad:
         self.out_seq = 0  # numéros croissants vers le jeu, tous téléphones confondus
         self.last = 0.0
         self.idle = True
+        self.game_state = None  # dernier état du jeu (dict nettoyé)
+        self.game_at = 0.0
+        self.vibrations = []  # motifs en attente d'être livrés au téléphone
+
+    def feed(self, message):
+        """Message du jeu (déjà décodé en JSON) : état ou vibration."""
+        with self.lock:
+            if not isinstance(message, dict):
+                return
+            state = clean_state(message.get("state"))
+            if state:
+                self.game_state, self.game_at = state, time.monotonic()
+            pattern = clean_vibration(message.get("vibrate"))
+            if pattern and self.active is not None:
+                self.vibrations = (self.vibrations + [pattern])[-MAX_VIBRATIONS:]
+
+    def feedback(self):
+        """Ce que le téléphone reçoit en réponse à son POST : l'état du jeu et les vibrations en attente."""
+        with self.lock:
+            fresh = self.game_state is not None and time.monotonic() - self.game_at < STATE_FRESH_S
+            body = {"game": fresh, "state": self.game_state if fresh else None, "vibrate": self.vibrations}
+            self.vibrations = []
+            return body
 
     def apply(self, cid, phone_seq, data):
         """Rend 'ok', 'stale' (paquet plus vieux : ignoré) ou 'replaced' (un autre téléphone a pris la main)."""
@@ -242,7 +303,7 @@ def make_handler(pad, code):
                 return self.reply(400)
             if pad.apply(cid, seq, data) == "replaced":
                 return self.reply(409, b'{"replaced":true}', "application/json")
-            self.reply(200, b"{}", "application/json")
+            self.reply(200, json.dumps(pad.feedback(), separators=(",", ":")).encode(), "application/json")
 
     return Handler
 
@@ -254,10 +315,37 @@ class QuietServer(ThreadingHTTPServer):
         pass  # poignées de main TLS refusées, téléphones qui coupent : rien à dire
 
 
+def start_game_link(pad, send, relay_port, url, code):
+    """Écoute le jeu (UDP, boucle locale) et lui annonce l'adresse et le code d'appairage."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        listener.bind(("127.0.0.1", relay_port))
+    except OSError as e:
+        print(f"Retour du jeu désactivé : UDP 127.0.0.1:{relay_port} ({e})")
+    else:
+        def listen():
+            while True:
+                data = listener.recv(4096)
+                try:
+                    pad.feed(json.loads(data))
+                except ValueError:
+                    pass
+
+        threading.Thread(target=listen, daemon=True).start()
+
+    def announce():
+        while True:
+            send({"pair": {"url": url, "code": code}})
+            time.sleep(PAIR_EVERY_S)
+
+    threading.Thread(target=announce, daemon=True).start()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Relais manette téléphone pour MiniVilleAuto")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--game-port", type=int, default=GAME_PORT)
+    parser.add_argument("--relay-port", type=int, default=RELAY_PORT, help="port UDP où le jeu envoie son état")
     parser.add_argument("--dry-run", action="store_true", help="affiche les paquets au lieu de les envoyer")
     args = parser.parse_args()
 
@@ -280,6 +368,7 @@ def main():
     server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
 
     url = f"https://{ips[0]}:{args.port}/?c={code}"
+    start_game_link(pad, send, args.relay_port, url, code)
     print(f"Code d'appairage : {code}")
     print(f"Sur le téléphone (même Wi-Fi), ouvre : {url}")
     print("Le navigateur prévient que le certificat n'est pas reconnu : c'est normal (auto-signé), accepte.")

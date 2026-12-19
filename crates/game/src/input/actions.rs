@@ -38,6 +38,8 @@ pub enum Action {
     Rescue,
     Garage,
     Radio,
+    /// Panneau d'appairage du téléphone (adresse et code).
+    Pairing,
     DebugInspector,
     DebugGraph,
     DebugFps,
@@ -252,6 +254,14 @@ pub const TABLE: &[Binding] = &[
     ),
     b(A::Garage, Any, "Garage", &[K::KeyG], &[], &[]),
     b(A::Radio, Vehicle, "Radio", &[K::KeyQ], &[], &[]),
+    b(
+        A::Pairing,
+        Any,
+        "Appairer le téléphone",
+        &[K::KeyK],
+        &[],
+        &[],
+    ),
     b(
         A::DebugInspector,
         Any,
