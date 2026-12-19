@@ -30,7 +30,7 @@ const HAZARD_HEIGHT: f32 = 0.45;
 
 /// Alarme en cours : temps restant.
 #[derive(Component)]
-pub(super) struct Alarm {
+pub struct Alarm {
     left: f32,
 }
 

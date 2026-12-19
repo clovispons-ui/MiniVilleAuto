@@ -59,6 +59,8 @@ pub struct Props {
     pub chunks: HashMap<(i32, i32), MeshData>,
     /// Têtes des lampadaires, à part : leur matériau est émissif la nuit.
     pub heads: HashMap<(i32, i32), MeshData>,
+    /// Centre de chaque tête de lampadaire (m) : la source de lumière de la nuit (P61).
+    pub lamps: Vec<[f32; 3]>,
     pub lenses: Vec<Lens>,
 }
 
@@ -394,6 +396,8 @@ pub fn build(map: &MapFile) -> Props {
         if !blocked.in_building(p) {
             put(p, &|d| add_lamp_pole(d, p, toward));
             add_lamp_head(props.heads.entry(road_chunk_of(p)).or_default(), p, toward);
+            let at = lamp_frame(p, toward).at(0.0, 1.35);
+            props.lamps.push([at[0], LAMP_H - 0.05, at[1]]);
         }
     }
     for &p in &map.benches {

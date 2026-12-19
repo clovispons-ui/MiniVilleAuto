@@ -8,6 +8,7 @@ mod explosion;
 pub mod fleet;
 mod health;
 mod horn;
+mod lamps;
 mod parked;
 mod visual;
 
@@ -15,6 +16,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 pub use control::{Handling, VehicleTuning, nearest_road_point};
 use control::{nearest_road_dir, step_lateral, step_speed, yaw_rate};
+pub use parked::Alarm;
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,

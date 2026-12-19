@@ -119,6 +119,10 @@ impl Plugin for MapPlugin {
     }
 }
 
+/// Position de chaque tête de lampadaire (m) : lue par `world/lights.rs` pour poser les lumières de la nuit.
+#[derive(Resource, Default)]
+pub struct LampPosts(pub Vec<Vec3>);
+
 /// Matériaux que `world/` fait varier : émissifs de nuit (fenêtres, enseignes, lampadaires) et
 /// matériaux du sol qui se mouillent sous la pluie (avec leur couleur sèche).
 #[derive(Resource)]
@@ -588,6 +592,9 @@ fn spawn_map(
             NotShadowCaster,
         ));
     }
+    commands.insert_resource(LampPosts(
+        props.lamps.iter().map(|p| Vec3::from(*p)).collect(),
+    ));
     commands.insert_resource(LensMaterials(lens_mats));
     commands.insert_resource(NightLit {
         walls: wall.clone(),

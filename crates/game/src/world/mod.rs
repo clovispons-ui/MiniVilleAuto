@@ -1,10 +1,11 @@
 //! Monde (P30) : heure de la journée, soleil et lune, ciel, nuit (fenêtres, enseignes et
-//! lampadaires qui s'allument, phares), pluie aléatoire (traits autour de la caméra, sol mouillé).
+//! lampadaires qui s'allument), lumières de la nuit (`lights`), pluie aléatoire (traits autour de la caméra, sol mouillé).
 //!
 //! Le soleil reste la seule lumière à ombre ; la nuit il joue le rôle de la lune.
 //! Lancement : `--hour=22` fige l'heure, `--rain` force une pluie forte (mesures et captures).
 
 mod env;
+mod lights;
 mod look;
 mod sky;
 mod weather;
@@ -13,7 +14,7 @@ use bevy::light::NotShadowCaster;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 
-use crate::core::{DrivenBy, Pause, Player, TimeOfDay};
+use crate::core::{Pause, TimeOfDay};
 use crate::map::{NightLit, Quality, Sun, fog_end, hdr_on};
 pub use look::{LookSettings, vignette};
 pub use weather::Weather;
@@ -30,12 +31,6 @@ const WET_ROUGHNESS: f32 = 0.3;
 /// Les lumières s'allument quand la nuit dépasse `LIGHTS_ON_FROM` et sont pleines à `+ LIGHTS_RAMP`.
 const LIGHTS_ON_FROM: f32 = 0.3;
 const LIGHTS_RAMP: f32 = 0.5;
-/// Phares : activés à partir de ce niveau de nuit.
-const HEADLIGHTS_FROM: f32 = 0.25;
-const HEADLIGHT_INTENSITY: f32 = 800_000.0;
-const HEADLIGHT_RANGE: f32 = 45.0;
-/// Position des phares dans le repère de la voiture (avant = -Z) : écart latéral, hauteur, avance (m).
-const HEADLIGHT_POS: (f32, f32, f32) = (0.7, 0.75, 1.8);
 
 pub struct WorldPlugin;
 
@@ -44,9 +39,6 @@ pub struct WorldPlugin;
 struct Ambience {
     night: f32,
 }
-
-#[derive(Component)]
-struct Headlight(f32);
 
 #[derive(Component)]
 struct RainDrop {
@@ -82,22 +74,19 @@ impl Plugin for WorldPlugin {
             Weather::default()
         };
         look::plugin(app);
+        lights::plugin(app);
         env::plugin(app);
         app.insert_resource(weather)
             .register_type::<Weather>()
             .init_resource::<Ambience>()
-            .add_systems(Startup, (spawn_rain, spawn_headlights))
+            .add_systems(Startup, spawn_rain)
             .add_systems(
                 Update,
                 (advance_time, advance_weather).run_if(in_state(Pause::Running)),
             )
             .add_systems(
                 Update,
-                (
-                    apply_sky,
-                    (apply_night, apply_wet, update_headlights, update_rain),
-                )
-                    .chain(),
+                (apply_sky, (apply_night, apply_wet, update_rain)).chain(),
             );
     }
 }
@@ -168,7 +157,7 @@ fn apply_night(
     for (handle, color) in [
         (&lit.walls, LinearRgba::gray(1.1 * on)),
         (&lit.shops, LinearRgba::gray(1.2 * on)),
-        (&lit.lamps, LinearRgba::rgb(8.0, 6.0, 3.0) * on),
+        (&lit.lamps, LinearRgba::rgb(8.0, 3.7, 1.1) * on),
     ] {
         if let Some(mut m) = materials.get_mut(handle) {
             m.emissive = color;
@@ -194,53 +183,6 @@ fn apply_wet(
             let c = dry.to_srgba();
             m.base_color = Color::srgb(c.red * k, c.green * k, c.blue * k);
             m.perceptual_roughness = DRY_ROUGHNESS + (WET_ROUGHNESS - DRY_ROUGHNESS) * weather.rain;
-        }
-    }
-}
-
-fn spawn_headlights(mut commands: Commands) {
-    for side in [-1.0, 1.0] {
-        commands.spawn((
-            Name::new("Headlight"),
-            Headlight(side),
-            SpotLight {
-                intensity: HEADLIGHT_INTENSITY,
-                range: HEADLIGHT_RANGE,
-                color: Color::srgb(1.0, 0.95, 0.82),
-                outer_angle: 0.6,
-                inner_angle: 0.25,
-                shadow_maps_enabled: false,
-                ..default()
-            },
-            Transform::default(),
-            Visibility::Hidden,
-        ));
-    }
-}
-
-/// Deux spots sans ombre devant la voiture que conduit le joueur, allumés la nuit.
-fn update_headlights(
-    ambience: Res<Ambience>,
-    player: Single<Entity, With<Player>>,
-    cars: Query<(&DrivenBy, &Transform), Without<Headlight>>,
-    mut lights: Query<(&Headlight, &mut Transform, &mut Visibility)>,
-) {
-    let car = cars.iter().find(|(d, _)| d.0 == *player).map(|(_, t)| t);
-    let on = car.is_some() && ambience.night > HEADLIGHTS_FROM;
-    for (side, mut tf, mut vis) in &mut lights {
-        let want = if on {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != want {
-            *vis = want;
-        }
-        if let (true, Some(car)) = (on, car) {
-            let (x, y, z) = HEADLIGHT_POS;
-            tf.translation = car.translation + car.rotation * Vec3::new(side.0 * x, y, -z);
-            // Légèrement vers le bas : le faisceau éclaire la route, pas le ciel.
-            tf.rotation = car.rotation * Quat::from_rotation_x(-0.08);
         }
     }
 }

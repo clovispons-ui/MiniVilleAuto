@@ -18,6 +18,7 @@ use super::body::mesh::append;
 use super::body::spec::{BodySpec, KINDS};
 use super::body::wheel::{WheelMount, wheel_mounts};
 use super::catalog;
+use super::lamps::{self, LampPoints};
 use super::visual::{CarScene, Rig, Wheel};
 use crate::core::VehicleKind;
 use crate::map::MeshData;
@@ -149,6 +150,7 @@ struct Kind {
     /// Roues du niveau détaillé : (indice du matériau, maillage) du pneu, de la jante, du frein.
     wheel: Vec<(usize, Handle<Mesh>)>,
     mounts: [WheelMount; 4],
+    lamps: LampPoints,
 }
 
 /// Une pièce de la coque. Aux niveaux simple et moyen, tout ce qui n'est ni peinture, ni vitre,
@@ -238,12 +240,16 @@ fn merge_tinted(parts: impl Iterator<Item = (Slot, MeshData)>) -> MeshData {
 fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
     let mut body: [Vec<(Part, Handle<Mesh>)>; 3] = Default::default();
     let mut wheel = Vec::new();
+    let mut lamps = LampPoints::default();
     let mounts = wheel_mounts(&spec);
     let tyre = Color::srgb(0.03, 0.03, 0.03);
     let rim = Color::srgb(0.7, 0.72, 0.75);
     let brake = Color::srgb(0.25, 0.25, 0.27);
     for (lvl, parts) in body.iter_mut().enumerate() {
         let (b, w) = build_level(&spec, lvl);
+        if lvl == 1 {
+            lamps = lamps::from_body(&b, &spec);
+        }
         let mut add = |part: Part, data: MeshData| {
             if !data.is_empty() {
                 parts.push((part, meshes.add(to_mesh(data))));
@@ -285,6 +291,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
         body,
         wheel,
         mounts,
+        lamps,
     }
 }
 
@@ -366,6 +373,11 @@ impl Fleet {
     pub fn size(&self, body: usize) -> Vec3 {
         let s = &self.kinds[body].spec;
         Vec3::new(s.width, s.top(), s.length)
+    }
+
+    /// Emplacements des feux d'une fiche (repère de la fiche : avant +Z).
+    pub fn lamps(&self, body: usize) -> &LampPoints {
+        &self.kinds[body].lamps
     }
 
     /// Transform de la scène sous le corps physique : demi-tour (l'avant de la fiche est +Z, celui

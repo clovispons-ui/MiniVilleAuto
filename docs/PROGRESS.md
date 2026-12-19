@@ -68,7 +68,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P58 | Carrosserie | mergé (19/12/2026) |
 | P59 | Détails, habitacle, portes et roues | mergé (19/12/2026) |
 | P60 | Matériaux, niveaux de détail, remplacement des Kenney | mergé (19/12/2026) |
-| P61 | La nuit en vraie lumière | à faire |
+| P61 | La nuit en vraie lumière | mergé (19/12/2026) |
 | P62 | Enseignes, néons et écrans | à faire |
 | P63 | Route mouillée et pluie v2 | à faire |
 | P64 | Détails de rue | à faire |
@@ -1995,3 +1995,32 @@ Branche `p60-materiaux-kenney` (19/12/2026), mergée sur `main` en fast-forward.
 - Le métal est réglé à 0,35 faute de carte d'environnement ; à relever si elle revient.
 - Les portes restent fermées en jeu (pièces fondues dans la coque ; P74 les détachera).
 - Les feux sont éteints : la nuit, les voitures n'ont plus de phares jusqu'à P61.
+
+## P61 — La nuit en vraie lumière
+
+Branche `p61-nuit-lumieres` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- `world/lights.rs` (nouveau) : **réserve fixe de 24 lumières ponctuelles et 32 spots**, créée au démarrage et réattribuée à chaque image aux sources les plus proches de la caméra. Une source déjà en place garde sa place ; une nouvelle prend une place libre et démarre à 0 ; une source qui n'est plus voulue s'éteint en 0,35 s puis libère sa place : aucune lumière n'apparaît ni ne disparaît d'un coup. `Pool` (réserve avec fondu) et `nearest` (choix des plus proches) sont des fonctions pures testées.
+- **Lampadaires au sodium** `0xffb469` : leur position vient de `props::build` (`Props::lamps`, ressource `LampPosts`). Lumière ponctuelle de 1,4 million de lumens, portée 26 m, qui s'allume avec la nuit (`lights_on`, mêmes seuils que les têtes émissives). Les têtes émissives prennent la teinte sodium.
+- **Halos** : 96 sources de halo, chacune en 3 quads additifs (cœur très lumineux au-dessus de 1 pour nourrir le bloom, halo, voile). Les quads ont le même maillage et 5 teintes de matériau : Bevy les regroupe en lots. Le voile des lampadaires grossit avec la pluie. Chaque quad grossit un peu avec la distance, pour qu'on le voie de loin.
+- **Voitures**, par les emplacements des feux de P59 : `vehicle/lamps.rs` lit le centre des sommets de chaque emplacement de matériau sur le maillage (`Head`, `Tail`, `Brake`, `Reverse`, `Indicator`, gyrophare), côté gauche puis droit, pour les dix types (test de symétrie et de sens avant/arrière). Phares : un spot et un halo par côté ; veilleuses rouges la nuit ; **feux stop** au freinage (halos plus grands et lumière rouge derrière) ; **recul** (halos blancs) ; **clignotants** du côté où l'on braque au-delà de 0,45 (le trafic braque donc ses clignotants) ; **warnings** orange sur les deux côtés pendant une alarme (`Alarm`, désormais publique). Un halo n'est visible que depuis le côté du feu (`facing`). Les voitures garées et les épaves n'ont aucun feu.
+- **Gyrophares** : lumière ponctuelle rouge puis bleue (alternance à 2 Hz, en phase avec les matériaux de la rampe), portée 22 m, qui colore la route et les façades ; de jour comme de nuit.
+- **Faisceaux sous la pluie** : deux rubans en croix, à bords doux (texture), enfants de chaque spot ; ils s'élargissent avec l'intensité de la pluie et le fondu du phare.
+- Les deux spots « phares du joueur » de `world/mod.rs` disparaissent : le système général les remplace pour toutes les voitures.
+
+### Mesures (banc `--release`, Haute, 15 spots, sans erreur, `--hour=22`)
+
+- Moyennes : 43,2 à 55,0 fps (le plus bas : Activité (course) 43,2 ; Fusillade 44,4). Même banc de jour (P60) : 44,6 à 55,7. Le coût des lumières est donc de l'ordre de 0 à 3 fps.
+- Sous la pluie (`--hour=22 --rain`) : 44,2 à 54 fps. Draw calls (borne basse) : de 36 à 109 la nuit sans pluie contre 11 à 98 de jour ; 85 à 198 sous la pluie, car chaque lumière visible ajoute des passes. Avec le trafic plein : 323 à 389.
+- fmt, clippy `-D warnings`, 382 tests de jeu (+41 mapgen). Nouveaux : réserve (fondu entrant et sortant, places conservées, réserve pleine), choix des plus proches, fondu des lampadaires, clignotement, visibilité selon l'angle, emplacements des feux sur les dix types, et deux tests d'intégration de `gather` (de nuit : lampadaire, phares, stop, gyrophare ; de jour : seul le gyrophare). Le grep « ville » donne 1 ligne.
+- Captures regardées : flaques et halos orange sous les lampadaires, phares avec halos, faisceaux et reflets sur sol mouillé sous la pluie.
+
+### Limites
+
+- Je n'ai pas vu de voiture freiner ni de gyrophare en vraie partie : les captures du banc n'en contiennent pas (voitures garées, ou police trop loin). C'est couvert par les tests de `gather`, pas à l'œil. À regarder en jeu : voler une voiture la nuit, freiner, faire monter la recherche.
+- Les lampes des maillages de voiture (niveau détaillé) ne s'allument pas : tout passe par des halos et de vraies lumières, pas par l'émissif, car les matériaux de feux sont partagés entre toutes les voitures.
+- Les gyrophares éclairent sans ombre (les ombres restent réservées au soleil et à la lune).
+- Au-delà de 110 m, plus aucune source : les lampadaires lointains ne brillent pas (le brouillard les cacherait de toute façon).
+- Réglages à l'œil dans les constantes en haut de `lights.rs` (intensités, portées, tailles des halos, opacité des faisceaux).
