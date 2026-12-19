@@ -67,7 +67,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P57 | Lumière et ombres | mergé (19/12/2026) |
 | P58 | Carrosserie | mergé (19/12/2026) |
 | P59 | Détails, habitacle, portes et roues | mergé (19/12/2026) |
-| P60 | Matériaux, niveaux de détail, remplacement des Kenney | à faire |
+| P60 | Matériaux, niveaux de détail, remplacement des Kenney | mergé (19/12/2026) |
 | P61 | La nuit en vraie lumière | à faire |
 | P62 | Enseignes, néons et écrans | à faire |
 | P63 | Route mouillée et pluie v2 | à faire |
@@ -1955,3 +1955,43 @@ Branche `p59-details-habitacle` (19/12/2026), mergée sur `main` en fast-forward
 - Le niveau 2 dépasse 18 000 triangles par voiture (plus les 4 roues) : à ne montrer que de près (P60 choisit le niveau selon la distance).
 - Les portes arrière n'existent pas (trait seulement). Les feux sont des rectangles et des disques, pas des optiques dessinées. Les essuie-glaces sont des rubans.
 - Un cabriolet ou une porte « papillon » (`doorHinge: 'up'` du JS) n'est pas pris en charge.
+
+## P60 — Matériaux, niveaux de détail, remplacement des Kenney
+
+Branche `p60-materiaux-kenney` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- **Plus aucun Kenney sur les voitures** : `assets/models/cars/` est supprimé (et sa ligne dans `assets/CREDITS.md`), ainsi que `vehicle/model.rs` (`CarModel`) et `vehicle/paint.rs` (recoloration de `colormap.png`). Voitures garées, trafic, police, barrages, missions, concession et garage passent par le générateur de P58 et P59.
+- `vehicle/fleet.rs` (nouveau) : ressource `Fleet`, construite au démarrage. Les dix fiches sont embarquées (`include_str!`, un test les compare aux fichiers). Les maillages de chaque type et de chaque niveau sont créés **une fois**, puis partagés. `Fleet::scene` crée la scène d'une voiture, `Fleet::attach` l'accroche, `Fleet::size` donne le collider.
+- **Colliders mesurés sur la fiche** : largeur × hauteur totale (`top()`) × longueur. Les voitures sont donc plus grandes qu'avec le Car Kit (une berline passe de 1,95 × 3,25 m à 1,85 × 4,80 m). La police garde une constante `POLICE_SIZE` dont un test vérifie l'égalité avec `police.json`.
+- **Matériaux** : peinture vernie (`clearcoat` 1,0, `clearcoat_perceptual_roughness` 0,20), métallisée (`metallic` 0,35) ou non selon le nouveau champ `metallic` de la fiche (berline, sportive, SUV de luxe, course). Vitre teintée translucide, chrome, caoutchouc, plastique mat, habitacle aux couleurs de sommet. Les feux sont **éteints** (pas d'émissif ; P61 les allume). Le taxi garde son jaune et la police sa livrée noire et blanche. `repaint` n'existe plus : la repeinture de la carrosserie (P40) échange le matériau des pièces `PaintPart` parmi les 11 peintures de `catalog::palette()` (×2 : unie et métallisée).
+- **Niveaux de détail** (`VisibilityRange`, coupures nettes) : simple au-delà de 66 m, moyen de 20 à 66 m, détaillé en dessous de 20 m. Le niveau détaillé (portes fondues dans la coque, habitacle, quatre roues) **n'est créé qu'à moins de 24 m** et retiré à plus de 30 m (`update_detail`, fonction pure `detail_wanted`). Aux niveaux simple et moyen, les quatre roues sont fondues dans une pièce `Detail` aux couleurs de sommet avec tous les emplacements sans peinture ni vitre : 3 maillages par voiture au lieu de 15.
+- **Ombres** : seule la peinture (et le pneu détaillé) projette une ombre ; les autres pièces sont `NotShadowCaster`.
+- **Roues** : plus de nœuds glTF `wheel-*`. `Wheel` est créé par `Fleet`, avec le rayon de la fiche. Les points de contact arrière du rig et le capot (fumée, feu) viennent aussi de la fiche.
+- **Police** : le bandeau « POLICE » collé et les deux cubes de gyrophare disparaissent (`livery.rs` supprimé). La rampe et le texte viennent de la fiche. Rouge et bleu clignotent en alternance en changeant l'émissif de deux matériaux partagés (`Fleet::siren_red` et `siren_blue`), seulement quand l'état change.
+
+### Mesures (banc `--release`, Haute, 15 spots, sans erreur)
+
+| | avant P60 (P58) | 1re version P60 | version finale |
+|---|---|---|---|
+| Place Abel-Surchamp | 55,8 fps · 718 meshes visibles | 43,6 · 1 408 | 55,7 · 687 |
+| Quais | 50,9 · 1 547 | 39,7 · 2 819 | 52,6 · 1 392 |
+| Bord est | 45,6 · 1 666 | 40,2 · 3 337 | 52,3 · 1 489 |
+| Camionnette (trafic et voitures garées) | 52,8 · 1 111 | 38,4 · 2 029 | 50,0 · 1 052 |
+| Fusillade | 41,7 · 822 | — | 44,6 · 775 |
+| Intérieur banque | 50,4 · 37 | 37,8 · 490 | 45,6 · 37 |
+
+- La première version (une entité par emplacement et par niveau, 26 meshes visibles par voiture de loin) coûtait 10 à 12 fps : le banc l'a montré. La fusion et le détail à la demande ramènent le coût à 0 à 5 fps selon l'endroit (le plus bas : Intérieur banque, 45,6 contre 50,4 ; Fusillade monte de 41,7 à 44,6, à bruit près).
+- Draw calls (borne basse du banc) avec trafic plein : 306 à 315 sur les spots de voitures, comme avant (281 à 309).
+- Le banc mesure des meshes visibles, pas des triangles. Triangles d'une voiture : de loin 2 300 à 2 900 (niveaux simple, roues fondues comprises à +1 900), de 20 à 66 m 5 500 à 6 600 (+6 200), de près 18 000 à 24 000 (+12 000 pour les roues).
+- fmt, clippy `-D warnings` et 370 tests de jeu (+41 mapgen). Le grep « ville » donne 1 ligne.
+
+### Limites
+
+- Les voitures sont plus grandes que celles du Car Kit : les 72 places de stationnement du banc passent le test d'emprise, mais une rue étroite peut se remplir plus vite et le trafic frôle plus facilement les voitures garées. À jouer.
+- Les roues ne tournent qu'à moins de 24 m (fondues dans la coque au-delà) : à vérifier en conduisant.
+- Pas de reflets du ciel sur la peinture tant que la carte d'environnement reste désactivée (`--env`, voir P57) : le vernis ne se voit qu'avec le soleil et les lumières ponctuelles.
+- Le métal est réglé à 0,35 faute de carte d'environnement ; à relever si elle revient.
+- Les portes restent fermées en jeu (pièces fondues dans la coque ; P74 les détachera).
+- Les feux sont éteints : la nuit, les voitures n'ont plus de phares jusqu'à P61.

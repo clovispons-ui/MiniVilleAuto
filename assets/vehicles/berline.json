@@ -32,5 +32,6 @@
   "tail_bulge": 0.05,
   "b_pillar_z": -0.03,
   "side_glass_rear_z": -1.34,
-  "spokes": 10
+  "spokes": 10,
+  "metallic": true
 }

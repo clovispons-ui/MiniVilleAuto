@@ -234,7 +234,7 @@ fn manage_traffic(
     graph: Res<RoadGraph>,
     net: Res<Net>,
     map: Res<MapData>,
-    assets: Res<AssetServer>,
+    fleet: Res<crate::vehicle::fleet::Fleet>,
     mut rng: ResMut<GameRng>,
     player: PlayerQuery,
     driven: Query<(&DrivenBy, &Transform), Without<Player>>,
@@ -309,7 +309,7 @@ fn manage_traffic(
         }
         let (spec, paint) = civilian::random_car(chic, pos.into(), &mut rng);
         let next = pick_next(&graph, &net, &first, rng.next_f32());
-        let car = civilian::spawn(&mut commands, &assets, spec, paint, pos, dir);
+        let car = civilian::spawn(&mut commands, &fleet, spec, paint, pos, dir);
         commands.entity(car).insert((
             Traffic,
             TrafficAi {

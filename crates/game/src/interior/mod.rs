@@ -1174,6 +1174,7 @@ mod tests {
             .insert_resource(Money(1000))
             .add_message::<SaveNow>()
             .insert_resource(Doors(vec![site]))
+            .add_systems(Startup, crate::vehicle::fleet::setup_fleet)
             .add_systems(
                 Update,
                 (interact, garage::garage_keys, run_transition, show_prompt).chain(),

@@ -6,7 +6,7 @@ use mapgen::parking::{self, overlaps_building, parking_spots};
 
 use super::car_physics;
 use super::catalog::{self, SPECS};
-use super::paint::Paint;
+use super::fleet::Fleet;
 use crate::core::{
     CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Model, Parked, RoadGraph,
     Stolen, Vehicle, VehicleHealth, VehicleInput, XorShift64,
@@ -43,7 +43,7 @@ pub(super) fn spawn_parked(
     mut commands: Commands,
     map: Res<MapData>,
     graph: Res<RoadGraph>,
-    assets: Res<AssetServer>,
+    fleet: Res<Fleet>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -66,7 +66,7 @@ pub(super) fn spawn_parked(
         let spec = catalog::pick_spec(&SPECS, chic, rng.next_f32());
         let m = &SPECS[spec];
         let paint = catalog::pick_paint(m.brand, rng.next_f32(), rng.next_f32());
-        let size = m.model.size();
+        let size = fleet.size(m.body());
         let half = [size.x / 2.0, size.z / 2.0];
         let [x, z] = spot.pos;
         let near_spawn = Vec2::from(spot.pos).distance(Vec2::from(map.spawn)) < SPAWN_CLEARANCE;
@@ -93,7 +93,7 @@ pub(super) fn spawn_parked(
                     }
                 })
                 .id();
-        commands
+        let car = commands
             .spawn((
                 Name::new(m.full_name()),
                 Vehicle {
@@ -112,12 +112,8 @@ pub(super) fn spawn_parked(
                 Hazard(hazard),
             ))
             .add_child(hazard)
-            .with_children(|car| {
-                let mut scene = car.spawn(m.model.scene(&assets));
-                if m.paintable {
-                    scene.insert(Paint(paint));
-                }
-            });
+            .id();
+        fleet.attach(&mut commands, car, m.body(), paint);
         spawned += 1;
     }
     info!("catalogue : {kinds:?}");

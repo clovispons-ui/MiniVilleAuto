@@ -33,5 +33,6 @@
   "b_pillar_z": -0.25,
   "side_glass_rear_z": -0.45,
   "crease_deg": 22.0,
-  "spokes": 10
+  "spokes": 10,
+  "metallic": true
 }

@@ -2,7 +2,6 @@
 //! Données et tirages purs (sans ECS), testés ; `parked` et `paint` les appliquent.
 
 use super::control::Handling;
-use super::model::{self, CarModel};
 use crate::core::VehicleKind;
 
 /// Une marque inventée (aucun rapport avec un constructeur réel) et sa couleur signature (sRGB).
@@ -60,7 +59,6 @@ pub struct Spec {
     pub brand: usize,
     pub name: &'static str,
     pub kind: VehicleKind,
-    pub model: CarModel,
     /// Faux pour le taxi : il garde sa peinture jaune d'origine.
     pub paintable: bool,
     /// Prix de recel (€) : plus la voiture est rare, plus elle rapporte.
@@ -86,7 +84,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 0,
         name: "Pia",
         kind: VehicleKind::City,
-        model: model::HATCHBACK,
         paintable: true,
         value: 800,
         handling: handling(1.0, 1.0, 1.0, 1.0, 1.0),
@@ -97,7 +94,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 5,
         name: "Cité",
         kind: VehicleKind::City,
-        model: model::HATCHBACK,
         paintable: true,
         value: 900,
         handling: handling(1.0, 1.0, 1.0, 1.0, 1.0),
@@ -108,7 +104,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 1,
         name: "Altis",
         kind: VehicleKind::Sedan,
-        model: model::SEDAN,
         paintable: true,
         value: 1500,
         handling: handling(1.05, 0.95, 1.0, 1.0, 1.0),
@@ -119,7 +114,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 2,
         name: "Terra",
         kind: VehicleKind::Suv,
-        model: model::SUV,
         paintable: true,
         value: 2500,
         handling: handling(0.95, 0.9, 1.0, 0.9, 0.9),
@@ -130,7 +124,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 5,
         name: "Cité Taxi",
         kind: VehicleKind::Taxi,
-        model: model::TAXI,
         paintable: false,
         value: 1200,
         handling: handling(1.0, 1.0, 1.0, 1.0, 1.0),
@@ -141,7 +134,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 1,
         name: "Fret",
         kind: VehicleKind::Van,
-        model: model::VAN,
         paintable: true,
         value: 2000,
         handling: handling(0.85, 0.7, 0.9, 0.85, 0.8),
@@ -152,7 +144,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 2,
         name: "Cargo",
         kind: VehicleKind::Truck,
-        model: model::TRUCK,
         paintable: true,
         value: 3000,
         handling: handling(0.75, 0.55, 0.8, 0.75, 0.7),
@@ -163,7 +154,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 0,
         name: "Vela",
         kind: VehicleKind::Sports,
-        model: model::SPORTS,
         paintable: true,
         value: 6000,
         handling: handling(1.35, 1.5, 1.1, 1.2, 1.05),
@@ -174,7 +164,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 3,
         name: "Royal",
         kind: VehicleKind::LuxurySuv,
-        model: model::LUXURY_SUV,
         paintable: true,
         value: 8000,
         handling: handling(1.15, 1.2, 1.0, 1.0, 0.95),
@@ -185,7 +174,6 @@ pub const SPECS: [Spec; 10] = [
         brand: 4,
         name: "R1",
         kind: VehicleKind::Race,
-        model: model::RACE,
         paintable: true,
         value: 15000,
         handling: handling(1.6, 1.9, 1.2, 1.3, 1.1),
@@ -195,6 +183,11 @@ pub const SPECS: [Spec; 10] = [
 ];
 
 impl Spec {
+    /// Fiche de proportions (indice dans `fleet`) de ce modèle.
+    pub const fn body(&self) -> usize {
+        super::fleet::body_of(self.kind)
+    }
+
     /// « Aurelle Pia ».
     pub fn full_name(&self) -> String {
         format!("{} {}", BRANDS[self.brand].name, self.name)

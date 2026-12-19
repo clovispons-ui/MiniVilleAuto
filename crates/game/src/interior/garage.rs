@@ -26,7 +26,7 @@ const OUT_CLEARANCE: f32 = 3.0;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 pub(super) fn garage_keys(
     mut commands: Commands,
-    assets: Res<AssetServer>,
+    fleet: Res<crate::vehicle::fleet::Fleet>,
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     mut next_mode: ResMut<NextState<PlayerMode>>,
@@ -119,7 +119,7 @@ pub(super) fn garage_keys(
     if go && let Some(stored) = estate.take(def.id) {
         civilian::spawn(
             &mut commands,
-            &assets,
+            &fleet,
             stored.spec,
             stored.paint,
             at,

@@ -403,7 +403,7 @@ fn enter_step(
     mut current: ResMut<Current>,
     parked: Query<(Entity, &Transform, &Model), With<Parked>>,
     old_cars: Query<Entity, With<MissionCar>>,
-    assets: Res<AssetServer>,
+    fleet: Res<crate::vehicle::fleet::Fleet>,
     thug_assets: Option<Res<ThugAssets>>,
     spatial: SpatialQuery,
     mut rng: ResMut<GameRng>,
@@ -459,7 +459,7 @@ fn enter_step(
                 };
                 let paint = catalog::pick_paint(SPECS[spec].brand, rng.next_f32(), rng.next_f32());
                 let car =
-                    crate::vehicle::civilian::spawn(&mut commands, &assets, spec, paint, pos, dir);
+                    crate::vehicle::civilian::spawn(&mut commands, &fleet, spec, paint, pos, dir);
                 commands.entity(car).insert((
                     Parked,
                     MissionCar,

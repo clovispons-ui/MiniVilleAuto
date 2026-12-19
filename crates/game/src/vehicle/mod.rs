@@ -5,10 +5,9 @@ pub(crate) mod catalog;
 pub mod civilian;
 mod control;
 mod explosion;
+pub mod fleet;
 mod health;
 mod horn;
-pub mod model;
-mod paint;
 mod parked;
 mod visual;
 
@@ -31,13 +30,10 @@ pub struct VehiclePlugin;
 impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VehicleTuning>()
-            .init_resource::<paint::PaintCache>()
-            .add_observer(paint::apply_paint)
-            .add_observer(visual::rig_scene)
-            .add_systems(Startup, visual::setup_fx)
+            .add_systems(Startup, (visual::setup_fx, fleet::setup_fleet))
             .add_systems(
                 Update,
-                civilian::apply_repaint.run_if(in_state(AppState::Playing)),
+                (civilian::apply_repaint, fleet::update_detail).run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 Update,

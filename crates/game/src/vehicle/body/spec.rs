@@ -115,6 +115,9 @@ pub struct BodySpec {
     pub crease_deg: f32,
     #[serde(default)]
     pub cargo: Option<Cargo>,
+    /// Peinture métallisée (reflets plus marqués) ; sinon peinture unie.
+    #[serde(default)]
+    pub metallic: bool,
     /// Branches des jantes : 5, 6 ou 10 (alliage) ; 0 pour une roue en tôle (taxi, camions).
     #[serde(default = "default_spokes")]
     pub spokes: u8,
@@ -159,7 +162,6 @@ impl BodySpec {
         (front, front - self.wheelbase)
     }
     /// Hauteur totale : le toit, ou le dessus de la caisse d'un camion.
-    #[cfg(test)]
     pub fn top(&self) -> f32 {
         self.cargo.map_or(self.height, |c| self.height.max(c.top))
     }

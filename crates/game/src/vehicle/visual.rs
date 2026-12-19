@@ -7,15 +7,12 @@ use std::collections::VecDeque;
 use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use bevy::world_serialization::WorldInstanceReady;
 
 use super::health::{self, Condition};
 use crate::core::{GameRng, VehicleHealth, VehicleInput};
 
 // --- Réglages -------------------------------------------------------------------------------
 
-/// Rayon d'une roue du Car Kit avant mise à l'échelle (m).
-const WHEEL_RADIUS: f32 = 0.3;
 /// Braquage visuel maximal des roues avant (rad) et rapidité du volant (1/s).
 const MAX_WHEEL_STEER: f32 = 0.5;
 const STEER_RATE: f32 = 10.0;
@@ -62,7 +59,7 @@ pub fn wheel_steer_target(steer: f32) -> f32 {
 
 // --- Composants -----------------------------------------------------------------------------
 
-/// Marque la scène glTF d'une voiture (enfant du corps physique).
+/// Marque la scène visuelle d'une voiture (enfant du corps physique).
 #[derive(Component)]
 pub(super) struct CarScene;
 
@@ -87,6 +84,31 @@ pub(super) struct Rig {
     fire: f32,
 }
 
+impl Rig {
+    pub(super) fn car(&self) -> Entity {
+        self.car
+    }
+
+    pub(super) fn new(car: Entity, base: Transform, rear: [Vec3; 2], hood: Vec3) -> Self {
+        Self {
+            car,
+            base,
+            pitch: 0.0,
+            roll: 0.0,
+            window: 0.0,
+            prev: Vec2::ZERO,
+            a_long: 0.0,
+            a_right: 0.0,
+            rear,
+            last_mark: [None; 2],
+            hood,
+            smoke: 0.0,
+            damage_smoke: 0.0,
+            fire: 0.0,
+        }
+    }
+}
+
 #[derive(Component)]
 pub(super) struct Wheel {
     car: Entity,
@@ -95,6 +117,19 @@ pub(super) struct Wheel {
     spin: f32,
     angle: f32,
     rest: Quat,
+}
+
+impl Wheel {
+    pub(super) fn new(car: Entity, front: bool, radius: f32, rest: Quat) -> Self {
+        Self {
+            car,
+            front,
+            radius,
+            spin: 0.0,
+            angle: 0.0,
+            rest,
+        }
+    }
 }
 
 /// Bouffée de fumée ou de feu : montée, grossissement puis disparition (taille → 0).
@@ -144,64 +179,6 @@ pub(super) fn setup_fx(
         mark: meshes.add(Plane3d::default().mesh().size(0.26, 0.6)),
         mark_material,
         marks: VecDeque::new(),
-    });
-}
-
-// --- Branchement des scènes -----------------------------------------------------------------
-
-/// Scène de voiture chargée : repère ses roues (nœuds `wheel-*`) et prépare la carrosserie.
-pub(super) fn rig_scene(
-    ready: On<WorldInstanceReady>,
-    mut commands: Commands,
-    scenes: Query<(&ChildOf, &Transform), With<CarScene>>,
-    children: Query<&Children>,
-    nodes: Query<(&Name, &Transform)>,
-) {
-    let Ok((parent, root)) = scenes.get(ready.entity) else {
-        return;
-    };
-    let car = parent.parent();
-    let (mut rear, mut rear_n, mut front_z) = ([Vec3::ZERO; 2], 0, f32::MIN);
-    for e in children.iter_descendants(ready.entity) {
-        let Ok((name, tf)) = nodes.get(e) else {
-            continue;
-        };
-        if !name.starts_with("wheel-") {
-            continue;
-        }
-        let front = name.contains("front");
-        if front {
-            front_z = front_z.max(tf.translation.z);
-        } else if rear_n < 2 {
-            // Point de contact au sol : la roue est posée à y = 0 dans le fichier.
-            rear[rear_n] = root.transform_point(Vec3::new(tf.translation.x, 0.0, tf.translation.z));
-            rear_n += 1;
-        }
-        commands.entity(e).insert(Wheel {
-            car,
-            front,
-            radius: WHEEL_RADIUS * root.scale.x,
-            spin: 0.0,
-            angle: 0.0,
-            rest: tf.rotation,
-        });
-    }
-    let hood = root.transform_point(Vec3::new(0.0, 0.8, front_z.max(0.0) + 0.3));
-    commands.entity(ready.entity).insert(Rig {
-        car,
-        base: *root,
-        pitch: 0.0,
-        roll: 0.0,
-        window: 0.0,
-        prev: Vec2::ZERO,
-        a_long: 0.0,
-        a_right: 0.0,
-        rear,
-        last_mark: [None; 2],
-        hood,
-        smoke: 0.0,
-        damage_smoke: 0.0,
-        fire: 0.0,
     });
 }
 

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use super::car_physics;
 pub use super::catalog::Chic;
 use super::catalog::{self, SPECS};
-use super::paint::Paint;
+use super::fleet::{Fleet, PaintPart, SceneInfo};
 use crate::core::{MapData, Model, Vehicle, VehicleHealth, VehicleInput, XorShift64};
 
 /// Chic des quartiers : place, mairie, banques et quais (bords de l'eau, hors bords de zone).
@@ -54,7 +54,7 @@ pub fn random_car(chic: &Chic, pos: [f32; 2], rng: &mut XorShift64) -> (usize, u
 /// « trafic », « garée »…
 pub fn spawn(
     commands: &mut Commands,
-    assets: &AssetServer,
+    fleet: &Fleet,
     spec: usize,
     paint: usize,
     pos: Vec2,
@@ -62,61 +62,64 @@ pub fn spawn(
 ) -> Entity {
     let model = Model { spec, paint };
     let spec = &SPECS[spec];
-    let size = spec.model.size();
-    let mut car = commands.spawn((
-        Name::new(spec.full_name()),
-        Vehicle {
-            kind: spec.kind,
-            value: spec.value,
-        },
-        spec.handling,
-        model,
-        VehicleHealth::default(),
-        VehicleInput::default(),
-        Transform::from_xyz(pos.x, size.y / 2.0, pos.y)
-            .looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
-        Visibility::default(),
-        car_physics(size),
-    ));
-    car.with_children(|c| {
-        let mut scene = c.spawn(spec.model.scene(assets));
-        if spec.paintable {
-            scene.insert(Paint(paint));
-        }
-    });
-    car.id()
+    let size = fleet.size(spec.body());
+    let car = commands
+        .spawn((
+            Name::new(spec.full_name()),
+            Vehicle {
+                kind: spec.kind,
+                value: spec.value,
+            },
+            spec.handling,
+            model,
+            VehicleHealth::default(),
+            VehicleInput::default(),
+            Transform::from_xyz(pos.x, size.y / 2.0, pos.y)
+                .looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
+            Visibility::default(),
+            car_physics(size),
+        ))
+        .id();
+    fleet.attach(commands, car, spec.body(), paint);
+    car
 }
 
-/// Demande de repeinture, posée sur une voiture du catalogue (carrosserie, P40) : la scène
-/// peinte est remplacée par une neuve à la peinture demandée (indice dans la palette).
+/// Demande de repeinture, posée sur une voiture du catalogue (carrosserie, P40) : les pièces
+/// peintes reçoivent le matériau de la peinture demandée (indice dans la palette).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Repaint(pub usize);
 
 pub(super) fn apply_repaint(
     mut commands: Commands,
-    assets: Res<AssetServer>,
-    cars: Query<(Entity, &Model, &Repaint, Option<&Children>)>,
-    scenes: Query<(), With<super::visual::CarScene>>,
+    fleet: Res<Fleet>,
+    cars: Query<(Entity, &Model, &Repaint)>,
+    children: Query<&Children>,
+    mut parts: Query<&mut MeshMaterial3d<StandardMaterial>, With<PaintPart>>,
+    mut scenes: Query<&mut SceneInfo>,
 ) {
-    for (car, model, repaint, children) in &cars {
-        let spec = &SPECS[model.spec];
+    for (car, model, repaint) in &cars {
         commands.entity(car).remove::<Repaint>();
-        if !spec.paintable {
+        if !SPECS[model.spec].paintable {
             continue;
         }
-        for scene in children
-            .into_iter()
-            .flatten()
-            .filter(|c| scenes.contains(**c))
-        {
-            commands.entity(*scene).despawn();
+        let Some(metallic) = children
+            .iter_descendants(car)
+            .find_map(|e| scenes.get(e).ok().map(|s| s.metallic))
+        else {
+            continue;
+        };
+        let paint = fleet.repaint_material(repaint.0, metallic);
+        for e in children.iter_descendants(car) {
+            if let Ok(mut scene) = scenes.get_mut(e) {
+                scene.paint = paint.clone();
+            }
+            if let Ok(mut mat) = parts.get_mut(e) {
+                mat.0 = paint.clone();
+            }
         }
         commands.entity(car).insert(Model {
             spec: model.spec,
             paint: repaint.0,
-        });
-        commands.entity(car).with_children(|c| {
-            c.spawn((spec.model.scene(&assets), Paint(repaint.0)));
         });
     }
 }

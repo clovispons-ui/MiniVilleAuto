@@ -4,7 +4,6 @@
 
 pub mod ai;
 mod air;
-mod livery;
 mod officers;
 mod roadblock;
 pub mod rules;
@@ -22,10 +21,7 @@ use crate::core::{
 #[cfg(feature = "dev")]
 use crate::input::Action;
 use crate::vehicle::VehicleTuning;
-use crate::vehicle::model::POLICE as MODEL;
-use bevy::asset::RenderAssetUsages;
-use bevy::image::ImageSampler;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use crate::vehicle::fleet::{self, Fleet};
 
 /// Portée de la vue d'une police (m) : témoin d'un vol et « en vue » pour la recherche.
 const SIGHT_RANGE: f32 = 60.0;
@@ -65,12 +61,9 @@ const TELEPORT_AFTER: f32 = 10.0;
 /// Saut minimal (m) : assez loin pour quitter le coin où elle était coincée.
 const TELEPORT_MIN_DIST: f32 = 12.0;
 
-/// Voiture de police : dimensions (m), gyrophare (taille d'un feu, fréquence en Hz).
-const POLICE_SIZE: Vec3 = MODEL.size();
-const LIGHT_SIZE: Vec3 = Vec3::new(0.5, 0.2, 0.3);
-/// Bandeau « POLICE » sur chaque flanc : longueur (m), hauteur du centre (au-dessus du centre du corps).
-const LABEL_LEN: f32 = 1.6;
-const LABEL_Y: f32 = 0.05;
+/// Voiture de police : dimensions du collider (m), celles de `assets/vehicles/police.json`
+/// (un test le vérifie), et fréquence du gyrophare (Hz).
+const POLICE_SIZE: Vec3 = Vec3::new(1.85, 1.46, 4.8);
 const LIGHT_BLINK_HZ: f32 = 2.0;
 
 pub struct PolicePlugin;
@@ -83,7 +76,6 @@ impl Plugin for PolicePlugin {
         app.register_type::<Police>()
             .init_resource::<Arrest>()
             .init_resource::<SearchZone>()
-            .add_systems(OnEnter(AppState::Playing), setup_police_assets)
             .add_systems(
                 Update,
                 ram_police
@@ -145,21 +137,6 @@ pub struct SearchZone {
     last_seen: Option<Vec2>,
     /// Centre (`[x, z]`) et rayon (m) à dessiner, `None` s'il est en vue ou sans recherche.
     pub zone: Option<([f32; 2], f32)>,
-}
-
-/// Feu du gyrophare : `true` = rouge, `false` = bleu.
-#[derive(Component)]
-struct LightBar(bool);
-
-/// Mesh et matériaux partagés par toutes les voitures de police.
-#[derive(Resource)]
-struct PoliceAssets {
-    scene: Handle<WorldAsset>,
-    label: Handle<Mesh>,
-    label_mat: Handle<StandardMaterial>,
-    light: Handle<Mesh>,
-    red: Handle<StandardMaterial>,
-    blue: Handle<StandardMaterial>,
 }
 
 /// Ce que lit la police sur une voiture conduite : conducteur, position, vitesse.
@@ -321,56 +298,6 @@ fn update_wanted(
     }
 }
 
-/// Modèle, bandeau et matériaux de la police, créés une fois. Les feux sont émissifs (pas de vraie lumière).
-fn setup_police_assets(
-    mut commands: Commands,
-    server: Res<AssetServer>,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let mut light = |c: LinearRgba| {
-        materials.add(StandardMaterial {
-            base_color: Color::from(c),
-            emissive: c * 4.0,
-            unlit: true,
-            ..default()
-        })
-    };
-    let (red, blue) = (light(LinearRgba::RED), light(LinearRgba::BLUE));
-    commands.insert_resource(PoliceAssets {
-        scene: server.load(GltfAssetLabel::Scene(0).from_asset(MODEL.path)),
-        label: meshes.add(Rectangle::new(
-            LABEL_LEN,
-            LABEL_LEN * livery::HEIGHT as f32 / livery::WIDTH as f32,
-        )),
-        label_mat: materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(label_image())),
-            ..default()
-        }),
-        light: meshes.add(Cuboid::from_size(LIGHT_SIZE)),
-        red,
-        blue,
-    });
-}
-
-/// Texture du bandeau « POLICE », en pixels nets (filtrage au plus proche).
-fn label_image() -> Image {
-    let mut image = Image::new(
-        Extent3d {
-            width: livery::WIDTH,
-            height: livery::HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        livery::label_pixels(),
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::nearest();
-    image
-}
-
 /// Corps rigide d'une voiture de police : comme une voiture du joueur (voir
 /// `vehicle::car_physics`), mais sur la couche `Police`, et elle signale ses chocs.
 fn police_physics() -> impl Bundle {
@@ -399,41 +326,6 @@ fn police_physics() -> impl Bundle {
     )
 }
 
-/// Caisse, gyrophares et bandeaux « POLICE » d'une voiture de police (IA ou barrage).
-fn car_parts(assets: &PoliceAssets) -> impl Bundle {
-    let light = |red: bool, x: f32| {
-        (
-            LightBar(red),
-            Mesh3d(assets.light.clone()),
-            MeshMaterial3d(if red {
-                assets.red.clone()
-            } else {
-                assets.blue.clone()
-            }),
-            Transform::from_xyz(x, POLICE_SIZE.y / 2.0, 0.0),
-        )
-    };
-    // Un bandeau par flanc, face vers l'extérieur : vu de côté, le texte se lit à l'endroit.
-    let label = |side: f32| {
-        (
-            Mesh3d(assets.label.clone()),
-            MeshMaterial3d(assets.label_mat.clone()),
-            Transform::from_xyz(side * (POLICE_SIZE.x / 2.0 + 0.01), LABEL_Y, 0.0)
-                .with_rotation(Quat::from_rotation_y(side * std::f32::consts::FRAC_PI_2)),
-        )
-    };
-    children![
-        (
-            WorldAssetRoot(assets.scene.clone()),
-            MODEL.local_transform()
-        ),
-        light(true, -0.3),
-        light(false, 0.3),
-        label(1.0),
-        label(-1.0),
-    ]
-}
-
 /// Autant de polices IA que d'étoiles : une nouvelle au plus chaque `SPAWN_INTERVAL`, sur un nœud
 /// du graphe entre 120 et 220 m, derrière la caméra, relié au nœud du joueur.
 #[allow(clippy::too_many_arguments)]
@@ -443,7 +335,7 @@ fn spawn_police(
     wanted: Res<WantedLevel>,
     graph: Res<RoadGraph>,
     map: Res<MapData>,
-    assets: Res<PoliceAssets>,
+    fleet: Res<Fleet>,
     mut rng: ResMut<GameRng>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
@@ -505,17 +397,19 @@ fn spawn_police(
             continue;
         }
         let at = Vec3::new(pos.x, POLICE_SIZE.y / 2.0, pos.y);
-        commands.spawn((
-            Name::new("Police IA"),
-            Police,
-            PoliceAi::default(),
-            VehicleHealth::default(),
-            VehicleInput::default(),
-            Transform::from_translation(at).looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
-            Visibility::default(),
-            police_physics(),
-            car_parts(&assets),
-        ));
+        let car = commands
+            .spawn((
+                Name::new("Police IA"),
+                Police,
+                PoliceAi::default(),
+                VehicleHealth::default(),
+                VehicleInput::default(),
+                Transform::from_translation(at).looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
+                Visibility::default(),
+                police_physics(),
+            ))
+            .id();
+        fleet.attach(&mut commands, car, fleet::POLICE, 0);
         info!(
             "police : apparition au nœud {node} ({:.0}, {:.0}), à {:.0} m",
             pos.x,
@@ -736,15 +630,26 @@ fn arrest(
     }
 }
 
-/// Gyrophare : rouge et bleu s'allument tour à tour.
-fn blink_lights(time: Res<Time>, mut lights: Query<(&LightBar, &mut Visibility)>) {
+/// Gyrophare : rouge et bleu s'allument tour à tour. Les feux sont deux matériaux partagés par
+/// toutes les polices (`Fleet`) : on ne les modifie que quand l'état change.
+fn blink_lights(
+    time: Res<Time>,
+    fleet: Option<Res<Fleet>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut last: Local<Option<bool>>,
+) {
+    let Some(fleet) = fleet else { return };
     let red_on = ((time.elapsed_secs() * LIGHT_BLINK_HZ) as u32).is_multiple_of(2);
-    for (bar, mut vis) in &mut lights {
-        *vis = if bar.0 == red_on {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
+    if *last == Some(red_on) {
+        return;
+    }
+    *last = Some(red_on);
+    let glow = |on: bool, c: LinearRgba| if on { c * 4.0 } else { LinearRgba::BLACK };
+    if let Some(mut m) = materials.get_mut(&fleet.siren_red) {
+        m.emissive = glow(red_on, LinearRgba::new(1.0, 0.05, 0.05, 1.0));
+    }
+    if let Some(mut m) = materials.get_mut(&fleet.siren_blue) {
+        m.emissive = glow(!red_on, LinearRgba::new(0.05, 0.15, 1.0, 1.0));
     }
 }
 
@@ -777,7 +682,7 @@ fn spawn_test_police(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     cam: Single<&Transform, With<Camera3d>>,
-    assets: Res<PoliceAssets>,
+    fleet: Res<Fleet>,
 ) {
     const AHEAD: f32 = 15.0;
     const SIZE: Vec3 = POLICE_SIZE;
@@ -786,28 +691,27 @@ fn spawn_test_police(
     }
     let fwd = cam.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
     let pos = target_state(*player, &cars).0.with_y(SIZE.y / 2.0) + fwd * AHEAD;
-    commands.spawn((
-        Name::new("Police"),
-        Police,
-        Transform::from_translation(pos).looking_to(fwd, Vec3::Y),
-        Visibility::default(),
-        children![(
-            WorldAssetRoot(assets.scene.clone()),
-            MODEL.local_transform()
-        )],
-        RigidBody::Static,
-        Collider::cuboid(SIZE.x, SIZE.y, SIZE.z),
-        CollisionLayers::new(
-            GameLayer::Police,
-            [
-                GameLayer::Building,
-                GameLayer::Vehicle,
-                GameLayer::Player,
+    let car = commands
+        .spawn((
+            Name::new("Police"),
+            Police,
+            Transform::from_translation(pos).looking_to(fwd, Vec3::Y),
+            Visibility::default(),
+            RigidBody::Static,
+            Collider::cuboid(SIZE.x, SIZE.y, SIZE.z),
+            CollisionLayers::new(
                 GameLayer::Police,
-            ],
-        ),
-        CollisionEventsEnabled,
-    ));
+                [
+                    GameLayer::Building,
+                    GameLayer::Vehicle,
+                    GameLayer::Player,
+                    GameLayer::Police,
+                ],
+            ),
+            CollisionEventsEnabled,
+        ))
+        .id();
+    fleet.attach(&mut commands, car, fleet::POLICE, 0);
     info!("F4 : police posée en ({:.1}, {:.1})", pos.x, pos.z);
 }
 
@@ -816,6 +720,14 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+
+    /// La taille du collider de la police est celle de sa fiche.
+    #[test]
+    fn police_size_matches_the_sheet() {
+        let text = include_str!("../../../../assets/vehicles/police.json");
+        let spec = crate::vehicle::body::spec::BodySpec::parse(text).unwrap();
+        assert_eq!(POLICE_SIZE, Vec3::new(spec.width, spec.top(), spec.length));
+    }
 
     /// Un mur sur la couche `Building` coupe la vue ; une voiture non ; au-delà de 60 m, rien.
     #[test]

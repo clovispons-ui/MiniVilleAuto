@@ -9,10 +9,11 @@ use mapgen::parking::{ParkingSpot, overlaps_building};
 
 use super::officers::{OfficerAssets, spawn_officer};
 use super::rules::roadblocks_wanted;
-use super::{DrivenCar, POLICE_SIZE, PoliceAssets, ai, car_parts, target_state, xz};
+use super::{DrivenCar, POLICE_SIZE, ai, target_state, xz};
 use crate::core::{
     GameLayer, GameRng, GameSet, MapData, Player, Police, RoadGraph, VehicleHealth, WantedLevel,
 };
+use crate::vehicle::fleet::{self, Fleet};
 
 /// Distance (m) devant le joueur où l'on cherche un nœud, et demi-angle du cône (degrés).
 const AHEAD_RANGE: (f32, f32) = (90.0, 160.0);
@@ -51,7 +52,7 @@ fn manage_roadblocks(
     wanted: Res<WantedLevel>,
     graph: Res<RoadGraph>,
     map: Res<MapData>,
-    assets: Option<Res<PoliceAssets>>,
+    fleet: Option<Res<Fleet>>,
     officers: Option<Res<OfficerAssets>>,
     mut rng: ResMut<GameRng>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
@@ -72,7 +73,7 @@ fn manage_roadblocks(
         }
     }
     *wait -= time.delta_secs();
-    let (Some(assets), Some(officer_assets)) = (assets, officers) else {
+    let (Some(fleet), Some(officer_assets)) = (fleet, officers) else {
         return;
     };
     if count >= wanted_cars || *wait > 0.0 {
@@ -134,7 +135,7 @@ fn manage_roadblocks(
             continue;
         }
         for spot in &spots {
-            spawn_car(&mut commands, &assets, Vec2::from(spot.pos), across);
+            spawn_car(&mut commands, &fleet, Vec2::from(spot.pos), across);
         }
         let behind = at - along * OFFICER_BEHIND;
         spawn_officer(
@@ -154,22 +155,24 @@ fn manage_roadblocks(
 }
 
 /// Une voiture de barrage : immobile (corps statique), solide pour le joueur et les voitures.
-fn spawn_car(commands: &mut Commands, assets: &PoliceAssets, pos: Vec2, facing: Vec2) {
-    commands.spawn((
-        Name::new("Barrage"),
-        Roadblock,
-        Police,
-        VehicleHealth::default(),
-        Transform::from_xyz(pos.x, POLICE_SIZE.y / 2.0, pos.y)
-            .looking_to(Vec3::new(facing.x, 0.0, facing.y), Vec3::Y),
-        Visibility::default(),
-        RigidBody::Static,
-        Collider::cuboid(POLICE_SIZE.x, POLICE_SIZE.y, POLICE_SIZE.z),
-        CollisionLayers::new(
-            GameLayer::Police,
-            [GameLayer::Player, GameLayer::Vehicle, GameLayer::Police],
-        ),
-        CollisionEventsEnabled,
-        car_parts(assets),
-    ));
+fn spawn_car(commands: &mut Commands, fleet: &Fleet, pos: Vec2, facing: Vec2) {
+    let car = commands
+        .spawn((
+            Name::new("Barrage"),
+            Roadblock,
+            Police,
+            VehicleHealth::default(),
+            Transform::from_xyz(pos.x, POLICE_SIZE.y / 2.0, pos.y)
+                .looking_to(Vec3::new(facing.x, 0.0, facing.y), Vec3::Y),
+            Visibility::default(),
+            RigidBody::Static,
+            Collider::cuboid(POLICE_SIZE.x, POLICE_SIZE.y, POLICE_SIZE.z),
+            CollisionLayers::new(
+                GameLayer::Police,
+                [GameLayer::Player, GameLayer::Vehicle, GameLayer::Police],
+            ),
+            CollisionEventsEnabled,
+        ))
+        .id();
+    fleet.attach(commands, car, fleet::POLICE, 0);
 }

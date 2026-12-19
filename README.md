@@ -152,7 +152,7 @@ Sécurité : le relais est le seul programme exposé au Wi-Fi, en HTTPS et derri
 
 ## Crédits
 
-- Voitures et personnage : Kenney (Car Kit, Blocky Characters), CC0.
+- Personnage : Kenney (Blocky Characters), CC0. Les voitures sont générées par le code.
 - Sons : seth-m, Mxsmanic, erkanozan et squareal sur freesound.org, CC0.
 - Carte : contributeurs OpenStreetMap, IGN (BD TOPO®).
 - Moteur : Bevy ; physique : avian3d.

@@ -600,6 +600,6 @@ mod tests {
             lines.iter().all(|l| !l.contains(['★', 'œ', 'Œ'])),
             "{lines:?}"
         );
-        assert!(lines[0].starts_with("Car Kit 3.1"), "{}", lines[0]);
+        assert!(lines[0].starts_with("Blocky Characters"), "{}", lines[0]);
     }
 }

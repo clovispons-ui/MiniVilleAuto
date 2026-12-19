@@ -1,0 +1,620 @@
+//! Le parc de voitures générées par le code (P60) : à partir des dix fiches de `assets/vehicles/`,
+//! les maillages de chaque type et de chaque niveau de détail sont construits **une fois** au
+//! démarrage, puis partagés par toutes les voitures du jeu. Les matériaux (peinture vernie, vitre,
+//! chrome, caoutchouc…) le sont aussi : Bevy regroupe en un seul lot les voitures qui ont le même
+//! maillage et le même matériau, d'où une palette de peintures limitée.
+//!
+//! Repère : la voiture générée regarde vers +Z, son origine est au sol au centre de l'empreinte.
+//! Dans le jeu l'avant est -Z et le corps physique est centré sur son collider : la scène reçoit
+//! donc un demi-tour autour de Y et une descente de la demi-hauteur du collider.
+
+use bevy::camera::visibility::VisibilityRange;
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+
+use super::body::details::build_car;
+use super::body::loft::{BodyMesh, Slot};
+use super::body::mesh::append;
+use super::body::spec::{BodySpec, KINDS};
+use super::body::wheel::{WheelMount, wheel_mounts};
+use super::catalog;
+use super::visual::{CarScene, Rig, Wheel};
+use crate::core::VehicleKind;
+use crate::map::MeshData;
+use crate::map::to_mesh;
+
+// --- Réglages -------------------------------------------------------------------------------
+
+/// Distances de changement de niveau de détail (m) : détaillé en dessous de `NEAR`, moyen
+/// jusqu'à `FAR`, simple au-delà.
+pub const LOD_NEAR: f32 = 20.0;
+pub const LOD_FAR: f32 = 66.0;
+/// Les deux couches de vernis de la peinture : intensité et rugosité.
+const CLEARCOAT: f32 = 1.0;
+const CLEARCOAT_ROUGHNESS: f32 = 0.20;
+/// Métal d'une peinture métallisée : modéré, car sans carte d'environnement le métal pur est noir.
+const METALLIC_PAINT: f32 = 0.35;
+/// Jaune du taxi (sRGB) et blanc de la police (la livrée noire et blanche vient des sommets).
+const TAXI_YELLOW: [f32; 3] = [0.95, 0.72, 0.08];
+
+/// Indices des fiches dans `KINDS` (même ordre que le showroom).
+pub const CITY: usize = 0;
+pub const SEDAN: usize = 1;
+pub const SPORTS: usize = 2;
+pub const SUV: usize = 3;
+pub const LUXURY_SUV: usize = 4;
+pub const RACE: usize = 5;
+pub const TAXI: usize = 6;
+pub const POLICE: usize = 7;
+pub const VAN: usize = 8;
+pub const TRUCK: usize = 9;
+
+/// Les fiches sont embarquées dans le binaire, comme la police et la palette : rien à lire sur le
+/// disque. Un test vérifie qu'elles sont identiques aux fichiers.
+const SHEETS: [&str; 10] = [
+    include_str!("../../../../assets/vehicles/citadine.json"),
+    include_str!("../../../../assets/vehicles/berline.json"),
+    include_str!("../../../../assets/vehicles/sportive.json"),
+    include_str!("../../../../assets/vehicles/suv.json"),
+    include_str!("../../../../assets/vehicles/suv_luxe.json"),
+    include_str!("../../../../assets/vehicles/course.json"),
+    include_str!("../../../../assets/vehicles/taxi.json"),
+    include_str!("../../../../assets/vehicles/police.json"),
+    include_str!("../../../../assets/vehicles/camionnette.json"),
+    include_str!("../../../../assets/vehicles/camion.json"),
+];
+
+/// Fiche utilisée par un type de véhicule du catalogue.
+pub const fn body_of(kind: VehicleKind) -> usize {
+    match kind {
+        VehicleKind::City => CITY,
+        VehicleKind::Sedan => SEDAN,
+        VehicleKind::Suv => SUV,
+        VehicleKind::Police => POLICE,
+        VehicleKind::Sports => SPORTS,
+        VehicleKind::LuxurySuv => LUXURY_SUV,
+        VehicleKind::Race => RACE,
+        VehicleKind::Taxi => TAXI,
+        VehicleKind::Van => VAN,
+        VehicleKind::Truck => TRUCK,
+    }
+}
+
+// --- Matériaux ------------------------------------------------------------------------------
+
+/// Matériau d'un emplacement de la coque. La peinture (`Slot::Paint`) est traitée à part ; les
+/// feux sont **éteints** (P61 les allumera).
+pub fn slot_material(slot: Slot) -> StandardMaterial {
+    let plain = |c: [f32; 3], rough: f32| StandardMaterial {
+        base_color: Color::srgb(c[0], c[1], c[2]),
+        perceptual_roughness: rough,
+        ..default()
+    };
+    match slot {
+        Slot::Paint => plain([1.0, 1.0, 1.0], 0.4),
+        Slot::Glass => StandardMaterial {
+            base_color: Color::srgba(0.05, 0.07, 0.1, 0.42),
+            perceptual_roughness: 0.05,
+            reflectance: 0.9,
+            alpha_mode: AlphaMode::Blend,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        Slot::Trim => plain([0.035, 0.035, 0.04], 0.8),
+        Slot::Lens => plain([0.1, 0.02, 0.02], 0.12),
+        Slot::Head => plain([0.9, 0.9, 0.85], 0.1),
+        Slot::Drl => plain([0.9, 0.9, 0.9], 0.2),
+        Slot::Tail => plain([0.45, 0.03, 0.03], 0.2),
+        Slot::Brake => plain([0.55, 0.04, 0.04], 0.2),
+        Slot::Reverse => plain([0.75, 0.75, 0.75], 0.2),
+        Slot::Indicator => plain([0.7, 0.38, 0.05], 0.2),
+        Slot::Chrome => StandardMaterial {
+            metallic: 0.9,
+            ..plain([0.8, 0.82, 0.85], 0.2)
+        },
+        Slot::Matte => plain([0.02, 0.02, 0.022], 0.7),
+        Slot::Plate => plain([0.9, 0.88, 0.8], 0.5),
+        Slot::Decal => plain([0.92, 0.92, 0.95], 0.6),
+        // Habitacle : la couleur vient des sommets.
+        Slot::Interior => plain([1.0, 1.0, 1.0], 0.85),
+        Slot::SirenRed => plain([0.8, 0.05, 0.05], 0.2),
+        Slot::SirenBlue => plain([0.05, 0.1, 0.9], 0.2),
+        Slot::TaxiSign => plain([0.95, 0.85, 0.5], 0.3),
+    }
+}
+
+/// Peinture vernie de couleur `rgb` (sRGB 0-255), métallisée ou non.
+pub fn paint_material(rgb: [u8; 3], metallic: bool) -> StandardMaterial {
+    let c = rgb.map(|v| v as f32 / 255.0);
+    StandardMaterial {
+        base_color: Color::srgb(c[0], c[1], c[2]),
+        metallic: if metallic { METALLIC_PAINT } else { 0.0 },
+        perceptual_roughness: 0.35,
+        clearcoat: CLEARCOAT,
+        clearcoat_perceptual_roughness: CLEARCOAT_ROUGHNESS,
+        ..default()
+    }
+}
+
+// --- Le parc --------------------------------------------------------------------------------
+
+/// Les trois niveaux de détail d'un type : 0 simple, 1 moyen, 2 détaillé.
+struct Kind {
+    spec: BodySpec,
+    /// Par niveau : les pièces de la coque. Les portes du niveau détaillé sont fondues dans la
+    /// coque (P74 les détachera). Aux niveaux simple et moyen, les quatre roues sont fondues dans
+    /// la pièce `Detail` : à plus de 20 m, on ne voit ni leur rotation ni leur braquage.
+    body: [Vec<(Part, Handle<Mesh>)>; 3],
+    /// Roues du niveau détaillé : (indice du matériau, maillage) du pneu, de la jante, du frein.
+    wheel: Vec<(usize, Handle<Mesh>)>,
+    mounts: [WheelMount; 4],
+}
+
+/// Une pièce de la coque. Aux niveaux simple et moyen, tout ce qui n'est ni peinture, ni vitre,
+/// ni gyrophare ou enseigne est fondu en une seule pièce `Detail` aux couleurs de sommet : trois
+/// maillages par voiture au lieu d'une quinzaine (le banc de P60 l'a montré : un maillage de
+/// plus coûte un lot de dessin, deux fois avec les ombres).
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Slot(Slot),
+    Detail,
+}
+
+/// Emplacements qui gardent leur propre maillage aux niveaux simple et moyen.
+fn stays_apart(slot: Slot) -> bool {
+    matches!(
+        slot,
+        Slot::Paint | Slot::Glass | Slot::SirenRed | Slot::SirenBlue | Slot::TaxiSign
+    )
+}
+
+/// Couleur de sommet (linéaire) d'une couleur sRGB du matériau d'un emplacement.
+fn vertex_color(c: Color) -> [f32; 3] {
+    let l = c.to_linear();
+    [l.red, l.green, l.blue]
+}
+
+/// Maillages et matériaux de toutes les voitures du jeu.
+#[derive(Resource)]
+pub struct Fleet {
+    kinds: Vec<Kind>,
+    slots: Vec<Handle<StandardMaterial>>,
+    /// Par peinture de la palette : unie, métallisée.
+    paints: Vec<[Handle<StandardMaterial>; 2]>,
+    police_paint: Handle<StandardMaterial>,
+    taxi_paint: Handle<StandardMaterial>,
+    /// Pneu, jante, frein (niveau détaillé).
+    wheel_mats: [Handle<StandardMaterial>; 3],
+    /// Matériau des pièces fondues aux niveaux simple et moyen (couleurs de sommet).
+    detail: Handle<StandardMaterial>,
+    /// Feux du gyrophare, allumés tour à tour par la police.
+    pub siren_red: Handle<StandardMaterial>,
+    pub siren_blue: Handle<StandardMaterial>,
+}
+
+/// Peinture d'une voiture : à la repeinture (P40), on échange les matériaux de ces pièces.
+#[derive(Component)]
+pub(super) struct PaintPart;
+
+/// Ce qu'il faut savoir d'une scène pour créer son niveau détaillé à la demande.
+#[derive(Component)]
+pub(super) struct SceneInfo {
+    body: usize,
+    pub(super) paintable: bool,
+    pub(super) metallic: bool,
+    /// Peinture courante (change à la repeinture).
+    pub(super) paint: Handle<StandardMaterial>,
+    /// Entité qui porte le niveau détaillé, tant qu'il existe.
+    detail: Option<Entity>,
+}
+
+/// Maillages d'un type à un niveau : coque (portes fondues) et roue.
+fn build_level(spec: &BodySpec, lvl: usize) -> (BodyMesh, super::body::wheel::WheelMesh) {
+    let car = build_car(spec, lvl);
+    let mut body = car.body;
+    for door in car.doors {
+        for (slot, data) in door.mesh.into_parts() {
+            if !data.is_empty() {
+                append(&mut body[slot], &data, Mat4::IDENTITY, None);
+            }
+        }
+    }
+    (body, car.wheel)
+}
+
+/// Fond `parts` en un seul maillage ; chaque emplacement est teinté de la couleur de son
+/// matériau, sauf ceux qui ont déjà leurs couleurs de sommet (l'habitacle).
+fn merge_tinted(parts: impl Iterator<Item = (Slot, MeshData)>) -> MeshData {
+    let mut out = MeshData::default();
+    for (slot, data) in parts {
+        let own = !data.colors.is_empty();
+        let tint = vertex_color(slot_material(slot).base_color);
+        append(&mut out, &data, Mat4::IDENTITY, (!own).then_some(tint));
+    }
+    out
+}
+
+fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
+    let mut body: [Vec<(Part, Handle<Mesh>)>; 3] = Default::default();
+    let mut wheel = Vec::new();
+    let mounts = wheel_mounts(&spec);
+    let tyre = Color::srgb(0.03, 0.03, 0.03);
+    let rim = Color::srgb(0.7, 0.72, 0.75);
+    let brake = Color::srgb(0.25, 0.25, 0.27);
+    for (lvl, parts) in body.iter_mut().enumerate() {
+        let (b, w) = build_level(&spec, lvl);
+        let mut add = |part: Part, data: MeshData| {
+            if !data.is_empty() {
+                parts.push((part, meshes.add(to_mesh(data))));
+            }
+        };
+        if lvl == 2 {
+            for (slot, data) in b.into_parts() {
+                add(Part::Slot(slot), data);
+            }
+            wheel = [w.tyre, w.rim, w.brake]
+                .into_iter()
+                .enumerate()
+                .filter(|(_, d)| !d.is_empty())
+                .map(|(i, d)| (i, meshes.add(to_mesh(d))))
+                .collect();
+        } else {
+            let (apart, rest): (Vec<_>, Vec<_>) =
+                b.into_parts().partition(|(s, _)| stays_apart(*s));
+            for (slot, data) in apart {
+                add(Part::Slot(slot), data);
+            }
+            let mut detail = merge_tinted(rest.into_iter());
+            for m in &mounts {
+                let rot = if m.flip {
+                    Quat::from_rotation_y(std::f32::consts::PI)
+                } else {
+                    Quat::IDENTITY
+                };
+                let at = Mat4::from_rotation_translation(rot, m.pos);
+                for (d, c) in [(&w.tyre, tyre), (&w.rim, rim), (&w.brake, brake)] {
+                    append(&mut detail, d, at, Some(vertex_color(c)));
+                }
+            }
+            add(Part::Detail, detail);
+        }
+    }
+    Kind {
+        spec,
+        body,
+        wheel,
+        mounts,
+    }
+}
+
+/// Construit le parc au démarrage.
+pub(crate) fn setup_fleet(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let kinds = SHEETS
+        .iter()
+        .zip(KINDS)
+        .map(|(text, id)| {
+            let spec = BodySpec::parse(text).unwrap_or_else(|e| panic!("fiche {id} : {e}"));
+            build_kind(spec, &mut meshes)
+        })
+        .collect();
+    let slots = Slot::ALL
+        .iter()
+        .map(|s| materials.add(slot_material(*s)))
+        .collect();
+    let paints = catalog::palette()
+        .into_iter()
+        .map(|rgb| [false, true].map(|m| materials.add(paint_material(rgb, m))))
+        .collect();
+    let to_u8 = |c: [f32; 3]| c.map(|v| (v * 255.0).round() as u8);
+    let police_paint = materials.add(paint_material([255, 255, 255], false));
+    let taxi_paint = materials.add(paint_material(to_u8(TAXI_YELLOW), false));
+    let wheel_mats = [
+        StandardMaterial {
+            base_color: Color::srgb(0.03, 0.03, 0.03),
+            perceptual_roughness: 0.9,
+            ..default()
+        },
+        StandardMaterial {
+            base_color: Color::srgb(0.7, 0.72, 0.75),
+            metallic: 0.9,
+            perceptual_roughness: 0.3,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        StandardMaterial {
+            base_color: Color::srgb(0.25, 0.25, 0.27),
+            metallic: 0.8,
+            perceptual_roughness: 0.5,
+            ..default()
+        },
+    ]
+    .map(|m| materials.add(m));
+    let detail = materials.add(StandardMaterial {
+        perceptual_roughness: 0.6,
+        ..default()
+    });
+    commands.insert_resource(Fleet {
+        kinds,
+        slots,
+        paints,
+        police_paint,
+        taxi_paint,
+        wheel_mats,
+        detail,
+        siren_red: materials.add(slot_material(Slot::SirenRed)),
+        siren_blue: materials.add(slot_material(Slot::SirenBlue)),
+    });
+}
+
+/// Visibilité d'un niveau de détail (0 simple, 1 moyen, 2 détaillé).
+fn range(lvl: usize) -> VisibilityRange {
+    match lvl {
+        2 => VisibilityRange::abrupt(0.0, LOD_NEAR),
+        1 => VisibilityRange::abrupt(LOD_NEAR, LOD_FAR),
+        _ => VisibilityRange::abrupt(LOD_FAR, f32::MAX),
+    }
+}
+
+impl Fleet {
+    /// Dimensions du collider (largeur × hauteur × longueur, m) d'une fiche.
+    pub fn size(&self, body: usize) -> Vec3 {
+        let s = &self.kinds[body].spec;
+        Vec3::new(s.width, s.top(), s.length)
+    }
+
+    /// Transform de la scène sous le corps physique : demi-tour (l'avant de la fiche est +Z, celui
+    /// du jeu -Z) et descente de la demi-hauteur du collider (le corps est centré dessus).
+    pub fn scene_transform(&self, body: usize) -> Transform {
+        Transform::from_xyz(0.0, -self.size(body).y / 2.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI))
+    }
+
+    fn paint_handle(&self, body: usize, paint: usize) -> Handle<StandardMaterial> {
+        match body {
+            POLICE => self.police_paint.clone(),
+            TAXI => self.taxi_paint.clone(),
+            _ => {
+                let metallic = self.kinds[body].spec.metallic;
+                self.paints[paint % self.paints.len()][metallic as usize].clone()
+            }
+        }
+    }
+
+    /// Matériau de peinture `paint` (indice de la palette) pour une pièce de peinture existante.
+    pub(super) fn repaint_material(
+        &self,
+        paint: usize,
+        metallic: bool,
+    ) -> Handle<StandardMaterial> {
+        self.paints[paint % self.paints.len()][metallic as usize].clone()
+    }
+
+    /// Crée la scène de la voiture `car` (le corps physique) : coque aux niveaux simple et moyen
+    /// (selon la distance), et le rig de carrosserie. Le niveau détaillé (portes, habitacle, quatre
+    /// roues qui tournent et braquent) est ajouté par `update_detail` quand la caméra approche.
+    /// À l'appelant de poser la scène en enfant de `car`. `paint` est l'indice dans
+    /// `catalog::palette()` (ignoré par la police et le taxi).
+    pub fn scene(&self, commands: &mut Commands, car: Entity, body: usize, paint: usize) -> Entity {
+        let kind = &self.kinds[body];
+        let spec = &kind.spec;
+        let base = self.scene_transform(body);
+        let info = SceneInfo {
+            body,
+            paintable: !matches!(body, POLICE | TAXI),
+            metallic: spec.metallic,
+            paint: self.paint_handle(body, paint),
+            detail: None,
+        };
+        // Points de contact des roues arrière avec le sol et capot, dans le repère de la voiture.
+        let (z_front, z_rear) = spec.axles();
+        let rear = [kind.mounts[2], kind.mounts[3]]
+            .map(|m| base.transform_point(Vec3::new(m.pos.x, 0.0, z_rear)));
+        let hood = base.transform_point(Vec3::new(0.0, spec.nose_height, z_front + 0.3));
+        let root = commands
+            .spawn((
+                Name::new("Carrosserie"),
+                CarScene,
+                Rig::new(car, base, rear, hood),
+                base,
+                Visibility::default(),
+            ))
+            .id();
+        commands.entity(root).with_children(|scene| {
+            self.spawn_parts(scene, kind, 0, &info);
+            self.spawn_parts(scene, kind, 1, &info);
+        });
+        commands.entity(root).insert(info);
+        root
+    }
+
+    /// Les pièces de la coque d'un niveau, chacune avec sa plage de visibilité.
+    fn spawn_parts(
+        &self,
+        scene: &mut ChildSpawnerCommands,
+        kind: &Kind,
+        lvl: usize,
+        info: &SceneInfo,
+    ) {
+        let vis = range(lvl);
+        for (part, mesh) in &kind.body[lvl] {
+            let mat = match part {
+                Part::Detail => self.detail.clone(),
+                Part::Slot(Slot::Paint) => info.paint.clone(),
+                Part::Slot(Slot::SirenRed) => self.siren_red.clone(),
+                Part::Slot(Slot::SirenBlue) => self.siren_blue.clone(),
+                Part::Slot(s) => self.slots[*s as usize].clone(),
+            };
+            let mut e = scene.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(mat),
+                Transform::default(),
+                vis.clone(),
+            ));
+            if *part == Part::Slot(Slot::Paint) {
+                if info.paintable {
+                    e.insert(PaintPart);
+                }
+            } else {
+                // Seule la peinture projette l'ombre de la carrosserie : le reste coûterait un lot
+                // de dessin de plus dans chaque cascade d'ombres.
+                e.insert(NotShadowCaster);
+            }
+        }
+    }
+
+    /// Niveau détaillé d'une voiture : pièces de la coque et quatre roues (pivots `Wheel`).
+    fn spawn_detail(
+        &self,
+        commands: &mut Commands,
+        root: Entity,
+        car: Entity,
+        info: &SceneInfo,
+    ) -> Entity {
+        let kind = &self.kinds[info.body];
+        let spec = &kind.spec;
+        let set = commands
+            .spawn((
+                Name::new("Détail"),
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        commands.entity(root).add_child(set);
+        commands.entity(set).with_children(|scene| {
+            self.spawn_parts(scene, kind, 2, info);
+            for (i, mount) in kind.mounts.iter().enumerate() {
+                let rest = if mount.flip {
+                    Quat::from_rotation_y(std::f32::consts::PI)
+                } else {
+                    Quat::IDENTITY
+                };
+                scene
+                    .spawn((
+                        Name::new("Roue"),
+                        Wheel::new(car, i < 2, spec.wheel_radius, rest),
+                        Transform::from_translation(mount.pos).with_rotation(rest),
+                        Visibility::default(),
+                    ))
+                    .with_children(|w| {
+                        for (mat, mesh) in &kind.wheel {
+                            let mut e = w.spawn((
+                                Mesh3d(mesh.clone()),
+                                MeshMaterial3d(self.wheel_mats[*mat].clone()),
+                                Transform::default(),
+                                range(2),
+                            ));
+                            // Le pneu projette son ombre ; la jante et le frein non.
+                            if *mat != 0 {
+                                e.insert(NotShadowCaster);
+                            }
+                        }
+                    });
+            }
+        });
+        set
+    }
+
+    /// Crée la scène et l'accroche à `car`.
+    pub fn attach(&self, commands: &mut Commands, car: Entity, body: usize, paint: usize) {
+        let scene = self.scene(commands, car, body, paint);
+        commands.entity(car).add_child(scene);
+    }
+}
+
+/// Faut-il le niveau détaillé ? Il apparaît à `LOD_NEAR + DETAIL_ON` m et disparaît à
+/// `LOD_NEAR + DETAIL_OFF` m (l'écart évite de le créer et le détruire à chaque image).
+pub fn detail_wanted(distance: f32, has: bool) -> bool {
+    distance < LOD_NEAR + if has { DETAIL_OFF } else { DETAIL_ON }
+}
+const DETAIL_ON: f32 = 4.0;
+const DETAIL_OFF: f32 = 10.0;
+
+/// Crée ou retire le niveau détaillé des voitures selon leur distance à la caméra.
+pub(super) fn update_detail(
+    mut commands: Commands,
+    fleet: Res<Fleet>,
+    cam: Single<&GlobalTransform, With<Camera3d>>,
+    mut scenes: Query<(Entity, &GlobalTransform, &mut SceneInfo, &Rig)>,
+) {
+    let eye = cam.translation();
+    for (root, tf, mut info, rig) in &mut scenes {
+        if tf.translation() == Vec3::ZERO {
+            continue; // pas encore propagée : la position n'est pas celle de la voiture
+        }
+        let has = info.detail.is_some();
+        let wanted = detail_wanted(tf.translation().distance(eye), has);
+        if wanted == has {
+            continue;
+        }
+        if wanted {
+            let set = fleet.spawn_detail(&mut commands, root, rig.car(), &info);
+            info.detail = Some(set);
+        } else if let Some(set) = info.detail.take() {
+            commands.entity(set).despawn();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Les fiches embarquées sont celles du disque, dans l'ordre de `KINDS`.
+    #[test]
+    fn embedded_sheets_match_the_files() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/vehicles");
+        for (text, id) in SHEETS.iter().zip(KINDS) {
+            let disk = std::fs::read_to_string(root.join(format!("{id}.json"))).unwrap();
+            assert_eq!(*text, disk, "{id}");
+            BodySpec::parse(text).unwrap();
+        }
+    }
+
+    /// Chaque type du catalogue a une fiche, et les indices nommés visent la bonne.
+    #[test]
+    fn body_indices_name_the_right_sheets() {
+        for (i, id) in [
+            (CITY, "citadine"),
+            (SEDAN, "berline"),
+            (SPORTS, "sportive"),
+            (SUV, "suv"),
+            (LUXURY_SUV, "suv_luxe"),
+            (RACE, "course"),
+            (TAXI, "taxi"),
+            (POLICE, "police"),
+            (VAN, "camionnette"),
+            (TRUCK, "camion"),
+        ] {
+            assert_eq!(KINDS[i], id);
+        }
+        for spec in &catalog::SPECS {
+            assert!(spec.body() < KINDS.len());
+        }
+    }
+
+    /// Le collider mesure la fiche ; la scène est tournée vers -Z, ses roues au bas du collider.
+    #[test]
+    fn scene_sits_on_the_collider_bottom_and_faces_forward() {
+        let spec = BodySpec::parse(SHEETS[SEDAN]).unwrap();
+        let size = Vec3::new(spec.width, spec.top(), spec.length);
+        let tf = Transform::from_xyz(0.0, -size.y / 2.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI));
+        let nose = tf.transform_point(Vec3::new(0.0, 0.0, spec.z_front()));
+        assert!(nose.z < 0.0 && (nose.z + size.z / 2.0).abs() < 1e-4);
+        assert!((nose.y + size.y / 2.0).abs() < 1e-4);
+    }
+
+    /// Le niveau détaillé apparaît à 24 m et ne disparaît qu'à 30 m.
+    #[test]
+    fn detail_level_has_hysteresis() {
+        assert!(detail_wanted(10.0, false) && detail_wanted(10.0, true));
+        assert!(!detail_wanted(26.0, false) && detail_wanted(26.0, true));
+        assert!(!detail_wanted(31.0, true) && !detail_wanted(31.0, false));
+    }
+}
