@@ -58,7 +58,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P49 | Activités annexes | mergé (19/12/2026) |
 | P50 | Perf, playtest n°3, v2.0.0 | mergé (19/12/2026) — playtest n°3 et R4 restent à faire par l'humain |
 | Étape 0 (phase 3) | « OK merge » de `outil-manette-telephone`, puis de `phase3-plan` | fait (19/12/2026) |
-| P51 | Entrées unifiées | à faire |
+| P51 | Entrées unifiées | fait sur la branche `p51-entrees-unifiees` (19/12/2026), en attente du « OK merge » |
 | P52 | Relais téléphone v2 | à faire |
 | P53 | Page téléphone v2, le design | à faire |
 | P54 | Retour du jeu vers le téléphone, appairage en jeu | à faire |
@@ -123,6 +123,40 @@ Branche `outil-manette-telephone`, mergée le 19/12/2026. Le jeu n'est pas modif
 - Problèmes connus :
   - Le joystick est tout ou rien : le jeu ne lit que des touches.
   - La molette n'est pas gérée. Les armes passent par les boutons 1, 2 et 3.
+
+## P51 — Entrées unifiées
+
+Branche `p51-entrees-unifiees` (19/12/2026), en attente du « OK merge ».
+
+### Fait
+
+- Nouveau plugin `src/input/` : `actions.rs` (enum `Action`, contexte `Context`, `TABLE` : touches, boutons de souris et de manette, libellé), `rules.rs` (maths pures), `mod.rs` (lecture des appareils).
+- Les modules lisent `ButtonInput<Action>` (même API que pour les touches) et la ressource `Axes` (déplacement, regard souris et manette, molette, braquage, accélérateur, frein). Plus aucun `KeyCode`, `MouseButton` ni `AccumulatedMouse*` hors de `input/`.
+- Manette physique (gilrs, déjà compilé par Bevy) : stick gauche = marche et braquage analogiques, gâchettes = accélérateur et frein en voiture (tir et visée à pied), stick droit = regard, boutons dans le README. Le stick gauche simule aussi les flèches dans les menus.
+- `VehicleInput` reçoit les vrais axes (`throttle = gâchette droite - gauche`, `steer` = stick) ; le contrat de `core.rs` ne change pas. Le clavier donne toujours -1, 0 ou 1.
+- Conflit sur R réglé : le dépannage passe sur **U** (`Action::Rescue`), R reste libre pour le rechargement (P71). L'évènement de télémétrie `unstuck_R` devient `unstuck`.
+- Hors périmètre touché (signalé) : `player`, `vehicle`, `combat`, `interior`, `mission/runner.rs`, `hud` (menu, minimap, téléphone, banc), `map/debug.rs`, `police`, `audio/radio.rs`, `session/telemetry.rs`, `README.md`, `tools/package.sh`, `docs/PLAYTEST.md`. `core.rs` n'est pas modifié.
+
+### Réglages choisis
+
+- Zone morte radiale du stick 0,16 (remise à l'échelle) ; gâchettes : zone morte 0,06, appui à 0,3 ; stick droit : 1000 px/s à fond, Y × 0,68, courbe 1,8 ; le stick gauche presse une flèche au-delà de 0,5.
+- Les boutons de manette d'une action « à pied » ne comptent qu'à pied, ceux d'une action « en voiture » qu'au volant (la gâchette droite accélère ou tire, jamais les deux). Clavier et souris ne sont pas filtrés, comme avant.
+- Les appuis injectés à la main (banc, tests) ne sont pas relâchés par erreur : le plugin ne relâche que ce qu'un vrai appareil tenait.
+- Dernier appareil utilisé : ressource `LastDevice` (Clavier ou Manette), lue par les icônes d'aide plus tard (P75).
+
+### Vérifié
+
+- `cargo fmt`, `clippy -D warnings`, `cargo test --workspace` : 324 tests du jeu, dont les nouveaux (zone morte, gâchette, courbe et sens du regard, stick contre clavier, table sans doublon de touche dans un même contexte, une ligne par action, dépannage sur U).
+- Banc `--release --bench --no-vsync` : 15 spots sans erreur, 43 à 51 fps moyens (Fusillade 43,5 ; Voiture en feu 45,7 ; Quais 49,9 ; Carte entière 50,5), 49 à 360 draw calls.
+- Grep « ville » : 57 lignes (plafond respecté).
+
+### Reste et limites
+
+- Pas testé avec une vraie manette (aucune à disposition) : l'humain doit brancher une Xbox ou une PlayStation et vérifier le sens du regard, l'analogique et la gâchette.
+- Pas encore sur la manette : téléphone, choix des armes, radio, garage, passer une scène (clavier seulement) ; arrivent avec P71, P75 à P77.
+- La manette téléphone actuelle (uinput) simule des touches : elle marche toujours, mais en tout ou rien. P52 à P54 la remplacent.
+- Un stick incliné à moitié réduit aussi la vitesse de marche (avant : tout ou rien).
+- Dans les menus, W et S choisissent désormais aussi dans la boutique (avant : flèches seulement).
 
 ## P50 — Perf, playtest n°3, v2.0.0
 

@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use super::minimap::Waypoint;
 use crate::core::{AppState, GameSet};
+use crate::input::Action;
 use crate::interior::Inside;
 use crate::mission::{ActivityRequest, Kind, PhoneInfo, jobs};
 use crate::player::Cutscene;
@@ -122,17 +123,17 @@ fn setup(mut commands: Commands, mut phone: ResMut<Phone>) {
     ));
 }
 
-const DIGITS: [(KeyCode, u8); 5] = [
-    (KeyCode::Digit1, 1),
-    (KeyCode::Digit2, 2),
-    (KeyCode::Digit3, 3),
-    (KeyCode::Digit4, 4),
-    (KeyCode::Digit5, 5),
+const DIGITS: [(Action, u8); 5] = [
+    (Action::Slot1, 1),
+    (Action::Slot2, 2),
+    (Action::Slot3, 3),
+    (Action::Slot4, 4),
+    (Action::Slot5, 5),
 ];
 
 /// P ouvre ou ferme ; un chiffre valide fait son effet puis referme.
 fn use_phone(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     inside: Res<Inside>,
     cutscene: Res<Cutscene>,
     info: Res<PhoneInfo>,
@@ -144,7 +145,7 @@ fn use_phone(
         phone.open = false;
         return;
     }
-    if keys.just_pressed(KeyCode::KeyP) {
+    if keys.just_pressed(Action::Phone) {
         phone.open = !phone.open;
         return;
     }

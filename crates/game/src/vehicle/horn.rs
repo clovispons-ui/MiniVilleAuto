@@ -5,6 +5,7 @@ use bevy::audio::{AudioPlayer, Pitch, PlaybackSettings, Volume};
 use bevy::prelude::*;
 
 use crate::core::DrivenBy;
+use crate::input::Action;
 
 /// Les deux notes du klaxon (Hz) : une tierce à peu près, comme un klaxon de voiture.
 const NOTES: [f32; 2] = [420.0, 520.0];
@@ -18,12 +19,12 @@ pub(super) struct Horn;
 /// Démarre le klaxon à l'appui sur H dans une voiture, l'arrête au relâchement ou en descendant.
 pub(super) fn honk(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     driving: Query<(), With<DrivenBy>>,
     horns: Query<Entity, With<Horn>>,
     mut pitches: ResMut<Assets<Pitch>>,
 ) {
-    let want = !driving.is_empty() && keys.pressed(KeyCode::KeyH);
+    let want = !driving.is_empty() && keys.pressed(Action::Horn);
     if want && horns.is_empty() {
         for hz in NOTES {
             commands.spawn((

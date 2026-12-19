@@ -15,6 +15,8 @@ use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
 use bevy::light::NotShadowCaster;
 use bevy::pbr::Shadow;
 use bevy::prelude::*;
+
+use crate::input::Action;
 use bevy::render::render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases, ViewSortedRenderPhases};
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
@@ -298,7 +300,7 @@ fn run_bench(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 fn demo_cars(
     mut commands: Commands,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<Action>>,
     mut waypoint: ResMut<super::minimap::Waypoint>,
     bench: Res<Bench>,
     parked: Query<(Entity, &Transform), (With<crate::core::Parked>, Without<crate::core::Player>)>,
@@ -325,7 +327,7 @@ fn demo_cars(
     }
     if bench.spot == SPOT_SCENE && !done[SPOT_SCENE] {
         done[SPOT_SCENE] = true;
-        keys.press(KeyCode::KeyM); // referme la carte du spot précédent
+        keys.press(Action::Map); // referme la carte du spot précédent
         let missions = crate::mission::script::load_all();
         // Deux introductions bout à bout : la scène dure plus longtemps que la mesure.
         let mut lines = crate::mission::script::lines(&missions[1].intro);
@@ -366,9 +368,9 @@ fn demo_cars(
     waypoint.0.get_or_insert(BENCH_WAYPOINT);
     if bench.spot == SPOT_MAP && !done[SPOT_MAP] {
         done[SPOT_MAP] = true;
-        keys.press(KeyCode::KeyM);
-    } else if keys.pressed(KeyCode::KeyM) {
-        keys.release(KeyCode::KeyM);
+        keys.press(Action::Map);
+    } else if keys.pressed(Action::Map) {
+        keys.release(Action::Map);
     }
     let Some(&(_, _, target)) = SPOTS.get(bench.spot) else {
         return;

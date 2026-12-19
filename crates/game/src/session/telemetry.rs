@@ -15,6 +15,7 @@ use crate::core::{
     AppState, CarDelivered, CrimeCommitted, CrimeKind, DrivenBy, GameSet, Money, Player,
     PlayerBusted, SessionScore, Vehicle, WantedLevel,
 };
+use crate::input::Action;
 use crate::police::Arrest;
 
 /// Période des relevés de fps et de l'échantillon de progression (s).
@@ -141,7 +142,7 @@ fn begin(mut tel: ResMut<Telemetry>) {
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par source d'évènement
 fn record(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     money: Res<Money>,
     score: Res<SessionScore>,
     wanted: Res<WantedLevel>,
@@ -193,8 +194,8 @@ fn record(
     for _ in refused.read() {
         push(&mut tel, "delivery_refused", "");
     }
-    if keys.just_pressed(KeyCode::KeyR) {
-        push(&mut tel, "unstuck_R", "");
+    if keys.just_pressed(Action::Rescue) {
+        push(&mut tel, "unstuck", "");
     }
 
     tel.win_time += dt;

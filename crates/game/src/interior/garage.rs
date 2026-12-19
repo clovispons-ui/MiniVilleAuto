@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use super::{Doors, Flash, Inside, Prompt};
 use crate::core::{DrivenBy, Model, Player, PlayerMode, Vehicle, WantedLevel};
+use crate::input::Action;
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
 use crate::vehicle::catalog::SPECS;
@@ -26,7 +27,7 @@ const OUT_CLEARANCE: f32 = 3.0;
 pub(super) fn garage_keys(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     mut next_mode: ResMut<NextState<PlayerMode>>,
     doors: Res<Doors>,
@@ -43,7 +44,7 @@ pub(super) fn garage_keys(
     if inside.0.is_some() {
         return;
     }
-    let go = keys.just_pressed(KeyCode::KeyG);
+    let go = keys.just_pressed(Action::Garage);
     let car = driven.iter().find(|(_, d, ..)| d.0 == player.0);
     let me = match (mode.get(), car) {
         (PlayerMode::Driving, Some((.., tf, _))) => tf.translation,

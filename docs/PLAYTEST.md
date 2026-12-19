@@ -9,7 +9,7 @@
 | S10 | 1 ou 2 personnes | Build finale sur une machine propre : installation, lancement, crash, crédits visibles |
 | Playtest n°3, fin de la phase 2 (P50, v2.0.0) | 3 à 5 personnes, dont au moins 2 qui n'ont jamais vu le jeu | Monde libre : 20 min de jeu libre (§2 bis), mêmes observations et questions complétées (§3 et §4 bis). Les CSV et les notes alimentent le prompt R4 (réglages) |
 
-Mesures tirées des CSV de télémétrie (n°3 : la télémétrie ne relève ni missions ni activités ; elles se notent à la main) : temps avant le premier vol, nombre de poursuites, taux d'évasion, arrestations, livraisons, fps minimum et moyen, blocages (touche R).
+Mesures tirées des CSV de télémétrie (n°3 : la télémétrie ne relève ni missions ni activités ; elles se notent à la main) : temps avant le premier vol, nombre de poursuites, taux d'évasion, arrestations, livraisons, fps minimum et moyen, blocages (touche U).
 Mesures tirées des questions : notes de 1 à 5 (conduite, tension de la fuite, envie de rejouer) et reconnaissance des lieux.
 Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 
@@ -40,7 +40,7 @@ Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 | `pursuit_end` | `escaped` ou `busted` |
 | `delivery` | prix touché (€) |
 | `delivery_refused` | |
-| `unstuck_R` | |
+| `unstuck` | touche U (dépannage) |
 | `fps_sample` | `min=N` : fps de la pire image des 5 dernières secondes |
 | `progress` | échantillon toutes les 60 s : `money=… deliveries=… busts=… escapes=…` |
 | `session_end` | retour au menu principal, mêmes champs que `progress` |

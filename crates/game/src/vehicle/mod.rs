@@ -20,8 +20,9 @@ use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
     Player, Vehicle, VehicleCrash, VehicleHealth, VehicleInput,
 };
+use crate::input::{Action, Axes};
 
-/// Touche R : distance minimale du point d'arrivée aux murs invisibles (demi-longueur de
+/// Touche U : distance minimale du point d'arrivée aux murs invisibles (demi-longueur de
 /// voiture + marge), pour ne jamais atterrir sur un pont fermé ou contre le bord.
 const RESCUE_MARGIN: f32 = 2.5;
 pub struct VehiclePlugin;
@@ -59,7 +60,7 @@ impl Plugin for VehiclePlugin {
             .add_systems(OnEnter(AppState::Playing), parked::spawn_parked)
             .add_systems(
                 Update,
-                (keyboard_input, rescue)
+                (driver_input, rescue)
                     .in_set(GameSet::Input)
                     .run_if(in_state(AppState::Playing)),
             )
@@ -118,29 +119,21 @@ fn car_physics(size: Vec3) -> impl Bundle {
     )
 }
 
-/// ZQSD/WASD (touches physiques) et flèches → `VehicleInput`. Espace = frein à main.
-fn keyboard_input(
-    keys: Res<ButtonInput<KeyCode>>,
+/// Axes de la table d'actions (`input`) → `VehicleInput`. Clavier : -1, 0 ou 1 ; manette : stick
+/// gauche pour le braquage, gâchettes pour l'accélérateur et le frein, en analogique.
+fn driver_input(
+    axes: Res<Axes>,
+    keys: Res<ButtonInput<Action>>,
     mut cars: Query<&mut VehicleInput, With<DrivenBy>>,
 ) {
-    let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
-        keys.any_pressed(plus.iter().copied()) as i8 as f32
-            - keys.any_pressed(minus.iter().copied()) as i8 as f32
-    };
     for mut input in &mut cars {
-        input.throttle = axis(
-            &[KeyCode::KeyW, KeyCode::ArrowUp],
-            &[KeyCode::KeyS, KeyCode::ArrowDown],
-        );
-        input.steer = axis(
-            &[KeyCode::KeyD, KeyCode::ArrowRight],
-            &[KeyCode::KeyA, KeyCode::ArrowLeft],
-        );
-        input.handbrake = keys.pressed(KeyCode::Space);
+        input.throttle = (axes.throttle - axes.brake).clamp(-1.0, 1.0);
+        input.steer = axes.steer;
+        input.handbrake = keys.pressed(Action::Handbrake);
     }
 }
 
-/// Ce que la touche R lit et remet à zéro sur un corps (joueur ou voiture).
+/// Ce que la touche de dépannage (U) lit et remet à zéro sur un corps (joueur ou voiture).
 type RescueBody = (
     Entity,
     Option<&'static DrivenBy>,
@@ -156,12 +149,12 @@ type RescueBody = (
 /// téléportation pour avian (pas d'interpolation à travers la map) ; on écrit aussi
 /// `Position`/`Rotation` pour que la physique le voie tout de suite.
 fn rescue(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     map: Res<MapData>,
     player: Single<Entity, With<Player>>,
     mut bodies: Query<RescueBody>,
 ) {
-    if !keys.just_pressed(KeyCode::KeyR) {
+    if !keys.just_pressed(Action::Rescue) {
         return;
     }
     // La voiture conduite par le joueur, sinon le joueur à pied.
@@ -175,7 +168,7 @@ fn rescue(
     let here = [tf.translation.x, tf.translation.z];
     let accept = |q| crate::map::is_playable(&map, q, RESCUE_MARGIN);
     let Some(([x, z], [dx, dz])) = nearest_road_point(&map.roads, here, &accept) else {
-        warn!("R : aucun point de route jouable trouvé");
+        warn!("Touche de dépannage : aucun point de route jouable trouvé");
         return;
     };
     tf.translation = Vec3::new(x, tf.translation.y, z);

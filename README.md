@@ -61,7 +61,7 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`).
 | Monter dans une voiture, en descendre ; parler, entrer, acheter | E |
 | Frein à main | Espace |
 | Klaxon (en voiture) | H |
-| Se replacer sur la route si bloqué | R |
+| Se replacer sur la route si bloqué | U (R est réservée au rechargement, P71) |
 | Caméra | souris (clic dans la fenêtre pour capturer le curseur) |
 | Frapper (poing) / coup de pied | F ou clic gauche / X |
 | Choisir une arme | 1, 2, 3 (0 : mains nues) ou molette |
@@ -76,6 +76,27 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`).
 | Passer une scène de mission | E ou Espace |
 
 Dans les menus : flèches ou ZQSD pour choisir, Entrée pour valider, gauche/droite pour régler une option, Échap pour revenir. La souris marche aussi (survol et clic).
+
+### Manette physique (Xbox, PlayStation…)
+
+Branche-la, elle marche tout de suite. Les liaisons sont dans `crates/game/src/input/actions.rs`.
+
+| Action | Bouton |
+|---|---|
+| Marcher / braquer | stick gauche (analogique) |
+| Caméra | stick droit |
+| Accélérer / freiner, marche arrière | gâchette droite / gauche (en voiture) |
+| Tirer / viser | gâchette droite / gauche (à pied) |
+| Frein à main | A (croix bas) |
+| Monter, descendre, agir | Y (triangle) |
+| Frapper / coup de pied | X / B |
+| Courir (à pied) / klaxon (en voiture) | clic du stick gauche |
+| Se replacer sur la route | clic du stick droit |
+| Trousse de soins / vivre | L1 / R1 |
+| Pause / carte | Start / Select |
+| Menus | stick gauche ou croix pour choisir, A pour valider, B pour revenir |
+
+Pas encore sur la manette : téléphone, choix des armes, radio, garage (clavier seulement).
 
 ## Manette sur téléphone
 

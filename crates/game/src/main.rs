@@ -4,6 +4,7 @@ mod audio;
 mod combat;
 mod core;
 mod hud;
+mod input;
 mod interior;
 mod map;
 mod mission;
@@ -59,6 +60,7 @@ fn main() {
         FrameTimeDiagnosticsPlugin::default(),
         LogDiagnosticsPlugin::default(),
         core::CorePlugin,
+        input::InputPlugin,
         PhysicsPlugins::default(),
         map::MapPlugin,
         vehicle::VehiclePlugin,

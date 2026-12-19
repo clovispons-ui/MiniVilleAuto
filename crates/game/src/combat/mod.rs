@@ -17,6 +17,7 @@ use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameSet, Health, MapData, Money, Player,
     PlayerAction, PlayerMode, Pose, Vehicle, VehicleCrash, WantedLevel,
 };
+use crate::input::Action;
 use crate::interior::Inside;
 use crate::player::OrbitCamera;
 use crate::session::estate::Gear;
@@ -138,8 +139,7 @@ fn give_health(mut commands: Commands, player: Query<Entity, (With<Player>, With
 /// Avant de frapper : à pied, vivant, pas dans un intérieur, curseur capturé pour le clic.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn start_swing(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     inside: Res<Inside>,
     cursor: Single<&CursorOptions>,
@@ -155,12 +155,12 @@ fn start_swing(
         return;
     }
     // Avec une arme en main, le clic gauche tire (voir `guns`) : on frappe à la touche F.
-    let click = mouse.just_pressed(MouseButton::Left)
+    let click = keys.just_pressed(Action::Fire)
         && cursor.grab_mode == CursorGrabMode::Locked
         && equipped.0.is_none();
-    let (blow, pose) = if keys.just_pressed(KeyCode::KeyX) {
+    let (blow, pose) = if keys.just_pressed(Action::Kick) {
         (KICK, Pose::Kick)
-    } else if keys.just_pressed(KeyCode::KeyF) || click {
+    } else if keys.just_pressed(Action::Melee) || click {
         let left = rules::next_punch(swing.left_last);
         swing.left_last = left;
         (
@@ -182,7 +182,7 @@ fn start_swing(
 
 /// H : trousse de soins ; J : un vivre. Seulement à pied, vivant et blessé.
 fn use_items(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     action: Res<PlayerAction>,
     mut gear: ResMut<Gear>,
@@ -191,10 +191,10 @@ fn use_items(
     if *mode.get() != PlayerMode::OnFoot || action.pose == Pose::Down || health.hp >= health.max {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyH) && gear.medkits > 0 {
+    if keys.just_pressed(Action::Medkit) && gear.medkits > 0 {
         gear.medkits -= 1;
         health.hp = rules::healed(health.hp, health.max, MEDKIT_HEAL);
-    } else if keys.just_pressed(KeyCode::KeyJ) && gear.snacks > 0 {
+    } else if keys.just_pressed(Action::Snack) && gear.snacks > 0 {
         gear.snacks -= 1;
         health.hp = rules::healed(health.hp, health.max, SNACK_HEAL);
     }
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn items_heal_and_are_consumed() {
         let mut app = App::new();
-        app.insert_resource(ButtonInput::<KeyCode>::default())
+        app.insert_resource(ButtonInput::<Action>::default())
             .insert_resource(State::new(PlayerMode::OnFoot))
             .init_resource::<PlayerAction>()
             .insert_resource(Gear {
@@ -536,26 +536,26 @@ mod tests {
                 },
             ))
             .id();
-        let press = |app: &mut App, key: KeyCode| {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        let press = |app: &mut App, key: Action| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
             keys.release(key);
             keys.clear();
             keys.press(key);
             app.update();
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
             keys.release(key);
             keys.clear();
         };
-        press(&mut app, KeyCode::KeyH);
+        press(&mut app, Action::Medkit);
         assert_eq!(app.world().get::<Health>(player).map(|h| h.hp), Some(80.0));
         assert_eq!(app.world().resource::<Gear>().medkits, 0);
-        press(&mut app, KeyCode::KeyH);
+        press(&mut app, Action::Medkit);
         assert_eq!(
             app.world().get::<Health>(player).map(|h| h.hp),
             Some(80.0),
             "plus de trousse"
         );
-        press(&mut app, KeyCode::KeyJ);
+        press(&mut app, Action::Snack);
         assert_eq!(app.world().get::<Health>(player).map(|h| h.hp), Some(95.0));
         assert_eq!(app.world().resource::<Gear>().snacks, 0);
     }

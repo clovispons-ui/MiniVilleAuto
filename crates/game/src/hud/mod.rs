@@ -19,6 +19,8 @@ use fps::FpsWindow;
 
 use bevy::prelude::*;
 
+use crate::input::Action;
+
 /// Attribution obligatoire (ODbL, Licence Ouverte 2.0), affichée en permanence en jeu (cachée
 /// dans les menus, dont l'écran de crédits la détaille). ASCII : la police n'a pas « © ».
 const ATTRIBUTION: &str =
@@ -179,8 +181,8 @@ fn update_fps(
 }
 
 /// F3 : affiche ou cache l'overlay fps.
-fn toggle_fps(keys: Res<ButtonInput<KeyCode>>, mut roots: Query<&mut Visibility, With<FpsRoot>>) {
-    if keys.just_pressed(KeyCode::F3) {
+fn toggle_fps(keys: Res<ButtonInput<Action>>, mut roots: Query<&mut Visibility, With<FpsRoot>>) {
+    if keys.just_pressed(Action::DebugFps) {
         for mut vis in &mut roots {
             *vis = match *vis {
                 Visibility::Hidden => Visibility::Inherited,
@@ -192,8 +194,8 @@ fn toggle_fps(keys: Res<ButtonInput<KeyCode>>, mut roots: Query<&mut Visibility,
 
 /// F1 : affiche ou cache l'inspecteur (feature `dev`).
 #[cfg(feature = "dev")]
-fn toggle_inspector(keys: Res<ButtonInput<KeyCode>>, mut show: ResMut<ShowInspector>) {
-    if keys.just_pressed(KeyCode::F1) {
+fn toggle_inspector(keys: Res<ButtonInput<Action>>, mut show: ResMut<ShowInspector>) {
+    if keys.just_pressed(Action::DebugInspector) {
         show.0 = !show.0;
     }
 }

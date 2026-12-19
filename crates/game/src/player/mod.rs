@@ -8,7 +8,6 @@ pub mod logic;
 use std::time::Duration;
 
 use avian3d::prelude::*;
-use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
@@ -20,6 +19,7 @@ use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
     Player, PlayerAction, PlayerBusted, PlayerMode, Pose, RoadGraph, Stolen, Traffic, Vehicle,
 };
+use crate::input::{Action, Axes};
 use crate::interior::shop::OUTFITS;
 use crate::session::estate::Gear;
 
@@ -482,15 +482,11 @@ fn capture_cursor(mut cursor: Single<&mut CursorOptions>) {
 }
 
 /// Échap libère le curseur (et ouvre la pause, voir `hud::menu`) ; un clic gauche le recapture.
-fn cursor_toggle(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    mut cursor: Single<&mut CursorOptions>,
-) {
-    if keys.just_pressed(KeyCode::Escape) {
+fn cursor_toggle(keys: Res<ButtonInput<Action>>, mut cursor: Single<&mut CursorOptions>) {
+    if keys.just_pressed(Action::Pause) {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
-    } else if mouse.just_pressed(MouseButton::Left) {
+    } else if keys.just_pressed(Action::Pick) {
         cursor.visible = false;
         cursor.grab_mode = CursorGrabMode::Locked;
     }
@@ -498,7 +494,8 @@ fn cursor_toggle(
 
 /// Marche relative à la caméra : on écrit directement la vitesse (pas de force).
 fn walk(
-    keys: Res<ButtonInput<KeyCode>>,
+    axes: Res<Axes>,
+    keys: Res<ButtonInput<Action>>,
     cam: Res<OrbitCamera>,
     action: Res<PlayerAction>,
     mut player: Single<&mut LinearVelocity, With<Player>>,
@@ -507,36 +504,27 @@ fn walk(
         player.0 = Vec3::ZERO; // hors service : on ne bouge plus
         return;
     }
-    let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
-        keys.any_pressed(plus.iter().copied()) as i8 as f32
-            - keys.any_pressed(minus.iter().copied()) as i8 as f32
-    };
-    let input = Vec2::new(
-        axis(
-            &[KeyCode::KeyD, KeyCode::ArrowRight],
-            &[KeyCode::KeyA, KeyCode::ArrowLeft],
-        ),
-        axis(
-            &[KeyCode::KeyW, KeyCode::ArrowUp],
-            &[KeyCode::KeyS, KeyCode::ArrowDown],
-        ),
-    );
-    let speed = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+    let speed = if keys.pressed(Action::Sprint) {
         SPRINT_SPEED
     } else {
         WALK_SPEED
     };
-    player.0 = walk_velocity(input, cam.yaw, speed);
+    // Stick incliné à moitié : on marche à moitié de la vitesse.
+    player.0 = walk_velocity(
+        axes.movement,
+        cam.yaw,
+        speed * axes.movement.length().min(1.0),
+    );
 }
 
 /// E à pied : demande à monter dans le véhicule le plus proche, à moins de `ENTER_RANGE`.
 fn request_enter(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     player: Single<&Transform, With<Player>>,
     cars: Query<(Entity, &Transform, &LinearVelocity, Has<Traffic>), With<Vehicle>>,
     mut out: MessageWriter<EnterVehicleRequest>,
 ) {
-    if !keys.just_pressed(KeyCode::KeyE) {
+    if !keys.just_pressed(Action::Interact) {
         return;
     }
     let flat = |t: &Transform| t.translation.with_y(0.0);
@@ -555,14 +543,14 @@ fn request_enter(
 /// E en voiture : si elle roule à moins de `EXIT_MAX_SPEED`, descend côté gauche, sinon droit,
 /// si la place est libre (test de recouvrement de la capsule). Sinon refus dans le log.
 fn request_exit(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     cars: Query<(Entity, &DrivenBy, &Transform, &LinearVelocity), Without<Player>>,
     mut player: Single<(Entity, &mut Transform), With<Player>>,
     spatial: SpatialQuery,
     mut out: MessageWriter<ExitVehicleRequest>,
 ) {
-    if *mode.get() != PlayerMode::Driving || !keys.just_pressed(KeyCode::KeyE) {
+    if *mode.get() != PlayerMode::Driving || !keys.just_pressed(Action::Interact) {
         return;
     }
     let Some((car, _, tf, vel)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) else {
@@ -665,7 +653,7 @@ fn on_busted(
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn orbit_camera(
     time: Res<Time>,
-    mouse: Res<AccumulatedMouseMotion>,
+    axes: Res<Axes>,
     sensitivity: Res<MouseSensitivity>,
     cursor: Single<&CursorOptions>,
     mut orbit: ResMut<OrbitCamera>,
@@ -678,7 +666,12 @@ fn orbit_camera(
 ) {
     let dt = time.delta_secs();
     let captured = cursor.grab_mode != CursorGrabMode::None;
-    let delta = if captured { mouse.delta } else { Vec2::ZERO };
+    let mouse = if captured {
+        axes.look_mouse
+    } else {
+        Vec2::ZERO
+    };
+    let delta = mouse + axes.look_pad;
     let k = CAM_SENSITIVITY * sensitivity.0;
     orbit.yaw -= delta.x * k;
     orbit.pitch = (orbit.pitch + delta.y * k).clamp(PITCH_MIN, PITCH_MAX);
@@ -764,12 +757,12 @@ mod tests {
     }
 
     fn press_e(app: &mut App) {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
         keys.clear();
-        keys.press(KeyCode::KeyE);
+        keys.press(Action::Interact);
         app.update(); // `just_pressed` ne vaut que pour cette image (comme en jeu)
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.release(KeyCode::KeyE);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
+        keys.release(Action::Interact);
         keys.clear();
         for _ in 0..3 {
             app.update();
@@ -797,7 +790,7 @@ mod tests {
         .init_state::<PlayerMode>()
         .add_message::<EnterVehicleRequest>()
         .add_message::<ExitVehicleRequest>()
-        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<Action>>()
         .add_systems(
             Update,
             (

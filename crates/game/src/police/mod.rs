@@ -19,6 +19,8 @@ use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Player,
     PlayerBusted, Police, RoadGraph, VehicleHealth, VehicleInput, WantedLevel,
 };
+#[cfg(feature = "dev")]
+use crate::input::Action;
 use crate::vehicle::VehicleTuning;
 use crate::vehicle::model::POLICE as MODEL;
 use bevy::asset::RenderAssetUsages;
@@ -749,14 +751,14 @@ fn blink_lights(time: Res<Time>, mut lights: Query<(&LightBar, &mut Visibility)>
 /// F2 (dev) : dessine le chemin courant de chaque police IA (même touche que le graphe de `map`).
 #[cfg(feature = "dev")]
 fn draw_police_paths(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     cops: Query<&PoliceAi>,
     mut show: Local<bool>,
     mut gizmos: Gizmos,
 ) {
     const Y: f32 = 0.6;
     const COLOR: Color = Color::srgb(0.2, 0.6, 1.0);
-    if keys.just_pressed(KeyCode::F2) {
+    if keys.just_pressed(Action::DebugGraph) {
         *show = !*show;
     }
     if !*show {
@@ -770,7 +772,7 @@ fn draw_police_paths(
 /// F4 (dev) : voiture de police (modèle seul), immobile, à 15 m devant la caméra.
 #[cfg(feature = "dev")]
 fn spawn_test_police(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mut commands: Commands,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
@@ -779,7 +781,7 @@ fn spawn_test_police(
 ) {
     const AHEAD: f32 = 15.0;
     const SIZE: Vec3 = POLICE_SIZE;
-    if !keys.just_pressed(KeyCode::F4) {
+    if !keys.just_pressed(Action::DebugPolice) {
         return;
     }
     let fwd = cam.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);

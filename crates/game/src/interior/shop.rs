@@ -13,6 +13,7 @@ use super::venues::VENUES;
 use super::{Doors, Flash, Inside, Prompt, Transition};
 use crate::combat::rules::{MAX_AMMO, WEAPONS};
 use crate::core::{DrivenBy, Model, Money, Player, PlayerMode, Police, Vehicle, WantedLevel};
+use crate::input::Action;
 use crate::session::SaveNow;
 use crate::session::estate::{Estate, Gear, MAX_ITEMS};
 use crate::session::logic::format_money;
@@ -359,7 +360,7 @@ fn counter_world() -> Vec2 {
 /// Navigation et achats dans le menu ; ferme le menu si on s'éloigne ou change de lieu.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 pub(super) fn menu_keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     inside: Res<Inside>,
     transition: Res<Transition>,
     doors: Res<Doors>,
@@ -387,24 +388,24 @@ pub(super) fn menu_keys(
         (_, Ok((_, me))) => inside.0.is_some() && counter_world().distance(me) <= MENU_RANGE,
         _ => false,
     };
-    if !near || transition.goal.is_some() || keys.just_pressed(KeyCode::KeyE) {
+    if !near || transition.goal.is_some() || keys.just_pressed(Action::Interact) {
         menu.open = None;
         menu.just_closed = true;
         return;
     }
-    if keys.just_pressed(KeyCode::Backspace) {
+    if keys.just_pressed(Action::Back) {
         menu.open = None;
         menu.just_closed = true;
         return;
     }
     let rows = offers(m.stock);
-    if keys.just_pressed(KeyCode::ArrowDown) {
+    if keys.just_pressed(Action::MoveDown) {
         m.selected = (m.selected + 1) % rows.len();
     }
-    if keys.just_pressed(KeyCode::ArrowUp) {
+    if keys.just_pressed(Action::MoveUp) {
         m.selected = (m.selected + rows.len() - 1) % rows.len();
     }
-    if keys.just_pressed(KeyCode::Enter) {
+    if keys.just_pressed(Action::Confirm) {
         let row = &rows[m.selected];
         match purchase(row, &mut money.0, &mut gear, &mut estate) {
             Ok(Outcome::Done(msg)) => {
@@ -461,7 +462,7 @@ fn body_shop_near(
 /// Au volant près de la carrosserie : invite, puis E ouvre le menu des peintures.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 pub(super) fn bodyshop_open(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     doors: Res<Doors>,
     transition: Res<Transition>,
@@ -486,7 +487,7 @@ pub(super) fn bodyshop_open(
         prompt.0 = Some("Ralentis pour entrer à la carrosserie".to_owned());
     } else if prompt.0.is_none() {
         prompt.0 = Some("E : repeindre la voiture".to_owned());
-        if keys.just_pressed(KeyCode::KeyE) && !menu.just_closed {
+        if keys.just_pressed(Action::Interact) && !menu.just_closed {
             menu.open = Some(Menu {
                 stock: Stock::Paint,
                 selected: 0,

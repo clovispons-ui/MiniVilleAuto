@@ -11,6 +11,7 @@ use super::settings::{self, SENSITIVITY_MAX, SENSITIVITY_MIN, SENSITIVITY_STEP, 
 use super::street::fix_glyphs;
 use crate::audio::AudioSettings;
 use crate::core::{AppState, Pause, Player, Police, Vehicle};
+use crate::input::Action as Key;
 use crate::map::Quality;
 use crate::player::MouseSensitivity;
 
@@ -259,15 +260,15 @@ fn capture_cursor(mut cursor: Single<&mut CursorOptions>) {
     cursor.grab_mode = CursorGrabMode::Locked;
 }
 
-fn esc_to_pause(keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Pause>>) {
-    if keys.just_pressed(KeyCode::Escape) {
+fn esc_to_pause(keys: Res<ButtonInput<Key>>, mut next: ResMut<NextState<Pause>>) {
+    if keys.just_pressed(Key::Pause) {
         next.set(Pause::Paused);
     }
 }
 
 /// Clavier et clic : change de ligne, valide, règle ou revient en arrière.
 fn navigate(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Key>>,
     mut menu: ResMut<Menu>,
     mut opts: Options,
     mut app_next: ResMut<NextState<AppState>>,
@@ -279,11 +280,11 @@ fn navigate(
         return;
     };
     let items = actions(screen);
-    let pressed = |k: &[KeyCode]| keys.any_just_pressed(k.iter().copied());
-    if pressed(&[KeyCode::ArrowUp, KeyCode::KeyW]) {
+    let pressed = |k: &[Key]| keys.any_just_pressed(k.iter().copied());
+    if pressed(&[Key::MoveUp]) {
         menu.selected = wrap_index(menu.selected, items.len(), -1);
     }
-    if pressed(&[KeyCode::ArrowDown, KeyCode::KeyS]) {
+    if pressed(&[Key::MoveDown]) {
         menu.selected = wrap_index(menu.selected, items.len(), 1);
     }
     let clicked = menu.clicked.take();
@@ -291,14 +292,12 @@ fn navigate(
         menu.selected = i;
     }
     menu.selected = menu.selected.min(items.len() - 1);
-    let action = if pressed(&[KeyCode::Escape]) {
+    let action = if pressed(&[Key::Pause, Key::Back]) {
         Action::Back
-    } else if clicked.is_some() || pressed(&[KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space])
-    {
+    } else if clicked.is_some() || pressed(&[Key::Confirm]) {
         items[menu.selected]
     } else {
-        let dir = i32::from(pressed(&[KeyCode::ArrowRight, KeyCode::KeyD]))
-            - i32::from(pressed(&[KeyCode::ArrowLeft, KeyCode::KeyA]));
+        let dir = i32::from(pressed(&[Key::MoveRight])) - i32::from(pressed(&[Key::MoveLeft]));
         if dir != 0 {
             opts.adjust(items[menu.selected], dir, false);
         }
@@ -500,7 +499,7 @@ mod tests {
     fn menu_app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Key>>()
             .init_resource::<Quality>()
             .init_resource::<AudioSettings>()
             .init_resource::<MouseSensitivity>()
@@ -526,11 +525,11 @@ mod tests {
     }
 
     /// Appuie sur une touche pendant une image, puis laisse passer une image (changement d'état).
-    fn press(app: &mut App, key: KeyCode) {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    fn press(app: &mut App, key: Key) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<Key>>();
         keys.press(key);
         app.update();
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<Key>>();
         keys.release_all();
         keys.clear();
         app.update();
@@ -544,54 +543,54 @@ mod tests {
     fn keyboard_only_path_menu_game_pause_credits_quit() {
         let mut app = menu_app();
         assert_eq!(top(&app), Some(Screen::Main));
-        press(&mut app, KeyCode::Enter); // Jouer
+        press(&mut app, Key::Confirm); // Jouer
         assert_eq!(
             *app.world().resource::<State<AppState>>(),
             AppState::Playing
         );
         assert_eq!(top(&app), None);
-        press(&mut app, KeyCode::Escape);
+        press(&mut app, Key::Pause);
         assert_eq!(*app.world().resource::<State<Pause>>(), Pause::Paused);
         assert!(app.world().resource::<Time<Virtual>>().is_paused());
         assert_eq!(top(&app), Some(Screen::Pause));
-        press(&mut app, KeyCode::Escape); // Échap reprend
+        press(&mut app, Key::Pause); // Échap reprend
         assert_eq!(*app.world().resource::<State<Pause>>(), Pause::Running);
         assert!(!app.world().resource::<Time<Virtual>>().is_paused());
-        press(&mut app, KeyCode::Escape);
-        press(&mut app, KeyCode::ArrowUp); // boucle sur « Menu principal »
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, Key::Pause);
+        press(&mut app, Key::MoveUp); // boucle sur « Menu principal »
+        press(&mut app, Key::Confirm);
         assert_eq!(
             *app.world().resource::<State<AppState>>(),
             AppState::MainMenu
         );
         assert!(!app.world().resource::<Time<Virtual>>().is_paused());
         no_save(&mut app);
-        press(&mut app, KeyCode::ArrowDown);
-        press(&mut app, KeyCode::ArrowDown);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, Key::MoveDown);
+        press(&mut app, Key::MoveDown);
+        press(&mut app, Key::Confirm);
         assert_eq!(top(&app), Some(Screen::Credits));
-        press(&mut app, KeyCode::Escape);
+        press(&mut app, Key::Pause);
         assert_eq!(top(&app), Some(Screen::Main));
         assert_eq!(app.world().resource::<Menu>().selected, 3); // retour sur « Crédits »
-        press(&mut app, KeyCode::ArrowDown);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, Key::MoveDown);
+        press(&mut app, Key::Confirm);
         assert!(app.should_exit().is_some());
     }
 
     #[test]
     fn options_are_adjusted_with_arrows() {
         let mut app = menu_app();
-        press(&mut app, KeyCode::ArrowDown);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, Key::MoveDown);
+        press(&mut app, Key::Confirm);
         assert_eq!(top(&app), Some(Screen::Options));
-        press(&mut app, KeyCode::ArrowRight);
+        press(&mut app, Key::MoveRight);
         assert_eq!(*app.world().resource::<Quality>(), Quality::Low);
-        press(&mut app, KeyCode::ArrowDown);
-        press(&mut app, KeyCode::ArrowLeft);
+        press(&mut app, Key::MoveDown);
+        press(&mut app, Key::MoveLeft);
         let master = app.world().resource::<AudioSettings>().master;
         assert!((master - 0.7).abs() < 1e-5, "{master}");
-        press(&mut app, KeyCode::ArrowDown);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, Key::MoveDown);
+        press(&mut app, Key::Confirm);
         assert_eq!(app.world().resource::<MouseSensitivity>().0, 1.25);
     }
 

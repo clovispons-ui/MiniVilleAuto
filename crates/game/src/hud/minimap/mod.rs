@@ -14,6 +14,7 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::core::{AppState, DrivenBy, GameSet, MapData, Player, Police, RoadGraph, Stolen};
+use crate::input::Action;
 use crate::interior::{Mark, PropertyMarks};
 use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
@@ -237,15 +238,15 @@ fn locate(
 /// M ouvre et ferme la carte entière (Échap la ferme). Ouverte, le curseur reste libre.
 fn toggle_map(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mut open: ResMut<MapOpen>,
     images: Res<MapImages>,
     root: Query<Entity, With<FullMapRoot>>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
-    let want = if keys.just_pressed(KeyCode::KeyM) {
+    let want = if keys.just_pressed(Action::Map) {
         !open.0
-    } else if keys.just_pressed(KeyCode::Escape) {
+    } else if keys.just_pressed(Action::Pause) {
         false
     } else {
         open.0
@@ -330,7 +331,7 @@ fn navigate(
 
 /// Clic gauche sur la carte entière : destination ; clic droit : effacer.
 fn click_map(
-    mouse: Res<ButtonInput<MouseButton>>,
+    mouse: Res<ButtonInput<Action>>,
     grid: Option<Res<CityGrid>>,
     open: Res<MapOpen>,
     image: Query<&RelativeCursorPosition, With<FullMapImage>>,
@@ -339,13 +340,13 @@ fn click_map(
     if !open.0 {
         return;
     }
-    if mouse.just_pressed(MouseButton::Right) {
+    if mouse.just_pressed(Action::Clear) {
         waypoint.0 = None;
     }
     let (Some(grid), Ok(rel)) = (grid, image.single()) else {
         return;
     };
-    if mouse.just_pressed(MouseButton::Left)
+    if mouse.just_pressed(Action::Pick)
         && rel.cursor_over
         && let Some(n) = rel.normalized
     {

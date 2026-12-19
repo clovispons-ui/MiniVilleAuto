@@ -36,7 +36,7 @@ Contrôles :
     Menus : flèches ou ZQSD, Entrée pour valider, Échap pour revenir (souris aussi)
     ZQSD (AZERTY) / WASD (QWERTY) ou flèches : marcher, conduire
     Maj : courir            E : monter / descendre, parler, entrer, acheter
-    Espace : frein à main   R : se replacer sur la route si bloqué
+    Espace : frein à main   U : se replacer sur la route si bloqué
     Souris : caméra (clic pour capturer), clic droit viser, clic gauche tirer / frapper
     F : poing   X : coup de pied   1 2 3 / 0 / molette : armes
     H : klaxon (voiture) ou trousse de soins   J : vivre   G : garage

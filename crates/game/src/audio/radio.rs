@@ -7,11 +7,12 @@ use bevy::prelude::*;
 
 use super::AudioSettings;
 use crate::core::{AppState, GameRng, GameSet, PlayerMode};
+use crate::input::Action;
 
 const RADIO_VOLUME: f32 = 0.4;
 /// Durée d'affichage du nom de la station (s).
 const BANNER_SECONDS: f32 = 4.0;
-const TUNE_KEY: KeyCode = KeyCode::KeyQ;
+const TUNE_KEY: Action = Action::Radio;
 
 pub struct Track {
     pub title: &'static str,
@@ -166,7 +167,7 @@ fn show_banner(commands: &mut Commands, banners: &Query<Entity, With<Banner>>, t
 /// Q en voiture : change de station et l'affiche.
 fn tune(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     state: Res<State<AppState>>,
     mut radio: ResMut<Radio>,
@@ -312,7 +313,7 @@ mod tests {
             .insert_resource(State::new(AppState::Playing))
             .insert_resource(State::new(PlayerMode::Driving))
             .insert_resource(GameRng(mapgen::rng::XorShift64::new(7)))
-            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Action>>()
             .init_resource::<AudioSettings>()
             .init_resource::<Radio>()
             .add_systems(Update, (tune, play, banner_fade).chain());
@@ -324,7 +325,7 @@ mod tests {
             )
         };
         let press = |app: &mut App| {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
             keys.release(TUNE_KEY);
             keys.clear();
             keys.press(TUNE_KEY);

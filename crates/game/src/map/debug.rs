@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 use crate::core::{DrivenBy, MapData, Player, RoadGraph};
+use crate::input::Action;
 
 /// Hauteur des dessins : au-dessus des routes (y = 0,02) pour ne pas clignoter avec elles.
 const GRAPH_Y: f32 = 0.15;
@@ -20,8 +21,8 @@ const STATION_COLOR: Color = Color::srgb(0.2, 0.4, 1.0);
 pub struct ShowGraph(bool);
 
 /// F2 : affiche ou cache le graphe.
-pub fn toggle_graph(keys: Res<ButtonInput<KeyCode>>, mut show: ResMut<ShowGraph>) {
-    if keys.just_pressed(KeyCode::F2) {
+pub fn toggle_graph(keys: Res<ButtonInput<Action>>, mut show: ResMut<ShowGraph>) {
+    if keys.just_pressed(Action::DebugGraph) {
         show.0 = !show.0;
     }
 }

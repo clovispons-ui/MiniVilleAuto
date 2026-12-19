@@ -6,6 +6,7 @@
 use bevy::prelude::*;
 
 use crate::core::{AppState, GameSet};
+use crate::input::Action;
 
 /// Hauteur (m) du point regardé au-dessus du sol : le visage d'un personnage.
 const LOOK_HEIGHT: f32 = 1.5;
@@ -181,7 +182,7 @@ fn setup(mut commands: Commands, mut scene: ResMut<Cutscene>) {
 /// caméra du joueur, après `orbit_camera` et `camera_feel`.
 pub(super) fn drive(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mut scene: ResMut<Cutscene>,
     mut cam: Single<&mut Transform, With<Camera3d>>,
 ) {
@@ -189,7 +190,7 @@ pub(super) fn drive(
         return;
     }
     scene.advance(time.delta_secs());
-    let skip = keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::Space);
+    let skip = keys.just_pressed(Action::Interact) || keys.just_pressed(Action::Confirm);
     if skip && scene.t > SKIP_DELAY {
         scene.t = scene.total;
     }

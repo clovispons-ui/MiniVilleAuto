@@ -18,6 +18,7 @@ use crate::core::{
     PlayerMode, VehicleHealth, WantedLevel,
 };
 use crate::hud::minimap::{MissionMarks, Waypoint};
+use crate::input::Action;
 use crate::interior::Inside;
 use crate::player::{Cutscene, Shot};
 use crate::session::SaveNow;
@@ -322,7 +323,7 @@ fn face_player(
 /// À pied, près d'un donneur disponible : invite, puis E lance la mission.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource
 fn talk(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     inside: Res<Inside>,
     mode: Res<State<PlayerMode>>,
     defs: Res<Defs>,
@@ -366,7 +367,7 @@ fn talk(
         "E : parler à {} ({})",
         def.giver.name, def.giver.role
     ));
-    if keys.just_pressed(KeyCode::KeyE) {
+    if keys.just_pressed(Action::Interact) {
         screen.prompt = None;
         let shot = Shot::around(giver_tf.translation.with_y(0.0), 0.5);
         cutscene.play(&script::lines(&def.intro), Some(shot));

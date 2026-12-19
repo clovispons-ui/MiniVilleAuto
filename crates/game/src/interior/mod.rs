@@ -20,6 +20,7 @@ use crate::core::{
     AppState, GameLayer, GameSet, MapData, Money, Player, PlayerMode, TimeOfDay, Vehicle,
     WantedLevel,
 };
+use crate::input::Action;
 use crate::map::shops::{self, SIGNS};
 use crate::player::OrbitCamera;
 use crate::session::SaveNow;
@@ -468,7 +469,7 @@ fn nearest_door(doors: &[Site], me: Vec2) -> Option<(usize, f32)> {
 /// acheter une planque à vendre, dormir dans un lit, ou ressortir près de la porte intérieure.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn interact(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     doors: Res<Doors>,
     inside: Res<Inside>,
@@ -494,7 +495,7 @@ fn interact(
         return;
     }
     let me = Vec2::new(tf.translation.x, tf.translation.z);
-    let go = keys.just_pressed(KeyCode::KeyE);
+    let go = keys.just_pressed(Action::Interact);
     if let Some(p) = inside.0 {
         let door = world_of(room(p.kind).door());
         if Vec2::new(door.x, door.z).distance(me) <= EXIT_RANGE {
@@ -1012,7 +1013,7 @@ mod tests {
                 100,
             )))
             .insert_resource(State::new(PlayerMode::OnFoot))
-            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Action>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<OrbitCamera>()
@@ -1042,13 +1043,13 @@ mod tests {
         app.world_mut()
             .spawn((PromptText, Text::new(""), Visibility::Hidden));
         let press = |app: &mut App| {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            keys.release(KeyCode::KeyE);
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
+            keys.release(Action::Interact);
             keys.clear();
-            keys.press(KeyCode::KeyE);
+            keys.press(Action::Interact);
             app.update();
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            keys.release(KeyCode::KeyE);
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
+            keys.release(Action::Interact);
             keys.clear();
         };
         let parts = |app: &mut App| {
@@ -1155,7 +1156,7 @@ mod tests {
             )))
             .insert_resource(State::new(PlayerMode::OnFoot))
             .init_resource::<NextState<PlayerMode>>()
-            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Action>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<OrbitCamera>()
@@ -1190,13 +1191,13 @@ mod tests {
             .spawn((FadeOverlay, BackgroundColor(Color::NONE)));
         app.world_mut()
             .spawn((PromptText, Text::new(""), Visibility::Hidden));
-        let press = |app: &mut App, key: KeyCode| {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        let press = |app: &mut App, key: Action| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
             keys.release(key);
             keys.clear();
             keys.press(key);
             app.update();
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
             keys.release(key);
             keys.clear();
         };
@@ -1208,14 +1209,14 @@ mod tests {
             prompt(&app).as_deref(),
             Some("E : acheter · Studio du cours Tourny (2 500 €)")
         );
-        press(&mut app, KeyCode::KeyE);
+        press(&mut app, Action::Interact);
         assert_eq!(app.world().resource::<Money>().0, 1000);
         assert!(!app.world().resource::<Estate>().owns("flat_tourny"));
         assert!(app.world().resource::<Flash>().text.contains("2 500"));
 
         // Assez d'argent : achat, débit, et la porte propose désormais d'entrer.
         app.world_mut().resource_mut::<Money>().0 = 3000;
-        press(&mut app, KeyCode::KeyE);
+        press(&mut app, Action::Interact);
         assert_eq!(app.world().resource::<Money>().0, 500);
         assert!(app.world().resource::<Estate>().owns("flat_tourny"));
         app.update();
@@ -1225,7 +1226,7 @@ mod tests {
         );
 
         // Entrer, aller au lit, dormir : l'heure passe à 8 h.
-        press(&mut app, KeyCode::KeyE);
+        press(&mut app, Action::Interact);
         for _ in 0..8 {
             app.update();
         }
@@ -1244,7 +1245,7 @@ mod tests {
             "{:?}",
             prompt(&app)
         );
-        press(&mut app, KeyCode::KeyE);
+        press(&mut app, Action::Interact);
         for _ in 0..8 {
             app.update();
         }
@@ -1272,14 +1273,14 @@ mod tests {
             ))
             .id();
         *app.world_mut().resource_mut::<State<PlayerMode>>() = State::new(PlayerMode::Driving);
-        press(&mut app, KeyCode::KeyG);
+        press(&mut app, Action::Garage);
         assert!(app.world().get_entity(car).is_err(), "voiture rangée");
         let estate = app.world().resource::<Estate>();
         assert_eq!(estate.garage.len(), 1);
         assert_eq!((estate.garage[0].spec, estate.garage[0].paint), (3, 2));
 
         *app.world_mut().resource_mut::<State<PlayerMode>>() = State::new(PlayerMode::OnFoot);
-        press(&mut app, KeyCode::KeyG);
+        press(&mut app, Action::Garage);
         assert!(app.world().resource::<Estate>().garage.is_empty());
         let world = app.world_mut();
         let out: Vec<(Model, Vec3)> = world
@@ -1313,7 +1314,7 @@ mod tests {
                 100,
             )))
             .insert_resource(State::new(PlayerMode::OnFoot))
-            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Action>>()
             .init_resource::<Inside>()
             .init_resource::<Transition>()
             .init_resource::<Prompt>()
@@ -1343,13 +1344,13 @@ mod tests {
             label: "PHARMACIE",
             stock: Some(Stock::Care),
         });
-        let press = |app: &mut App, key: KeyCode| {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        let press = |app: &mut App, key: Action| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
             keys.release(key);
             keys.clear();
             keys.press(key);
             app.update();
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
             keys.release(key);
             keys.clear();
         };
@@ -1358,10 +1359,10 @@ mod tests {
             app.world().resource::<Prompt>().0.as_deref(),
             Some("E : acheter")
         );
-        press(&mut app, KeyCode::KeyE);
+        press(&mut app, Action::Interact);
         assert!(app.world().resource::<ShopMenu>().open.is_some());
-        press(&mut app, KeyCode::ArrowDown);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, Action::MoveDown);
+        press(&mut app, Action::Confirm);
         assert_eq!(
             app.world().resource::<Money>().0,
             500 - shop::MEDKIT_PACK_PRICE
@@ -1370,14 +1371,14 @@ mod tests {
         assert!(app.world().resource::<Flash>().text.contains("Lot"));
         // Trop cher : refus, rien ne change.
         app.world_mut().resource_mut::<Money>().0 = 10;
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, Action::Confirm);
         assert_eq!(app.world().resource::<Money>().0, 10);
         assert_eq!(app.world().resource::<Gear>().medkits, 3);
         // E referme et ne rouvre pas dans la même image.
-        press(&mut app, KeyCode::KeyE);
+        press(&mut app, Action::Interact);
         assert!(app.world().resource::<ShopMenu>().open.is_none());
         // Rouvrir puis s'éloigner : le menu se ferme tout seul.
-        press(&mut app, KeyCode::KeyE);
+        press(&mut app, Action::Interact);
         assert!(app.world().resource::<ShopMenu>().open.is_some());
         let mut e = app.world_mut().entity_mut(player);
         e.get_mut::<Transform>().expect("tf").translation.x += 8.0;

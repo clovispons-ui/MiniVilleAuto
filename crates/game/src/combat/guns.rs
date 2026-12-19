@@ -10,7 +10,6 @@
 use avian3d::prelude::*;
 use bevy::audio::Volume;
 use bevy::ecs::system::SystemParam;
-use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
@@ -21,6 +20,7 @@ use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameRng, GameSet, Health,
     Player, PlayerAction, PlayerMode, Police, Pose, Vehicle, VehicleHealth,
 };
+use crate::input::{Action, Axes};
 use crate::interior::Inside;
 use crate::map::Boundary;
 use crate::session::estate::Gear;
@@ -164,12 +164,12 @@ fn setup(
 
 /// Choix de l'arme : 1 à 3 (une seconde pression la range), 0 range, molette fait défiler.
 fn select_weapon(
-    keys: Res<ButtonInput<KeyCode>>,
-    scroll: Res<AccumulatedMouseScroll>,
+    keys: Res<ButtonInput<Action>>,
+    axes: Res<Axes>,
     gear: Res<Gear>,
     mut equipped: ResMut<Equipped>,
 ) {
-    for (i, key) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
+    for (i, key) in [Action::Slot1, Action::Slot2, Action::Slot3]
         .into_iter()
         .enumerate()
     {
@@ -177,10 +177,10 @@ fn select_weapon(
             equipped.0 = if equipped.0 == Some(i) { None } else { Some(i) };
         }
     }
-    if keys.just_pressed(KeyCode::Digit0) {
+    if keys.just_pressed(Action::Slot0) {
         equipped.0 = None;
     }
-    if scroll.delta.y != 0.0 {
+    if axes.scroll != 0.0 {
         let owned: Vec<usize> = (0..WEAPONS.len())
             .filter(|&i| gear.owns_weapon(i))
             .collect();
@@ -193,7 +193,7 @@ fn select_weapon(
             .0
             .and_then(|e| owned.iter().position(|&o| o == e))
             .map_or(0, |p| p + 1);
-        let step = if scroll.delta.y > 0.0 { 1 } else { slots - 1 };
+        let step = if axes.scroll > 0.0 { 1 } else { slots - 1 };
         let next = (now + step) % slots;
         equipped.0 = (next > 0).then(|| owned[next - 1]);
     }
@@ -360,7 +360,7 @@ fn pose_for(shooting: bool, aiming: bool, speed: f32) -> Pose {
 /// Entrées et état du joueur lus par `fire_weapon` (regroupés : Bevy limite à 16 paramètres).
 #[derive(SystemParam)]
 struct Controls<'w, 's> {
-    mouse: Res<'w, ButtonInput<MouseButton>>,
+    mouse: Res<'w, ButtonInput<Action>>,
     cursor: Single<'w, 's, &'static CursorOptions>,
     mode: Res<'w, State<PlayerMode>>,
     inside: Res<'w, Inside>,
@@ -430,7 +430,7 @@ fn fire_weapon(
     let weapon: &Weapon = &WEAPONS[w];
     let locked = cursor.grab_mode == CursorGrabMode::Locked;
     action.two_handed = weapon.two_handed;
-    action.aiming = on_foot && locked && mouse.pressed(MouseButton::Right);
+    action.aiming = on_foot && locked && mouse.pressed(Action::Aim);
     if on_foot {
         action.pose = pose_for(fire.shoot_t > 0.0, action.aiming, player.2.0.xz().length());
     } else if matches!(action.pose, Pose::Aim | Pose::Shoot) {
@@ -440,9 +440,9 @@ fn fire_weapon(
         && inside.0.is_none()
         && (on_foot || driving)
         && if weapon.auto {
-            mouse.pressed(MouseButton::Left)
+            mouse.pressed(Action::Fire)
         } else {
-            mouse.just_pressed(MouseButton::Left)
+            mouse.just_pressed(Action::Fire)
         };
     if !trigger || fire.cooldown > 0.0 || gear.ammo[w] == 0 {
         return;
