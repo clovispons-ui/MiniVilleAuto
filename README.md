@@ -77,6 +77,26 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`).
 
 Dans les menus : flèches ou ZQSD pour choisir, Entrée pour valider, gauche/droite pour régler une option, Échap pour revenir. La souris marche aussi (survol et clic).
 
+## Manette sur téléphone
+
+Rien à installer sur le téléphone : il suffit de son navigateur (Chrome ou Safari), connecté au même Wi-Fi que le PC. Le PC transforme les appuis du téléphone en clavier et souris virtuels. Linux seulement.
+
+Une seule fois, autorise le clavier virtuel et ouvre le port du pare-feu :
+
+```
+echo 'KERNEL=="uinput", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-uinput.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput
+sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp
+```
+
+Ensuite, à chaque partie :
+
+1. Lance `python3 tools/phone_pad.py`. Le script affiche une adresse comme `http://192.168.1.82:8765/?t=…`.
+2. Ouvre cette adresse sur le téléphone, puis tourne-le en paysage.
+3. Lance le jeu et touche « Tir » pour capturer le curseur. Un clic dans la fenêtre fait la même chose.
+
+Le joystick de gauche sert à marcher et conduire. Glisser à droite tourne la caméra. Pour changer la sensibilité, ajoute `&s=3` à l'adresse. Le jeton change à chaque lancement : personne d'autre sur le Wi-Fi ne peut piloter le PC sans lui.
+
 ## Conseils pour commencer
 
 1. Marche jusqu'à un « ! » jaune pour lancer la première mission (le téléphone, touche **P** puis 1, pose la destination sur la carte).

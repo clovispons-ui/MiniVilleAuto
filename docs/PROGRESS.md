@@ -66,6 +66,23 @@ Prompts mergés sur `main` : 50/50 (Avancement — projet : 100 %). Phase 1 (P01
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
 
+## Hors prompts — Manette sur téléphone (`tools/phone_pad.py`)
+
+Branche `outil-manette-telephone`, pas encore mergée. Le jeu n'est pas modifié.
+- Script Python, bibliothèque standard seulement. Il sert au téléphone une page web avec un joystick, une zone caméra et 16 boutons. Il rejoue les appuis comme un clavier et une souris virtuels via `/dev/uinput`.
+- Réglages :
+  - Port : 8765.
+  - Envoi : un instantané toutes les 33 ms.
+  - Sécurité : si aucun instantané n'arrive pendant 300 ms, toutes les touches sont relâchées.
+  - Joystick : zone morte 0,3, 8 directions sur W, A, S et D.
+  - Caméra : sensibilité 2 par défaut. On la change avec `&s=3` dans l'URL.
+  - Accès : jeton aléatoire obligatoire, et seules les touches du jeu sont acceptées.
+- Tests : `python3 -m unittest tools/test_phone_pad.py` (7 tests). Le mode `--dry-run` a été vérifié : page servie, appuis reçus, relâchement automatique.
+- Reste : l'humain doit lancer une fois les commandes sudo (règle udev pour uinput, port du pare-feu ufw), puis tester en vrai sur le téléphone.
+- Problèmes connus :
+  - Le joystick est tout ou rien : le jeu ne lit que des touches.
+  - La molette n'est pas gérée. Les armes passent par les boutons 1, 2 et 3.
+
 ## P50 — Perf, playtest n°3, v2.0.0
 
 Branche `p50-perf-v2`, mergée en local (sans push), tag local `v2.0.0`.
