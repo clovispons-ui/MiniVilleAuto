@@ -81,7 +81,7 @@ const WHITE: [u8; 3] = [248, 248, 248];
 /// Types d'enseignes. Les trois enseignes de banque (à partir de `BANK_FIRST`) sont des noms
 /// inventés à saveur locale : leur libellé ici n'est qu'une place réservée, remplacée par celui du
 /// profil de ville (`signs.banks`) dans `SIGNS`.
-const BASE_SIGNS: [SignType; 21] = [
+const BASE_SIGNS: [SignType; 22] = [
     sign("PHARMACIE", [20, 130, 70], WHITE, Icon::Cross),
     sign("BOULANGERIE", [140, 85, 40], CREAM, Icon::Bread),
     sign("BANQUE", [20, 40, 95], GOLD, Icon::Columns),
@@ -102,13 +102,18 @@ const BASE_SIGNS: [SignType; 21] = [
     sign("PRESSE", [70, 70, 75], WHITE, Icon::Page),
     sign("ELECTRONIQUE", [20, 30, 45], [90, 210, 230], Icon::Screen),
     sign("LIBRAIRIE", [90, 60, 40], CREAM, Icon::Page),
+    sign("CINEMA", [105, 15, 40], GOLD, Icon::Screen),
     sign("COMMERCE", [85, 85, 90], WHITE, Icon::Bag),
 ];
+/// Indices des enseignes qui reçoivent un néon animé (P62) : croix de pharmacie, bar, cinéma.
+pub const PHARMACY: usize = 0;
+pub const BAR: usize = 7;
+pub const CINEMA: usize = 20;
 pub const BANK_FIRST: usize = 2;
 pub const BANK_COUNT: usize = 3;
 
 /// Les enseignes du jeu : `BASE_SIGNS` avec les noms de banque du profil de ville.
-pub static SIGNS: LazyLock<[SignType; 21]> = LazyLock::new(|| {
+pub static SIGNS: LazyLock<[SignType; 22]> = LazyLock::new(|| {
     let mut signs = BASE_SIGNS;
     for (slot, name) in signs[BANK_FIRST..BANK_FIRST + BANK_COUNT]
         .iter_mut()
@@ -125,8 +130,8 @@ pub fn sign_type(kind: &str, category: &str, h: u64) -> Option<usize> {
     Some(match (kind, category) {
         ("atm", _) => return None,
         ("bank", _) => BANK_FIRST + (h % BANK_COUNT as u64) as usize,
-        ("bar", _) => 7,
-        (_, "pharmacy") => 0,
+        ("bar", _) => BAR,
+        (_, "pharmacy") => PHARMACY,
         (_, "bakery" | "confectionery" | "chocolate") => 1,
         (_, "restaurant" | "fast_food") => 5,
         (_, "cafe") => 6,
@@ -142,7 +147,8 @@ pub fn sign_type(kind: &str, category: &str, h: u64) -> Option<usize> {
         (_, "newsagent" | "copyshop" | "travel_agency") => 17,
         (_, "electronics" | "mobile_phone" | "computer" | "video_games" | "photo") => 18,
         (_, "books" | "culture" | "musical_instrument") => 19,
-        _ => 20,
+        (_, "cinema" | "theatre") => CINEMA,
+        _ => 21,
     })
 }
 
@@ -177,7 +183,7 @@ const FONT: [&str; 26] = [
 ];
 
 /// Rangées d'un glyphe (bit 4 = colonne de gauche). Tout ce qui n'est pas A à Z est un espace.
-fn glyph(c: char) -> [u8; 7] {
+pub(super) fn glyph(c: char) -> [u8; 7] {
     let mut rows = [0u8; 7];
     if c.is_ascii_uppercase() {
         for (r, line) in FONT[(c as u8 - b'A') as usize].split('/').enumerate() {
@@ -189,12 +195,12 @@ fn glyph(c: char) -> [u8; 7] {
     rows
 }
 
-struct Canvas {
-    px: Vec<u8>,
+pub(super) struct Canvas {
+    pub px: Vec<u8>,
 }
 
 impl Canvas {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             px: vec![255; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize],
         }
@@ -207,7 +213,7 @@ impl Canvas {
         }
     }
 
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
+    pub(super) fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
         for yy in y..y + h {
             for xx in x..x + w {
                 self.put(xx, yy, c);
@@ -216,7 +222,7 @@ impl Canvas {
     }
 
     /// Anneau (ou disque si `r_in` = 0) centré en `(cx, cy)`.
-    fn ring(&mut self, cx: f32, cy: f32, r_out: f32, r_in: f32, c: [u8; 3]) {
+    pub(super) fn ring(&mut self, cx: f32, cy: f32, r_out: f32, r_in: f32, c: [u8; 3]) {
         let r = r_out.ceil() as i32 + 1;
         for dy in -r..=r {
             for dx in -r..=r {
@@ -228,7 +234,7 @@ impl Canvas {
         }
     }
 
-    fn line(&mut self, a: (f32, f32), b: (f32, f32), thick: f32, c: [u8; 3]) {
+    pub(super) fn line(&mut self, a: (f32, f32), b: (f32, f32), thick: f32, c: [u8; 3]) {
         let n = ((b.0 - a.0).hypot(b.1 - a.1) * 2.0).ceil().max(1.0) as i32;
         for i in 0..=n {
             let t = i as f32 / n as f32;
@@ -236,7 +242,7 @@ impl Canvas {
         }
     }
 
-    fn text(&mut self, x: i32, y: i32, s: &str, scale: i32, c: [u8; 3]) {
+    pub(super) fn text(&mut self, x: i32, y: i32, s: &str, scale: i32, c: [u8; 3]) {
         for (i, ch) in s.chars().enumerate() {
             let rows = glyph(ch);
             for (ry, row) in rows.iter().enumerate() {
@@ -251,7 +257,7 @@ impl Canvas {
     }
 
     /// Pictogramme dans une boîte de 28 × 28 px dont le coin haut gauche est `(ox, oy)`.
-    fn icon(&mut self, ox: i32, oy: i32, icon: Icon, fg: [u8; 3], bg: [u8; 3]) {
+    pub(super) fn icon(&mut self, ox: i32, oy: i32, icon: Icon, fg: [u8; 3], bg: [u8; 3]) {
         let (f, o) = (fg, (ox as f32, oy as f32));
         let r = |s: &mut Self, x: i32, y: i32, w: i32, h: i32, c| s.rect(ox + x, oy + y, w, h, c);
         match icon {
@@ -454,9 +460,11 @@ pub struct Placed {
     pub glass: Option<[[f32; 3]; 4]>,
     pub normal: [f32; 3],
     /// Mur porteur : indice du bâtiment, de l'arête, et centre le long de l'arête (m).
-    edge: (usize, usize),
-    along: f32,
-    width: f32,
+    pub(super) edge: (usize, usize),
+    pub(super) along: f32,
+    pub(super) width: f32,
+    /// Hauteur du mur (m) : un néon posé au-dessus de l'enseigne a besoin de place.
+    pub wall_h: f32,
 }
 
 fn hash_pos(p: [f32; 2]) -> u64 {
@@ -562,6 +570,7 @@ pub fn place(map: &MapFile) -> Vec<Placed> {
             edge: (bi, ei),
             along: s,
             width,
+            wall_h: b.wall_h,
         });
     }
     out

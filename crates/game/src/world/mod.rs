@@ -6,6 +6,7 @@
 
 mod env;
 mod lights;
+pub use lights::lights_on;
 mod look;
 mod sky;
 mod weather;
@@ -36,8 +37,8 @@ pub struct WorldPlugin;
 
 /// Niveau de nuit actuel (0 jour, 1 nuit profonde), calculé par `apply_sky`.
 #[derive(Resource, Default)]
-struct Ambience {
-    night: f32,
+pub(crate) struct Ambience {
+    pub night: f32,
 }
 
 #[derive(Component)]
@@ -155,8 +156,8 @@ fn apply_night(
     *last = ambience.night;
     let on = ((ambience.night - LIGHTS_ON_FROM) / LIGHTS_RAMP).clamp(0.0, 1.0);
     for (handle, color) in [
-        (&lit.walls, LinearRgba::gray(1.1 * on)),
-        (&lit.shops, LinearRgba::gray(1.2 * on)),
+        (&lit.walls, LinearRgba::gray(1.6 * on)),
+        (&lit.shops, LinearRgba::gray(3.0 * on)),
         (&lit.lamps, LinearRgba::rgb(8.0, 3.7, 1.1) * on),
     ] {
         if let Some(mut m) = materials.get_mut(handle) {

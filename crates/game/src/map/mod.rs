@@ -7,6 +7,7 @@ mod debug;
 mod facade;
 mod geometry;
 mod landmarks;
+mod neon;
 mod props;
 mod quality;
 mod roads;
@@ -103,6 +104,7 @@ impl Plugin for MapPlugin {
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
             .add_systems(Update, (apply_quality, follow_camera, update_lenses))
+            .add_plugins(neon::plugin)
             // Une seule fois : revenir au menu ou dans `Playing` (nouvelle session) garde la map.
             .add_systems(
                 OnTransition {
@@ -304,9 +306,8 @@ fn facade_emissive_image() -> Image {
     image
 }
 
-/// Atlas des vitrines et enseignes (généré dans le code, avec ses mipmaps).
-fn shops_image() -> Image {
-    let (data, levels) = shops::atlas();
+/// Image d'un atlas généré dans le code (enseignes, affiches), avec ses mipmaps.
+fn atlas_image((data, levels): (Vec<u8>, u32)) -> Image {
     let size = Extent3d {
         width: shops::ATLAS_SIZE,
         height: shops::ATLAS_SIZE,
@@ -540,7 +541,7 @@ fn spawn_map(
         started.elapsed().as_secs_f64() * 1000.0
     );
 
-    let shop_image = images.add(shops_image());
+    let shop_image = images.add(atlas_image(shops::atlas()));
     let shop_material = materials.add(StandardMaterial {
         base_color_texture: Some(shop_image.clone()),
         emissive_texture: Some(shop_image),
@@ -568,6 +569,30 @@ fn spawn_map(
     for ((cx, cz), d) in props.heads {
         spawn(&format!("Lamp heads {cx},{cz}"), d, &lamp_material, false);
     }
+    // Néons, affiches d'abribus et taches de lumière des vitrines (P62).
+    let ads_image = images.add(atlas_image(neon::ads_atlas()));
+    let neon_mats = neon::materials(&mut materials, &mut images, ads_image);
+    let neon = neon::build(&placed, &props.ads);
+    for ((cx, cz), groups) in neon.tubes {
+        for (g, d) in groups.into_iter().enumerate() {
+            spawn(
+                &format!("Neon {cx},{cz} #{g}"),
+                d,
+                &neon_mats.tubes[g],
+                false,
+            );
+        }
+    }
+    for ((cx, cz), groups) in neon.ads {
+        for (m, d) in groups.into_iter().enumerate() {
+            spawn(&format!("Ads {cx},{cz} #{m}"), d, &neon_mats.ads[m], false);
+        }
+    }
+    for ((cx, cz), d) in neon.patches {
+        spawn(&format!("Shop light {cx},{cz}"), d, &neon_mats.patch, false);
+    }
+    commands.insert_resource(neon_mats);
+    commands.insert_resource(neon::AdState::new());
     let lens_mats = ["#e02020", "#f0a000", "#20d040"].map(|hex| {
         let c = Srgba::hex(hex).expect("couleur de feu");
         materials.add(StandardMaterial {

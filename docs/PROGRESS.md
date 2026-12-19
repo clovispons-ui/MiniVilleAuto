@@ -69,7 +69,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P59 | Détails, habitacle, portes et roues | mergé (19/12/2026) |
 | P60 | Matériaux, niveaux de détail, remplacement des Kenney | mergé (19/12/2026) |
 | P61 | La nuit en vraie lumière | mergé (19/12/2026) |
-| P62 | Enseignes, néons et écrans | à faire |
+| P62 | Enseignes, néons et écrans | mergé (19/12/2026) |
 | P63 | Route mouillée et pluie v2 | à faire |
 | P64 | Détails de rue | à faire |
 | P65 | Façades v3 | à faire |
@@ -2024,3 +2024,33 @@ Branche `p61-nuit-lumieres` (19/12/2026), mergée sur `main` en fast-forward.
 - Les gyrophares éclairent sans ombre (les ombres restent réservées au soleil et à la lune).
 - Au-delà de 110 m, plus aucune source : les lampadaires lointains ne brillent pas (le brouillard les cacherait de toute façon).
 - Réglages à l'œil dans les constantes en haut de `lights.rs` (intensités, portées, tailles des halos, opacité des faisceaux).
+
+## P62 — Enseignes, néons et écrans
+
+Branche `p62-enseignes-neons` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+- **Émissifs renforcés** (`world/mod.rs::apply_night`) : enseignes ×3,0 (avant 1,2), fenêtres ×1,6 (avant 1,1). Les valeurs dépassent 1,0 pour que le bloom (Haute, Ultra) les fasse baver.
+- **Nouveau module `map/neon.rs`**, dessiné et animé sans nouvelle dépendance :
+  - **Croix de pharmacie** : 5 cases vertes collées au-dessus de l'enseigne (si le mur fait au moins 4,5 m). Elle se remplit du centre vers les bras, reste pleine, puis s'éteint (8 étapes de 0,35 s). Pays : la croix verte vient de la fiche d'enseigne ; aucun nom de ville dans le code.
+  - **Bar** : cadre de tube magenta autour de l'enseigne, avec grésillement (`flicker`, creux brefs et rares).
+  - **Cinéma** : nouvelle enseigne « CINEMA » (catégorie OSM `cinema` ou `theatre`) avec marquise d'ampoules chaudes qui s'alternent 4 fois par seconde. Libourne n'a pas de cinéma dans les données : le code est testé mais pas visible sur la carte.
+  - Tout est en matériaux `unlit` dont la couleur dépasse 1,0. Animer, c'est changer une couleur de matériau (8 matériaux partagés pour toute la ville), jamais un mesh. Rien ne bouge de jour : tubes à 15 % de leur éclat.
+- **Affiches d'abribus** : 40 panneaux sur le fond des abribus. Six affiches inventées (QUILO, VAMBRO, PLIMA, ORVEA, TIBAN, NELIO) dessinées sur CPU avec la police pixel des enseignes dans un atlas de 512 × 512 (grille 3 × 2). Trois matériaux partagés changent d'affiche à des instants différents (4 à 9 s, hasard déterministe) en décalant `uv_transform`. Rétro-éclairage faible de jour, fort la nuit.
+- **Taches de lumière** : un quad additif au sol devant chaque enseigne (2,6 m de profondeur, dégradé), teinté par la couleur de l'enseigne mêlée à un blanc chaud. Les trois enseignes à néon éclairent 1,7 fois plus.
+- `world::Ambience` devient `pub(crate)` et `world::lights_on` est ré-exporté pour que `map/` lise l'heure.
+
+### Écarts avec le plan
+- **Pas de panneaux géants** (« billboards ») : seuls les abribus portent des affiches. Les murs aveugles n'ont rien. À reprendre si besoin.
+- Les taches de lumière sont à hauteur de trottoir (0,17 m) : une enseigne dont le mur est directement sur la chaussée aurait une tache qui flotte 17 cm au-dessus.
+- Pas de lumière réelle (point ou spot) pour les néons : seul le sol est coloré. La réserve de 24 ponctuelles de P61 reste aux lampadaires et aux voitures.
+
+### Valeurs de réglage (en haut de `map/neon.rs`)
+`GLOW_DAY` 0,15, `GLOW_NIGHT` 2,0, `OFF` 0,1, `PATCH_DEPTH` 2,6, `PATCH_GAIN` 0,8, `PATCH_NEON_BOOST` 1,7, `AD_DELAY` 4 à 9 s, `AD_GLOW_NIGHT` 2,0.
+
+### Banc (Haute, `--hour=22`)
+43,2 à 53,7 fps de moyenne : Place 53,7, Quais 51,8, Bord est 51,9, Camionnette 50,0, Fusillade 44,0, Intérieur banque 45,0. Aucun coût mesurable face à P61 (draw calls 51 à 148 de nuit). 11 tests nouveaux dans `neon.rs` (croix, grésillement, ampoules, couleurs jour/nuit, UV des affiches sans miroir, délais, atlas, placement des taches), 393 tests du jeu au total.
+
+### Problèmes connus
+- **Bande bleu marine intermittente** : sur 2 des 9 passages du banc, une grande bande sombre a traversé la vue du premier endroit. Elle n'a pas de lien avec `neon.rs` (géométrie vérifiée, aucune échelle anormale) et ne revenait pas aux passages suivants ; très probablement une voiture de la circulation passée tout près de la caméra du banc. À surveiller en jeu.
+- Environ 240 avertissements « Vertex_Uv has a different vertex count » au chargement : ils existaient déjà avant P62 (meshes de décor sans UV).

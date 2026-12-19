@@ -62,6 +62,8 @@ pub struct Props {
     /// Centre de chaque tête de lampadaire (m) : la source de lumière de la nuit (P61).
     pub lamps: Vec<[f32; 3]>,
     pub lenses: Vec<Lens>,
+    /// Panneaux d'affichage des abribus (P62).
+    pub ads: Vec<super::neon::AdSpot>,
 }
 
 /// Repère local d'un objet : `x` le long de la rue, `z` vers l'avant (vers la rue).
@@ -233,10 +235,13 @@ fn add_bench(d: &mut MeshData, f: Frame) {
     }
 }
 
+/// Position du fond de l'abribus le long de `z` local (m) : le panneau d'affichage s'y colle.
+const SHELTER_BACK: f32 = -0.75;
+
 /// Abribus : toit, fond et deux côtés vitrés, deux poteaux.
 fn add_shelter(d: &mut MeshData, f: Frame) {
     add_box(d, f, (0.0, 0.0), 2.4, (3.2, 0.1, 1.6), SHELTER);
-    add_box(d, f, (0.0, -0.75), 0.0, (3.0, 2.4, 0.06), SHELTER);
+    add_box(d, f, (0.0, SHELTER_BACK), 0.0, (3.0, 2.4, 0.06), SHELTER);
     for sx in [-1.5, 1.5] {
         add_box(d, f, (sx, 0.0), 0.0, (0.06, 2.4, 1.5), SHELTER);
     }
@@ -410,6 +415,12 @@ pub fn build(map: &MapFile) -> Props {
         if !blocked.in_building(p) {
             let f = frame_facing_road(&map.roads, p);
             put(p, &|d| add_shelter(d, f));
+            // Le panneau est collé sur la face avant (côté rue) du fond de l'abribus.
+            let c = f.at(0.0, SHELTER_BACK + 0.04);
+            props.ads.push(super::neon::AdSpot {
+                center: c,
+                normal: f.z,
+            });
         }
     }
 
