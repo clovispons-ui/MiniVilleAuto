@@ -416,8 +416,8 @@ fn fire_weapon(
     fire.shoot_t = (fire.shoot_t - dt).max(0.0);
     let weapon_index = equipped.0.filter(|&i| gear.owns_weapon(i));
     let driving = *mode.get() == PlayerMode::Driving;
+    // On peut viser dans un intérieur (braquage, P45) mais pas y tirer.
     let on_foot = *mode.get() == PlayerMode::OnFoot
-        && inside.0.is_none()
         && action.pose != Pose::Down
         && !matches!(action.pose, Pose::PunchRight | Pose::PunchLeft | Pose::Kick);
     let (Some(w), Some(fx)) = (weapon_index, fx) else {
@@ -437,6 +437,7 @@ fn fire_weapon(
         action.pose = Pose::Free;
     }
     let trigger = locked
+        && inside.0.is_none()
         && (on_foot || driving)
         && if weapon.auto {
             mouse.pressed(MouseButton::Left)

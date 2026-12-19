@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P44 mergé).
+Dernière mise à jour : 18/12/2026 (P45 mergé).
 
 ## Prompts
 
@@ -51,20 +51,32 @@ Dernière mise à jour : 18/12/2026 (P44 mergé).
 | P42 | Armes à feu et visée | mergé (18/12/2026) |
 | P43 | IA de combat | mergé (19/12/2026) |
 | P44 | Police 5 étoiles | mergé (19/12/2026) |
-| P45 | Braquage de magasin | à faire |
+| P45 | Braquage de magasin | mergé (19/12/2026) |
 | P46 | Braquage de banque | à faire |
 | P47 | Moteur de missions | à faire |
 | P48 | Missions et mise en scène | à faire |
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 44/50 (Avancement — projet : 88 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 45/50 (Avancement — projet : 90 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P45 — Braquage de magasin
+
+Branche `p45-braquage-magasin`, mergée en local (sans push). Premier contenu du nouveau plugin `src/mission/` (`MissionPlugin`, enregistré dans `main.rs`).
+
+- Déroulé : dans un commerce, arme en main avec des munitions, se placer à moins de 3,8 m du comptoir et viser (clic droit) pendant 0,6 s : le braquage démarre. Le texte « BRAQUAGE · BUTIN n € » monte avec le butin (24 € par seconde, multiplié selon le commerce : concession ×2,5, armurerie ×1,8, carrosserie ×1,4, tenues ×1,2, vivres ×1, pharmacie ×0,8). La caisse est vide au bout de 30 s (« CAISSE VIDE · FUIS ! », butin plafonné autour de 700 €).
+- Alarme : elle sonne à un instant tiré au hasard entre 8 s et 22 s (son `car_alarm.ogg`). Étoiles : 1 en moins de 8 s, 2 jusqu'à 18 s, 3 ensuite ; au moins 2 dès que l'alarme a sonné, et le niveau monte tant que le joueur reste. Si le joueur ressort avant l'alarme, le caissier appelle la police : les étoiles sont posées à la sortie.
+- Fuite : le butin est versé (et la sauvegarde déclenchée) quand le joueur ressort du commerce ; abattu pendant le braquage, il ne touche rien. Un commerce braqué reste « vide » pendant 240 s (la tentative affiche « La caisse est vide, reviens plus tard »). Fonctionne dans tous les commerces à intérieur (`Kind::Shop`, donc toutes les catégories de portes de P26 et P38), pas dans la banque (P46).
+- Règles pures dans `mission/rules.rs` (`Heist`, `stars_for`, `loot_factor`), 4 tests ; 2 tests de bout en bout dans `mission/heist.rs` (viser lance, l'alarme pose des étoiles, sortir verse l'argent, pas de braquage sans munitions ni sans viser).
+- Hors périmètre touché : `combat/guns.rs` (on peut maintenant viser dans un intérieur, mais pas y tirer : le tir reste réservé à l'extérieur et au volant), `interior/mod.rs` (caissier en boîtes derrière le comptoir de chaque commerce, `counter_world()`), `main.rs` (plugin). Pas de changement de `core.rs`.
+- Mesures : clippy propre, 272 tests (+38 mapgen), bench 46 à 57 fps moyens.
+- Limites : le caissier ne réagit pas (pas de bras levés, ne fuit pas, on ne peut pas le toucher) ; l'alarme n'est pas entendue des piétons ; le joueur peut ressortir et revenir dans un autre commerce pour recommencer (cooldown par commerce) ; le texte de braquage n'a pas été vu à l'écran ; le tir à l'intérieur reste interdit.
 
 ## P44 — Police 5 étoiles
 

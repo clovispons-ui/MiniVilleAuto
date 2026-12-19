@@ -6,6 +6,7 @@ mod core;
 mod hud;
 mod interior;
 mod map;
+mod mission;
 mod npc;
 mod player;
 mod police;
@@ -72,6 +73,7 @@ fn main() {
             npc::NpcPlugin,
             interior::InteriorPlugin,
             combat::CombatPlugin,
+            mission::MissionPlugin,
         ),
     ));
     if has("--low") {

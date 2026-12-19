@@ -347,6 +347,11 @@ pub fn bench_room(
     );
 }
 
+/// Où se tient le client au comptoir (plan XZ monde) : le braquage s'y déclenche (P45).
+pub fn counter_world() -> Vec2 {
+    world_of(COUNTER).xz()
+}
+
 /// Position monde d'un point local `[x, z]` d'une pièce.
 fn world_of(p: [f32; 2]) -> Vec3 {
     ORIGIN + Vec3::new(p[0], 0.0, p[1])
@@ -585,6 +590,9 @@ fn run_transition(
                     site.venue
                         .map_or_else(|| accent_of(site.label), |v| VENUES[v].accent),
                 );
+                if site.kind == Kind::Shop {
+                    spawn_cashier(&mut commands, &mut meshes, &mut materials);
+                }
                 inside.0 = Some(Presence {
                     kind: site.kind,
                     return_pos: site.pos + site.normal * OUT_OF_DOOR,
@@ -625,6 +633,68 @@ fn run_transition(
     if transition.t >= 2.0 * FADE_SECS {
         *transition = Transition::default();
     }
+}
+
+/// Le caissier (P45), des boîtes comme les agents de police : debout derrière le comptoir, face
+/// à la porte. Effacé avec le reste de la pièce (`InteriorPart`).
+fn spawn_cashier(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mut mat = |c: [f32; 3]| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(c[0], c[1], c[2]),
+            perceptual_roughness: 0.9,
+            ..default()
+        })
+    };
+    let (shirt, skin, apron) = (
+        mat([0.25, 0.45, 0.30]),
+        mat([0.85, 0.66, 0.52]),
+        mat([0.92, 0.92, 0.88]),
+    );
+    let base = ORIGIN + Vec3::new(0.0, 0.0, -2.3);
+    let mut part = |center: Vec3, size: Vec3, material: &Handle<StandardMaterial>| {
+        commands.spawn((
+            Name::new("Caissier"),
+            InteriorPart,
+            Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(base + center),
+        ));
+    };
+    part(
+        Vec3::new(-0.14, 0.45, 0.0),
+        Vec3::new(0.2, 0.9, 0.22),
+        &shirt,
+    );
+    part(
+        Vec3::new(0.14, 0.45, 0.0),
+        Vec3::new(0.2, 0.9, 0.22),
+        &shirt,
+    );
+    part(Vec3::new(0.0, 1.25, 0.0), Vec3::new(0.5, 0.7, 0.28), &shirt);
+    part(
+        Vec3::new(0.0, 1.2, 0.15),
+        Vec3::new(0.42, 0.55, 0.04),
+        &apron,
+    );
+    part(
+        Vec3::new(0.0, 1.78, 0.0),
+        Vec3::new(0.24, 0.26, 0.24),
+        &skin,
+    );
+    part(
+        Vec3::new(-0.33, 1.35, 0.1),
+        Vec3::new(0.12, 0.55, 0.12),
+        &shirt,
+    );
+    part(
+        Vec3::new(0.33, 1.35, 0.1),
+        Vec3::new(0.12, 0.55, 0.12),
+        &shirt,
+    );
 }
 
 /// Couleur d'accent de la pièce : celle de l'enseigne du commerce.
