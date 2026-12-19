@@ -139,7 +139,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
 - Ajouter une dépendance sans accord.
 - Modifier un module hors du périmètre du prompt sans le signaler.
 - Accès réseau au runtime du jeu. Seule exception, décidée le 19/12/2026 : la manette. Le jeu n'écoute qu'en UDP sur `127.0.0.1`. Seul le relais `tools/phone_pad.py` est exposé au Wi-Fi local, en HTTPS avec un code d'appairage. Rien ne sort vers Internet.
-- `git push --force`, réécrire l'historique de `main`, merger sans l'accord de l'humain.
+- `git push --force`, réécrire l'historique de `main`.
 - Lancer `sudo`, télécharger des assets sans demander : indique l'URL et laisse l'humain le faire.
 - Modifier `data/raw/` à la main.
 
@@ -157,7 +157,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
    - **Comment ça marche** : 3 à 6 points pour un débutant Rust. Nomme les concepts Rust et Bevy utilisés.
    - **À tester toi-même** : étapes numérotées, et ce que l'humain doit voir à l'écran.
    - **Limites et risques connus.**
-9. Ne merge pas. Attends le « OK merge » de l'humain. Ensuite : merge sur `main` en fast-forward, puis `git push`.
+9. Merge la branche sur `main` en fast-forward dès que tout passe (accord permanent de l'humain, 19/12/2026 : plus de « OK merge » à attendre). Pas de `git push` sans demande (décision du 18/12/2026, toujours valable). Annonce le merge dans le message final, puis enchaîne sur le prompt suivant en disant clairement que tu changes de prompt.
 
 **Avancement, toujours affiché.** Chaque message à l'humain (points d'étape comme message final) commence par une ligne :
 `Avancement — prompt PNN : X % · projet : Y % (N/80 prompts mergés)`.
