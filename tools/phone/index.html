@@ -1,30 +1,87 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#14110d">
 <title>Manette MiniVilleAuto</title>
-<style>
-*{box-sizing:border-box;margin:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
-html,body{height:100%;background:#111;color:#eee;font:600 14px system-ui,sans-serif;overflow:hidden;touch-action:none}
-#stick{position:fixed;left:0;top:0;width:40%;height:100%;border-right:1px solid #333}
-#look{position:fixed;right:0;top:0;width:60%;height:100%}
-#knob{position:absolute;width:70px;height:70px;margin:-35px 0 0 -35px;border-radius:50%;background:#4a8;opacity:.8;display:none}
-.help{position:absolute;bottom:8px;width:100%;text-align:center;color:#666;font-size:12px}
-#btns{position:absolute;right:6px;top:6px;display:grid;grid-template-columns:repeat(4,64px);gap:6px}
-button{height:52px;border:0;border-radius:10px;background:#2a2a2a;color:#eee;font:inherit;touch-action:none}
-button.on{background:#4a8;color:#000}
-#rot{display:none;position:fixed;inset:0;background:#111;align-items:center;justify-content:center;font-size:18px}
-@media (orientation:portrait){#rot{display:flex}}
-#st{position:fixed;left:6px;top:6px;font-size:12px;color:#c55}
-</style></head><body>
-<div id="stick"><div id="knob"></div><div class="help">Joystick : marcher / braquer</div></div>
-<div id="look"><div class="help">Glisse ici : caméra</div>
-<div id="btns">
-<button data-b="interact">Entrer</button><button data-b="handbrake">Frein à main</button><button data-b="sprint" data-toggle>Courir</button><button data-b="pause">Pause</button>
-<button data-b="fire">Tir</button><button data-b="aim">Viser</button><button data-b="melee">Frapper</button><button data-b="confirm">Valider</button>
-<button data-b="horn">Klaxon</button><button data-b="medkit">Soins</button><button data-b="rescue">Replacer</button><button data-b="map">Carte</button>
-<button data-axis="throttle">Gaz</button><button data-axis="brake">Frein</button><button data-b="slot1">1</button><button data-b="slot2">2</button>
-</div></div>
-<div id="st"></div>
-<div id="rot">Tourne le téléphone en paysage</div>
-<script src="phone.js"></script>
+<link rel="stylesheet" href="phone.css">
+</head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm8.2 5.2-1.7-.3a6.9 6.9 0 0 0-.6-1.4l1-1.4-1.6-1.6-1.4 1a6.9 6.9 0 0 0-1.4-.6l-.3-1.7h-2.3l-.3 1.7c-.5.1-1 .3-1.4.6l-1.4-1-1.6 1.6 1 1.4c-.3.4-.5.9-.6 1.4l-1.7.3v2.3l1.7.3c.1.5.3 1 .6 1.4l-1 1.4 1.6 1.6 1.4-1c.4.3.9.5 1.4.6l.3 1.7h2.3l.3-1.7c.5-.1 1-.3 1.4-.6l1.4 1 1.6-1.6-1-1.4c.3-.4.5-.9.6-1.4l1.7-.3z" transform="translate(0 -3)"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5 4.6 13A4.8 4.8 0 0 1 12 6.6 4.8 4.8 0 0 1 19.4 13z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.7 6.3.8-4.6 4.3 1.2 6.2L12 17l-5.6 3 1.2-6.2L3 9.5l6.3-.8z"/></symbol>
+  <symbol id="i-fire" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4" stroke="currentColor" stroke-width="2" fill="none"/></symbol>
+  <symbol id="i-aim" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="2" fill="none"/><circle cx="12" cy="12" r="1.8"/></symbol>
+  <symbol id="i-fist" viewBox="0 0 24 24"><path d="M6 10V8a1.5 1.5 0 0 1 3 0 1.5 1.5 0 0 1 3 0 1.5 1.5 0 0 1 3 0 1.5 1.5 0 0 1 3 0v6c0 3-2 6-6 6s-6-3-6-6z"/></symbol>
+  <symbol id="i-door" viewBox="0 0 24 24"><path d="M6 3h9v18H6zM16.5 12H22m0 0-2.5-2.5M22 12l-2.5 2.5" stroke="currentColor" stroke-width="2" fill="none"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M10 4h4v6h6v4h-6v6h-4v-6H4v-4h6z"/></symbol>
+  <symbol id="i-horn" viewBox="0 0 24 24"><path d="M4 9h4l6-4v14l-6-4H4zM17 8.5a5 5 0 0 1 0 7" stroke="currentColor" stroke-width="2" fill="none"/></symbol>
+</defs></svg>
+
+<div id="probe"></div>
+<main id="ui" data-mode="title">
+  <header id="bar">
+    <button class="chip icon" id="open-settings" aria-label="Réglages"><svg><use href="#i-gear"/></svg></button>
+    <span class="chip" id="ping" title="Aller-retour vers le PC">— ms</span>
+    <button class="chip" id="mode" aria-label="Changer de mode">Titre</button>
+    <span class="grow"></span>
+    <span class="chip gauge" id="life"><svg><use href="#i-heart"/></svg><b id="life-v">—</b></span>
+    <span class="chip gauge" id="stars"><svg><use href="#i-star"/></svg><b id="stars-v">—</b></span>
+    <span class="chip gauge" id="speed"><b id="speed-v">—</b> km/h</span>
+    <button class="chip icon" data-b="pause" aria-label="Pause"><svg><use href="#i-pause"/></svg></button>
+  </header>
+
+  <!-- Zones tactiles -->
+  <div id="stick" class="zone m-foot"><div id="ring"><i id="knob"></i></div><p class="hint h-move">Joystick : marcher<br>(loin = courir)</p></div>
+  <div id="look" class="zone m-foot"><p class="hint h-look">Glisse ici<br>pour regarder</p></div>
+
+  <!-- À pied -->
+  <button class="btn big m-foot" id="b-fire" data-b="fire" data-look><svg><use href="#i-fire"/></svg>Tir</button>
+  <button class="btn m-foot" id="b-aim" data-b="aim"><svg><use href="#i-aim"/></svg>Viser</button>
+  <button class="btn m-foot" id="b-melee" data-b="melee"><svg><use href="#i-fist"/></svg>Frapper</button>
+  <button class="btn m-foot" id="b-enter" data-b="interact"><svg><use href="#i-door"/></svg>Monter</button>
+  <button class="btn m-foot" id="b-heal" data-b="medkit"><svg><use href="#i-plus"/></svg>Soins</button>
+  <button class="btn pill m-foot" id="b-weapon" data-scroll="1">Arme<br><small>suivante</small></button>
+
+  <!-- En voiture -->
+  <canvas id="wheel" class="m-car" width="320" height="200"></canvas>
+  <button class="btn big m-car" id="b-gas" data-axis="throttle">Gaz</button>
+  <button class="btn big m-car" id="b-brake" data-axis="brake">Frein<br><small>puis marche arrière</small></button>
+  <button class="btn m-car" id="b-hand" data-b="handbrake">Frein à main</button>
+  <button class="btn m-car" id="b-exit" data-b="interact"><svg><use href="#i-door"/></svg>Sortir</button>
+  <button class="btn m-car" id="b-horn" data-b="horn"><svg><use href="#i-horn"/></svg>Klaxon</button>
+  <button class="btn tiny m-car" id="b-centre">Recentrer</button>
+
+  <!-- Menu, titre, mort -->
+  <div id="cross" class="m-menu">
+    <button class="btn" data-b="move_up">▲</button><button class="btn" data-b="move_left">◀</button>
+    <button class="btn" data-b="move_right">▶</button><button class="btn" data-b="move_down">▼</button>
+  </div>
+  <section id="banner" class="m-title m-dead"><h1 id="banner-t">MiniVilleAuto</h1><p id="banner-p">Prêt à jouer</p></section>
+  <button class="btn big m-menu m-title m-dead" id="b-ok" data-b="confirm">Valider</button>
+  <button class="btn m-menu" id="b-back" data-b="back">Retour</button>
+
+  <!-- Réglages -->
+  <aside id="sheet" hidden>
+    <h2>Réglages</h2>
+    <label>Vitesse du regard <output id="o-look"></output><input type="range" id="s-look" min="0.4" max="2.2" step="0.1"></label>
+    <fieldset><legend>Braquage</legend>
+      <label><input type="radio" name="steer" value="0"> Calme</label>
+      <label><input type="radio" name="steer" value="1"> Normal</label>
+      <label><input type="radio" name="steer" value="2"> Vif</label></fieldset>
+    <fieldset><legend>Conduite</legend>
+      <label><input type="radio" name="by" value="tilt"> Inclinaison</label>
+      <label><input type="radio" name="by" value="touch"> Glissé sur le volant</label></fieldset>
+    <label class="row"><input type="checkbox" id="s-flip"> Braquage inversé</label>
+    <label class="row"><input type="checkbox" id="s-buzz"> Vibration</label>
+    <label class="row"><input type="checkbox" id="s-turned"> Page à l'envers (téléphone verrouillé en portrait)</label>
+    <button class="btn" id="close-settings">Fermer</button>
+  </aside>
+
+  <!-- Départ : un geste est obligatoire pour autoriser l'inclinaison, le plein écran et la vibration -->
+  <div id="start"><h1>MiniVilleAuto</h1><p id="start-note">Touche pour commencer</p><button class="btn big" id="start-btn">Commencer</button></div>
+  <div id="rot">Tourne le téléphone en paysage</div>
+  <div id="status" role="status"></div>
+</main>
+<script type="module" src="phone.js"></script>
 </body></html>

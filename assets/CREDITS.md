@@ -31,3 +31,34 @@ Tous les assets tiers sont sous licence CC0. Chaque asset ajouté au dépôt est
 | Paving Stones 037 (trottoirs), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones037 | CC0 1.0 | `textures/sidewalk.png` |
 | Paving Stones 126 A (sol, places), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones126A | CC0 1.0 | `textures/ground.png` |
 | Kenney Fonts (police du HUD : Kenney Future Narrow, accents français et « € ») | Kenney | https://kenney.nl/assets/kenney-fonts | CC0 1.0 | `fonts/kenney_future_narrow.ttf`, `fonts/License.txt` |
+
+## Code tiers porté (licence MIT)
+
+Dépôt `pattssun/GTA-Times-Square`, commit `46247fd70c84b1059c1e2bbf3e3291f36e0c8fdb` (30/11/2026). Seul le code est repris ; ni ses assets ni ses noms de marques. Fichiers d'origine cités dans l'en-tête de chaque fichier porté.
+
+- `tools/phone/tilt.js` : d'après `phone/tilt.js` (braquage à l'inclinaison), P53.
+- `tools/phone/phone.js` : d'après `phone/phone.js` (zones tactiles, disposition, réglages), P53.
+
+```
+MIT License
+
+Copyright (c) 2026 Patrick Sun
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

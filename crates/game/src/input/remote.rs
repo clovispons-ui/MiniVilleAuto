@@ -19,6 +19,8 @@ pub const TIMEOUT_S: f32 = 0.45;
 const MAX_PACKET: usize = 2048;
 /// Regard : pixels de souris par paquet, au plus.
 const MAX_LOOK: f32 = 500.0;
+/// Molette : crans par paquet, au plus.
+const MAX_SCROLL: f32 = 3.0;
 /// Boutons par paquet, au plus.
 const MAX_BUTTONS: usize = 32;
 
@@ -31,6 +33,7 @@ struct Packet {
     my: f32,
     lx: f32,
     ly: f32,
+    scroll: f32,
     steer: f32,
     throttle: f32,
     brake: f32,
@@ -42,8 +45,10 @@ struct Packet {
 pub struct RemoteState {
     /// Stick gauche : x droite, y avant, longueur ≤ 1.
     pub movement: Vec2,
-    /// Regard, en pixels de souris.
+    /// Regard, en pixels de souris. Une seule lecture : `take_deltas` le remet à zéro.
     pub look: Vec2,
+    /// Molette (arme suivante), même règle : positif = vers le haut.
+    pub scroll: f32,
     pub steer: f32,
     pub throttle: f32,
     pub brake: f32,
@@ -71,6 +76,7 @@ pub fn decode(bytes: &[u8]) -> Option<(u64, RemoteState)> {
         movement: Vec2::new(finite(p.mx), finite(p.my)).clamp_length_max(1.0),
         look: Vec2::new(finite(p.lx), finite(p.ly))
             .clamp(Vec2::splat(-MAX_LOOK), Vec2::splat(MAX_LOOK)),
+        scroll: finite(p.scroll).clamp(-MAX_SCROLL, MAX_SCROLL),
         steer: finite(p.steer).clamp(-1.0, 1.0),
         throttle: finite(p.throttle).clamp(0.0, 1.0),
         brake: finite(p.brake).clamp(0.0, 1.0),
@@ -99,6 +105,15 @@ impl Remote {
         self.last_rx = now;
         self.state = state;
         true
+    }
+
+    /// Regard et molette sont des déplacements, pas des états : le jeu les lit une fois, sinon une
+    /// image qui tourne plus vite que les paquets les appliquerait deux fois.
+    pub fn take_deltas(&mut self) -> (Vec2, f32) {
+        (
+            std::mem::take(&mut self.state.look),
+            std::mem::take(&mut self.state.scroll),
+        )
     }
 
     /// Relâche tout si le téléphone se tait depuis `TIMEOUT_S`.

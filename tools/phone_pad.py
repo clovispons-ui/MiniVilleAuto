@@ -29,6 +29,7 @@ GAME_PORT = 47821  # même valeur que GAME_PORT dans crates/game/src/input/remot
 TIMEOUT_S = 0.45  # sans paquet du téléphone : le relais envoie « tout relâché »
 MAX_BODY = 2048
 MAX_LOOK = 500
+MAX_SCROLL = 3
 MAX_BUTTONS = 32
 CODE_LEN = 8
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans O, I, 0, 1
@@ -72,6 +73,7 @@ def build_packet(data, seq):
         "my": round(my, 3),
         "lx": round(clamp(data.get("lx"), -MAX_LOOK, MAX_LOOK), 1),
         "ly": round(clamp(data.get("ly"), -MAX_LOOK, MAX_LOOK), 1),
+        "scroll": round(clamp(data.get("scroll"), -MAX_SCROLL, MAX_SCROLL), 1),
         "steer": round(clamp(data.get("steer"), -1, 1), 3),
         "throttle": round(clamp(data.get("throttle"), 0, 1), 3),
         "brake": round(clamp(data.get("brake"), 0, 1), 3),
@@ -211,9 +213,11 @@ def make_handler(pad, code):
 
         def do_GET(self):
             path, ok = self.parsed()
+            if path == "/favicon.ico":
+                return self.reply(204)
             name = "index.html" if path == "/" else path.lstrip("/")
             # Seuls les fichiers de tools/phone/ sont servis : un nom, jamais un chemin.
-            if "/" in name or name.startswith(".") or not (STATIC_DIR / name).is_file():
+            if "/" in name or name.startswith(".") or Path(name).suffix not in CONTENT_TYPES or not (STATIC_DIR / name).is_file():
                 return self.reply(404)
             if name == "index.html" and not ok:
                 return self.reply(403, "Code d'appairage invalide.".encode())

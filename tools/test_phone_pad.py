@@ -19,13 +19,13 @@ from phone_pad import BUTTONS, Pad, build_packet, load_code, make_code, valid_co
 class PacketTest(unittest.TestCase):
     def test_clamp_and_whitelist(self):
         p = build_packet(
-            {"mx": 3, "my": 4, "lx": 9999, "ly": -4, "steer": "x", "throttle": 7, "brake": -1,
+            {"mx": 3, "my": 4, "lx": 9999, "ly": -4, "scroll": 99, "steer": "x", "throttle": 7, "brake": -1,
              "btn": ["fire", "KEY_DELETE", 3, "slot1", "fire"]},
             9,
         )
         self.assertEqual(p["seq"], 9)
         self.assertAlmostEqual((p["mx"] ** 2 + p["my"] ** 2) ** 0.5, 1.0, places=2)
-        self.assertEqual((p["lx"], p["ly"]), (500, -4))
+        self.assertEqual((p["lx"], p["ly"], p["scroll"]), (500, -4, 3))
         self.assertEqual((p["steer"], p["throttle"], p["brake"]), (0, 1, 0))
         self.assertEqual(p["btn"], ["fire", "slot1"])
 
@@ -118,8 +118,9 @@ class ServerTest(unittest.TestCase):
         self.assertIn(b"<html", body)
 
     def test_only_static_files_of_phone_dir(self):
-        self.assertEqual(self.get("/phone.js")[0], 200)
-        for bad in ("/../phone_pad.py", "/%2e%2e/phone_pad.py", "/test_phone_pad.py", "/.git", "//etc/passwd"):
+        for name in ("/phone.js", "/phone.css", "/tilt.js"):
+            self.assertEqual(self.get(name)[0], 200, name)
+        for bad in ("/../phone_pad.py", "/%2e%2e/phone_pad.py", "/test_phone_pad.py", "/tilt.test.mjs", "/.git", "//etc/passwd"):
             self.assertEqual(self.get(bad)[0], 404, bad)
 
     def test_post_rules(self):

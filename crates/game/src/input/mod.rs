@@ -110,7 +110,7 @@ fn read_devices(
     mut held: ResMut<Held>,
     mut axes: ResMut<Axes>,
     mut last: ResMut<LastDevice>,
-    remote: Res<remote::Remote>,
+    mut remote: ResMut<remote::Remote>,
 ) {
     let mode = *mode.get();
     actions.clear();
@@ -135,6 +135,7 @@ fn read_devices(
     }
 
     // Le téléphone se comporte comme une manette de plus (paquets UDP, voir `remote`).
+    let (phone_look, phone_scroll) = remote.take_deltas();
     let phone = &remote.state;
     if phone.movement.length() > stick.length() {
         stick = phone.movement;
@@ -180,8 +181,8 @@ fn read_devices(
     );
     axes.movement = merge_move(stick, key_move);
     axes.look_mouse = motion.delta;
-    axes.scroll = wheel.delta.y;
-    axes.look_pad = rules::look_from_stick(right_stick, time.delta_secs()) + phone.look;
+    axes.scroll = wheel.delta.y + phone_scroll;
+    axes.look_pad = rules::look_from_stick(right_stick, time.delta_secs()) + phone_look;
     axes.steer = if phone.steer != 0.0 {
         phone.steer
     } else if stick.x == 0.0 {
@@ -241,7 +242,7 @@ mod tests {
             .init_resource::<remote::Remote>()
             .add_systems(PreUpdate, read_devices);
         let (_, state) = remote::decode(
-            br#"{"seq":1,"mx":0.25,"my":1,"steer":-0.5,"throttle":0.8,"lx":12,"btn":["fire"]}"#,
+            br#"{"seq":1,"mx":0.25,"my":1,"steer":-0.5,"throttle":0.8,"lx":12,"scroll":1,"btn":["fire"]}"#,
         )
         .expect("paquet valide");
         app.world_mut()
@@ -254,6 +255,7 @@ mod tests {
             (axes.steer, axes.throttle, axes.look_pad.x),
             (-0.5, 0.8, 12.0)
         );
+        assert_eq!(axes.scroll, 1.0);
         assert!(
             app.world()
                 .resource::<ButtonInput<Action>>()
@@ -261,6 +263,13 @@ mod tests {
         );
         assert_eq!(*app.world().resource::<LastDevice>(), LastDevice::Gamepad);
 
+        app.update();
+        let again = *app.world().resource::<Axes>();
+        assert_eq!(
+            (again.look_pad.x, again.scroll),
+            (0.0, 0.0),
+            "lus une seule fois"
+        );
         app.world_mut().resource_mut::<remote::Remote>().expire(1.0);
         app.update();
         assert_eq!(app.world().resource::<Axes>().movement, Vec2::ZERO);

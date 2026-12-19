@@ -112,7 +112,16 @@ Ensuite, à chaque partie :
 
 1. Lance `python3 tools/phone_pad.py`. Il affiche un **code d'appairage** de 8 caractères (gardé d'un lancement à l'autre) et une adresse `https://192.168.1.82:8765/?c=CODE`, avec un QR code si `qrencode` est installé.
 2. Ouvre cette adresse sur le téléphone. Le navigateur dit que le certificat n'est pas reconnu : c'est normal (il est auto-signé, créé par `openssl` et refait si l'adresse IP du PC change). Accepte, puis tourne le téléphone en paysage.
-3. Lance le jeu. Le joystick de gauche marche et braque en analogique, glisser à droite tourne la caméra, « Gaz » et « Frein » conduisent.
+3. Touche « Commencer » : ce geste autorise l'inclinaison (iPhone), le plein écran, l'écran allumé et la vibration. Lance le jeu.
+4. La barre du haut montre le ping, le mode (touche-le pour changer : À pied, Voiture, Menu, Titre, Mort) et, plus tard, la vie, les étoiles et les km/h. **Jusqu'à P54 le mode se choisit à la main** ; ensuite le jeu l'enverra.
+
+| Mode | Ce qu'on a sous les doigts |
+|---|---|
+| À pied | joystick flottant à gauche (très loin de l'anneau : courir), glisser à droite pour regarder, Tir (glisser dessus vise aussi), Viser, Frapper, Monter, Soins, « Arme suivante » |
+| Voiture | incliner le téléphone comme un volant (zone morte 2,5°, braquage complet à 34, 25 ou 17° selon Calme, Normal, Vif), ou glisser sur le volant dessiné ; Gaz à droite ; Frein (puis marche arrière) et Frein à main à gauche ; Sortir ; Klaxon ; Recentrer |
+| Menu, Titre, Mort | croix, Valider, Retour |
+
+La roue dentée ouvre les réglages, gardés dans le téléphone : vitesse du regard, braquage, inclinaison ou glissé, braquage inversé, vibration, page à l'envers. Si le téléphone est verrouillé en portrait, la page se tourne toute seule d'un quart de tour (case « Page à l'envers » si c'est le mauvais sens).
 
 Un seul téléphone à la fois : le plus récent prend la main, l'ancien affiche « Remplacé ». Si le téléphone se tait plus de 0,45 s (Wi-Fi coupé), tout est relâché.
 

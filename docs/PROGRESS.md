@@ -59,8 +59,8 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P50 | Perf, playtest n°3, v2.0.0 | mergé (19/12/2026) — playtest n°3 et R4 restent à faire par l'humain |
 | Étape 0 (phase 3) | « OK merge » de `outil-manette-telephone`, puis de `phase3-plan` | fait (19/12/2026) |
 | P51 | Entrées unifiées | mergé (19/12/2026) |
-| P52 | Relais téléphone v2 | fait sur la branche `p52-relais-telephone` (19/12/2026) |
-| P53 | Page téléphone v2, le design | à faire |
+| P52 | Relais téléphone v2 | mergé (19/12/2026) |
+| P53 | Page téléphone v2, le design | mergé (19/12/2026) |
 | P54 | Retour du jeu vers le téléphone, appairage en jeu | à faire |
 | P55 | Profil de ville | à faire |
 | P56 | Chaîne HDR et étalonnage | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 51/80 (Avancement — projet : 64 %). Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 53/80 (Avancement — projet : 66 %). Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -123,6 +123,35 @@ Branche `outil-manette-telephone`, mergée le 19/12/2026. Le jeu n'est pas modif
 - Problèmes connus :
   - Le joystick est tout ou rien : le jeu ne lit que des touches.
   - La molette n'est pas gérée. Les armes passent par les boutons 1, 2 et 3.
+
+## P53 — Page téléphone v2, le design
+
+Branche `p53-page-telephone` (19/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+
+- `tools/phone/` : `index.html`, `phone.css`, `phone.js`, `tilt.js`, `tilt.test.mjs`. Surface toujours en paysage (tournée d'un quart de tour si le téléphone est verrouillé en portrait, sens deviné par la gravité, case « Page à l'envers » pour l'inverser), unités `u` = 1 % de la hauteur, encoches prises en compte.
+- Barre du haut : réglages, ping (aller-retour du POST), mode, vie, étoiles, km/h, pause. Vie, étoiles et km/h restent à « — » jusqu'à P54.
+- À pied : stick flottant analogique (sprint au-delà de 1,5 anneau, jusqu'au retour dans l'anneau), zone de regard (gain selon la vitesse du glissé, ralentie en visée), Tir (glisser dessus vise aussi), Viser, Frapper, Monter, Soins, pastille « Arme suivante » (molette : paquet `scroll`). Pas de Sauter ni Recharger (P68, P71).
+- En voiture : inclinaison (`tilt.js` porté, zone morte 2,5°, 34, 25 ou 17°, angle de repos réappris, pas de boussole), volant dessiné avec horizon et arc, glissé de secours sur le volant, Gaz, Frein (puis marche arrière), Frein à main, Sortir, Klaxon, Recentrer.
+- Menu, Titre, Mort : croix, Valider, Retour. Le mode se choisit à la main (touche le mode dans la barre) jusqu'à P54. Pas d'onglets : aucune action de jeu n'y correspond avant P77.
+- Réglages gardés dans `localStorage` (vitesse du regard, braquage Calme/Normal/Vif, inclinaison ou glissé, inversion, vibration, page à l'envers). Écran de départ (geste obligatoire : permission d'inclinaison iOS, plein écran, wake lock, vibration), garde contre le geste « retour » de Safari, aides de la première minute.
+- Jeu : `remote.rs` accepte `scroll` ; regard et molette du téléphone sont lus une seule fois (`take_deltas`). Avant, le regard d'un paquet aurait été appliqué à chaque image jusqu'au paquet suivant (défaut de P52, corrigé ici, avec test).
+- Relais : seuls les fichiers `.html`, `.js`, `.css`, `.svg` de `tools/phone/` sont servis (le fichier de test `.mjs` ne l'est pas) ; `/favicon.ico` répond 204.
+- `assets/CREDITS.md` : notice MIT du dépôt de référence et les deux fichiers portés. Listée en puces pour ne pas être prise pour un asset par l'écran de crédits du jeu.
+
+### Vérifié
+
+- Page chargée dans un navigateur (Playwright, 844×390 et 390×844) : écran de départ, À pied, Voiture, Menu, réglages et rotation portrait rendus ; aucune erreur console ; paquets reçus par le relais : stick avec `sprint`, `fire`, `scroll`, ping affiché ; réglage « vitesse du regard » gardé dans `localStorage`.
+- `node --test tools/phone/tilt.test.mjs` (6 tests : zone morte, trois niveaux de braquage, inversion, capteur muet 450 ms, angle de repos, gravité), `python3 -m unittest tools/test_phone_pad.py` (10), 330 tests Rust, clippy et fmt propres, grep « ville » : 57.
+- Banc `--release` : 15 spots, 42,7 à plus de 55 fps moyens.
+
+### Reste et limites
+
+- **Pas testé sur un vrai Android ou iPhone** : inclinaison, permission iOS, plein écran, wake lock et vibration (Android seulement) dépendent du matériel. À valider par l'humain (acceptation de P53).
+- Rotation : le sens automatique repose sur la gravité, donc sur une première mesure ; sans elle la page tourne à +90°.
+- Le mode ne suit pas le jeu avant P54 ; « Monter » est toujours allumé.
+- Les icônes sont des SVG simples dessinés à la main.
 
 ## P52 — Relais téléphone v2
 
