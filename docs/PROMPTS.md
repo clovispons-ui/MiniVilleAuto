@@ -718,3 +718,379 @@ Prompt P50 — livraison 2.0. Périmètre : constantes de réglage, docs/, READM
 3. Version 2.0.0, README à jour, archive testée dans un dossier vierge. Bilan dans PROGRESS.md par rapport à PLAN2.md.
 Acceptation : ≥ 45 fps de moyenne en partie réelle. L'archive se lance sur une machine propre.
 ```
+
+---
+
+# Phase 3 — mieux que GTA-Times-Square (P51 à P80)
+
+Plan détaillé : `docs/PLAN3.md`. Chaque bloc ci-dessous résume le prompt ; les valeurs de réglage et les pièges vérifiés dans la source sont dans PLAN3.md, à la section du même numéro. Mêmes règles que les phases 1 et 2 : une session par prompt, R1 à R5 réutilisables.
+- **Banc** : chaque prompt lance `cargo run -p game --release -- --bench --no-vsync` et **note** les fps et les draw calls, en Moyenne et (à partir de P56) en Haute. Depuis le 19/12/2026, aucun seuil n'est bloquant (CLAUDE.md §8).
+- **Règle « ville »** (CLAUDE.md §7) : aucune coordonnée ni aucun nom de lieu en dur dans le code. Le grep de vérification donne au plus 57 lignes jusqu'à P54, puis `DEFAULT_CITY` seul à partir de P55.
+- **Code du dépôt GTA-Times-Square** (MIT, commit `46247fd`) : les prompts qui s'en servent le clonent en lecture seule, hors du projet :
+  `git clone https://github.com/pattssun/GTA-Times-Square /tmp/gta-ts && git -C /tmp/gta-ts checkout 46247fd`
+  Notice MIT dans `assets/CREDITS.md`, fichier d'origine cité dans la doc du module porté. Jamais leurs assets, ni leurs noms de marques, ni « WASTED » ou « BUSTED ».
+- Marques, enseignes et noms : toujours inventés par nous.
+
+**Étape 0 (humain, avant P51).** Donne « OK merge » pour la branche `outil-manette-telephone`, puis pour `phase3-plan`, dans cet ordre.
+
+## M9 — Manette de nouvelle génération
+
+### P51 — Entrées unifiées
+
+```text
+Prompt P51 — entrées unifiées. Périmètre : nouveau plugin src/input/, src/core.rs (si besoin, signalé), tous les modules qui lisent KeyCode ou MouseButton en direct (signalé), src/session/telemetry.rs, README.md (contrôles).
+1. Une table d'actions unique (id, touches, boutons souris, boutons manette, libellé) et une ressource d'état avec des axes analogiques : déplacement, regard, braquage, accélérateur, frein.
+2. Remplace toutes les lectures directes de KeyCode et MouseButton des modules par la table. Au clavier, le jeu ne doit pas changer.
+3. Manette physique : gilrs est déjà compilé par Bevy, lis bevy_gilrs-0.20.1 et bevy_input avant. Zone morte radiale 0,16 avec remise à l'échelle ; gâchettes : zone morte 0,06, appui à 0,3 ; stick droit vers le regard à 1000 px/s, Y ×0,68, courbe 1,8. VehicleInput reçoit les vrais axes (le contrat ne change pas). Le dernier appareil utilisé choisit les icônes d'aide.
+4. Conflit sur R : R recharge à pied avec une arme (P71). Le déblocage (rescue dans vehicle/mod.rs, unstuck_R dans la télémétrie) passe sur une autre touche, notée dans la table et dans le README.
+5. Tests : zone morte, courbe, table sans doublon de touche dans un même contexte.
+Acceptation : tout se joue au clavier comme avant. Une manette Xbox ou PlayStation conduit en analogique et fait marcher le joueur. Détails : PLAN3.md § P51.
+```
+
+### P52 — Relais téléphone v2
+
+```text
+Prompt P52 — relais téléphone. Périmètre : tools/phone_pad.py, tools/test_phone_pad.py, nouveau tools/phone/, src/input/ (réception UDP), README.md (section manette).
+1. Sors la page PAGE de phone_pad.py vers tools/phone/ (index.html, phone.js), adaptée au nouveau protocole. P53 refait son design.
+2. HTTPS : certificat auto-signé créé par openssl (sous-processus), avec les IP du réseau local, refait quand l'IP change. Code d'appairage de 8 caractères, gardé entre deux lancements.
+3. Un seul téléphone à la fois : le plus récent gagne, l'ancien reçoit « remplacé ». Seuls les fichiers statiques de tools/phone/ sont servis. Valeurs bornées, noms d'actions en liste blanche.
+4. Relais vers le jeu en UDP sur 127.0.0.1 uniquement, paquets JSON numérotés. Côté jeu : std::net::UdpSocket non bloquant et serde_json, aucun crate. Un paquet plus vieux que le dernier reçu est ignoré ; tout est relâché après 450 ms sans paquet.
+5. Supprime la voie uinput et la règle udev. QR dans le terminal avec qrencode s'il est installé (donne-moi la commande apt), sinon l'URL.
+6. Tests Python mis à jour ; tests Rust du décodage et de l'ordre des paquets.
+Acceptation : le téléphone se connecte en HTTPS avec le code, le joystick déplace le joueur en analogique, couper le Wi-Fi du téléphone relâche tout en moins de 0,5 s. `ss -ulpn` montre que le jeu n'écoute que sur 127.0.0.1. Détails : PLAN3.md § P52.
+```
+
+### P53 — Page téléphone v2, le design
+
+```text
+Prompt P53 — page téléphone. Périmètre : tools/phone/ (index.html, phone.css, phone.js, tilt.js), tools/phone_pad.py (liste blanche), assets/CREDITS.md.
+0. Clone le dépôt de référence (commande en tête de la phase 3) et lis phone/phone.js, phone/tilt.js et phone/index.html. Tu peux porter leur logique : notice MIT dans assets/CREDITS.md, fichier d'origine cité en tête de nos fichiers. Le design est le nôtre : icônes, couleurs, textes en français.
+1. Surface toujours en paysage, qui tourne seule si le téléphone est verrouillé en portrait. Barre du haut : réglages, ping, vie, étoiles, km/h, pause. Vie, étoiles et km/h restent vides jusqu'à P54.
+2. À pied : stick flottant analogique (sprint au-delà de 1,5 fois l'anneau), zone de regard dont le gain suit la vitesse du glissé, boutons Tir, Viser, Monter, Frapper, Soins, pastille d'arme. Seulement les actions qui existent : Sauter vient en P68, Recharger et la roue en P71.
+3. En voiture : inclinaison (zone morte 2,5°, braquage complet à 34, 25 ou 17° selon Calme, Normal ou Vif, sans boussole, angle de repos réappris doucement), dessin du volant avec horizon, glissé en secours. Gaz à droite ; Frein puis marche arrière, et frein à main, à gauche ; Sortir ; Klaxon.
+4. Menu, titre et mort : croix, onglets, Valider, Retour. Jusqu'à P54, le mode se choisit à la main dans la barre du haut.
+5. Réglages en localStorage : vitesse du regard, braquage, inclinaison ou glissé, inversion, vibration. Wake lock, plein écran, garde contre le geste « retour » de Safari, aides de la première minute. Palette sombre, accent ambre.
+Acceptation : sur Android et sur iPhone, la voiture se conduit à l'inclinaison après autorisation, chaque mode montre ses boutons, les réglages survivent au rechargement de la page. Détails : PLAN3.md § P53.
+```
+
+### P54 — Retour du jeu vers le téléphone, appairage en jeu
+
+```text
+Prompt P54 — retour du jeu. Périmètre : src/input/, src/hud/ (panneau d'appairage, messages), tools/phone_pad.py, tools/phone/.
+1. Le jeu envoie son état en UDP au relais à chaque changement, au plus toutes les 60 ms et au moins une fois par seconde : mode (titre, menu, pied, voiture, mort), vie, étoiles ; km/h et « peut sortir » en voiture ; arme, munitions et « peut monter » à pied ; mot affiché à la mort. Le relais le renvoie dans la réponse au POST.
+2. Vibrations : choc 20 + km/h ms (au plus 140, au-dessus de 8 km/h), mort [180, 70, 180], tir 12 ms, plus de 3 dégâts 35 ms. Les mêmes partent vers la manette physique (GamepadRumbleRequest : lis bevy_gilrs-0.20.1 avant).
+3. Le téléphone change de disposition selon le mode reçu ; le choix à la main de P53 reste en secours. Ping mesuré toutes les 2 s.
+4. Messages « Téléphone connecté » et « Téléphone déconnecté ». Touche K : panneau avec l'URL et le code. Un QR en jeu demande le crate qrcode : demande-moi l'accord, sinon texte seul.
+5. Tests : encodage de l'état, limiteur de débit, règles de vibration.
+Acceptation : en montant en voiture, le téléphone passe seul en mode volant ; un choc fait vibrer un Android ; la vie et les étoiles du téléphone suivent le HUD. Détails : PLAN3.md § P54.
+```
+
+## M10 — Ville interchangeable et rendu « carte postale »
+
+### P55 — Profil de ville
+
+```text
+Prompt P55 — profil de ville. Périmètre : nouveau assets/cities/libourne.json, crates/mapgen/ (main.rs, projection.rs, osm.rs et tests), tools/fetch_data.sh, src/core.rs (ressource City, signalée), les 21 fichiers listés dans PLAN3.md « Préparer le changement de ville », nouveau docs/CHANGER_DE_VILLE.md.
+C'est un refactor : le jeu ne doit pas changer.
+1. Profil lu par serde : id, nom affiché, pays, play_bbox, data_bbox, origine, place d'apparition, garage et hôpital (lat/lon), buildings_source ("bdtopo"), raw_dir, missions_dir, attribution, endroits du banc, circuit de course, planques, enseignes inventées à saveur locale (BANQUE BASTIDE, CAISSE DORDOGNE, ARMURERIE DE LA BASTIDE). Champs réservés, vides : facade_style (P65), horizon et horizon_bbox (P66), title_shots (P77). Une zone invalide est refusée avec un message clair.
+2. --city=<id> pour le jeu et pour mapgen, sinon DEFAULT_CITY = "libourne", seul endroit du code qui nomme la ville. mapgen --city libourne --print-bbox donne la zone à tools/fetch_data.sh <ville>.
+3. Une seule fonction donne le chemin de la carte : elle remplace les libourne.json en dur du code et des tests. Banc, circuit de course, planques et enseignes lisent le profil ; les tests prennent des noms neutres.
+4. docs/CHANGER_DE_VILLE.md : copier le profil, récupérer les données, lancer mapgen, réécrire missions et planques, choisir la source des hauteurs hors de France, mettre à jour l'attribution.
+Acceptation : cargo run -p mapgen --release puis git diff --exit-code assets/map (carte identique octet pour octet). Le jeu et le banc sont inchangés. Le grep « ville » ne trouve que DEFAULT_CITY. Détails : PLAN3.md § P55.
+```
+
+### P56 — Chaîne HDR et étalonnage
+
+```text
+Prompt P56 — HDR et étalonnage. Périmètre : src/map/quality.rs, src/world/, src/player/ (caméra), src/hud/ (options), nouveau assets/shaders/.
+1. Lis dans la source 0.20.1 : Hdr (bevy_camera), Tonemapping::AgX (vérifie que la feature tonemapping_luts est active), Bloom, ContrastAdaptiveSharpening, Vignette, ColorGrading. Caméra HDR, tonemapping AgX.
+2. ColorGrading selon l'heure, trois points clés interpolés par une fonction pure testée : nuit (exposition 1,06, saturation 1,16, contraste 1,10, bloom 0,32), coucher (1,13 ; 1,12 ; 1,10 ; 0,28), jour (1,30 ; 1,10 ; 1,10 ; 0,15).
+3. Une seule passe plein écran à nous, en WESL (lis l'exemple post_processing de la v0.20.1) : ombres teintées bleu et hautes lumières chaudes (ColorGradingSection n'a pas de teinte), grain (Bevy n'en a pas), flou activable pour la pause de P77. Elle lit main_pass_viewport, pour la résolution dynamique de P80.
+4. Qualités Haute et Ultra ajoutées, Haute par défaut. Basse et Moyenne gardent leur rendu actuel.
+Acceptation : captures avant et après aux endroits du banc, à midi, au coucher, la nuit et sous la pluie (--hour=, --rain). Les phares et les enseignes « bavent » au bloom. Détails : PLAN3.md § P56.
+```
+
+### P57 — Lumière et ombres
+
+```text
+Prompt P57 — lumière et ombres. Périmètre : src/map/quality.rs, src/world/, src/player/ (caméra), assets/ (HDRI si choisi), assets/CREDITS.md.
+1. Ombres en 3 ou 4 cascades jusqu'à environ 230 m, carte de 4096 en Ultra.
+2. SSAO en Haute et Ultra : elle exige DepthPrepass et NormalPrepass, et Bevy l'ignore si le MSAA est actif (vérifié dans la source 0.20.1). Passe à Msaa::Off avec TAA ou SMAA. Vérifie que le TAA ne laisse pas de traînées sur nos matériaux maison.
+3. Carte d'environnement, à choisir avec moi au début : soit Atmosphere et AtmosphereEnvironmentMapLight (ce ciel remplace celui de P30, sky_at, qui pilote nuit, pluie et brouillard), soit un HDRI Poly Haven CC0 et GeneratedEnvironmentMapLight (garde notre ciel ; ARRÊTE-TOI, je le télécharge).
+4. DistanceFog plus chaud vers le soleil (directional_light_color). En Ultra : VolumetricFog et rayons de soleil au coucher.
+Acceptation : coins de rue et dessous des voitures assombris, ombres jusqu'au bout de la rue, reflets du ciel sur les vitres. Captures et fps notés. Détails : PLAN3.md § P57.
+```
+
+## M11 — Voitures générées par le code
+
+Port en Rust du générateur du dépôt (`src/vehicles/body.js`, `details.js`, `specs.js`, `supercar_v2.js`, `index.js`). Fonctions pures sans Bevy dans `src/vehicle/body/`, qui sortent des `MeshData` (`map/geometry.rs`). Fiches de proportions en JSON dans `assets/vehicles/`, modifiables sans recompiler.
+
+### P58 — Carrosserie
+
+```text
+Prompt P58 — carrosserie générée. Périmètre : nouveau src/vehicle/body/, nouveau assets/vehicles/*.json, src/main.rs et src/hud/ (mode --showroom), assets/CREDITS.md.
+0. Clone le dépôt de référence (commande en tête de la phase 3) et lis src/vehicles/body.js (buildBody, creaseNormals), specs.js et supercar_v2.js. Ajoute la notice MIT dans assets/CREDITS.md et cite le fichier d'origine dans la doc du module.
+1. Fiche de proportions (environ 35 nombres) en JSON pour nos 10 types : citadine, berline, berline sportive, SUV, SUV de luxe, course, taxi, police, camionnette, camion. Validée au chargement : une valeur hors limites est refusée avec un message clair. Leurs fiches servent de départ ; camionnette, camion et SUV de luxe sont à créer. Jamais leurs noms de marques.
+2. Fonctions pures vers MeshData : courbes de profil, demi-coupe d'environ 25 points, stations aux endroits critiques puis tous les 8,5, 20 ou 55 cm (3 niveaux de détail), passages de roue découpés par un cercle, reflet de l'autre moitié, quads classés peinture, vitre, garniture ou feux, arêtes vives au-delà d'environ 25°.
+3. Camionnette : toit long et haut. Camion : cabine sur la même surface, plus une caisse en boîte.
+4. cargo run -p game --features dev -- --showroom : les 10 types côte à côte, sur un plateau qui tourne.
+5. Tests : symétrie, dimensions de la fiche tenues à 1 cm près, roue dans son passage avec du jeu, aucun triangle dégénéré, nombre de triangles borné par niveau.
+Acceptation : au showroom, de jour, chaque type se reconnaît à sa silhouette et a l'air d'une vraie voiture (jugé par moi). En jeu, les Kenney sont encore là. Détails : PLAN3.md § P58.
+```
+
+### P59 — Détails, habitacle, portes et roues
+
+```text
+Prompt P59 — détails des voitures. Périmètre : src/vehicle/body/, assets/vehicles/, mode --showroom.
+0. Relis src/vehicles/details.js (buildCar, buildWheel) dans le clone du dépôt de référence. La notice MIT est en place depuis P58 ; cite le fichier d'origine.
+1. Roues : pneu avec flanc, jante à 5, 6 ou 10 branches, disque et étrier, rayon tiré de la fiche. Pièces à part, prêtes pour les entités Wheel de vehicle/visual.rs.
+2. Feux posés sur la surface : phares, feux arrière, stop, recul, clignotants, chacun avec son emplacement de matériau pour P61. Calandre, plaques au format inventé, échappements, poignées, rétroviseurs, essuie-glaces, lignes de portes au niveau détaillé.
+3. Habitacle : tableau de bord, volant, sièges. Portes avant découpées au montant central, en pièces à part avec leur charnière (pour P74).
+4. Police : rampe de gyrophares et livrée générique « POLICE » (CLAUDE.md §9). Taxi : enseigne de toit.
+5. Tests : 4 roues, 2 portes et tous les emplacements de feux pour chaque type ; charnière sur le bord avant de la porte.
+Acceptation : au showroom, une touche ouvre les portes sur leur charnière, on voit le volant par la vitre, police et taxi se reconnaissent. Détails : PLAN3.md § P59.
+```
+
+### P60 — Matériaux, niveaux de détail, remplacement des Kenney
+
+```text
+Prompt P60 — voitures générées en jeu. Périmètre : src/vehicle/ (model.rs, catalog.rs, paint.rs, visual.rs, parked.rs, body/), src/traffic/, src/police/, src/interior/ (concession, garage), src/mission/, assets/models/cars/ (supprimé), assets/CREDITS.md.
+1. Matériaux : peinture vernie (clearcoat et clearcoat_perceptual_roughness de StandardMaterial 0.20), métallisée ou non selon la fiche ; vitre teintée, chrome, caoutchouc, plastique ; feux émissifs éteints par défaut. repaint (paint.rs) adapté aux nouvelles pièces, palette limitée.
+2. Niveaux de détail avec VisibilityRange (bevy_camera 0.20.1) : détaillé à moins de 20 m, moyen à moins de 66 m, simple au-delà. Maillages générés une fois par type et par niveau au chargement, puis partagés.
+3. CarModel (chemin glTF, boîte, échelle) est remplacé par les dimensions de la fiche. Colliders mesurés sur la fiche. Les entités Wheel sont créées par nous, plus par les nœuds glTF wheel-*.
+4. Supprime assets/models/cars/ et sa ligne dans CREDITS.md. Toutes les voitures du jeu (garées, trafic, police, missions, concession, garage) passent par le générateur.
+Acceptation : en jeu, les roues tournent et braquent, les couleurs varient, aucun Kenney n'est visible. Banc avec le trafic plein noté avant et après, triangles visibles notés. Détails : PLAN3.md § P60.
+```
+
+## M12 — La nuit, la ville et ses détails
+
+### P61 — La nuit en vraie lumière
+
+```text
+Prompt P61 — lumières de nuit. Périmètre : src/world/, src/map/props.rs (lampadaires), src/vehicle/ (feux), src/police/ (gyrophares), src/traffic/.
+1. Réserve de 24 lumières ponctuelles et 32 spots, réattribués à chaque image aux sources les plus proches, avec un fondu : aucune n'apparaît d'un coup. Choix des sources en fonction pure testée.
+2. Lampadaires au sodium (0xffb469). Halos en quads instanciés : cœur, halo, voile qui grandit dans le brouillard.
+3. Sur toutes les voitures, par les emplacements de feux de P59 : phares, stop au freinage, recul, warnings, clignotants du trafic.
+4. Gyrophares qui éclairent la route et les façades en couleur. Faisceaux visibles sous la pluie.
+Acceptation : de nuit (--hour=22), flaques de lumière orange sous les lampadaires, feux stop au freinage, gyrophares qui colorent les façades. fps notés. Détails : PLAN3.md § P61.
+```
+
+### P62 — Enseignes, néons et écrans
+
+```text
+Prompt P62 — néons et écrans. Périmètre : src/map/shops.rs, src/map/facade.rs, src/map/props.rs, assets/cities/libourne.json (lecture du pays).
+1. Émissifs plus forts que le blanc, pour que le bloom de P56 les prenne.
+2. Néons choisis par tag OSM et par le pays du profil : croix de pharmacie verte animée en FR, néons de bars, marquise de cinéma.
+3. Panneaux d'affichage et abribus : pubs inventées, rastérisées sur CPU comme facade_atlas(), qui tournent toutes les 4 à 9 s par décalage d'UV, sans redessin.
+4. Lumière colorée sur la chaussée et taches de lumière des vitrines sur le trottoir.
+Acceptation : de nuit, la croix de pharmacie s'anime, les pubs changent, le trottoir prend la couleur des vitrines. Toutes les marques sont inventées. Détails : PLAN3.md § P62.
+```
+
+### P63 — Route mouillée et pluie v2
+
+```text
+Prompt P63 — pluie v2. Périmètre : src/map/roads.rs (matériau de route), src/world/ (météo), src/vehicle/ (gerbes, peinture mouillée, adhérence), assets/shaders/.
+1. Flaques : masque de bruit dans un ExtendedMaterial pour la route (lis bevy_pbr 0.20.1), avec la même fonction côté CPU pour savoir si une roue est dans une flaque.
+2. Reflets : traînées verticales étirées sous chaque source de lumière. En Ultra, SSR seulement si le rendu différé marche : la source 0.20.1 impose #[require(DepthPrepass, DeferredPrepass)], et le matériau de route doit passer en différé. Sinon, les traînées seules.
+3. Peinture mouillée : vernis plus brillant, saleté qui ressort. Ronds de pluie au sol, gerbes derrière les voitures au-dessus de 40 km/h.
+4. La pluie arrive en 6 s, le sol mouille en 25 s et sèche en 60 s (fonction pure testée). Adhérence ×0,85 sur sol mouillé.
+Acceptation : la nuit sous la pluie (--hour=22 --rain), les lumières se reflètent en traînées sur la route et la voiture glisse un peu plus. Détails : PLAN3.md § P63.
+```
+
+### P64 — Détails de rue
+
+```text
+Prompt P64 — détails de rue. Périmètre : src/map/ (roads.rs, props.rs, nouveau decals.rs), crates/mapgen/ (si un tag manque), assets/textures/, assets/models/props/, assets/CREDITS.md.
+1. Ne télécharge rien. Propose les textures ambientCG CC0 (fissures, rustines, taches d'huile, plaques d'égout, grilles) et, si besoin, des tables et chaises CC0 (Kenney Furniture Kit), et où les mettre. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Décalques : lis ForwardDecal et ClusteredDecal dans la source 0.20.1, choisis, puis pose-les le long des routes avec une graine déterministe.
+3. Marquages usés dans le shader de route. Sacs-poubelles et affiches.
+4. Terrasses (tables, chaises, parasols) devant les cafés et restaurants OSM.
+Acceptation : la chaussée n'est plus uniforme, les terrasses sont devant les bons commerces. fps notés. Détails : PLAN3.md § P64.
+```
+
+### P65 — Façades v3
+
+```text
+Prompt P65 — façades v3. Périmètre : src/map/facade.rs, src/map/ (matériau de façade), assets/shaders/, assets/cities/libourne.json (facade_style).
+1. Fenêtres à pièce en profondeur (« interior mapping ») dans un ExtendedMaterial : plafonnier, rideaux, télé qui clignote la nuit. Pièces générées, rien à télécharger.
+2. Volets, balcons en fer forgé, vitrines en creux : options du champ facade_style du profil, réglées pour Libourne.
+3. Choix des options par bâtiment avec une graine, en fonction pure testée.
+Acceptation : en marchant, les fenêtres ont de la profondeur ; de nuit, quelques télés clignotent. Changer facade_style change le style sans toucher au code. Détails : PLAN3.md § P65.
+```
+
+### P66 — Horizon et lointain
+
+```text
+Prompt P66 — horizon. Périmètre : crates/mapgen/, tools/fetch_data.sh, data/raw/horizon_*.json (écrits par le script), assets/cities/libourne.json (horizon, horizon_bbox), assets/map/, src/map/, src/map/quality.rs.
+1. horizon_bbox dans le profil, environ 1 km plus large que data_bbox. tools/fetch_data.sh --horizon ne récupère que l'anneau extérieur, dans des fichiers à part. Les fichiers bruts de la zone de jeu ne changent pas : tout récupérer de nouveau ferait bouger magasins, routes et missions.
+2. mapgen écrit les bâtiments lointains en boîtes simplifiées, dans un bloc à part de la carte. Le reste de la carte reste identique : vérifie-le par un diff.
+3. Le jeu les dessine en instances. Relief en silhouette, décrit par le champ horizon du profil (Libourne : les coteaux à l'est). La nuit, un nuage de points pour les lumières lointaines.
+4. Cellules LOD avec 24 m d'hystérésis. Brouillard repoussé à environ 600 m.
+Acceptation : depuis les quais, on voit une ville au loin et plus un vide ; de nuit, des lumières lointaines. fps notés. Détails : PLAN3.md § P66.
+```
+
+## M13 — Personnages, armes et sensations
+
+### P67 — Personnages réalistes CC0
+
+```text
+Prompt P67 — personnages. Périmètre : src/player/, src/npc/, src/police/ (modèles), src/combat/ (clips), src/mission/ (scènes), src/core.rs (Pose, si besoin, signalé), assets/models/characters/, assets/CREDITS.md.
+1. Ne télécharge rien. Propose des personnages et une bibliothèque d'animations CC0 (par exemple Quaternius Universal Animation Library). Je vérifie la licence sur la page et je télécharge. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Avant de remplacer quoi que ce soit : table de correspondance entre chaque Pose de core.rs, chaque clip Kenney utilisé (joueur, combat P41 à P43, police, voyous, piétons, scènes des missions) et un clip du nouveau pack. Montre-la-moi.
+3. Héros et plus de 10 variantes de piétons, échelle aléatoire (hauteur ×0,965 à 1,035, largeur ×0,95 à 1,05). Lis l'API d'animation glTF de Bevy 0.20.1 avant.
+4. Coût selon la distance : modèle animé jusqu'à 46 m, puis foule instanciée ; animation mise à jour toutes les 1, 2 ou 3 images ; ombre de contact au-delà de 22 m.
+Acceptation : plus aucun personnage « blocky ». Marcher, frapper, tirer, mourir, conduire et les scènes ont tous leur animation. fps notés avec la foule. Détails : PLAN3.md § P67.
+```
+
+### P68 — Animation procédurale
+
+```text
+Prompt P68 — animation procédurale. Périmètre : src/player/, src/npc/, src/input/ (action Sauter), tools/phone/ (bouton Sauter).
+1. Marche 1,5, trot 3,4 et sprint 6,4 m/s, mélangés selon la vitesse. Appui bref sur Shift : bascule le trot ; Shift maintenu : sprint.
+2. IK à deux os écrite par nous (bevy_animation 0.20.1 n'en a pas) : pieds posés au sol, pied replacé au-delà de 8,5 cm ou 0,5 rad.
+3. Inclinaison dans les virages (±0,26), buste qui suit la visée, recul, sursaut et chute selon la direction du coup.
+4. Saut visuel (gravité 24, bond de 0,5 m) : la physique reste plate. Une ligne dans la table de P51 et un bouton Sauter sur le téléphone.
+5. Tests : solveur IK, règle du pas.
+Acceptation : les pieds ne glissent plus, le personnage se penche dans les virages, le saut marche au clavier, à la manette et au téléphone. Détails : PLAN3.md § P68.
+```
+
+### P69 — Caméra et visée v2
+
+```text
+Prompt P69 — caméra v2. Périmètre : src/player/ (caméra, feel.rs), src/input/ (action Vue).
+1. Ressorts critiquement amortis (fonction pure testée) à la place des lissages actuels. Reprends fov_for_speed et shake_offset (player/feel.rs).
+2. En voiture : FOV de 57° plus jusqu'à 7° en courbe en S, recul de 0,3 m à l'accélération, rapprochement de 0,5 m au freinage, recentrage après 1 s sans souris, vue arrière.
+3. À pied : épaule à 4,0 m et 0,55 m, FOV 58° ; en visée 2,3 m et 0,9 m, FOV 46°. Contournement des murs (±0,8 rad).
+4. Première personne sur V : à pied, et en voiture depuis le siège conducteur (habitacle de P59).
+Acceptation : la caméra ne saute plus ; la vue intérieure montre le volant et le tableau de bord. La lunette et la visée aux organes de visée viennent en P71. Détails : PLAN3.md § P69.
+```
+
+### P70 — Armes générées par le code
+
+```text
+Prompt P70 — armes générées. Périmètre : nouveau src/combat/model/, src/combat/ (remplacement des cuboïdes de P42), mode --showroom, assets/CREDITS.md.
+0. Clone le dépôt de référence (commande en tête de la phase 3) et lis src/characters/guns.js. La notice MIT est dans assets/CREDITS.md depuis P58 ; cite le fichier d'origine dans la doc du module.
+1. Formes de base en fonctions pures vers MeshData : profil extrudé avec chanfrein exact, section extrudée le long du canon, tubes, pièces tournées, rail à crans, bague striée.
+2. Repère commun : canon vers l'avant, poignée et détente au même point pour toutes les armes. Points nommés : prise de la main droite, garde-main (main gauche, IK de P68), bouche du canon, œil.
+3. Pièces séparées : corps, glissière ou culasse, chargeur, organes de visée. Usure : arêtes chanfreinées éclaircies en couleur de sommet. Matériaux : polymère, acier bruni, alu, bois.
+4. 8 modèles génériques sans marque : couteau, pistolet, pistolet-mitrailleur, fusil à pompe, fusil d'assaut, fusil de précision à lunette, lance-roquettes et sa roquette, grenade. Les trois armes de P42 prennent leur nouveau modèle en jeu.
+5. Tests : poignée au même point, bouche devant, pièces présentes pour chaque arme à feu, nombre de triangles borné, aucun triangle dégénéré.
+Acceptation : au --showroom, un râtelier montre les 8 armes. En jeu, pistolet, pistolet-mitrailleur et fusil à pompe ont leur nouveau modèle en main. Détails : PLAN3.md § P70.
+```
+
+### P71 — Arsenal v2
+
+```text
+Prompt P71 — arsenal v2. Périmètre : src/combat/ (rules.rs, WEAPONS), src/player/ (visée, lunette), src/input/ (Recharger, roue), tools/phone/ (Recharger, appui long), src/interior/ (armurerie), src/session/ (sauvegarde), src/hud/.
+1. 8 armes : poings, couteau, pistolet, pistolet-mitrailleur, fusil à pompe, fusil d'assaut, fusil de précision, lance-roquettes (39 m/s, rayon 8 m), grenades (15 m/s, mèche de 2,6 s, rebonds). Règles pures testées.
+2. Recul (montée permanente plus à-coup qui retombe), rechargement sur R (table de P51), tir à la tête au-dessus de 1,5 m. Marqueur d'impact 0,15 s, recul de la cible. Les explosions poussent les voitures et secouent l'écran jusqu'à 45 m.
+3. Roue des armes sur Q à pied, avec ralenti ×0,2 (Q reste la radio en voiture). Téléphone : bouton Recharger, appui long sur la pastille d'arme pour la roue.
+4. Modèles de P70 animés : la glissière recule au tir, le chargeur sort au rechargement, la main gauche tient le garde-main. Lunette du fusil de précision : FOV 11°, sensibilité ×0,2. En première personne, la visée suit les organes de visée.
+5. Armurerie et sauvegarde étendues aux nouvelles armes.
+Acceptation : chaque arme a son recul et son rechargement ; la roue ralentit le temps ; une roquette pousse une voiture et la fait exploser. Détails : PLAN3.md § P71.
+```
+
+### P72 — Particules v2
+
+```text
+Prompt P72 — particules v2. Périmètre : src/combat/ (explosion.rs, impacts), src/vehicle/visual.rs, un nouveau module de particules dans src/combat/.
+1. Une réserve de particules instanciées : même maillage et même matériau, donc regroupées par Bevy. Étends l'approche de vehicle/visual.rs et explosion.rs. Un crate de particules : seulement avec mon accord.
+2. Impacts selon la surface : métal (étincelles), verre (éclats et décalque de fissure), béton, asphalte.
+3. Éclair de bouche en étoile, avec traînée, lueur et lumière de 70 ms. Traceurs à 300 m/s depuis la bouche du canon (P70).
+4. Explosion complète : lumière, boule de feu, étincelles, gravats, poussière, fumée, brûlure au sol pendant 90 s. Fumée derrière les roquettes, traits de vitesse.
+Acceptation : une fusillade et une explosion ont l'air réelles. Draw calls notés en pleine fusillade. Détails : PLAN3.md § P72.
+```
+
+### P73 — Conduite v3
+
+```text
+Prompt P73 — conduite v3. Périmètre : src/vehicle/ (physique, Handling), src/police/ai.rs, src/traffic/, src/audio/ (moteur), src/input/.
+1. Modèle « bicyclette » : force de pneu peak·sin(1,4·atan(14α)) et transfert de charge. Les rotations X et Z restent verrouillées (CLAUDE.md §7).
+2. Braquage limité selon la vitesse : verrou complet en 0,17 s au pas, en 0,75 s à 150 km/h. Contrôle de traction, aide au lacet au-delà de 5°, frein à main qui laisse 0,4 d'adhérence à l'arrière. Stick en |x|^1,5 ; l'inclinaison du téléphone arrive analogique. L'adhérence ×0,85 sur sol mouillé (P63) est gardée.
+3. Son de moteur : 5 rapports virtuels, coupure de 85 ms au passage, seulement pour les 6 voitures les plus proches.
+4. Police et trafic conduisent avec le même modèle (VehicleInput). Règle de nouveau police/ai.rs et traffic/, avec un test de poursuite au banc.
+5. Tests : fonctions pures de pneu et de braquage.
+Acceptation : la voiture dérape de façon contrôlable, la police tient toujours une poursuite, et je note la conduite au moins 4/5. Détails : PLAN3.md § P73.
+```
+
+### P74 — Monter en voiture, mis en scène
+
+```text
+Prompt P74 — entrée en voiture. Périmètre : src/player/ (monter, descendre), src/vehicle/ (portes), src/npc/ (conducteur éjecté), src/traffic/, src/police/rules.rs.
+1. Marcher jusqu'à la porte, l'ouvrir, s'asseoir, la fermer : 2,6 à 2,9 s. Un nouvel appui raccourcit. Machine à états pure et testée.
+2. La porte tourne sur sa charnière de P59, à la montée comme à la descente.
+3. Car-jacking : le conducteur est éjecté et fuit. On réutilise CrimeKind::CarJack (au moins 1 étoile, police/rules.rs).
+Acceptation : je vole une voiture du trafic, le conducteur sort et s'enfuit, la porte se ferme derrière moi ; un double appui reste rapide. Détails : PLAN3.md § P74.
+```
+
+## M14 — Interface et mise en scène
+
+### P75 — HUD v2
+
+```text
+Prompt P75 — HUD v2. Périmètre : src/hud/ (dont minimap/), src/input/ (icônes selon l'appareil), crates/mapgen/ (export des quartiers OSM s'il manque).
+1. Tailles en unités d'écran (vh) : lis bevy_ui 0.20.1 avant.
+2. Minimap rectangulaire en bas à gauche, qui tourne avec le joueur, barre de vie dessous. Arme et munitions en haut à droite. Étoiles blanches qui clignotent en gris quand on n'est pas vu.
+3. Rue et quartier en bas à droite, 5 s à chaque changement, avec notre propre typographie. Le quartier vient d'OSM (place=neighbourhood ou quarter), sinon du profil.
+4. Messages de 1,6 s ; sous-titres de 1,2 s plus 0,34 s par mot, entre 2,2 et 8 s (fonction pure testée). Vignette de dégâts. Icônes d'aide selon le dernier appareil utilisé.
+Acceptation : le HUD reste lisible en 1080p comme en 4K ; la rue s'affiche quand on change de rue. Détails : PLAN3.md § P75.
+```
+
+### P76 — Mort et arrestation mises en scène
+
+```text
+Prompt P76 — mort et arrestation. Périmètre : src/combat/ (mort), src/police/ (arrestation), src/hud/, src/audio/, src/map/quality.rs (ColorGrading), src/input/ (état envoyé au téléphone).
+1. Ralenti à 0,6 puis 0,2, son baissé de 85 %.
+2. Désaturation par la saturation globale de ColorGrading, sans passe en plus.
+3. Bandeau puis mot : « HORS SERVICE » à la mort, « ARRÊTÉ » à l'arrestation. Durées 2, 2, 6 et 2,5 s. Jamais « WASTED » ni « BUSTED ».
+4. Réapparition à l'hôpital (existant), ou au commissariat après une arrestation. Séquence en machine à états pure et testée. Le téléphone affiche le même mot (P54).
+Acceptation : mourir et être arrêté sont mis en scène et finissent au bon endroit. Détails : PLAN3.md § P76.
+```
+
+### P77 — Titre, pause et chargement
+
+```text
+Prompt P77 — titre, pause, chargement. Périmètre : src/hud/ (menus), src/player/ (caméra du titre), src/map/ (chargement), src/vehicle/body/ (génération au chargement), assets/cities/libourne.json (title_shots).
+1. Titre : travellings lents de 10 à 11 s, plans lus dans title_shots du profil. Notre propre logo et « Présenté par ». Rien de l'art du titre du dépôt.
+2. Pause sur le jeu flouté (flou de la passe de P56) et assombri, avec les onglets Carte, Réglages et Commandes (générés depuis la table de P51). Fps moyen et 1 % bas.
+3. Chargement avec une barre et l'étape en cours. Shaders compilés et voitures générées pendant le chargement, pour éviter les à-coups en jeu.
+Acceptation : le titre tourne seul en boucle ; la pause montre les vraies commandes de l'appareil utilisé ; plus d'à-coup au premier phare allumé. Détails : PLAN3.md § P77.
+```
+
+## M15 — Ville plus vivante
+
+### P78 — Trafic, piétons et police v2
+
+```text
+Prompt P78 — ville vivante v2. Périmètre : src/traffic/, src/npc/, src/police/ (dont rules.rs).
+1. Trafic : il se range pour les sirènes à moins de 55 m, apparaît et disparaît hors de vue, passe en warnings quand il est heurté, tourne en Bézier (5,5 et 8,5 m) et s'arrête au feu orange si la distance dépasse v²/7.
+2. Piétons : groupes de 2 à 4, attente au feu piéton, parapluies générés sous la pluie, fuite de 10 à 16 s avec au plus 6 cris.
+3. Police : elle file à 2 étoiles et moins, percute à 3 et plus, tire en anticipant. Les étoiles décroissent après 9 s, puis toutes les 6 s, quand on n'est pas vu. Compare d'abord avec police/rules.rs et garde ce qui marche le mieux.
+4. Règles pures testées : arrêt à l'orange, décroissance des étoiles.
+Acceptation : une sirène fait se ranger le trafic ; sous la pluie, des parapluies ; semer la police reste possible. Détails : PLAN3.md § P78.
+```
+
+### P79 — Audio v2
+
+```text
+Prompt P79 — audio v2. Périmètre : src/audio/, assets/sounds/, assets/CREDITS.md.
+1. Ne télécharge rien. Propose des pistes de musique de poursuite CC0, en couches par niveau d'étoiles, et où les mettre. ARRÊTE-TOI jusqu'à ma confirmation.
+2. Lis bevy_audio 0.20.1 : s'il n'a pas d'effets, la réverbération de rue et les échos des tirs sont des copies retardées (83 à 470 ms selon la distance aux façades) et atténuées.
+3. Musique de poursuite en couches selon les étoiles. Ambiance qui dérive, klaxons toutes les 14 à 38 s, radio de police près des voitures arrêtées. Sirènes avec effet Doppler entre 0,88 et 1,12.
+4. Limite de 28 voix, les plus lointaines coupées d'abord (fonction pure testée).
+Acceptation : un tir résonne dans une rue étroite ; la musique monte avec les étoiles. Détails : PLAN3.md § P79.
+```
+
+## M16 — Livraison
+
+### P80 — Perf, résolution dynamique, playtest n°4, v3.0.0
+
+```text
+Prompt P80 — livraison 3.0. Périmètre : src/map/quality.rs, src/hud/bench.rs, constantes de réglage, docs/, README.md, tools/package.sh, Cargo.toml (version).
+1. Résolution dynamique avec MainPassResolutionOverride (0.20.1) : il se pose dans le monde de rendu, ne touche pas le post-traitement, et nos shaders lisent main_pass_viewport. Si ça ne marche pas : rendu vers une texture puis agrandissement. Baisse de 0,25 sous 28,5 fps, remonte au-dessus de 45.
+2. Banc à toutes les qualités, résultats dans PROGRESS.md.
+3. README : manette (QR, commande apt de qrencode à lancer par moi), changer de ville. Texte de l'archive tiré du profil.
+4. Protocole du playtest n°4, avec le téléphone, sur Android et iPhone. Après le playtest et R4 : applique les réglages que je valide.
+5. Version 3.0.0, archive testée dans un dossier vierge, bilan dans PROGRESS.md par rapport à PLAN3.md.
+Acceptation : en qualité Haute, la résolution dynamique garde au moins 30 fps ; l'archive se lance sur une machine propre. Détails : PLAN3.md § P80.
+```

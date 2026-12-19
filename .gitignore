@@ -3,3 +3,7 @@ dist/
 
 # Télémétrie des lancements locaux (P16)
 playtests/*/*.csv
+
+# Captures du navigateur et cache Python des outils
+.playwright-mcp/
+tools/__pycache__/

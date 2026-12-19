@@ -1,7 +1,7 @@
 # CLAUDE.md — MiniVilleAuto
 
 Jeu solo en monde ouvert, inspiré de GTA et simplifié, sur la carte réelle de la bastide de Libourne (Gironde).
-Rust + Bevy, Linux x86_64 (Vulkan). Le plan de la phase 1 (P01 à P25, livrée en v1.0.0) est dans `docs/PLAN.md`, celui de la phase 2 (P26 à P50, monde libre) dans `docs/PLAN2.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
+Rust + Bevy, Linux x86_64 (Vulkan). Le plan de la phase 1 (P01 à P25, livrée en v1.0.0) est dans `docs/PLAN.md`, celui de la phase 2 (P26 à P50, monde libre, livrée en v2.0.0) dans `docs/PLAN2.md`, celui de la phase 3 (P51 à P80 : manette, rendu, voitures et armes générées par le code, ville interchangeable) dans `docs/PLAN3.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
 
 Le développeur humain débute en Rust. Il relit et teste tout. Tu écris le code. Explique toujours tes changements simplement, en français.
 
@@ -83,10 +83,16 @@ crates/game/     binaire Bevy. Un plugin par dossier :
   src/combat/      santé, corps à corps, armes (P41 à P43)
   src/interior/    intérieurs, propriétés, magasins (P38 à P40)
   src/mission/     braquages, missions, activités (P45 à P49)
+  src/input/       table d'actions, manette physique, téléphone (créé en P51)
+  src/vehicle/body/  voitures générées par le code (créé en P58)
+  src/combat/model/  armes générées par le code (créé en P70)
 data/raw/        snapshots bruts (OSM via Overpass, BD TOPO via WFS IGN), commités
 assets/          map générée, modèles CC0, sons CC0
-tools/           scripts de récupération des données
-docs/            PLAN.md, PROMPTS.md, PROGRESS.md
+assets/cities/   profils de ville (créé en P55)
+assets/vehicles/ fiches de proportions des voitures (créé en P58)
+tools/           scripts de récupération des données, relais de la manette (phone_pad.py)
+tools/phone/     page web de la manette (créé en P53)
+docs/            PLAN.md, PLAN2.md, PLAN3.md, PROMPTS.md, PROGRESS.md
 ```
 
 Chaque prompt dit quels modules tu peux modifier. Ne touche pas aux autres. Si `core.rs` doit changer, fais le plus petit changement possible et signale-le dans ton résumé.
@@ -95,17 +101,23 @@ Chaque prompt dit quels modules tu peux modifier. Ne touche pas aux autres. Si `
 
 - Rust edition 2024, `rustfmt`, zéro warning `clippy`.
 - Code et identifiants en anglais. Docs, commentaires de doc et messages à l'humain en français.
-- Unités : mètres, secondes, radians. Repère : Y vers le haut, X vers l'est, Z vers le sud. Origine au centre de la zone (lon -0.2430, lat 44.9150).
+- Unités : mètres, secondes, radians. Repère : Y vers le haut, X vers l'est, Z vers le sud. Origine au centre de la zone de jeu (Libourne : lon -0.2430, lat 44.9150 ; lue dans le profil de ville à partir de P55).
 - Terrain plat : tout ce qui bouge a la translation Y et les rotations X/Z verrouillées. Pas de gravité utile, pas de collider de sol.
 - Pas de `unwrap()` dans les systèmes de jeu. `expect("message clair")` autorisé au chargement des données.
 - Les constantes de réglage (vitesses, distances, délais) sont regroupées en haut de chaque plugin, ou dans une ressource éditable dans l'inspecteur.
 - Toute logique pure (géométrie, règles de recherche, score) va dans des fonctions sans Bevy, avec des tests unitaires.
+- Aucune valeur propre à une ville dans le code Rust (règle de la phase 3) : ni coordonnée, ni nom de lieu, ni style local. Elles vont dans le profil de ville `assets/cities/<ville>.json` (P55) ou se déduisent des tags OSM. Vérification à chaque prompt :
+  `grep -rniE '"[^"]*(libourne|abel.surchamp|bastide|dordogne)[^"]*"' crates/game/src crates/mapgen/src`
+  Au plus 57 lignes jusqu'à P54. À partir de P55, seule la constante `DEFAULT_CITY`.
 
 ## 8. Budget de performance
 
-Machine cible : Intel Iris Xe (GPU intégré). Objectif : 45 fps moyens et jamais sous 30 fps en 1080p, en `--release`.
-Interdits pour le rendu : Solari et le ray tracing, SSAO, bloom, plus d'une lumière qui projette des ombres.
-Moins de 500 draw calls : les bâtiments sont fusionnés par chunk de 100 m. Brouillard et distance d'affichage d'environ 250 m.
+Machine cible : Intel Iris Xe (GPU intégré), 1080p, `--release`.
+Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle image possible, même sous 45 fps. Bloom, SSAO et plusieurs lumières à ombres sont permis.
+- Le banc `cargo run -p game --release -- --bench --no-vsync` reste lancé à chaque prompt. Il mesure et note les fps et les draw calls, sans seuil bloquant.
+- Qualités : Basse et Moyenne (par défaut) aujourd'hui. P56 ajoute Haute et Ultra, et Haute devient la qualité par défaut.
+- Solari et le ray tracing restent exclus : l'Iris Xe n'a pas de ray tracing matériel.
+- Les bâtiments restent fusionnés par chunk de 100 m. Brouillard et distance d'affichage d'environ 250 m, portés à environ 600 m en P66.
 
 ## 9. Données et licences
 
@@ -118,6 +130,7 @@ Moins de 500 draw calls : les bâtiments sont fusionnés par chunk de 100 m. Bro
 - Les fichiers dérivés (`data/raw/*`, `assets/map/*`) sont sous ODbL. Le code est sous MIT.
 - Le jeu affiche l'attribution en permanence (petit texte) et dans l'écran de crédits.
 - Assets tiers : CC0 uniquement (Kenney, Quaternius, ambientCG, Poly Haven). Chaque asset est listé dans `assets/CREDITS.md`.
+- Code tiers porté : licence MIT seulement. En phase 3, le code du dépôt `pattssun/GTA-Times-Square` (commit `46247fd`) sert de base pour la manette, les voitures et les armes. Sa notice MIT va dans `assets/CREDITS.md`, et chaque module porté cite son fichier d'origine. Ses assets et ses noms de marques ne sont pas repris.
 - La police du jeu est générique (« POLICE », livrée fictive). Pas de logo réel de la ville ni de la police municipale.
 
 ## 10. Interdits
@@ -125,14 +138,14 @@ Moins de 500 draw calls : les bâtiments sont fusionnés par chunk de 100 m. Bro
 - Changer la version de Bevy, d'avian3d ou de l'inspecteur.
 - Ajouter une dépendance sans accord.
 - Modifier un module hors du périmètre du prompt sans le signaler.
-- Accès réseau au runtime du jeu.
+- Accès réseau au runtime du jeu. Seule exception, décidée le 19/12/2026 : la manette. Le jeu n'écoute qu'en UDP sur `127.0.0.1`. Seul le relais `tools/phone_pad.py` est exposé au Wi-Fi local, en HTTPS avec un code d'appairage. Rien ne sort vers Internet.
 - `git push --force`, réécrire l'historique de `main`, merger sans l'accord de l'humain.
 - Lancer `sudo`, télécharger des assets sans demander : indique l'URL et laisse l'humain le faire.
 - Modifier `data/raw/` à la main.
 
 ## 11. Protocole de chaque session (à suivre pour chaque prompt)
 
-1. Lis `docs/PROGRESS.md`, la section de `docs/PLAN.md` utile au prompt et `git log --oneline -15`.
+1. Lis `docs/PROGRESS.md`, la section utile au prompt de `docs/PLAN.md`, `docs/PLAN2.md` ou `docs/PLAN3.md` selon la phase, et `git log --oneline -15`.
 2. Crée la branche `pNN-sujet` depuis `main` (NN = numéro du prompt).
 3. Avance par petites étapes et lance `cargo check` après chacune.
 4. Ajoute des tests unitaires pour toute logique pure nouvelle.
@@ -147,7 +160,7 @@ Moins de 500 draw calls : les bâtiments sont fusionnés par chunk de 100 m. Bro
 9. Ne merge pas. Attends le « OK merge » de l'humain. Ensuite : merge sur `main` en fast-forward, puis `git push`.
 
 **Avancement, toujours affiché.** Chaque message à l'humain (points d'étape comme message final) commence par une ligne :
-`Avancement — prompt PNN : X % · projet : Y % (N/50 prompts mergés)`.
+`Avancement — prompt PNN : X % · projet : Y % (N/80 prompts mergés)`.
 - X % : part faite du prompt en cours, estimée sur ses tâches et sur les étapes 1 à 10 ci-dessus.
-- Y % : prompts mergés sur `main` divisés par 50 (P01 à P50 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
+- Y % : prompts mergés sur `main` divisés par 80 (P01 à P80 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
 - Sans prompt en cours, écris `prompt : aucun`.

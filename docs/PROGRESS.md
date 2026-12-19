@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 19/12/2026 (P50 mergé, v2.0.0).
+Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 
 ## Prompts
 
@@ -57,14 +57,55 @@ Dernière mise à jour : 19/12/2026 (P50 mergé, v2.0.0).
 | P48 | Missions et mise en scène | mergé (19/12/2026) |
 | P49 | Activités annexes | mergé (19/12/2026) |
 | P50 | Perf, playtest n°3, v2.0.0 | mergé (19/12/2026) — playtest n°3 et R4 restent à faire par l'humain |
+| Étape 0 (phase 3) | « OK merge » de `outil-manette-telephone`, puis de `phase3-plan` | à faire (humain) |
+| P51 | Entrées unifiées | à faire |
+| P52 | Relais téléphone v2 | à faire |
+| P53 | Page téléphone v2, le design | à faire |
+| P54 | Retour du jeu vers le téléphone, appairage en jeu | à faire |
+| P55 | Profil de ville | à faire |
+| P56 | Chaîne HDR et étalonnage | à faire |
+| P57 | Lumière et ombres | à faire |
+| P58 | Carrosserie | à faire |
+| P59 | Détails, habitacle, portes et roues | à faire |
+| P60 | Matériaux, niveaux de détail, remplacement des Kenney | à faire |
+| P61 | La nuit en vraie lumière | à faire |
+| P62 | Enseignes, néons et écrans | à faire |
+| P63 | Route mouillée et pluie v2 | à faire |
+| P64 | Détails de rue | à faire |
+| P65 | Façades v3 | à faire |
+| P66 | Horizon et lointain | à faire |
+| P67 | Personnages réalistes CC0 | à faire |
+| P68 | Animation procédurale | à faire |
+| P69 | Caméra et visée v2 | à faire |
+| P70 | Armes générées par le code | à faire |
+| P71 | Arsenal v2 | à faire |
+| P72 | Particules v2 | à faire |
+| P73 | Conduite v3 | à faire |
+| P74 | Monter en voiture, mis en scène | à faire |
+| P75 | HUD v2 | à faire |
+| P76 | Mort et arrestation mises en scène | à faire |
+| P77 | Titre, pause et chargement | à faire |
+| P78 | Trafic, piétons et police v2 | à faire |
+| P79 | Audio v2 | à faire |
+| P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 50/50 (Avancement — projet : 100 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 50/80 (Avancement — projet : 62 %). Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## Hors prompts — Plan de la phase 3
+
+Branche `phase3-plan`, empilée sur `outil-manette-telephone` (qui modifie aussi ce fichier), pas encore mergée. Aucun code du jeu n'est modifié.
+- Sources : le reel Instagram de @patsunrick (95 s, analysé image par image) et le dépôt `pattssun/GTA-Times-Square` (code MIT, commit `46247fd`).
+- Choix de l'humain : réseau local permis pour la manette ; limites graphiques levées ; voitures et armes générées par le code en s'inspirant du dépôt ; la carte changera de ville plus tard (ville et pays non choisis) ; environ 25 prompts, 30 au final.
+- Écrit : `docs/PLAN3.md`, prompts P51 à P80 dans `docs/PROMPTS.md`, ce tableau, `.gitignore` (`.playwright-mcp/`, `tools/__pycache__/`).
+- `CLAUDE.md` : §6 nouveaux dossiers, §7 règle « aucune valeur propre à une ville dans le code », §8 limites levées (banc mesuré sans seuil), §9 code MIT porté, §10 exception réseau pour la manette (UDP sur 127.0.0.1), §11 avancement sur 80.
+- Grep de la règle « ville » au 19/12/2026 : 57 lignes dans 21 fichiers. C'est le plafond jusqu'à P54 ; P55 les ramène à `DEFAULT_CITY` seul.
+- Ordre de merge : `outil-manette-telephone`, puis `phase3-plan`.
 
 ## Hors prompts — Manette sur téléphone (`tools/phone_pad.py`)
 
