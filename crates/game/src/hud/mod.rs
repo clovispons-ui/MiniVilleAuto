@@ -7,7 +7,7 @@ mod bench;
 mod fps;
 mod health;
 mod menu;
-mod minimap;
+pub(crate) mod minimap;
 mod session;
 mod settings;
 mod stars;

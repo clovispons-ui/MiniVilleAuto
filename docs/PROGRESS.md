@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P46 mergé).
+Dernière mise à jour : 19/12/2026 (P47 mergé).
 
 ## Prompts
 
@@ -53,18 +53,33 @@ Dernière mise à jour : 18/12/2026 (P46 mergé).
 | P44 | Police 5 étoiles | mergé (19/12/2026) |
 | P45 | Braquage de magasin | mergé (19/12/2026) |
 | P46 | Braquage de banque | mergé (19/12/2026) |
-| P47 | Moteur de missions | à faire |
+| P47 | Moteur de missions | mergé (19/12/2026) |
 | P48 | Missions et mise en scène | à faire |
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 46/50 (Avancement — projet : 92 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 47/50 (Avancement — projet : 94 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P47 — Moteur de missions
+
+Branche `p47-moteur-missions`, mergée en local (sans push).
+
+- Missions décrites en JSON (`assets/missions/*.json`, intégrées au binaire par `include_str!`). Lecteur et validation dans `mission/script.rs` (sans Bevy, 8 tests) : étapes `goto`, `steal` (modèle par nom, ex. « Corvane »), `deliver`, `eliminate`, `lose_cops`, chrono `limit_secs` facultatif, lieux en `[x, z]` ou nommés (`garage`, `hospital`, `spawn`). Un fichier incohérent (livraison sans vol avant, rayon nul, modèle inconnu, étape inconnue) est refusé avec un message clair.
+- Déroulé (`mission/runner.rs`) : un donneur de mission est une figure en boîtes avec un « ! » jaune qui tourne ; à moins de 3,5 m et à pied, E lance la mission (texte d'introduction pendant 9 s). L'étape en cours, le chrono et le décompte « 2/3 » s'affichent en haut ; la destination est posée sur la minimap et la carte (`hud::minimap::Waypoint`) ; les donneurs disponibles sont des disques jaunes (`MissionMarks`). À la fin : récompense, sauvegarde, texte de fin. Une mission refaite ne revient pas pendant la partie.
+- Échec : temps écoulé, joueur à terre ou voiture détruite. L'étape recommence après 3 s (le décompte attend que le joueur se relève) ; une livraison dont la voiture est perdue repart du vol, sinon l'étape recommence telle quelle. Les voyous restants sont retirés puis reposés.
+- Voyous (`mission/thugs.rs`) : figures en boîtes qui attendent tant que le joueur est à plus de 38 m, puis s'approchent à 12 m et tirent (précision de 2 étoiles, 7 dégâts, une balle toutes les 1,7 s ; en voiture le joueur ne prend que 40 %). On les abat comme les agents de police.
+- Les trois missions (noms inventés) : « Le colis du quai » (Mireille Castan, place Abel-Surchamp : aller sur les quais puis cours Tourny, chronos de 150 s et 180 s, 400 €) ; « Une Corvane pour Lucien » (Lucien Barraud, cours Tourny, après la première : voler une Corvane, la livrer au garage de recel en 240 s, semer la police, 900 €) ; « Règlement de comptes » (Odile Marchal, à l'ouest de la bastide, après la deuxième : aller cours Tourny, abattre trois racketteurs en 150 s, disparaître à 2 étoiles, 1 500 €).
+- Si aucune voiture du modèle voulu n'est garée à moins de 60 m du point, la plus proche est remplacée par une voiture du bon modèle ; elle est volable comme les autres (crime, étoiles).
+- Dépendance : `serde` (avec `derive`) ajouté à `crates/game`, présent dans le tableau de CLAUDE.md (mapgen l'utilisait déjà). Aucun asset téléchargé.
+- Hors périmètre touché : `hud/minimap/` (ressource `MissionMarks`, disque jaune dans `raster.rs`, module rendu `pub(crate)`), `hud/bench.rs` (3 voyous à l'endroit « Fusillade »). Pas de changement de `core.rs`.
+- Mesures : clippy propre, 291 tests (+38 mapgen) dont 3 de bout en bout du moteur (récompense payée une fois, recommencer après le chrono, mort puis relève). Bench : 41 à 56 fps moyens, aucun conflit de requêtes ; le donneur et son disque sur la minimap sont visibles sur la capture de la place Abel-Surchamp.
+- Limites : la progression n'est pas sauvegardée (P48/P50 pourront l'ajouter à `SaveData`) ; une seule mission à la fois ; les voyous sont immobiles sans animation et ne se mettent pas à couvert ; le donneur ne parle pas et reste debout au même endroit ; aucune mission n'a été jouée en entier à la main (seuls la logique et l'affichage du donneur ont été vérifiés) ; le point de départ des voyous n'est vérifié que par un rayon contre les bâtiments ; livrer la voiture déclenche aussi la prime normale du receleur si le joueur s'arrête au garage.
 
 ## P46 — Braquage de banque
 

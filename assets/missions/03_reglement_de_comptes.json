@@ -1,0 +1,35 @@
+{
+  "id": "reglement_de_comptes",
+  "title": "Règlement de comptes",
+  "giver": {
+    "name": "Odile Marchal",
+    "role": "Patronne de bar",
+    "at": [-280.0, 60.0]
+  },
+  "intro": "Odile : « Trois types de la bande de Sauveterre rackettent mes clients cours Tourny. Prends une arme, fais-les partir. Pour de bon. La police va rappliquer, alors prépare ta sortie. »",
+  "outro": "Odile : « Plus personne ne viendra nous embêter. Merci, vraiment. »",
+  "reward": 1500,
+  "requires": "corvane_lucien",
+  "steps": [
+    {
+      "kind": "goto",
+      "text": "Rends-toi cours Tourny, armé",
+      "at": [272.0, -62.0],
+      "radius": 30.0,
+      "limit_secs": 240.0
+    },
+    {
+      "kind": "eliminate",
+      "text": "Élimine les trois racketteurs",
+      "count": 3,
+      "at": [272.0, -62.0],
+      "radius": 25.0,
+      "limit_secs": 150.0
+    },
+    {
+      "kind": "lose_cops",
+      "text": "Disparais avant que la police te trouve",
+      "stars": 2
+    }
+  ]
+}

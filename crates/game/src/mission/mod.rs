@@ -4,6 +4,11 @@
 mod bank;
 mod heist;
 pub mod rules;
+mod runner;
+pub mod script;
+mod thugs;
+
+pub(crate) use thugs::{ThugAssets, spawn_thug};
 
 use bevy::prelude::*;
 
@@ -13,5 +18,7 @@ impl Plugin for MissionPlugin {
     fn build(&self, app: &mut App) {
         heist::plugin(app);
         bank::plugin(app);
+        runner::plugin(app);
+        thugs::plugin(app);
     }
 }

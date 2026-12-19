@@ -288,6 +288,7 @@ fn demo_cars(
     mut wanted: ResMut<crate::core::WantedLevel>,
     mut player: Query<(&mut Transform, &mut avian3d::prelude::Position), With<crate::core::Player>>,
     officers: Option<Res<crate::police::OfficerAssets>>,
+    thugs: Option<Res<crate::mission::ThugAssets>>,
     mut done: Local<[bool; SPOTS.len()]>,
 ) {
     if bench.spot == SPOT_INTERIOR && !done[SPOT_INTERIOR] {
@@ -306,6 +307,16 @@ fn demo_cars(
         // Niveau maximal : élite, barrages et hélicoptère (P44).
         wanted.stars = crate::police::rules::MAX_STARS;
         wanted.seen_timer = 0.0;
+        // Trois voyous de mission, de l'autre côté (P47).
+        if let Some(t) = &thugs {
+            for k in 0..3 {
+                crate::mission::spawn_thug(
+                    &mut commands,
+                    t,
+                    at + Vec3::new(16.0, -0.9, -4.0 + 3.0 * k as f32),
+                );
+            }
+        }
         crate::police::bench_squad(
             &mut commands,
             &assets,

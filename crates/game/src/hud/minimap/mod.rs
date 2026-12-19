@@ -38,6 +38,10 @@ const VENUE_COLOR: Rgba = [90, 200, 255, 255];
 #[derive(Resource)]
 struct CityGrid(Grid);
 
+/// Positions des donneurs de mission à afficher sur la minimap et la carte (P47).
+#[derive(Resource, Default)]
+pub struct MissionMarks(pub Vec<[f32; 2]>);
+
 /// Destination posée par le joueur sur la carte entière.
 #[derive(Resource, Default)]
 pub struct Waypoint(pub Option<[f32; 2]>);
@@ -72,6 +76,7 @@ struct FullMapImage;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Waypoint>()
+        .init_resource::<MissionMarks>()
         .init_resource::<MapOpen>()
         .init_resource::<Nav>()
         .add_systems(Startup, setup_images)
@@ -360,6 +365,7 @@ fn draw_minimap(
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
     marks: Res<PropertyMarks>,
     zone: Res<crate::police::SearchZone>,
+    givers: Res<MissionMarks>,
     mut text: Single<&mut Text, With<RouteText>>,
 ) {
     let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
@@ -392,6 +398,7 @@ fn draw_minimap(
     );
     let overlay = Overlay {
         search: zone.zone,
+        givers: &givers.0,
         ..overlay
     };
     if let Some(mut image) = assets.get_mut(&images.mini) {
@@ -415,6 +422,7 @@ fn draw_full_map(
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
     marks: Res<PropertyMarks>,
     zone: Res<crate::police::SearchZone>,
+    givers: Res<MissionMarks>,
     mut base: Local<Option<Vec<u8>>>,
 ) {
     if !open.0 {
@@ -440,6 +448,7 @@ fn draw_full_map(
     );
     let overlay = Overlay {
         search: zone.zone,
+        givers: &givers.0,
         ..overlay
     };
     if let Some(mut image) = assets.get_mut(&images.full)
@@ -494,6 +503,7 @@ fn overlay_for<'a>(
         cops,
         search: None,
         homes,
+        givers: &[],
         me: me.pos,
         forward: me.forward,
         line_px,

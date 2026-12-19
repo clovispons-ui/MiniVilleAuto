@@ -350,6 +350,8 @@ pub struct Overlay<'a> {
     pub search: Option<([f32; 2], f32)>,
     /// Planques (P39) : position et couleur (or à vendre, vert à soi), dessinées en maisons.
     pub homes: &'a [([f32; 2], Rgba)],
+    /// Donneurs de mission (P47) : un disque jaune, collé au bord de la minimap quand il est loin.
+    pub givers: &'a [[f32; 2]],
     /// Le joueur : position et direction (unitaire, `[x, z]`).
     pub me: [f32; 2],
     pub forward: [f32; 2],
@@ -365,6 +367,7 @@ const SEARCH_COLOR: Rgba = [255, 170, 40, 255];
 /// La zone de recherche est un cercle en tirets : nombre de segments et largeur du trait.
 const SEARCH_SEGMENTS: usize = 72;
 const SEARCH_WIDTH: f32 = 3.0;
+const GIVER_COLOR: Rgba = [255, 215, 40, 255];
 const COP_BLUE: Rgba = [60, 110, 255, 255];
 const ME: Rgba = [255, 255, 255, 255];
 
@@ -393,6 +396,19 @@ pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
         }
         c.disc(m, r, ROUTE_CASING);
         c.disc(m, r - 2.0, color);
+    }
+    for &p in o.givers {
+        let mut m = v.to_view(p);
+        if round {
+            let (dx, dy) = (m.0 - half, m.1 - half);
+            let d = dx.hypot(dy);
+            let limit = half - 9.0;
+            if d > limit {
+                m = (half + dx / d * limit, half + dy / d * limit);
+            }
+        }
+        c.disc(m, 6.0, ROUTE_CASING);
+        c.disc(m, 4.0, GIVER_COLOR);
     }
     for &(p, color) in o.homes {
         let (m, r) = (v.to_view(p), 5.5);
@@ -545,6 +561,7 @@ mod tests {
             cops: &[],
             search: None,
             homes: &[],
+            givers: &[],
             me: [50.0, 50.0],
             forward: [0.0, -1.0],
             line_px: 3.0,
@@ -602,6 +619,7 @@ mod tests {
             cops: &[],
             search: Some(([0.0, 0.0], 25.0)),
             homes: &[],
+            givers: &[],
             me: [0.0, 0.0],
             forward: [0.0, -1.0],
             line_px: 3.0,

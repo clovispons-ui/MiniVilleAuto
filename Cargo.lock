@@ -3307,6 +3307,7 @@ dependencies = [
  "earcut",
  "geo",
  "mapgen",
+ "serde",
  "serde_json",
 ]
 
