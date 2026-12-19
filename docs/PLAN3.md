@@ -60,7 +60,7 @@ Sources analysées :
 - Il faut copier sa notice MIT dans `assets/CREDITS.md`, et citer le fichier d'origine en commentaire de doc du module porté.
 - Version de référence : commit `46247fd70c84b1059c1e2bbf3e3291f36e0c8fdb` (30/11/2026).
 - Les prompts qui s'en servent commencent par un clone en lecture seule, hors du dépôt :
-  `git clone https://github.com/pattssun/GTA-Times-Square /tmp/gta-ts && git -C /tmp/gta-ts checkout 46247fd`
+  `[ -d /tmp/gta-ts ] || git clone https://github.com/pattssun/GTA-Times-Square /tmp/gta-ts; git -C /tmp/gta-ts checkout 46247fd`
 - Ce qui ne passe pas :
   - leurs noms de marques et de modèles (Orsini, Furia…) : on affiche les nôtres (P31) ;
   - leurs assets (textures, `.glb`, art du titre) : la licence MIT ne les couvre pas.
@@ -224,7 +224,8 @@ Chaque prompt suit le protocole §11 et vérifie dans la source 0.20.1 toute API
 - Un seul téléphone à la fois : le plus récent gagne, l'ancien reçoit « remplacé ».
 - Relais UDP vers le jeu, sur loopback. Les entrées sont relâchées après 450 ms sans paquet.
 - Chaque paquet a un numéro de séquence. Le jeu ignore un paquet plus vieux que le dernier reçu, car deux POST peuvent se croiser.
-- Seuls 4 fichiers statiques de `tools/phone/` sont servis.
+- La page, aujourd'hui en dur dans `phone_pad.py` (`PAGE`), sort dans `tools/phone/`. P53 refait son design.
+- Seuls les fichiers statiques de `tools/phone/` sont servis.
 - Les valeurs sont bornées et les noms passent par une liste blanche.
 - QR dans le terminal via `qrencode` s'il est installé (commande apt donnée à l'humain), sinon l'URL.
 - Suppression de la voie uinput.
@@ -322,7 +323,7 @@ Chaque prompt suit le protocole §11 et vérifie dans la source 0.20.1 toute API
   - le grain ;
   - un flou activable, qui servira à la pause en P77.
 - Cette passe lit `main_pass_viewport`, pour rester compatible avec la résolution dynamique de P80.
-- Nouvelles qualités Haute et Ultra.
+- Nouvelles qualités Haute et Ultra ; Haute devient la qualité par défaut.
 
 **P57 — Lumière et ombres.**
 - 3 ou 4 cascades jusqu'à environ 230 m, carte de 4096 en Ultra.
@@ -505,7 +506,7 @@ On part du code du dépôt : `body.js` (`buildBody`, `creaseNormals`), `details.
 - En première personne, la visée suit les organes de visée.
 
 **P72 — Particules v2.**
-- Une réserve de particules instanciées. Étendre l'approche de `vehicle/visual.rs` et `explosion.rs`. Un crate de particules ne passe que par l'accord de l'humain.
+- Une réserve de particules instanciées. Étendre l'approche de `vehicle/visual.rs` et `vehicle/explosion.rs`. Un crate de particules ne passe que par l'accord de l'humain.
 - Impacts selon la surface : métal (étincelles), verre (éclats et décalque de fissure), béton, asphalte.
 - Éclair de bouche en étoile, traînée et lueur, avec une lumière de 70 ms. Traceurs à 300 m/s.
 - Explosion complète : lumière, boule de feu, étincelles, gravats, poussière, fumée, brûlure au sol pendant 90 s.
@@ -605,7 +606,7 @@ On part du code du dépôt : `body.js` (`buildBody`, `creaseNormals`), `details.
 
 - Chaque prompt :
   - `cargo fmt --all`, clippy `-D warnings`, `cargo test --workspace` ;
-  - `cargo run -p game --release -- --bench --no-vsync` en Moyenne et en Haute, les fps sont notés ;
+  - `cargo run -p game --release -- --bench --no-vsync` en Moyenne et en Haute (Haute à partir de P56), les fps sont notés ;
   - captures avant et après aux mêmes endroits du banc, à midi, au coucher, la nuit et sous la pluie (`--hour=`, `--rain`) ;
   - le grep de la règle « ville » : au plus 57 lignes jusqu'à P54, puis `DEFAULT_CITY` seul à partir de P55.
 - P55 en plus : la carte régénérée est identique octet pour octet ; le jeu se lance et le banc donne les mêmes fps.

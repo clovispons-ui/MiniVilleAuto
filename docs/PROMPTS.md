@@ -727,7 +727,7 @@ Plan détaillé : `docs/PLAN3.md`. Chaque bloc ci-dessous résume le prompt ; le
 - **Banc** : chaque prompt lance `cargo run -p game --release -- --bench --no-vsync` et **note** les fps et les draw calls, en Moyenne et (à partir de P56) en Haute. Depuis le 19/12/2026, aucun seuil n'est bloquant (CLAUDE.md §8).
 - **Règle « ville »** (CLAUDE.md §7) : aucune coordonnée ni aucun nom de lieu en dur dans le code. Le grep de vérification donne au plus 57 lignes jusqu'à P54, puis `DEFAULT_CITY` seul à partir de P55.
 - **Code du dépôt GTA-Times-Square** (MIT, commit `46247fd`) : les prompts qui s'en servent le clonent en lecture seule, hors du projet :
-  `git clone https://github.com/pattssun/GTA-Times-Square /tmp/gta-ts && git -C /tmp/gta-ts checkout 46247fd`
+  `[ -d /tmp/gta-ts ] || git clone https://github.com/pattssun/GTA-Times-Square /tmp/gta-ts; git -C /tmp/gta-ts checkout 46247fd`
   Notice MIT dans `assets/CREDITS.md`, fichier d'origine cité dans la doc du module porté. Jamais leurs assets, ni leurs noms de marques, ni « WASTED » ou « BUSTED ».
 - Marques, enseignes et noms : toujours inventés par nous.
 
@@ -829,7 +829,7 @@ Port en Rust du générateur du dépôt (`src/vehicles/body.js`, `details.js`, `
 
 ```text
 Prompt P58 — carrosserie générée. Périmètre : nouveau src/vehicle/body/, nouveau assets/vehicles/*.json, src/main.rs et src/hud/ (mode --showroom), assets/CREDITS.md.
-0. Clone le dépôt de référence (commande en tête de la phase 3) et lis src/vehicles/body.js (buildBody, creaseNormals), specs.js et supercar_v2.js. Ajoute la notice MIT dans assets/CREDITS.md et cite le fichier d'origine dans la doc du module.
+0. Clone le dépôt de référence (commande en tête de la phase 3) et lis src/vehicles/body.js (buildBody, creaseNormals), specs.js et supercar_v2.js. La notice MIT est dans assets/CREDITS.md depuis P53 (ajoute-la si elle manque) ; cite le fichier d'origine dans la doc du module.
 1. Fiche de proportions (environ 35 nombres) en JSON pour nos 10 types : citadine, berline, berline sportive, SUV, SUV de luxe, course, taxi, police, camionnette, camion. Validée au chargement : une valeur hors limites est refusée avec un message clair. Leurs fiches servent de départ ; camionnette, camion et SUV de luxe sont à créer. Jamais leurs noms de marques.
 2. Fonctions pures vers MeshData : courbes de profil, demi-coupe d'environ 25 points, stations aux endroits critiques puis tous les 8,5, 20 ou 55 cm (3 niveaux de détail), passages de roue découpés par un cercle, reflet de l'autre moitié, quads classés peinture, vitre, garniture ou feux, arêtes vives au-delà d'environ 25°.
 3. Camionnette : toit long et haut. Camion : cabine sur la même surface, plus une caisse en boîte.
@@ -842,7 +842,7 @@ Acceptation : au showroom, de jour, chaque type se reconnaît à sa silhouette e
 
 ```text
 Prompt P59 — détails des voitures. Périmètre : src/vehicle/body/, assets/vehicles/, mode --showroom.
-0. Relis src/vehicles/details.js (buildCar, buildWheel) dans le clone du dépôt de référence. La notice MIT est en place depuis P58 ; cite le fichier d'origine.
+0. Relis src/vehicles/details.js (buildCar, buildWheel) dans le clone du dépôt de référence. La notice MIT est en place depuis P53 ; cite le fichier d'origine.
 1. Roues : pneu avec flanc, jante à 5, 6 ou 10 branches, disque et étrier, rayon tiré de la fiche. Pièces à part, prêtes pour les entités Wheel de vehicle/visual.rs.
 2. Feux posés sur la surface : phares, feux arrière, stop, recul, clignotants, chacun avec son emplacement de matériau pour P61. Calandre, plaques au format inventé, échappements, poignées, rétroviseurs, essuie-glaces, lignes de portes au niveau détaillé.
 3. Habitacle : tableau de bord, volant, sièges. Portes avant découpées au montant central, en pièces à part avec leur charnière (pour P74).
@@ -969,7 +969,7 @@ Acceptation : la caméra ne saute plus ; la vue intérieure montre le volant et 
 
 ```text
 Prompt P70 — armes générées. Périmètre : nouveau src/combat/model/, src/combat/ (remplacement des cuboïdes de P42), mode --showroom, assets/CREDITS.md.
-0. Clone le dépôt de référence (commande en tête de la phase 3) et lis src/characters/guns.js. La notice MIT est dans assets/CREDITS.md depuis P58 ; cite le fichier d'origine dans la doc du module.
+0. Clone le dépôt de référence (commande en tête de la phase 3) et lis src/characters/guns.js. La notice MIT est dans assets/CREDITS.md depuis P53 (ajoute-la si elle manque) ; cite le fichier d'origine dans la doc du module.
 1. Formes de base en fonctions pures vers MeshData : profil extrudé avec chanfrein exact, section extrudée le long du canon, tubes, pièces tournées, rail à crans, bague striée.
 2. Repère commun : canon vers l'avant, poignée et détente au même point pour toutes les armes. Points nommés : prise de la main droite, garde-main (main gauche, IK de P68), bouche du canon, œil.
 3. Pièces séparées : corps, glissière ou culasse, chargeur, organes de visée. Usure : arêtes chanfreinées éclaircies en couleur de sommet. Matériaux : polymère, acier bruni, alu, bois.
@@ -993,7 +993,7 @@ Acceptation : chaque arme a son recul et son rechargement ; la roue ralentit le 
 ### P72 — Particules v2
 
 ```text
-Prompt P72 — particules v2. Périmètre : src/combat/ (explosion.rs, impacts), src/vehicle/visual.rs, un nouveau module de particules dans src/combat/.
+Prompt P72 — particules v2. Périmètre : src/combat/ (tirs, impacts, nouveau module de particules), src/vehicle/explosion.rs, src/vehicle/visual.rs.
 1. Une réserve de particules instanciées : même maillage et même matériau, donc regroupées par Bevy. Étends l'approche de vehicle/visual.rs et explosion.rs. Un crate de particules : seulement avec mon accord.
 2. Impacts selon la surface : métal (étincelles), verre (éclats et décalque de fissure), béton, asphalte.
 3. Éclair de bouche en étoile, avec traînée, lueur et lumière de 70 ms. Traceurs à 300 m/s depuis la bouche du canon (P70).

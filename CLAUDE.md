@@ -91,7 +91,7 @@ assets/          map générée, modèles CC0, sons CC0
 assets/cities/   profils de ville (créé en P55)
 assets/vehicles/ fiches de proportions des voitures (créé en P58)
 tools/           scripts de récupération des données, relais de la manette (phone_pad.py)
-tools/phone/     page web de la manette (créé en P53)
+tools/phone/     page web de la manette (créé en P52)
 docs/            PLAN.md, PLAN2.md, PLAN3.md, PROMPTS.md, PROGRESS.md
 ```
 
