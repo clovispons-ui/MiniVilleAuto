@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 18/12/2026 (P43 mergé).
+Dernière mise à jour : 18/12/2026 (P44 mergé).
 
 ## Prompts
 
@@ -50,7 +50,7 @@ Dernière mise à jour : 18/12/2026 (P43 mergé).
 | P41 | Santé, corps à corps, mort | mergé (18/12/2026) |
 | P42 | Armes à feu et visée | mergé (18/12/2026) |
 | P43 | IA de combat | mergé (19/12/2026) |
-| P44 | Police 5 étoiles | à faire |
+| P44 | Police 5 étoiles | mergé (19/12/2026) |
 | P45 | Braquage de magasin | à faire |
 | P46 | Braquage de banque | à faire |
 | P47 | Moteur de missions | à faire |
@@ -58,13 +58,26 @@ Dernière mise à jour : 18/12/2026 (P43 mergé).
 | P49 | Activités annexes | à faire |
 | P50 | Perf, playtest n°3, v2.0.0 | à faire |
 
-Prompts mergés sur `main` : 43/50 (Avancement — projet : 86 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
+Prompts mergés sur `main` : 44/50 (Avancement — projet : 88 %). Phase 1 (P01 à P25) terminée ; phase 2 (P26 à P50) planifiée le 17/12/2026, voir `docs/PLAN2.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
 **M2 atteint (15/12/2026)** : boucle de jeu complète (session de 12 min, vol, poursuite, arrestation, évasion, livraison au garage, écran de fin avec meilleur score, relance). La partie complète de 12 min à la main reste « à valider par l'humain » (voir P15).
 
 **M3 atteint (16/12/2026), avec réserve** : polish livré (façades, toits, voitures et personnage CC0, repères, audio, menus), version 1.0.0, archive de livraison avec crédits, tag `v1.0.0` local. Réserve : « piliers mesurés au playtest n°2 » n'est pas fait (aucune vraie partie dans les CSV, voir P24).
+
+## P44 — Police 5 étoiles
+
+Branche `p44-police-5-etoiles`, mergée en local (sans push).
+
+- Règles (`police/rules.rs`, testées) : `MAX_STARS` = 5. On monte d'une étoile par 45 s en vue de la police ; la perte d'une étoile demande 15 s caché × le nombre d'étoiles (75 s cachés à 5 étoiles). Constantes de palier : barrages à 3 étoiles (`roadblocks_wanted` : 1 puis 2 à 4 étoiles), hélicoptère à 4 (`helicopter_wanted`), unités d'élite à 5 (`elite`). Élite : 70 PV au lieu de 40, précision ×1,25, cadence ×0,85 (tir plus rapide), 6 agents à pied au lieu de 4, tenue noire. `hit_chance` et `should_dismount` prennent maintenant le niveau.
+- Barrages (`police/roadblock.rs`) : à 3 étoiles ou plus, un nœud du graphe routier devant la direction du joueur (90 à 160 m, cône de 40°, relié à lui par un A*) reçoit deux voitures de police en travers de la rue (corps statiques, solides, avec PV : on peut les détruire) et un agent derrière. Retiré à plus de 300 m ou quand la recherche s'arrête ; un nouveau est posé plus loin devant. Les voitures portent `Police` : une collision avec elles est une faute, et rester arrêté à moins de 5 m déclenche l'arrestation.
+- Hélicoptère (`police/air.rs`) : à 4 étoiles ou plus, il arrive de 240 m, vole à 26 m d'altitude, tourne à 30 m autour du joueur et l'éclaire (`SpotLight` sans ombre, 6 millions de lumens, 70 m). Il voit le joueur à moins de 75 m même à travers les bâtiments : on ne le sème qu'en entrant dans un intérieur ou en le distançant. Fait de boîtes, le rotor tourne. Aucun modèle CC0 d'hélicoptère n'a été téléchargé (formes générées, comme le permet le plan).
+- Zone de recherche (`police::SearchZone`, minimap) : quand aucune police ne voit le joueur, un cercle en tirets orange est tracé sur la minimap et sur la carte entière, centré sur sa dernière position vue, de rayon 70 m + 2 m par seconde caché (plafond 220 m). Elle disparaît dès qu'il est revu. Test de dessin du cercle dans `hud/minimap/raster.rs`.
+- Refactor : `car_parts` (caisse, gyrophares, bandeaux) est partagé entre les voitures IA et les barrages.
+- Hors périmètre touché : `hud/minimap/` (anneau) et `hud/bench.rs` (l'endroit « Fusillade » monte à 5 étoiles).
+- Mesures : clippy propre, 266 tests (+38 mapgen). Bench « Fusillade » à 5 étoiles (3 agents d'élite, hélicoptère, 5 voitures, 2 barrages) : 47 fps moyens, minimum 24 fps ponctuel ; le joueur immobile à 8 m de trois agents d'élite est abattu en moins de 12 s (en bougeant, la précision baisse de 40 %). Machine bruitée.
+- Limites : la police connaît toujours la position exacte du joueur (la zone de recherche n'est qu'un affichage, l'IA de poursuite n'en dépend pas) ; l'hélicoptère ne tire pas et ne peut pas être abattu ; son aspect et celui du projecteur n'ont pas été vus à l'écran (le bench le montre trop haut) ; les barrages ne vérifient pas que la rue est assez étroite pour être fermée par deux voitures (4,6 m chacune) ; aucun son de rotor ni de sirène de barrage.
 
 ## P43 — IA de combat
 

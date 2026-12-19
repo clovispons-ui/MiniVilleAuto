@@ -346,6 +346,8 @@ pub struct Overlay<'a> {
     pub beacon: Option<([f32; 2], Rgba)>,
     /// Voitures de police.
     pub cops: &'a [[f32; 2]],
+    /// Zone de recherche de la police (P44) : centre et rayon en mètres.
+    pub search: Option<([f32; 2], f32)>,
     /// Planques (P39) : position et couleur (or à vendre, vert à soi), dessinées en maisons.
     pub homes: &'a [([f32; 2], Rgba)],
     /// Le joueur : position et direction (unitaire, `[x, z]`).
@@ -359,6 +361,10 @@ pub struct Overlay<'a> {
 
 const ROUTE_CASING: Rgba = [30, 30, 36, 255];
 const COP_RED: Rgba = [235, 50, 50, 255];
+const SEARCH_COLOR: Rgba = [255, 170, 40, 255];
+/// La zone de recherche est un cercle en tirets : nombre de segments et largeur du trait.
+const SEARCH_SEGMENTS: usize = 72;
+const SEARCH_WIDTH: f32 = 3.0;
 const COP_BLUE: Rgba = [60, 110, 255, 255];
 const ME: Rgba = [255, 255, 255, 255];
 
@@ -409,6 +415,16 @@ pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
         c.triangle(at(-1.0, -0.15), at(1.0, -0.15), at(0.0, -1.0), color);
         c.disc(at(0.0, 0.6), r * 0.8, ROUTE_CASING);
         c.disc(at(0.0, 0.6), r * 0.55, color);
+    }
+    if let Some((center, radius)) = o.search {
+        let at = |k: usize| {
+            let a = k as f32 / SEARCH_SEGMENTS as f32 * std::f32::consts::TAU;
+            v.to_view([center[0] + radius * a.cos(), center[1] + radius * a.sin()])
+        };
+        // Un segment sur deux : un trait en tirets, qui ne cache pas la carte dessous.
+        for k in (0..SEARCH_SEGMENTS).step_by(2) {
+            c.line(at(k), at(k + 1), SEARCH_WIDTH, SEARCH_COLOR);
+        }
     }
     for (i, &p) in o.cops.iter().enumerate() {
         let m = v.to_view(p);
@@ -527,6 +543,7 @@ mod tests {
             marker: Some(([50.0, -500.0], [9, 8, 7, 255])),
             beacon: None,
             cops: &[],
+            search: None,
             homes: &[],
             me: [50.0, 50.0],
             forward: [0.0, -1.0],
@@ -561,5 +578,46 @@ mod tests {
         assert!(count(WATER) > 20_000, "eau : {}", count(WATER));
         assert!(count(ROAD_MINOR) > 10_000, "rues : {}", count(ROAD_MINOR));
         assert!(g.w > 1000 && g.w < 1300, "{}", g.w);
+    }
+
+    /// La zone de recherche se dessine en cercle de tirets orange autour de son centre.
+    #[test]
+    fn search_zone_is_drawn_as_a_ring_around_its_center() {
+        let v = View {
+            center: [0.0, 0.0],
+            up: [0.0, -1.0],
+            mpp: 1.0,
+            size: 80,
+        };
+        let mut out = vec![255u8; 80 * 80 * 4];
+        let mut canvas = Canvas {
+            w: 80,
+            px: &mut out,
+        };
+        let o = Overlay {
+            route: &[],
+            route_color: [0, 0, 0, 255],
+            marker: None,
+            beacon: None,
+            cops: &[],
+            search: Some(([0.0, 0.0], 25.0)),
+            homes: &[],
+            me: [0.0, 0.0],
+            forward: [0.0, -1.0],
+            line_px: 3.0,
+            blink: true,
+        };
+        draw_overlay(&mut canvas, &v, false, &o);
+        let orange =
+            |x: usize, y: usize| out[(y * 80 + x) * 4..(y * 80 + x) * 4 + 3] == SEARCH_COLOR[..3];
+        let found = (0..80)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .filter(|&(x, y)| orange(x, y))
+            .collect::<Vec<_>>();
+        assert!(found.len() > 50, "anneau tracé : {} pixels", found.len());
+        for (x, y) in found {
+            let d = (x as f32 + 0.5 - 40.0).hypot(y as f32 + 0.5 - 40.0);
+            assert!((d - 25.0).abs() < 3.0, "pixel hors de l'anneau : {d}");
+        }
     }
 }

@@ -12,8 +12,8 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 
 use super::rules::{
-    AIM_DELAY, FIRE_INTERVAL, FIRE_RANGE, OFFICER_DAMAGE, OFFICER_HP, OFFICERS_PER_CAR, STANDOFF,
-    hit_chance, should_dismount,
+    AIM_DELAY, FIRE_RANGE, OFFICER_DAMAGE, OFFICERS_PER_CAR, STANDOFF, elite, fire_interval,
+    hit_chance, officer_hp, should_dismount,
 };
 use super::{DrivenCar, PoliceAi, line_clear, target_state, xz};
 use crate::audio::AudioSettings;
@@ -70,6 +70,8 @@ struct Leg(f32);
 pub(crate) struct OfficerAssets {
     cube: Handle<Mesh>,
     uniform: Handle<StandardMaterial>,
+    /// Unités d'élite (5 étoiles) : tenue noire.
+    elite: Handle<StandardMaterial>,
     cap: Handle<StandardMaterial>,
     skin: Handle<StandardMaterial>,
     gun: Handle<StandardMaterial>,
@@ -101,6 +103,7 @@ fn setup(
     commands.insert_resource(OfficerAssets {
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         uniform: mat(Color::srgb(0.1, 0.15, 0.35)),
+        elite: mat(Color::srgb(0.03, 0.03, 0.04)),
         cap: mat(Color::srgb(0.05, 0.07, 0.18)),
         skin: mat(Color::srgb(0.85, 0.66, 0.52)),
         gun: mat(Color::srgb(0.08, 0.08, 0.1)),
@@ -108,7 +111,12 @@ fn setup(
 }
 
 /// Un agent debout à `pos` (pieds au sol), tourné vers `-Z`.
-fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3) {
+pub(super) fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3, stars: u8) {
+    let uniform = if elite(stars) {
+        &assets.elite
+    } else {
+        &assets.uniform
+    };
     let part = |mat: &Handle<StandardMaterial>, center: Vec3, size: Vec3| {
         (
             Mesh3d(assets.cube.clone()),
@@ -122,7 +130,7 @@ fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3) {
             Transform::from_xyz(sign * 0.14, 0.85, 0.0),
             Visibility::default(),
             children![part(
-                &assets.uniform,
+                uniform,
                 Vec3::new(0.0, -0.425, 0.0),
                 Vec3::new(0.22, 0.85, 0.25)
             )],
@@ -131,13 +139,13 @@ fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3) {
     commands.spawn((
         Name::new("Agent de police"),
         Officer {
-            cooldown: FIRE_INTERVAL,
+            cooldown: fire_interval(stars),
             aim: 0.0,
             lost: 0.0,
             down: None,
             moving: false,
         },
-        Health::full(OFFICER_HP),
+        Health::full(officer_hp(stars)),
         DespawnOnExit(AppState::Playing),
         Transform::from_translation(pos),
         Visibility::default(),
@@ -145,7 +153,7 @@ fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3) {
             leg(1.0),
             leg(-1.0),
             part(
-                &assets.uniform,
+                uniform,
                 Vec3::new(0.0, 1.175, 0.0),
                 Vec3::new(0.5, 0.65, 0.28)
             ),
@@ -161,12 +169,12 @@ fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3) {
             ),
             // Deux bras tendus et le pistolet.
             part(
-                &assets.uniform,
+                uniform,
                 Vec3::new(0.2, 1.35, -0.3),
                 Vec3::new(0.12, 0.12, 0.55)
             ),
             part(
-                &assets.uniform,
+                uniform,
                 Vec3::new(-0.2, 1.35, -0.3),
                 Vec3::new(0.12, 0.12, 0.55)
             ),
@@ -180,12 +188,13 @@ fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3) {
 }
 
 /// Trois agents côte à côte à `at` (mise en scène du banc de mesure).
-pub(crate) fn bench_squad(commands: &mut Commands, assets: &OfficerAssets, at: Vec3) {
+pub(crate) fn bench_squad(commands: &mut Commands, assets: &OfficerAssets, at: Vec3, stars: u8) {
     for k in 0..3 {
         spawn_officer(
             commands,
             assets,
             at + Vec3::new(k as f32 * 2.0, 0.0, -(k as f32)),
+            stars,
         );
     }
 }
@@ -217,7 +226,7 @@ fn dismount(
         for k in 0..OFFICERS_PER_CAR {
             let side = if k % 2 == 0 { 1.0 } else { -1.0 };
             let at = (tf.translation + right * side * 1.8).with_y(0.0);
-            spawn_officer(&mut commands, &assets, at);
+            spawn_officer(&mut commands, &assets, at, wanted.stars);
             count += 1;
         }
     }
@@ -333,8 +342,8 @@ fn officer_ai(
         if !sees || officer.aim < AIM_DELAY || officer.cooldown > 0.0 {
             continue;
         }
-        officer.cooldown = FIRE_INTERVAL;
-        let hit = rng.chance(hit_chance(dist, speed));
+        officer.cooldown = fire_interval(wanted.stars);
+        let hit = rng.chance(hit_chance(dist, speed, wanted.stars));
         let muzzle = eye + Vec3::new(dir.x, 0.0, dir.y) * MUZZLE_FWD;
         let aimed = target3 + Vec3::Y * 0.9;
         let end = if hit {
@@ -399,6 +408,7 @@ mod tests {
             OfficerAssets {
                 cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
                 uniform: materials.add(StandardMaterial::default()),
+                elite: materials.add(StandardMaterial::default()),
                 cap: materials.add(StandardMaterial::default()),
                 skin: materials.add(StandardMaterial::default()),
                 gun: materials.add(StandardMaterial::default()),

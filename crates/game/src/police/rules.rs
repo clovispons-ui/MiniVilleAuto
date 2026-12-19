@@ -2,7 +2,7 @@
 
 use crate::core::{CrimeKind, WantedLevel};
 
-pub const MAX_STARS: u8 = 3;
+pub const MAX_STARS: u8 = 5;
 /// En vue d'une police pendant la recherche : +1 étoile toutes les `ESCALATE_SECS` (cumulées).
 pub const ESCALATE_SECS: f32 = 45.0;
 /// Hors de vue pendant `DECAY_SECS_PER_STAR × étoiles` : -1 étoile.
@@ -20,9 +20,15 @@ pub const ARREST_FOOT_DIST: f32 = 4.0;
 /// moins de `DISMOUNT_DIST` (m) du joueur dépose `OFFICERS_PER_CAR` agents, dans la limite de
 /// `MAX_OFFICERS` agents en même temps.
 pub const DISMOUNT_STARS: u8 = 3;
+/// Niveaux où apparaissent les barrages, l'hélicoptère et les unités d'élite (P44).
+pub const ROADBLOCK_STARS: u8 = 3;
+pub const HELI_STARS: u8 = 4;
+pub const ELITE_STARS: u8 = 5;
 pub const DISMOUNT_DIST: f32 = 35.0;
 pub const OFFICERS_PER_CAR: usize = 2;
 pub const MAX_OFFICERS: usize = 4;
+/// À 5 étoiles, deux agents de plus sur le terrain.
+pub const MAX_OFFICERS_ELITE: usize = 6;
 /// Un agent a `OFFICER_HP` points de vie (le pistolet du joueur en retire 12 par balle).
 pub const OFFICER_HP: f32 = 40.0;
 /// Tir : portée (m), distance à laquelle l'agent cesse d'avancer (m), cadence (s entre deux
@@ -38,21 +44,89 @@ pub const HIT_CHANCE_CLOSE: f32 = 0.5;
 pub const HIT_CHANCE_FAR: f32 = 0.1;
 pub const MOVING_SPEED: f32 = 3.0;
 pub const MOVING_PENALTY: f32 = 0.6;
+/// Unités d'élite : plus de vie (×), plus de précision (×) et cadence plus rapide (×).
+pub const ELITE_HP_FACTOR: f32 = 1.75;
+pub const ELITE_ACCURACY: f32 = 1.25;
+pub const ELITE_RATE: f32 = 0.85;
+/// Une balle n'a jamais plus de chance de toucher que ça, même contre une cible immobile.
+pub const MAX_HIT_CHANCE: f32 = 0.85;
+
+/// Zone de recherche (rayon en m) : la dernière position connue du joueur, qui grandit tant que
+/// la police ne le voit plus.
+pub const SEARCH_RADIUS_MIN: f32 = 70.0;
+pub const SEARCH_RADIUS_GROWTH: f32 = 2.0;
+pub const SEARCH_RADIUS_MAX: f32 = 220.0;
+
+/// Agents d'élite à ce niveau ?
+pub fn elite(stars: u8) -> bool {
+    stars >= ELITE_STARS
+}
+
+/// Nombre de barrages voulus sur la route du joueur : un à 3 étoiles, deux au-delà.
+pub fn roadblocks_wanted(stars: u8) -> usize {
+    match stars {
+        0..ROADBLOCK_STARS => 0,
+        ROADBLOCK_STARS => 1,
+        _ => 2,
+    }
+}
+
+/// L'hélicoptère est en l'air à partir de `HELI_STARS`.
+pub fn helicopter_wanted(stars: u8) -> bool {
+    stars >= HELI_STARS
+}
+
+/// Plafond d'agents à pied selon le niveau.
+pub fn max_officers(stars: u8) -> usize {
+    if elite(stars) {
+        MAX_OFFICERS_ELITE
+    } else {
+        MAX_OFFICERS
+    }
+}
+
+/// Points de vie d'un agent apparaissant à ce niveau.
+pub fn officer_hp(stars: u8) -> f32 {
+    if elite(stars) {
+        OFFICER_HP * ELITE_HP_FACTOR
+    } else {
+        OFFICER_HP
+    }
+}
+
+/// Rayon (m) de la zone de recherche après `hidden_secs` secondes hors de vue.
+pub fn search_radius(hidden_secs: f32) -> f32 {
+    (SEARCH_RADIUS_MIN + SEARCH_RADIUS_GROWTH * hidden_secs).min(SEARCH_RADIUS_MAX)
+}
 
 /// Une voiture de police à `dist` m du joueur doit-elle déposer ses agents ? `officers` : agents
 /// déjà sur le terrain.
 pub fn should_dismount(stars: u8, dist: f32, officers: usize) -> bool {
-    stars >= DISMOUNT_STARS && dist <= DISMOUNT_DIST && officers + OFFICERS_PER_CAR <= MAX_OFFICERS
+    stars >= DISMOUNT_STARS
+        && dist <= DISMOUNT_DIST
+        && officers + OFFICERS_PER_CAR <= max_officers(stars)
 }
 
-/// Probabilité qu'une balle d'agent touche une cible à `dist` m qui va à `speed` m/s.
-pub fn hit_chance(dist: f32, speed: f32) -> f32 {
+/// Probabilité qu'une balle d'agent touche une cible à `dist` m qui va à `speed` m/s, quand le
+/// joueur a `stars` étoiles (les unités d'élite visent mieux).
+pub fn hit_chance(dist: f32, speed: f32, stars: u8) -> f32 {
     let t = (dist / FIRE_RANGE).clamp(0.0, 1.0);
-    let base = HIT_CHANCE_CLOSE + (HIT_CHANCE_FAR - HIT_CHANCE_CLOSE) * t;
+    let mut chance = HIT_CHANCE_CLOSE + (HIT_CHANCE_FAR - HIT_CHANCE_CLOSE) * t;
     if speed > MOVING_SPEED {
-        base * MOVING_PENALTY
+        chance *= MOVING_PENALTY;
+    }
+    if elite(stars) {
+        chance *= ELITE_ACCURACY;
+    }
+    chance.min(MAX_HIT_CHANCE)
+}
+
+/// Temps entre deux tirs d'un agent.
+pub fn fire_interval(stars: u8) -> f32 {
+    if elite(stars) {
+        FIRE_INTERVAL * ELITE_RATE
     } else {
-        base
+        FIRE_INTERVAL
     }
 }
 
@@ -146,11 +220,11 @@ mod tests {
 
     #[test]
     fn accuracy_drops_with_distance_and_against_a_runner() {
-        assert_eq!(hit_chance(0.0, 0.0), HIT_CHANCE_CLOSE);
-        assert!((hit_chance(FIRE_RANGE, 0.0) - HIT_CHANCE_FAR).abs() < 1e-6);
-        assert!((hit_chance(FIRE_RANGE * 3.0, 0.0) - HIT_CHANCE_FAR).abs() < 1e-6);
-        assert!(hit_chance(10.0, 8.0) < hit_chance(10.0, 0.0));
-        assert!(hit_chance(10.0, 0.0) > hit_chance(25.0, 0.0));
+        assert_eq!(hit_chance(0.0, 0.0, 3), HIT_CHANCE_CLOSE);
+        assert!((hit_chance(FIRE_RANGE, 0.0, 3) - HIT_CHANCE_FAR).abs() < 1e-6);
+        assert!((hit_chance(FIRE_RANGE * 3.0, 0.0, 3) - HIT_CHANCE_FAR).abs() < 1e-6);
+        assert!(hit_chance(10.0, 8.0, 3) < hit_chance(10.0, 0.0, 3));
+        assert!(hit_chance(10.0, 0.0, 3) > hit_chance(25.0, 0.0, 3));
     }
 
     fn at(stars: u8) -> WantedLevel {
@@ -251,11 +325,12 @@ mod tests {
     }
 
     #[test]
-    fn police_collision_adds_a_star_up_to_three() {
+    fn police_collision_adds_a_star_up_to_the_max() {
         let hit = |s| apply_crime(s, CrimeKind::PoliceCollision, false, false).stars;
         assert_eq!(hit(at(0)), 1);
         assert_eq!(hit(at(1)), 2);
-        assert_eq!(hit(at(3)), 3);
+        assert_eq!(hit(at(3)), 4);
+        assert_eq!(hit(at(MAX_STARS)), MAX_STARS);
     }
 
     #[test]
@@ -275,7 +350,7 @@ mod tests {
         assert_eq!(s.stars, 1);
         let s = run(s, 1.0, true);
         assert_eq!(s.stars, 2);
-        assert_eq!(run(at(3), 100.0, true).stars, 3);
+        assert_eq!(run(at(3), 100.0, true).stars, MAX_STARS);
     }
 
     #[test]
@@ -300,5 +375,55 @@ mod tests {
         let s = run(at(1), 14.0, false);
         let s = run(s, 0.1, true);
         assert_eq!(run(s, 14.0, false).stars, 1);
+    }
+
+    #[test]
+    fn five_stars_are_reachable_and_capped() {
+        assert_eq!(MAX_STARS, 5);
+        let mut s = WantedLevel {
+            stars: 4,
+            ..Default::default()
+        };
+        s = tick(s, ESCALATE_SECS, true);
+        assert_eq!(s.stars, 5);
+        s = tick(s, ESCALATE_SECS, true);
+        assert_eq!(s.stars, 5, "pas de 6e étoile");
+        let hit = apply_crime(s, CrimeKind::PoliceCollision, false, true);
+        assert_eq!(hit.stars, 5);
+    }
+
+    #[test]
+    fn losing_five_stars_takes_a_long_time_hidden() {
+        let mut s = WantedLevel {
+            stars: 5,
+            ..Default::default()
+        };
+        s = tick(s, DECAY_SECS_PER_STAR * 5.0 - 1.0, false);
+        assert_eq!(s.stars, 5);
+        s = tick(s, 1.0, false);
+        assert_eq!(s.stars, 4);
+    }
+
+    #[test]
+    fn escalation_content_follows_the_level() {
+        assert_eq!(roadblocks_wanted(2), 0);
+        assert_eq!(roadblocks_wanted(3), 1);
+        assert_eq!(roadblocks_wanted(5), 2);
+        assert!(!helicopter_wanted(3));
+        assert!(helicopter_wanted(4));
+        assert!(!elite(4) && elite(5));
+        assert_eq!(max_officers(4), MAX_OFFICERS);
+        assert_eq!(max_officers(5), MAX_OFFICERS_ELITE);
+        assert!(officer_hp(5) > officer_hp(4));
+        assert!(hit_chance(5.0, 0.0, 5) > hit_chance(5.0, 0.0, 4));
+        assert!(hit_chance(0.0, 0.0, 5) <= MAX_HIT_CHANCE);
+        assert!(fire_interval(5) < fire_interval(4));
+    }
+
+    #[test]
+    fn search_zone_grows_while_hidden_and_stops_at_the_max() {
+        assert_eq!(search_radius(0.0), SEARCH_RADIUS_MIN);
+        assert!(search_radius(30.0) > search_radius(10.0));
+        assert_eq!(search_radius(10_000.0), SEARCH_RADIUS_MAX);
     }
 }

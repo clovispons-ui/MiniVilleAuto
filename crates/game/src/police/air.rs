@@ -1,0 +1,227 @@
+//! Hélicoptère de la police (P44). À 4 étoiles ou plus, il arrive de loin, tourne autour du
+//! joueur à `ALTITUDE` m et l'éclaire d'un projecteur (spot sans ombre). Il voit le joueur à
+//! travers les bâtiments tant qu'il est à moins de `SIGHT` m : on ne le sème qu'en entrant dans un
+//! intérieur ou en le distançant. Il est fait de boîtes (pas de modèle) ; le rotor tourne.
+
+use bevy::prelude::*;
+
+use super::rules::helicopter_wanted;
+use super::{DrivenCar, target_state, xz};
+use crate::core::{AppState, DrivenBy, GameRng, GameSet, Player, WantedLevel};
+use avian3d::prelude::LinearVelocity;
+
+/// Altitude de vol (m), vitesse (m/s), rayon et vitesse angulaire (rad/s) de l'orbite.
+const ALTITUDE: f32 = 26.0;
+const SPEED: f32 = 26.0;
+const ORBIT_RADIUS: f32 = 30.0;
+const ORBIT_RATE: f32 = 0.3;
+/// Il arrive de cette distance (m) ; il voit le joueur à moins de `SIGHT` m (plan horizontal).
+const ARRIVAL_DIST: f32 = 240.0;
+pub(super) const SIGHT: f32 = 75.0;
+/// Vitesse de rotation du rotor (rad/s).
+const ROTOR_RATE: f32 = 30.0;
+/// Le projecteur : puissance (lumens), portée (m) et demi-angle du cône (rad).
+const LIGHT_POWER: f32 = 6_000_000.0;
+const LIGHT_RANGE: f32 = 70.0;
+const LIGHT_ANGLE: f32 = 0.2;
+
+#[derive(Component)]
+pub(super) struct Helicopter {
+    /// Angle (rad) du point de l'orbite visé.
+    angle: f32,
+}
+
+#[derive(Component)]
+struct Rotor;
+
+#[derive(Component)]
+struct Searchlight;
+
+#[derive(Resource)]
+struct HeliAssets {
+    cube: Handle<Mesh>,
+    body: Handle<StandardMaterial>,
+    glass: Handle<StandardMaterial>,
+    blade: Handle<StandardMaterial>,
+}
+
+pub(super) fn plugin(app: &mut App) {
+    app.add_systems(OnEnter(AppState::Playing), setup)
+        .add_systems(
+            Update,
+            (fly, spin_rotors)
+                .chain()
+                .in_set(GameSet::Ai)
+                .run_if(in_state(AppState::Playing)),
+        );
+}
+
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut mat = |c: Color| {
+        materials.add(StandardMaterial {
+            base_color: c,
+            perceptual_roughness: 0.6,
+            ..default()
+        })
+    };
+    commands.insert_resource(HeliAssets {
+        cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        body: mat(Color::srgb(0.08, 0.1, 0.22)),
+        glass: mat(Color::srgb(0.35, 0.5, 0.65)),
+        blade: mat(Color::srgb(0.05, 0.05, 0.06)),
+    });
+}
+
+/// Un hélicoptère à `pos`, nez vers `-Z` : cabine, vitre, poutre de queue, rotor et projecteur.
+fn spawn_heli(commands: &mut Commands, a: &HeliAssets, pos: Vec3, angle: f32) {
+    let part = |mat: &Handle<StandardMaterial>, c: Vec3, size: Vec3| {
+        (
+            Mesh3d(a.cube.clone()),
+            MeshMaterial3d(mat.clone()),
+            Transform::from_translation(c).with_scale(size),
+        )
+    };
+    commands.spawn((
+        Name::new("Hélicoptère de police"),
+        Helicopter { angle },
+        DespawnOnExit(AppState::Playing),
+        Transform::from_translation(pos),
+        Visibility::default(),
+        children![
+            part(&a.body, Vec3::ZERO, Vec3::new(2.2, 2.0, 4.6)),
+            part(
+                &a.glass,
+                Vec3::new(0.0, 0.25, -2.0),
+                Vec3::new(1.9, 1.2, 1.2)
+            ),
+            part(&a.body, Vec3::new(0.0, 0.3, 4.2), Vec3::new(0.5, 0.6, 4.4)),
+            part(&a.body, Vec3::new(0.0, 0.9, 6.2), Vec3::new(0.1, 1.4, 0.8)),
+            // Mât et rotor principal (deux pales en croix, qui tournent ensemble).
+            part(
+                &a.body,
+                Vec3::new(0.0, 1.2, 0.0),
+                Vec3::new(0.25, 0.5, 0.25)
+            ),
+            (
+                Rotor,
+                Transform::from_xyz(0.0, 1.5, 0.0),
+                Visibility::default(),
+                children![
+                    part(&a.blade, Vec3::ZERO, Vec3::new(9.0, 0.05, 0.35)),
+                    part(&a.blade, Vec3::ZERO, Vec3::new(0.35, 0.05, 9.0)),
+                ],
+            ),
+            (
+                Searchlight,
+                Transform::from_xyz(0.0, -1.1, -1.0),
+                SpotLight {
+                    color: Color::srgb(1.0, 0.97, 0.88),
+                    intensity: LIGHT_POWER,
+                    range: LIGHT_RANGE,
+                    radius: 0.2,
+                    shadow_maps_enabled: false,
+                    inner_angle: LIGHT_ANGLE * 0.4,
+                    outer_angle: LIGHT_ANGLE,
+                    ..default()
+                },
+            ),
+        ],
+    ));
+}
+
+/// Position visée sur l'orbite autour de `center` pour l'angle `angle`.
+fn orbit_point(center: Vec2, angle: f32) -> Vec2 {
+    center + Vec2::from_angle(angle) * ORBIT_RADIUS
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+fn fly(
+    mut commands: Commands,
+    time: Res<Time>,
+    wanted: Res<WantedLevel>,
+    assets: Option<Res<HeliAssets>>,
+    mut rng: ResMut<GameRng>,
+    player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
+    driven: Query<DrivenCar>,
+    mut helis: Query<
+        (Entity, &mut Transform, &mut Helicopter),
+        (Without<Player>, Without<DrivenBy>),
+    >,
+    mut lights: Query<
+        &mut Transform,
+        (
+            With<Searchlight>,
+            Without<Helicopter>,
+            Without<Player>,
+            Without<DrivenBy>,
+        ),
+    >,
+) {
+    let Some(assets) = assets else { return };
+    let want = helicopter_wanted(wanted.stars);
+    let (target3, _) = target_state(*player, &driven);
+    let target = xz(target3);
+    if helis.is_empty() {
+        if want {
+            let angle = rng.next_f32() * std::f32::consts::TAU;
+            let start = target + Vec2::from_angle(angle) * ARRIVAL_DIST;
+            spawn_heli(
+                &mut commands,
+                &assets,
+                Vec3::new(start.x, ALTITUDE, start.y),
+                angle,
+            );
+        }
+        return;
+    }
+    let dt = time.delta_secs();
+    for (e, mut tf, mut heli) in &mut helis {
+        if !want {
+            commands.entity(e).despawn();
+            continue;
+        }
+        heli.angle = (heli.angle + ORBIT_RATE * dt) % std::f32::consts::TAU;
+        let goal = orbit_point(target, heli.angle);
+        let pos = xz(tf.translation);
+        let step = (goal - pos).clamp_length_max(SPEED * dt);
+        tf.translation.x += step.x;
+        tf.translation.z += step.y;
+        tf.translation.y = ALTITUDE;
+        // Le nez regarde le joueur ; le projecteur le suit.
+        let to = target - xz(tf.translation);
+        if to.length() > 1.0 {
+            tf.look_to(Vec3::new(to.x, 0.0, to.y), Vec3::Y);
+        }
+        for mut light in &mut lights {
+            let local =
+                tf.rotation.inverse() * (target3 - tf.translation - Vec3::new(0.0, -1.1, -1.0));
+            if let Ok(dir) = Dir3::new(local) {
+                light.look_to(dir, Vec3::Y);
+            }
+        }
+    }
+}
+
+fn spin_rotors(time: Res<Time>, mut rotors: Query<&mut Transform, With<Rotor>>) {
+    for mut tf in &mut rotors {
+        tf.rotate_y(ROTOR_RATE * time.delta_secs());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orbit_point_stays_on_the_circle() {
+        let c = Vec2::new(10.0, -5.0);
+        for k in 0..8 {
+            let p = orbit_point(c, k as f32 * 0.8);
+            assert!((p.distance(c) - ORBIT_RADIUS).abs() < 1e-3);
+        }
+    }
+}

@@ -303,12 +303,14 @@ fn demo_cars(
         let at = Vec3::new(target.x, tf.translation.y, target.z);
         tf.translation = at;
         pos.0 = at;
-        wanted.stars = 3;
+        // Niveau maximal : élite, barrages et hélicoptère (P44).
+        wanted.stars = crate::police::rules::MAX_STARS;
         wanted.seen_timer = 0.0;
         crate::police::bench_squad(
             &mut commands,
             &assets,
             (at + Vec3::new(-14.0, 0.0, 3.0)).with_y(0.0),
+            wanted.stars,
         );
     }
     // Une destination dès le départ ; la carte entière s'ouvre au dernier endroit.

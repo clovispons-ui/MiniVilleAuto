@@ -359,6 +359,7 @@ fn draw_minimap(
     cam: Query<&Transform, With<Camera3d>>,
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
     marks: Res<PropertyMarks>,
+    zone: Res<crate::police::SearchZone>,
     mut text: Single<&mut Text, With<RouteText>>,
 ) {
     let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
@@ -389,6 +390,10 @@ fn draw_minimap(
         3.0,
         time.elapsed_secs(),
     );
+    let overlay = Overlay {
+        search: zone.zone,
+        ..overlay
+    };
     if let Some(mut image) = assets.get_mut(&images.mini) {
         draw(&grid.0, &mut image, &view, true, &overlay);
     }
@@ -409,6 +414,7 @@ fn draw_full_map(
     cam: Query<&Transform, With<Camera3d>>,
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
     marks: Res<PropertyMarks>,
+    zone: Res<crate::police::SearchZone>,
     mut base: Local<Option<Vec<u8>>>,
 ) {
     if !open.0 {
@@ -432,6 +438,10 @@ fn draw_full_map(
         4.0,
         time.elapsed_secs(),
     );
+    let overlay = Overlay {
+        search: zone.zone,
+        ..overlay
+    };
     if let Some(mut image) = assets.get_mut(&images.full)
         && let Some(data) = image.data.as_mut()
     {
@@ -482,6 +492,7 @@ fn overlay_for<'a>(
         marker: nav.target.map(|p| (p, nav.color)),
         beacon: Some((garage, GARAGE_COLOR)),
         cops,
+        search: None,
         homes,
         me: me.pos,
         forward: me.forward,

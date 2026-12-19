@@ -3,8 +3,10 @@
 //! devant le joueur et F2 dessine le chemin de chaque police.
 
 pub mod ai;
+mod air;
 mod livery;
 mod officers;
+mod roadblock;
 pub mod rules;
 
 pub(crate) use officers::{OfficerAssets, bench_squad};
@@ -74,8 +76,11 @@ pub struct PolicePlugin;
 impl Plugin for PolicePlugin {
     fn build(&self, app: &mut App) {
         officers::plugin(app);
+        air::plugin(app);
+        roadblock::plugin(app);
         app.register_type::<Police>()
             .init_resource::<Arrest>()
+            .init_resource::<SearchZone>()
             .add_systems(OnEnter(AppState::Playing), setup_police_assets)
             .add_systems(
                 Update,
@@ -129,6 +134,16 @@ pub struct PoliceAi {
 /// Le HUD le lit pour assombrir l'écran.
 #[derive(Resource, Debug, Default)]
 pub struct Arrest(pub Option<f32>);
+
+/// Zone de recherche (P44), pour la minimap : tant qu'aucune police ne voit le joueur, un cercle
+/// autour de sa dernière position connue, qui grandit avec le temps passé caché.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct SearchZone {
+    /// Dernière position où une police l'a vu.
+    last_seen: Option<Vec2>,
+    /// Centre (`[x, z]`) et rayon (m) à dessiner, `None` s'il est en vue ou sans recherche.
+    pub zone: Option<([f32; 2], f32)>,
+}
 
 /// Feu du gyrophare : `true` = rouge, `false` = bleu.
 #[derive(Component)]
@@ -269,21 +284,36 @@ fn on_crimes(
 }
 
 /// Fait vivre le niveau : monte en vue d'une police, redescend hors de vue.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn update_wanted(
     time: Res<Time>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     cops: Query<&Transform, With<Police>>,
+    helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
+    mut zone: ResMut<SearchZone>,
 ) {
     if wanted.stars == 0 {
+        *zone = SearchZone::default();
         return;
     }
     let (target, _) = target_state(*player, &cars);
-    let seen = cops.iter().any(|t| sees(&spatial, t.translation, target));
+    // L'hélicoptère voit à travers les bâtiments, mais pas loin.
+    let seen = cops.iter().any(|t| sees(&spatial, t.translation, target))
+        || helis
+            .iter()
+            .any(|t| xz(t.translation).distance(xz(target)) <= air::SIGHT);
     let before = wanted.stars;
     *wanted = rules::tick(*wanted, time.delta_secs(), seen);
+    let last = *zone.last_seen.get_or_insert(xz(target));
+    if seen {
+        zone.last_seen = Some(xz(target));
+        zone.zone = None;
+    } else {
+        zone.zone = Some((last.into(), rules::search_radius(wanted.seen_timer)));
+    }
     if wanted.stars != before {
         info!("recherche : {before} → {}", wanted.stars);
     }
@@ -367,6 +397,41 @@ fn police_physics() -> impl Bundle {
     )
 }
 
+/// Caisse, gyrophares et bandeaux « POLICE » d'une voiture de police (IA ou barrage).
+fn car_parts(assets: &PoliceAssets) -> impl Bundle {
+    let light = |red: bool, x: f32| {
+        (
+            LightBar(red),
+            Mesh3d(assets.light.clone()),
+            MeshMaterial3d(if red {
+                assets.red.clone()
+            } else {
+                assets.blue.clone()
+            }),
+            Transform::from_xyz(x, POLICE_SIZE.y / 2.0, 0.0),
+        )
+    };
+    // Un bandeau par flanc, face vers l'extérieur : vu de côté, le texte se lit à l'endroit.
+    let label = |side: f32| {
+        (
+            Mesh3d(assets.label.clone()),
+            MeshMaterial3d(assets.label_mat.clone()),
+            Transform::from_xyz(side * (POLICE_SIZE.x / 2.0 + 0.01), LABEL_Y, 0.0)
+                .with_rotation(Quat::from_rotation_y(side * std::f32::consts::FRAC_PI_2)),
+        )
+    };
+    children![
+        (
+            WorldAssetRoot(assets.scene.clone()),
+            MODEL.local_transform()
+        ),
+        light(true, -0.3),
+        light(false, 0.3),
+        label(1.0),
+        label(-1.0),
+    ]
+}
+
 /// Autant de polices IA que d'étoiles : une nouvelle au plus chaque `SPAWN_INTERVAL`, sur un nœud
 /// du graphe entre 120 et 220 m, derrière la caméra, relié au nœud du joueur.
 #[allow(clippy::too_many_arguments)]
@@ -438,27 +503,6 @@ fn spawn_police(
             continue;
         }
         let at = Vec3::new(pos.x, POLICE_SIZE.y / 2.0, pos.y);
-        let light = |red: bool, x: f32| {
-            (
-                LightBar(red),
-                Mesh3d(assets.light.clone()),
-                MeshMaterial3d(if red {
-                    assets.red.clone()
-                } else {
-                    assets.blue.clone()
-                }),
-                Transform::from_xyz(x, POLICE_SIZE.y / 2.0, 0.0),
-            )
-        };
-        // Un bandeau par flanc, face vers l'extérieur : vu de côté, le texte se lit à l'endroit.
-        let label = |side: f32| {
-            (
-                Mesh3d(assets.label.clone()),
-                MeshMaterial3d(assets.label_mat.clone()),
-                Transform::from_xyz(side * (POLICE_SIZE.x / 2.0 + 0.01), LABEL_Y, 0.0)
-                    .with_rotation(Quat::from_rotation_y(side * std::f32::consts::FRAC_PI_2)),
-            )
-        };
         commands.spawn((
             Name::new("Police IA"),
             Police,
@@ -468,16 +512,7 @@ fn spawn_police(
             Transform::from_translation(at).looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
             Visibility::default(),
             police_physics(),
-            children![
-                (
-                    WorldAssetRoot(assets.scene.clone()),
-                    MODEL.local_transform()
-                ),
-                light(true, -0.3),
-                light(false, 0.3),
-                label(1.0),
-                label(-1.0),
-            ],
+            car_parts(&assets),
         ));
         info!(
             "police : apparition au nœud {node} ({:.0}, {:.0}), à {:.0} m",
