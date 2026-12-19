@@ -216,34 +216,41 @@ mod tests {
         assert_eq!(not_owned.outfit, 0, "on ne porte pas ce qu'on n'a pas");
     }
 
+    /// Identifiant et prix de la planque `i` du profil de ville (aucun nom en dur dans les tests).
+    fn prop(i: usize) -> (&'static str, u32) {
+        (PROPERTIES[i].id, PROPERTIES[i].price)
+    }
+
     #[test]
     fn stored_codec_roundtrip_and_rejects_garbage() {
+        let (id, _) = prop(1);
         let s = Stored {
-            prop: "loft_bastide".into(),
+            prop: id.into(),
             spec: SPECS.len() - 1,
             paint: palette().len() - 1,
         };
         assert_eq!(Stored::decode(&s.encode()), Some(s));
         for bad in [
-            "",
-            "loft_bastide",
-            "loft_bastide:1",
-            "loft_bastide:1:2:3",
-            "inconnu:1:2",
-            "loft_bastide:99:0",
-            "loft_bastide:0:99",
-            "loft_bastide:-1:0",
-            "loft_bastide:a:0",
+            String::new(),
+            id.to_string(),
+            format!("{id}:1"),
+            format!("{id}:1:2:3"),
+            "inconnu:1:2".to_string(),
+            format!("{id}:99:0"),
+            format!("{id}:0:99"),
+            format!("{id}:-1:0"),
+            format!("{id}:a:0"),
         ] {
-            assert_eq!(Stored::decode(bad), None, "{bad}");
+            assert_eq!(Stored::decode(&bad), None, "{bad}");
         }
     }
 
     #[test]
     fn save_roundtrip_through_estate() {
+        let (id, price) = prop(1);
         let mut e = Estate::default();
-        assert_eq!(e.buy("loft_bastide", 5000), Some(1000));
-        assert!(e.store("loft_bastide", 3, 1));
+        assert_eq!(e.buy(id, price + 1000), Some(1000));
+        assert!(e.store(id, 3, 1));
         let mut out = save(&[], &[]);
         e.write_into(&mut out);
         assert_eq!(Estate::from_save(&out), e);
@@ -251,40 +258,46 @@ mod tests {
 
     #[test]
     fn unknown_or_orphan_entries_are_dropped() {
+        let ((first, _), (second, _)) = (prop(0), prop(1));
         let e = Estate::from_save(&save(
-            &["flat_tourny", "flat_tourny", "chateau"],
+            &[first, first, "chateau"],
             &[
-                "flat_tourny:0:0",
-                "loft_bastide:0:0", // planque non achetée
+                &format!("{first}:0:0"),
+                &format!("{second}:0:0"), // planque non achetée
                 "n'importe quoi",
             ],
         ));
-        assert_eq!(e.owned, vec!["flat_tourny"]);
+        assert_eq!(e.owned, vec![first]);
         assert_eq!(e.garage.len(), 1);
     }
 
     #[test]
     fn buying_needs_money_and_only_once() {
+        let (id, price) = prop(2);
         let mut e = Estate::default();
-        assert_eq!(e.buy("garage_quais", 5999), None);
-        assert_eq!(e.buy("garage_quais", 6000), Some(0));
-        assert_eq!(e.buy("garage_quais", 9999), None, "déjà achetée");
+        assert_eq!(e.buy(id, price - 1), None);
+        assert_eq!(e.buy(id, price), Some(0));
+        assert_eq!(e.buy(id, price + 3999), None, "déjà achetée");
         assert_eq!(e.buy("inconnue", 9999), None);
     }
 
     #[test]
     fn garage_capacity_is_enforced_and_take_is_lifo() {
+        let (a, b) = (prop(0).0, prop(1).0);
+        let cap = PROPERTIES[0].capacity;
         let mut e = Estate::default();
-        assert!(!e.store("flat_tourny", 0, 0), "pas achetée");
-        e.buy("flat_tourny", 9999);
-        assert!(e.store("flat_tourny", 1, 0));
-        assert!(!e.store("flat_tourny", 2, 0), "capacité 1");
-        e.buy("loft_bastide", 9999);
-        assert!(e.store("loft_bastide", 4, 0));
-        assert!(e.store("loft_bastide", 5, 0));
-        assert!(!e.store("loft_bastide", 6, 0), "capacité 2");
-        assert_eq!(e.take("loft_bastide").map(|s| s.spec), Some(5));
-        assert_eq!(e.stored_in("loft_bastide"), 1);
-        assert_eq!(e.take("garage_quais"), None);
+        assert!(!e.store(a, 0, 0), "pas achetée");
+        e.buy(a, 99_999);
+        for i in 0..cap {
+            assert!(e.store(a, i, 0));
+        }
+        assert!(!e.store(a, cap, 0), "capacité atteinte");
+        assert_eq!(
+            e.take(a).map(|s| s.spec),
+            Some(cap - 1),
+            "dernier entré, premier sorti"
+        );
+        assert_eq!(e.stored_in(a), cap - 1);
+        assert_eq!(e.take(b), None);
     }
 }

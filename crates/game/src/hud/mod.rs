@@ -23,9 +23,11 @@ use bevy::prelude::*;
 use crate::input::Action;
 
 /// Attribution obligatoire (ODbL, Licence Ouverte 2.0), affichée en permanence en jeu (cachée
-/// dans les menus, dont l'écran de crédits la détaille). ASCII : la police n'a pas « © ».
-const ATTRIBUTION: &str =
-    "(c) OpenStreetMap contributors (ODbL) - BD TOPO(R) IGN (Licence Ouverte 2.0)";
+/// dans les menus, dont l'écran de crédits la détaille). Elle vient du profil de ville. ASCII :
+/// la police n'a pas « © ».
+fn attribution() -> &'static str {
+    &crate::city::profile().attribution
+}
 const FONT_SIZE: f32 = 14.0;
 const MARGIN: f32 = 10.0;
 
@@ -148,7 +150,7 @@ fn spawn_hud(mut commands: Commands) {
             ..default()
         },
         children![(
-            Text::new(ATTRIBUTION),
+            Text::new(attribution()),
             TextFont {
                 font_size: FontSize::Px(11.0),
                 ..default()

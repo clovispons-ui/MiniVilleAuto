@@ -167,10 +167,7 @@ mod tests {
     /// Le milieu de chaque route nommée de la map (celles du SVG de P04) donne son propre nom.
     #[test]
     fn real_map_road_midpoints_name_their_street() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/map/libourne.json"
-        );
+        let path = crate::city::map_file();
         let text = std::fs::read_to_string(path).expect("map générée");
         let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map lisible");
         let (mut ok, mut total) = (0, 0);

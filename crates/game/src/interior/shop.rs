@@ -580,11 +580,9 @@ mod tests {
         assert_eq!(stock_for("PHARMACIE"), Stock::Care);
         assert_eq!(stock_for("CHAUSSURES"), Stock::Clothes);
         assert_eq!(stock_for("BOULANGERIE"), Stock::General);
-        for s in crate::map::shops::SIGNS.iter() {
-            if !s.label.contains("BANQUE")
-                && s.label != "CREDIT DES QUAIS"
-                && s.label != "CAISSE DORDOGNE"
-            {
+        use crate::map::shops::{BANK_COUNT, BANK_FIRST};
+        for (i, s) in crate::map::shops::SIGNS.iter().enumerate() {
+            if !(BANK_FIRST..BANK_FIRST + BANK_COUNT).contains(&i) {
                 assert!(!offers(stock_for(s.label)).is_empty(), "{}", s.label);
             }
         }

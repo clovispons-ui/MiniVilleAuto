@@ -237,11 +237,8 @@ mod tests {
     /// (demi-dimensions du plus gros modèle, le SUV).
     #[test]
     fn real_map_spots() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/map/libourne.json"
-        );
-        let text = std::fs::read_to_string(path).expect("assets/map/libourne.json absent");
+        let path = crate::city::default_map_file();
+        let text = std::fs::read_to_string(&path).expect("carte de la ville par défaut absente");
         let map: crate::types::MapFile =
             serde_json::from_str(&text).expect("map illisible : relance mapgen");
         let spots = parking_spots(&map.graph, SEED);

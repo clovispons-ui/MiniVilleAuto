@@ -2,6 +2,8 @@
 //! façade la plus proche d'un point choisi (même recherche que les planques, voir `props`).
 //! Ce sont des lieux fictifs : pas d'enseigne réelle.
 
+use std::sync::LazyLock;
+
 use super::shop::Stock;
 
 pub struct Venue {
@@ -13,26 +15,23 @@ pub struct Venue {
     pub accent: [f32; 3],
 }
 
-pub const VENUES: [Venue; 3] = [
-    Venue {
-        name: "CONCESSION ORVIK",
-        stock: Stock::Dealer,
-        target: [200.0, -178.0],
-        accent: [0.10, 0.30, 0.55],
-    },
-    Venue {
-        name: "CARROSSERIE DU PORT",
-        stock: Stock::Paint,
-        target: [-313.0, -164.0],
-        accent: [0.80, 0.45, 0.10],
-    },
-    Venue {
-        name: "ARMURERIE DE LA BASTIDE",
-        stock: Stock::Arms,
-        target: [-4.0, 304.0],
-        accent: [0.45, 0.12, 0.12],
-    },
-];
+/// Les lieux du profil de ville (`venues`), construits une fois au premier accès.
+pub static VENUES: LazyLock<Vec<Venue>> = LazyLock::new(|| {
+    crate::city::profile()
+        .venues
+        .iter()
+        .map(|v| Venue {
+            name: crate::city::leak(&v.name),
+            stock: match v.stock.as_str() {
+                "dealer" => Stock::Dealer,
+                "paint" => Stock::Paint,
+                _ => Stock::Arms,
+            },
+            target: v.target,
+            accent: v.accent,
+        })
+        .collect()
+});
 
 #[cfg(test)]
 mod tests {
@@ -41,11 +40,7 @@ mod tests {
 
     #[test]
     fn venues_find_distinct_free_facades_on_the_real_map() {
-        let text = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/map/libourne.json"
-        ))
-        .expect("map présente");
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map présente");
         let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map lisible");
         let mut taken: Vec<[f32; 2]> = Vec::new();
         let props = place(&map, PROPERTIES.iter().map(|p| p.target), &mut taken);

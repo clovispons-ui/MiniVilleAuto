@@ -200,17 +200,18 @@ pub(crate) fn orient(mut ring: Vec<[f32; 2]>, ccw: bool) -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projection::{ORIGIN_LAT, ORIGIN_LON};
+    use crate::projection::origin;
 
     /// Carré `[lon, lat]` de côté `side_m` (m), décalé de `offset_m` vers le nord-est depuis
     /// l'origine, parcouru dans le sens horaire vu de dessus (NO → NE → SE → SO), fermé.
     fn square_cw(offset_m: f64, side_m: f64) -> Vec<Vec<f64>> {
         let m_to_lat = 1.0 / 111_195.0;
-        let m_to_lon = m_to_lat / ORIGIN_LAT.to_radians().cos();
+        let (origin_lon, origin_lat) = origin();
+        let m_to_lon = m_to_lat / origin_lat.to_radians().cos();
         let (dlon, dlat) = (side_m * m_to_lon, side_m * m_to_lat);
         let (lon0, lat0) = (
-            ORIGIN_LON + offset_m * m_to_lon,
-            ORIGIN_LAT + offset_m * m_to_lat,
+            origin_lon + offset_m * m_to_lon,
+            origin_lat + offset_m * m_to_lat,
         );
         let (w, e, s, n) = (lon0, lon0 + dlon, lat0, lat0 + dlat);
         vec![vec![w, n], vec![e, n], vec![e, s], vec![w, s], vec![w, n]]

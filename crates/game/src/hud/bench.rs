@@ -33,103 +33,17 @@ const EXIT_DELAY: f32 = 1.0;
 /// Dossier des captures d'écran du banc.
 const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench");
 
-/// Endroits : nom, position de l'œil (1,8 m), point visé (centre de la bastide).
-/// Coordonnées en mètres, repère du jeu (voir CLAUDE.md §7).
-/// Le 4e endroit (P27) regarde d'en haut le carrefour à feux du cours Tourny : marquages,
-/// zébras, lignes d'arrêt et trottoirs y sont visibles sur la capture.
-const SPOTS: [(&str, Vec3, Vec3); 15] = [
-    (
-        "Place Abel-Surchamp",
-        Vec3::new(-138.1, 1.8, 12.5),
-        Vec3::new(0.0, 1.0, 0.0),
-    ),
-    (
-        "Quais",
-        Vec3::new(-412.2, 1.8, 150.7),
-        Vec3::new(0.0, 1.0, 0.0),
-    ),
-    (
-        "Bord est",
-        Vec3::new(540.0, 1.8, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-    ),
-    (
-        "Cours Tourny (vue haute)",
-        Vec3::new(235.0, 28.0, -15.0),
-        Vec3::new(272.0, 0.0, -62.0),
-    ),
-    // Le 5e endroit (P29) regarde depuis la place une rangée de commerces : vitrines et enseignes.
-    (
-        "Vitrines (place Abel-Surchamp)",
-        Vec3::new(-138.1, 1.8, 12.5),
-        Vec3::new(-118.4, 2.3, -9.1),
-    ),
-    // Les 6e et 7e (P31) regardent des voitures garées : voiture de course et sportive côte à côte,
-    // puis camionnette. Les positions viennent du tirage à graine fixe du stationnement.
-    (
-        "Voitures de luxe",
-        Vec3::new(-463.0, 1.6, -253.0),
-        Vec3::new(-472.0, 0.7, -263.5),
-    ),
-    (
-        "Camionnette",
-        Vec3::new(292.0, 1.6, 76.0),
-        Vec3::new(286.4, 0.9, 70.0),
-    ),
-    // Le 8e (P32) montre une voiture très abîmée : fumée et flammes (voir `demo_cars`).
-    (
-        "Voiture en feu",
-        Vec3::new(-440.0, 1.8, -232.0),
-        Vec3::new(-447.4, 1.0, -241.3),
-    ),
-    // Le 9e (P35) regarde une rue du centre : piétons sur les trottoirs.
-    (
-        "Piétons centre",
-        Vec3::new(-112.4, 2.6, 19.7),
-        Vec3::new(-87.7, 1.0, 48.5),
-    ),
-    // Le 10e (P38) regarde la porte d'une boutique, le 11e l'intérieur d'une banque (la pièce
-    // est bâtie par `demo_cars`, comme si on y était entré).
-    (
-        "Porte de commerce",
-        Vec3::new(-120.2, 2.0, 7.0),
-        Vec3::new(-114.5, 1.1, 3.0),
-    ),
-    (
-        "Intérieur banque",
-        Vec3::new(5994.5, 2.9, 6003.6),
-        Vec3::new(6001.0, 0.6, 5997.5),
-    ),
-    // Le 12e (P43) met en scène une fusillade : trois agents de police à pied tirent sur le
-    // joueur, posé au point visé (voir `demo_cars`).
-    (
-        "Fusillade",
-        Vec3::new(-138.1, 1.8, 12.5),
-        Vec3::new(-114.0, 1.0, 12.0),
-    ),
-    // Le 13e (P33) ouvre la carte entière (touche M simulée) avec une destination posée.
-    (
-        "Carte entière",
-        Vec3::new(-138.1, 1.8, 12.5),
-        Vec3::new(0.0, 1.0, 0.0),
-    ),
-    // Le 14e (P48) joue la scène d'introduction d'une mission : plan de caméra scripté, bandes
-    // noires et sous-titres (la caméra du banc se tait pendant la scène).
-    (
-        "Scène de mission",
-        Vec3::new(-138.1, 1.8, 12.5),
-        Vec3::new(-120.0, 1.0, 5.0),
-    ),
-    // Le 15e (P49) lance une course de rue : la colonne lumineuse marque la ligne de départ.
-    (
-        "Activité (course)",
-        Vec3::new(-158.0, 2.2, 30.0),
-        Vec3::new(-138.0, 6.0, 12.0),
-    ),
-];
+/// Place maximale du suivi « déjà fait » par endroit (le profil en donne 15 à 32).
+const MAX_SPOTS: usize = mapgen::city::MAX_BENCH_SPOTS;
 
-/// Destination posée par le banc dès le début (elle apparaît sur la minimap de toutes les captures).
-const BENCH_WAYPOINT: [f32; 2] = [60.0, 150.0];
+/// Endroit `i` du banc : nom, position de l'œil (1,8 m) et point visé, en mètres (repère du jeu,
+/// voir CLAUDE.md §7). Les endroits viennent du profil de ville ; les rôles ci-dessous sont liés
+/// aux indices (le profil doit garder cet ordre : voir `docs/CHANGER_DE_VILLE.md`).
+fn spot(i: usize) -> Option<(&'static str, Vec3, Vec3)> {
+    let s = crate::city::profile().bench_spots.get(i)?;
+    Some((&s.name, Vec3::from(s.eye), Vec3::from(s.target)))
+}
+
 const SPOT_MAP: usize = 12;
 const SPOT_SCENE: usize = 13;
 const SPOT_ACTIVITY: usize = 14;
@@ -232,7 +146,7 @@ fn run_bench(
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let Some(&(name, eye, target)) = SPOTS.get(bench.spot) else {
+    let Some((name, eye, target)) = spot(bench.spot) else {
         bench.t += time.delta_secs();
         if bench.t > EXIT_DELAY {
             exit.write(AppExit::Success);
@@ -312,7 +226,7 @@ fn demo_cars(
     thugs: Option<Res<crate::mission::ThugAssets>>,
     mut scene: ResMut<crate::player::Cutscene>,
     mut jobs: MessageWriter<crate::mission::ActivityRequest>,
-    mut done: Local<[bool; SPOTS.len()]>,
+    mut done: Local<[bool; MAX_SPOTS]>,
 ) {
     if bench.spot == SPOT_INTERIOR && !done[SPOT_INTERIOR] {
         done[SPOT_INTERIOR] = true;
@@ -340,7 +254,7 @@ fn demo_cars(
         && let (Some(assets), Ok((mut tf, mut pos))) = (officers, player.single_mut())
     {
         done[SPOT_SHOOTOUT] = true;
-        let target = SPOTS[SPOT_SHOOTOUT].2;
+        let target = spot(SPOT_SHOOTOUT).map_or(Vec3::ZERO, |s| s.2);
         let at = Vec3::new(target.x, tf.translation.y, target.z);
         tf.translation = at;
         pos.0 = at;
@@ -365,14 +279,16 @@ fn demo_cars(
         );
     }
     // Une destination dès le départ ; la carte entière s'ouvre au dernier endroit.
-    waypoint.0.get_or_insert(BENCH_WAYPOINT);
+    waypoint
+        .0
+        .get_or_insert(crate::city::profile().bench_waypoint);
     if bench.spot == SPOT_MAP && !done[SPOT_MAP] {
         done[SPOT_MAP] = true;
         keys.press(Action::Map);
     } else if keys.pressed(Action::Map) {
         keys.release(Action::Map);
     }
-    let Some(&(_, _, target)) = SPOTS.get(bench.spot) else {
+    let Some((_, _, target)) = spot(bench.spot) else {
         return;
     };
     if !matches!(bench.spot, SPOT_DRIFT | SPOT_WRECK) || done[bench.spot] {

@@ -346,7 +346,7 @@ pub fn bench_room(
         meshes,
         materials,
         &room(Kind::Bank),
-        accent_of("BANQUE BASTIDE"),
+        accent_of(SIGNS[shops::BANK_FIRST].label),
     );
     spawn_hostages(commands, meshes, materials);
 }
@@ -985,7 +985,7 @@ mod tests {
 
     #[test]
     fn accent_follows_the_shop_sign() {
-        let bank = accent_of("BANQUE BASTIDE");
+        let bank = accent_of(SIGNS[shops::BANK_FIRST].label);
         assert!(bank[2] > bank[0], "bleu");
         assert_eq!(accent_of("INCONNU"), [0.4, 0.4, 0.45]);
     }

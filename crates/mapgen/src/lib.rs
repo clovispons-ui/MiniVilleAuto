@@ -1,4 +1,4 @@
-//! Génération de la map de Libourne : données brutes (OSM, BD TOPO) → `assets/map/libourne.json`.
+//! Génération de la map d'une ville : données brutes (OSM, BD TOPO) → `assets/map/<ville>.json`.
 //!
 //! Ce crate n'utilise pas Bevy : ses fonctions sont pures et testées.
 
@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 
 pub mod buildings;
+pub mod city;
 pub mod graph;
 pub mod osm;
 pub mod parking;

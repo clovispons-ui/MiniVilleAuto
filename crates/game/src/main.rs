@@ -1,6 +1,7 @@
 //! MiniVilleAuto : point d'entrée du jeu.
 
 mod audio;
+mod city;
 mod combat;
 mod core;
 mod hud;
@@ -33,10 +34,13 @@ fn asset_root() -> String {
 }
 
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits),
-/// `--hour=22` (fige l'heure), `--rain` (pluie forte).
+/// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--city=<id>` (profil de ville).
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    if let Some(id) = city::id_from_args(&args) {
+        city::choose(&id);
+    }
     let present_mode = if has("--no-vsync") {
         PresentMode::AutoNoVsync
     } else {

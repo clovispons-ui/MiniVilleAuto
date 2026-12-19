@@ -1,25 +1,15 @@
-//! `cargo run -p mapgen --release` : lit `data/raw/`, écrit `assets/map/libourne.json`
-//! et affiche des statistiques.
+//! `cargo run -p mapgen --release [-- --city=<id>]` : lit le profil `assets/cities/<id>.json` et
+//! `data/raw/`, écrit `assets/map/<id>.json` et affiche des statistiques.
+//! `--print-bbox` affiche seulement la zone de données (pour `tools/fetch_data.sh`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
 
-use mapgen::projection::{ORIGIN_LAT, ORIGIN_LON, project};
+use mapgen::city::{self, DEFAULT_CITY};
+use mapgen::projection::{project, set_origin};
 use mapgen::types::{Landmark, MAP_VERSION, MapFile, Rect};
 use mapgen::{buildings, graph, osm, svg, water};
 
-/// Zone jouable `[ouest, sud, est, nord]` en degrés (lon, lat), centrée sur l'origine.
-const PLAY_BBOX: [f64; 4] = [-0.2500, 44.9100, -0.2360, 44.9200];
-/// Zone des données : zone jouable + marge d'environ 150 m (identique à `tools/fetch_data.sh`).
-const DATA_BBOX: [f64; 4] = [-0.2520, 44.9087, -0.2340, 44.9213];
-/// Garage de recel `[lat, lon]` (attention : latitude d'abord). Nœud OSM 2504109387 du quai
-/// du Général d'Amade, au bord de la Dordogne, à environ 300 m à l'ouest du point d'apparition.
-const GARAGE_LATLON: [f64; 2] = [44.913_644_7, -0.248_234_2];
-/// « Hôpital » `[lat, lon]` : il n'y en a pas dans la zone OSM. Nœud 12322225503 (centre de
-/// radiologie, rue Montesquieu), puis ramené au nœud du graphe le plus proche pour que le
-/// joueur réapparaisse sur la chaussée, jamais dans un bâtiment.
-const HOSPITAL_LATLON: [f64; 2] = [44.918_024_5, -0.241_155_5];
 /// Distance maximale (m) entre un passage piéton ou un feu et son nœud du graphe.
 const ATTACH_MAX: f32 = 40.0;
 
@@ -37,10 +27,36 @@ fn median(mut values: Vec<f32>) -> f32 {
     values[values.len() / 2]
 }
 
+/// Identifiant de la ville : `--city=<id>` ou `--city <id>`, sinon `DEFAULT_CITY`.
+fn city_arg(args: &[String]) -> String {
+    for (i, a) in args.iter().enumerate() {
+        if let Some(id) = a.strip_prefix("--city=") {
+            return id.to_string();
+        }
+        if a == "--city" {
+            return args.get(i + 1).cloned().unwrap_or_default();
+        }
+    }
+    DEFAULT_CITY.to_string()
+}
+
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let raw = root.join("data/raw");
-    let (play_bbox, data_bbox) = (rect(PLAY_BBOX), rect(DATA_BBOX));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let profile = city::load_from_repo(&city_arg(&args)).unwrap_or_else(|e| {
+        eprintln!("ERREUR : {e}");
+        std::process::exit(1);
+    });
+    if args.iter().any(|a| a == "--print-bbox") {
+        println!("{}", profile.print_bbox());
+        return;
+    }
+    set_origin(profile.origin.lon, profile.origin.lat);
+    let root = city::repo_root();
+    let raw = root.join(&profile.raw_dir);
+    let (play_bbox, data_bbox) = (
+        rect(profile.play_bbox.array()),
+        rect(profile.data_bbox.array()),
+    );
     let (buildings, stats) = buildings::load_dir(&raw);
     let elements = osm::load_dir(&raw);
     let roads = osm::roads(&elements, &data_bbox);
@@ -48,23 +64,22 @@ fn main() {
     let (water, ground) = water::load_dir(&raw, &data_bbox);
     let graph = graph::build(&roads, graph::playable_segment(play_bbox, &water));
 
-    let spawn = osm::find_spawn(&landmarks).expect("ni place Abel-Surchamp ni hôtel de ville");
+    let spawn = osm::find_spawn(&landmarks, &profile.spawn_square)
+        .expect("ni la place d'apparition du profil ni l'hôtel de ville");
     let police = osm::nearest(&landmarks, "police", spawn.pos).expect("aucun amenity=police");
-    let [lat, lon] = GARAGE_LATLON;
-    let garage = project(lon, lat).map(|v| v as f32);
+    let garage = project(profile.garage.lon, profile.garage.lat).map(|v| v as f32);
     assert!(
         play_bbox.contains(garage),
-        "GARAGE_LATLON hors zone jouable"
+        "garage du profil hors zone jouable"
     );
-    let [lat, lon] = HOSPITAL_LATLON;
-    let hospital_osm = project(lon, lat).map(|v| v as f32);
+    let hospital_osm = project(profile.hospital.lon, profile.hospital.lat).map(|v| v as f32);
     let hospital_node = graph
         .nearest_node(hospital_osm)
         .expect("graphe routier vide");
     let hospital = graph.nodes[hospital_node as usize];
     assert!(
         play_bbox.contains(hospital_osm),
-        "HOSPITAL_LATLON hors zone jouable"
+        "hôpital du profil hors zone jouable"
     );
     let crossing_pts = osm::tagged_nodes(&elements, &data_bbox, "highway", "crossing");
     let signal_pts = osm::tagged_nodes(&elements, &data_bbox, "highway", "traffic_signals");
@@ -76,7 +91,7 @@ fn main() {
 
     let map = MapFile {
         version: MAP_VERSION,
-        origin: [ORIGIN_LON, ORIGIN_LAT],
+        origin: [profile.origin.lon, profile.origin.lat],
         play_bbox,
         data_bbox,
         buildings,
@@ -101,9 +116,9 @@ fn main() {
     };
 
     let json = serde_json::to_vec(&map).expect("sérialisation de la map");
-    let out = root.join("assets/map/libourne.json");
+    let out = root.join(profile.map_path());
     fs::create_dir_all(root.join("assets/map")).expect("création de assets/map");
-    fs::write(&out, &json).expect("écriture de assets/map/libourne.json");
+    fs::write(&out, &json).unwrap_or_else(|e| panic!("écriture de {} : {e}", out.display()));
 
     let b = &map.buildings;
     let in_play: Vec<_> = b
@@ -151,7 +166,8 @@ fn main() {
     );
     println!("Sommets : {vertices} ({holes} cours intérieures)");
     println!(
-        "Fichier : assets/map/libourne.json, {:.2} Mo",
+        "Fichier : {}, {:.2} Mo",
+        profile.map_path(),
         json.len() as f64 / 1e6
     );
 

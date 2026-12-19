@@ -404,11 +404,8 @@ mod tests {
     /// triangle inversé. Aire projetée signée : un triangle retourné la ferait baisser.
     #[test]
     fn real_map_roofs_cover_footprints() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/map/libourne.json"
-        );
-        let text = std::fs::read_to_string(path).expect("libourne.json absent");
+        let path = crate::city::map_file();
+        let text = std::fs::read_to_string(path).expect("map absente");
         let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map illisible");
         let mut bad = Vec::new();
         for b in &map.buildings {

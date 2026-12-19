@@ -324,11 +324,8 @@ mod tests {
     /// nœuds sont reliés entre eux.
     #[test]
     fn real_map_is_connected() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/map/libourne.json"
-        );
-        let text = std::fs::read_to_string(path).expect("assets/map/libourne.json absent");
+        let path = crate::city::default_map_file();
+        let text = std::fs::read_to_string(&path).expect("carte de la ville par défaut absente");
         let map: crate::types::MapFile =
             serde_json::from_str(&text).expect("map illisible : relance mapgen");
         let g = &map.graph;

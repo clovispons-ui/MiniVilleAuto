@@ -582,10 +582,7 @@ mod tests {
     /// La vraie ville : le garage et le commissariat sont dessinés, il y a des routes et des bâtiments.
     #[test]
     fn real_map_has_landmarks_roads_and_buildings() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/map/libourne.json"
-        );
+        let path = crate::city::map_file();
         let map: MapFile = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let g = build(&map);
         assert_eq!(g.sample(map.garage), GARAGE);

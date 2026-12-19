@@ -7,16 +7,11 @@ pub const CHECKPOINT_RADIUS: f32 = 14.0;
 pub const STOP_RADIUS: f32 = 8.0;
 /// Vitesse (m/s) du taxi pour embarquer ou déposer le client.
 pub const STOP_SPEED: f32 = 3.0;
-/// Le circuit de la course, à caler sur les routes : départ et arrivée en premier (place
-/// Abel-Surchamp), puis un tour de la bastide dans le sens des aiguilles d'une montre.
-pub const RACE_ROUGH: [[f32; 2]; 6] = [
-    [-138.0, 12.0],
-    [-60.0, -200.0],
-    [230.0, -250.0],
-    [270.0, -60.0],
-    [250.0, 120.0],
-    [-60.0, 170.0],
-];
+/// Le circuit de la course, à caler sur les routes : départ et arrivée en premier, puis un tour
+/// de la ville. Il vient du profil de ville (`race_circuit`).
+pub fn race_rough() -> &'static [[f32; 2]] {
+    &crate::city::profile().race_circuit
+}
 /// Vitesse moyenne (m/s) qui donne le temps de référence d'une course (54 km/h).
 const PAR_SPEED: f32 = 15.0;
 /// Temps limite d'une course (s) : au-delà, elle est abandonnée.
@@ -167,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_circuit_is_a_real_loop_of_a_sensible_length() {
-        let len = route_length(&RACE_ROUGH, true);
+        let len = route_length(race_rough(), true);
         assert!((1200.0..3500.0).contains(&len), "{len}");
         let par = par_secs(len);
         assert!((60.0..240.0).contains(&par), "{par}");

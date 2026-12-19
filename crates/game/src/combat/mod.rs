@@ -394,10 +394,7 @@ mod tests {
         use bevy::time::TimeUpdateStrategy;
 
         let map = {
-            let path = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets/map/libourne.json"
-            );
+            let path = crate::city::map_file();
             let text = std::fs::read_to_string(path).expect("map présente");
             MapData(serde_json::from_str(&text).expect("map lisible"))
         };

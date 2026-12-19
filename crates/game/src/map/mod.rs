@@ -164,7 +164,7 @@ fn update_lenses(
 
 /// Chemin d'un fichier d'assets lu sans l'`AssetServer` : `assets/` à côté du binaire
 /// (archive de playtest), sinon celui du dépôt (`cargo run`).
-fn asset_file(rel: &str) -> PathBuf {
+pub(crate) fn asset_file(rel: &str) -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.join("assets").join(rel)))
@@ -174,7 +174,7 @@ fn asset_file(rel: &str) -> PathBuf {
 
 /// Lit le fichier de map, l'insère comme ressource, puis passe au menu principal.
 fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
-    let path = asset_file("map/libourne.json");
+    let path = crate::city::map_file();
     info!("Map lue dans {}", path.display());
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
@@ -183,7 +183,7 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
         )
     });
     let map: MapFile =
-        serde_json::from_str(&text).expect("libourne.json illisible : régénère la map avec mapgen");
+        serde_json::from_str(&text).expect("fichier de map illisible : régénère-le avec mapgen");
     assert_eq!(
         map.version,
         mapgen::types::MAP_VERSION,

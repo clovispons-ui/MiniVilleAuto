@@ -336,7 +336,7 @@ mod tests {
                 kind: Kind::Bank,
                 return_pos: Vec2::new(30.0, 40.0),
                 return_dir: Vec2::Y,
-                label: "BANQUE BASTIDE",
+                label: crate::map::shops::SIGNS[crate::map::shops::BANK_FIRST].label,
                 stock: None::<Stock>,
             })))
             .insert_resource(PlayerAction {
@@ -407,7 +407,7 @@ mod tests {
             kind: Kind::Bank,
             return_pos: Vec2::new(30.0, 40.0),
             return_dir: Vec2::Y,
-            label: "BANQUE BASTIDE",
+            label: crate::map::shops::SIGNS[crate::map::shops::BANK_FIRST].label,
             stock: None,
         })));
         updates(&mut app, 1.0);

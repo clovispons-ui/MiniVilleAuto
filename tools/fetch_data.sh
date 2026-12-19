@@ -3,18 +3,19 @@
 #   - OSM (routes et repères) : Overpass, ou l'API principale d'OSM en secours ;
 #   - BD TOPO® de l'IGN (bâtiments et surfaces d'eau) via le WFS de la Géoplateforme.
 # Écrit aussi data/raw/SOURCES.md (date, URLs, licences, nombre d'objets).
-# À lancer rarement : les données sont commitées. Usage : tools/fetch_data.sh
+# À lancer rarement : les données sont commitées. Usage : tools/fetch_data.sh [ville]
+# La zone vient du profil assets/cities/<ville>.json (ville par défaut : celle de mapgen).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 OUT=data/raw
 
-# Zone de données = zone jouable + marge (degrés WGS84).
-W=-0.2520
-E=-0.2340
-S=44.9087
-N=44.9213
-MID=-0.2430 # longitude du centre, pour couper la zone en deux si besoin
+# Zone de données (zone jouable + marge, degrés WGS84), lue dans le profil de la ville.
+CITY_ARGS=()
+[ $# -ge 1 ] && CITY_ARGS=(--city "$1")
+read -r W S E N < <(cargo run -q -p mapgen --release -- "${CITY_ARGS[@]}" --print-bbox) ||
+  { echo "ERREUR : profil de ville illisible" >&2; exit 1; }
+MID=$(awk -v w="$W" -v e="$E" 'BEGIN { printf "%.4f", (w + e) / 2 }') # longitude du centre, pour couper la zone en deux si besoin
 
 CURL=(curl -sS --connect-timeout 20 --max-time 300 --retry 4 --retry-delay 30 -A 'fetch_data.sh (curl)')
 

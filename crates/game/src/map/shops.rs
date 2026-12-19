@@ -9,6 +9,7 @@
 //! Repère : Y vers le haut, X vers l'est, Z vers le sud. Les points 2D sont `[x, z]`.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use mapgen::types::MapFile;
 
@@ -56,6 +57,7 @@ pub enum Icon {
     Screen,
 }
 
+#[derive(Clone, Copy)]
 pub struct SignType {
     pub label: &'static str,
     pub bg: [u8; 3],
@@ -76,13 +78,15 @@ const CREAM: [u8; 3] = [245, 235, 210];
 const GOLD: [u8; 3] = [230, 190, 80];
 const WHITE: [u8; 3] = [248, 248, 248];
 
-/// Types d'enseignes. Les trois premières banques portent des noms inventés (pas de vraie enseigne).
-pub const SIGNS: [SignType; 21] = [
+/// Types d'enseignes. Les trois enseignes de banque (à partir de `BANK_FIRST`) sont des noms
+/// inventés à saveur locale : leur libellé ici n'est qu'une place réservée, remplacée par celui du
+/// profil de ville (`signs.banks`) dans `SIGNS`.
+const BASE_SIGNS: [SignType; 21] = [
     sign("PHARMACIE", [20, 130, 70], WHITE, Icon::Cross),
     sign("BOULANGERIE", [140, 85, 40], CREAM, Icon::Bread),
-    sign("BANQUE BASTIDE", [20, 40, 95], GOLD, Icon::Columns),
-    sign("CREDIT DES QUAIS", [25, 80, 80], GOLD, Icon::Columns),
-    sign("CAISSE DORDOGNE", [95, 25, 35], GOLD, Icon::Columns),
+    sign("BANQUE", [20, 40, 95], GOLD, Icon::Columns),
+    sign("BANQUE", [25, 80, 80], GOLD, Icon::Columns),
+    sign("BANQUE", [95, 25, 35], GOLD, Icon::Columns),
     sign("RESTAURANT", [120, 30, 30], CREAM, Icon::Plate),
     sign("CAFE", [85, 55, 35], CREAM, Icon::Cup),
     sign("BAR", [60, 30, 90], [250, 220, 90], Icon::Glass),
@@ -100,8 +104,20 @@ pub const SIGNS: [SignType; 21] = [
     sign("LIBRAIRIE", [90, 60, 40], CREAM, Icon::Page),
     sign("COMMERCE", [85, 85, 90], WHITE, Icon::Bag),
 ];
-const BANK_FIRST: usize = 2;
-const BANK_COUNT: usize = 3;
+pub const BANK_FIRST: usize = 2;
+pub const BANK_COUNT: usize = 3;
+
+/// Les enseignes du jeu : `BASE_SIGNS` avec les noms de banque du profil de ville.
+pub static SIGNS: LazyLock<[SignType; 21]> = LazyLock::new(|| {
+    let mut signs = BASE_SIGNS;
+    for (slot, name) in signs[BANK_FIRST..BANK_FIRST + BANK_COUNT]
+        .iter_mut()
+        .zip(&crate::city::profile().signs.banks)
+    {
+        slot.label = crate::city::leak(name);
+    }
+    signs
+});
 
 /// Indice de l'enseigne d'un point d'intérêt, ou `None` s'il n'en porte pas (distributeur).
 /// `h` (hash du point) départage les trois noms de banque.
@@ -650,8 +666,7 @@ mod tests {
     }
 
     fn map_with(buildings: Vec<Building>, pois: Vec<Poi>) -> MapFile {
-        let text = std::fs::read_to_string(super::super::asset_file("map/libourne.json"))
-            .expect("map générée");
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let mut m: MapFile = serde_json::from_str(&text).expect("map lisible");
         m.buildings = buildings;
         m.pois = pois;
@@ -679,7 +694,7 @@ mod tests {
     #[test]
     fn labels_fit_and_slots_fit_the_atlas() {
         assert!(SIGNS.len() <= 28);
-        for s in &SIGNS {
+        for s in SIGNS.iter() {
             assert!(
                 s.label.chars().all(|c| c.is_ascii_uppercase() || c == ' '),
                 "{}",
@@ -787,8 +802,7 @@ mod tests {
 
     #[test]
     fn real_map_gets_dozens_of_signs() {
-        let text = std::fs::read_to_string(super::super::asset_file("map/libourne.json"))
-            .expect("map générée");
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
         let p = place(&map);
         let banks = p.iter().filter(|s| s.bank).count();

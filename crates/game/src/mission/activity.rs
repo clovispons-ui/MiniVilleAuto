@@ -11,8 +11,8 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use super::jobs::{
-    self, CHECKPOINT_RADIUS, ON_FOOT_GRACE, PICKUP_RANGE, RACE_LIMIT_SECS, RACE_ROUGH, STOP_RADIUS,
-    STOP_SPEED, TRIP_RANGE,
+    self, CHECKPOINT_RADIUS, ON_FOOT_GRACE, PICKUP_RANGE, RACE_LIMIT_SECS, STOP_RADIUS, STOP_SPEED,
+    TRIP_RANGE, race_rough,
 };
 use super::records::{self, Records};
 use super::runner::{Current, Defs, Done, Pending, Points};
@@ -343,7 +343,7 @@ fn prepare(
     match kind {
         Kind::Race => {
             // Le circuit approximatif est calé sur la route la plus proche de chaque point.
-            for rough in RACE_ROUGH {
+            for &rough in race_rough() {
                 let snapped = crate::vehicle::nearest_road_point(&map.roads, rough, &|_| true)
                     .map_or(rough, |(p, _)| p);
                 job.points.push(Vec2::from(snapped));

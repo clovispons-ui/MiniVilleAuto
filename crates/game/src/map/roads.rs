@@ -595,8 +595,7 @@ mod tests {
 
     #[test]
     fn real_map_has_sidewalks_lines_and_zebras() {
-        let text = std::fs::read_to_string(super::super::asset_file("map/libourne.json"))
-            .expect("map générée");
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map lisible");
         let parts = areas_by_chunk(&map.roads, &map.footways, &map.water);
         let (road, side): (f64, f64) = parts

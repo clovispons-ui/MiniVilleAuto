@@ -1,6 +1,8 @@
 //! Planques à acheter (P39), pures : définitions (prix, capacité du garage) et recherche de la
 //! façade où poser la porte de chacune, au plus près d'un point choisi à la main.
 
+use std::sync::LazyLock;
+
 use mapgen::types::MapFile;
 
 use super::layout::Kind;
@@ -21,32 +23,26 @@ pub struct Property {
     pub target: [f32; 2],
 }
 
-pub const PROPERTIES: [Property; 3] = [
-    Property {
-        id: "flat_tourny",
-        name: "Studio du cours Tourny",
-        kind: Kind::Home,
-        price: 2500,
-        capacity: 1,
-        target: [-150.0, 40.0],
-    },
-    Property {
-        id: "loft_bastide",
-        name: "Loft de la bastide",
-        kind: Kind::Home,
-        price: 4000,
-        capacity: 2,
-        target: [100.0, 60.0],
-    },
-    Property {
-        id: "garage_quais",
-        name: "Garage des quais",
-        kind: Kind::Garage,
-        price: 6000,
-        capacity: 4,
-        target: [-380.0, 120.0],
-    },
-];
+/// Les planques du profil de ville (`estates`), construites une fois au premier accès. Les
+/// identifiants sont écrits dans les sauvegardes : ne pas les renommer dans un profil en service.
+pub static PROPERTIES: LazyLock<Vec<Property>> = LazyLock::new(|| {
+    crate::city::profile()
+        .estates
+        .iter()
+        .map(|e| Property {
+            id: crate::city::leak(&e.id),
+            name: crate::city::leak(&e.name),
+            kind: if e.kind == "garage" {
+                Kind::Garage
+            } else {
+                Kind::Home
+            },
+            price: e.price,
+            capacity: e.capacity,
+            target: e.target,
+        })
+        .collect()
+});
 
 /// L'indice d'une propriété d'après son identifiant.
 pub fn index_of(id: &str) -> Option<usize> {
@@ -168,11 +164,7 @@ mod tests {
     use super::*;
 
     fn map() -> MapFile {
-        let text = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/map/libourne.json"
-        ))
-        .expect("map présente");
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map présente");
         serde_json::from_str(&text).expect("map lisible")
     }
 

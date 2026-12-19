@@ -599,8 +599,7 @@ mod tests {
     }
 
     fn test_map() -> MapFile {
-        let text = std::fs::read_to_string(super::super::asset_file("map/libourne.json"))
-            .expect("map générée");
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let mut m: MapFile = serde_json::from_str(&text).expect("map lisible");
         for v in [&mut m.trees, &mut m.benches, &mut m.bus_stops] {
             v.clear();
@@ -614,8 +613,7 @@ mod tests {
 
     #[test]
     fn real_map_is_dressed() {
-        let text = std::fs::read_to_string(super::super::asset_file("map/libourne.json"))
-            .expect("map générée");
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
         let p = build(&map);
         let tris: usize = p.chunks.values().map(|d| d.indices.len() / 3).sum();

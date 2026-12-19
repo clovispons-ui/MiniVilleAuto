@@ -34,8 +34,6 @@ pub const MAIN_WIDTH: f32 = 8.0;
 pub const RESIDENTIAL_WIDTH: f32 = 6.0;
 /// Largeur sans `lanes` : service, living_street (m).
 pub const MINOR_WIDTH: f32 = 4.0;
-/// Place d'apparition, cherchée dans les noms sans casse et avec tiret = espace.
-pub const SPAWN_SQUARE: &str = "Abel-Surchamp";
 
 /// Tag OSM `(clé, valeur)` → type de repère.
 const LANDMARK_TAGS: [(&str, &str, &str); 5] = [
@@ -324,10 +322,11 @@ fn centroid(ids: &[u64], pos: &HashMap<u64, [f32; 2]>) -> Option<[f32; 2]> {
     (n > 0.0).then(|| [sum[0] / n, sum[1] / n])
 }
 
-/// Point d'apparition : la place dont le nom contient `SPAWN_SQUARE`, sinon l'hôtel de ville.
-pub fn find_spawn(landmarks: &[Landmark]) -> Option<&Landmark> {
+/// Point d'apparition : la place dont le nom contient `square` (sans casse, tiret = espace ; nom
+/// donné par le profil de ville), sinon l'hôtel de ville.
+pub fn find_spawn<'a>(landmarks: &'a [Landmark], square: &str) -> Option<&'a Landmark> {
     let norm = |s: &str| s.to_lowercase().replace('-', " ");
-    let needle = norm(SPAWN_SQUARE);
+    let needle = norm(square);
     landmarks
         .iter()
         .find(|l| {
@@ -348,7 +347,10 @@ pub fn nearest<'a>(landmarks: &'a [Landmark], kind: &str, from: [f32; 2]) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projection::{ORIGIN_LAT, ORIGIN_LON};
+    use crate::projection::origin;
+
+    /// Nom de place neutre pour les tests de `find_spawn`.
+    const SQUARE: &str = "Place Test";
 
     fn landmark(kind: &str, name: &str, x: f32) -> Landmark {
         let name = Some(name.to_string());
@@ -358,7 +360,7 @@ mod tests {
 
     /// Trois nœuds à l'origine, 0,001° à l'est et 0,001° au nord-est, plus `ways`.
     fn elements(ways: &str) -> Vec<Element> {
-        let (lon, lat) = (ORIGIN_LON, ORIGIN_LAT);
+        let (lon, lat) = origin();
         let json = format!(
             r#"{{"elements": [
                 {{"type": "node", "id": 1, "lon": {lon}, "lat": {lat}}},
@@ -441,9 +443,9 @@ mod tests {
     fn spawn_detection() {
         let townhall = landmark("townhall", "Hôtel de Ville", 1.0);
         let other = landmark("square", "Place Guadet", 2.0);
-        let hyphen = landmark("square", "Place Abel-Surchamp", 3.0);
-        let space = landmark("square", "PLACE ABEL SURCHAMP", 4.0);
-        let pick = |ls: &[Landmark]| find_spawn(ls).map(|l| l.pos[0]);
+        let hyphen = landmark("square", "Place Test", 3.0);
+        let space = landmark("square", "PLACE  TEST".replace("  ", " ").as_str(), 4.0);
+        let pick = |ls: &[Landmark]| find_spawn(ls, SQUARE).map(|l| l.pos[0]);
         assert_eq!(pick(&[townhall.clone(), other.clone(), hyphen]), Some(3.0));
         assert_eq!(pick(&[townhall.clone(), space]), Some(4.0));
         assert_eq!(pick(&[other.clone(), townhall]), Some(1.0)); // repli
@@ -453,14 +455,17 @@ mod tests {
     #[test]
     fn pedestrian_area_is_square() {
         let way = r#"{"type":"way","id":30,"nodes":[1,2,3,1],"tags":
-            {"highway":"pedestrian","area":"yes","name":"Place Abel Surchamp"}}"#;
+            {"highway":"pedestrian","area":"yes","name":"Place Test"}}"#;
         let ls = landmarks(&elements(way), &BIG);
-        assert_eq!(find_spawn(&ls).map(|l| l.kind.as_str()), Some("square"));
+        assert_eq!(
+            find_spawn(&ls, SQUARE).map(|l| l.kind.as_str()),
+            Some("square")
+        );
     }
 
     /// Trois nœuds de base (voir `elements`) plus `extra` nœuds tagués à l'origine.
     fn tagged(extra: &[&str]) -> Vec<Element> {
-        let (lon, lat) = (ORIGIN_LON, ORIGIN_LAT);
+        let (lon, lat) = origin();
         let nodes: Vec<String> = extra
             .iter()
             .enumerate()

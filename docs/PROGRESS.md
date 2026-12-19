@@ -62,7 +62,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P52 | Relais téléphone v2 | mergé (19/12/2026) |
 | P53 | Page téléphone v2, le design | mergé (19/12/2026) |
 | P54 | Retour du jeu vers le téléphone, appairage en jeu | mergé (19/12/2026) — QR en jeu non fait (crate `qrcode` à accepter) |
-| P55 | Profil de ville | à faire |
+| P55 | Profil de ville | mergé (19/12/2026) |
 | P56 | Chaîne HDR et étalonnage | à faire |
 | P57 | Lumière et ombres | à faire |
 | P58 | Carrosserie | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 54/80 (Avancement — projet : 68 %). M9 (manette, P51 à P54) terminée. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 55/80 (Avancement — projet : 69 %). M9 (manette, P51 à P54) terminée ; M10 (ville interchangeable) commencée avec P55. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -1808,3 +1808,31 @@ Adaptateur vu au lancement : `AdapterInfo { name: "Intel(R) Iris(R) Xe Graphics 
 - Cargo 1.100 signale les dépendances inutilisées (`cargo::unused_dependencies`). Le lint est coupé dans `crates/*/Cargo.toml` tant que serde et avian3d ne servent pas (P03 et P06).
 - Aucun test unitaire pour l'instant : P01 n'ajoute aucune logique pure.
 - Bevy 0.20 utilise les scènes BSN (`bsn_list!`) dans ses exemples officiels. Le code du jeu utilise l'API classique `commands.spawn`, qui marche toujours (même choix que les exemples de l'inspecteur 0.38).
+
+## P55 — Profil de ville
+
+Branche `p55-profil-ville` (19/12/2026), mergée sur `main` en fast-forward. Refactor : le jeu ne change pas.
+
+### Fait
+
+- `assets/cities/libourne.json` : le profil. Il contient `id`, nom, pays, `play_bbox`, `data_bbox`, `origin`, place d'apparition, garage et hôpital (lat/lon), source des bâtiments (`bdtopo`), `raw_dir`, `missions_dir`, attribution, les 15 endroits du banc et sa destination, le circuit de course, les 3 planques, les 3 lieux (concession, carrosserie, armurerie) et les 3 noms de banque inventés. Champs réservés et vides : `facade_style` (P65), `horizon` et `horizon_bbox` (P66), `title_shots` (P77).
+- `crates/mapgen/src/city.rs` (sans Bevy, testé) : lecture serde, `validate()` (id, zones dans le globe, ouest < est, `data_bbox` ⊇ `play_bbox`, origine, garage et hôpital dans la zone jouable, 15 à 32 endroits de banc, circuit ≥ 3 points, `kind`, `stock` et noms de banque valides) avec des messages clairs, `DEFAULT_CITY` (seul endroit qui nomme la ville), `map_path(id)` (une seule fonction pour le chemin de la carte), `--print-bbox`.
+- `mapgen` : `--city=<id>` (ou `--city <id>`), zones, origine, garage, hôpital et place d'apparition lus dans le profil ; écrit `assets/map/<id>.json`. `projection::set_origin` remplace les constantes d'origine (par défaut : le profil de la ville par défaut, pour les tests).
+- `tools/fetch_data.sh [ville]` lit la zone avec `mapgen --print-bbox`.
+- Jeu : `crates/game/src/city.rs` (profil global `OnceLock`, `--city=<id>`, `map_file()`, `leak`). Lisent le profil : le banc (`hud/bench.rs`), le circuit (`mission/jobs.rs::race_rough()`), les planques (`interior/props.rs`, `PROPERTIES` devient une `LazyLock`), les lieux (`interior/venues.rs`, `VENUES`), les enseignes de banque (`map/shops.rs`, `SIGNS` devient une `LazyLock`, `BANK_FIRST` et `BANK_COUNT` publics), l'attribution (`hud/mod.rs`). Les tests lisent la carte par `city::map_file()` ; ceux des planques et des banques lisent les noms dans le profil, plus aucun nom de lieu en dur.
+- `docs/CHANGER_DE_VILLE.md`.
+- Écart avec le plan, signalé : pas de ressource `City` dans `core.rs`. Des constantes, des fonctions pures et des tests ont besoin du profil sans ECS, donc `core.rs` n'est pas modifié.
+
+### Vérifié
+
+- `cargo run -p mapgen --release` puis `git diff --exit-code assets/map` : vide, la carte est identique octet pour octet.
+- fmt, clippy `-D warnings`, tests (338 jeu, 41 mapgen).
+- Le grep « ville » ne trouve plus que `DEFAULT_CITY` (le test de refus d'id utilise un nom neutre).
+- Banc `--release` : les 15 endroits tournent sans erreur, 43 à 56 fps moyens (le plus bas : Voiture en feu, 43,0), comme avant le refactor.
+
+### Reste et limites
+
+- Les missions (`assets/missions/*.json`) sont toujours compilées dans le jeu (`include_str!`) : `missions_dir` est déclaré mais pas encore lu. Une autre ville doit les réécrire (voir le guide).
+- `data/raw/` n'a qu'un seul jeu de données : plusieurs villes ne cohabitent pas encore.
+- Les noms de rues, repères et commerces viennent d'OSM : ils changent tout seuls avec la carte ; les noms de lieux dans les commentaires de code restent.
+- Une sauvegarde garde les `id` de planques : ne pas les renommer dans une ville déjà jouée.
