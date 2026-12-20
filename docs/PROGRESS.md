@@ -75,7 +75,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P65 | Façades v3 | mergé (20/12/2026) |
 | P66 | Horizon et lointain | mergé (20/12/2026) |
 | P67 | Personnages réalistes CC0 | mergé (20/12/2026) — rendu et FPS à valider par l'humain |
-| P68 | Animation procédurale | à faire |
+| P68 | Animation procédurale | mergé (20/12/2026) — tests et rendu à valider par l'humain |
 | P69 | Caméra et visée v2 | à faire |
 | P70 | Armes générées par le code | à faire |
 | P71 | Arsenal v2 | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 67/80 (Avancement — projet : 83,75 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 68/80 (Avancement — projet : 85 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2183,3 +2183,18 @@ Branche `p67-personnages-cc0` (20/12/2026), mergée sur `main` en fast-forward.
 - Aucun vrai coup de pied n'existe dans la bibliothèque Standard : `Sword_Attack` sert de substitut visuel, sans arme affichée.
 - Les variantes reposent sur deux modèles complets recolorés, non sur douze corps distincts. Les scènes de mission déjà écrites en sous-titres/caméra n'ont pas d'acteurs dédiés.
 - À la demande de l'humain, ni compilation, ni clippy, ni tests, ni lancement du jeu n'ont été faits; les FPS ne sont donc pas relevés. Le rendu, les animations, le siège conducteur et la foule restent à valider visuellement.
+
+## P68 — Animation procédurale
+
+Branche `p68-animation-procedurale` (20/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+- **Allures** (`player/mod.rs`, `player/logic.rs`) : marche 1,5 m/s, trot 3,4 m/s, sprint 6,4 m/s. Un appui bref sur Shift bascule le trot; un maintien de 0,2 s déclenche le sprint. Les clips UAL sont recalés sur la vitesse et fondus entre eux.
+- **IK** (`player/procedural.rs`) : solveur deux os par loi des cosinus, pose les pieds au sol pendant l'appui et les replace si la cible dérive de plus de 8,5 cm ou si le personnage tourne de plus de 0,5 rad. Le même rig anime le joueur et les piétons.
+- **Réactions** (`player/mod.rs`, `npc/mod.rs`) : inclinaison en virage, buste orienté selon la visée, recul et sursaut vertical visuels; la chute penche selon la direction du coup. La physique reste plate.
+- **Saut** (`input/actions.rs`, `tools/phone/`) : Espace, bouton Sud de la manette et bouton tactile « Sauter »; bond visuel de 0,5 m sous une gravité de 24 m/s².
+- **Tests ajoutés** : transitions d'allure, géométrie du solveur IK, seuils de replacement du pied et nom d'action téléphone.
+
+### Limites et validation
+- À la demande de l'humain, aucune compilation, aucun clippy, aucun test et aucun lancement du jeu n'ont été faits; seul `cargo fmt --all` a été exécuté. Le code, les animations, l'IK et la disposition du bouton tactile restent à valider par l'humain; les FPS ne sont pas relevés.
+- Les noms d'os sont ceux des personnages Quaternius importés en P67. Si un autre rig est utilisé, l'IK se désactive avec un avertissement plutôt que de modifier des os inconnus.

@@ -3,22 +3,25 @@
 pub(crate) mod character;
 mod cutscene;
 mod feel;
+pub(crate) mod procedural;
 pub(crate) use cutscene::{Cutscene, Shot};
 pub mod logic;
 
-use std::time::Duration;
+use std::{f32::consts::PI, time::Duration};
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
+use bevy::{app::AnimationSystems, transform::TransformSystems};
 use logic::{
     Gait, ease_angle, gait_for_speed, orbit_position, playback_rate, spring_dist, walk_velocity,
 };
 
 use crate::core::{
-    AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Player, PlayerAction, PlayerBusted, PlayerMode, Pose, RoadGraph, Stolen, Traffic, Vehicle,
+    AppState, Damage, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet,
+    MapData, Player, PlayerAction, PlayerBusted, PlayerMode, Pose, RoadGraph, Stolen, Traffic,
+    Vehicle,
 };
 use crate::input::{Action, Axes};
 use crate::interior::shop::OUTFITS;
@@ -30,8 +33,11 @@ const RADIUS: f32 = 0.35;
 const HEIGHT: f32 = 1.8;
 const DRIVER_SCALE: f32 = 0.72;
 const DRIVER_SEAT: Vec3 = Vec3::new(0.37, 0.12, -0.55);
-const WALK_SPEED: f32 = 4.0;
-const SPRINT_SPEED: f32 = 7.0;
+const WALK_SPEED: f32 = 1.5;
+const TROT_SPEED: f32 = 3.4;
+const SPRINT_SPEED: f32 = 6.4;
+const SPRINT_HOLD_SECS: f32 = 0.2;
+const STARTLE_UPWARD_SPEED: f32 = 1.8;
 /// Distance max (centre à centre, en plan) pour monter ; vitesse max du véhicule pour descendre.
 const ENTER_RANGE: f32 = 3.0;
 pub(crate) const EXIT_MAX_SPEED: f32 = 3.0;
@@ -59,14 +65,18 @@ const CAM_OUT_RATE: f32 = 2.0;
 /// Hauteur native des personnages Quaternius, mesurée des pieds au sommet du crâne.
 const MODEL_UNITS: f32 = 1.81;
 const MODEL_SCALE: f32 = HEIGHT / MODEL_UNITS;
-/// Vitesse « naturelle » d'un cycle (m/s) : un pied posé balaie 2·L·sin(θ) par demi-cycle,
-/// avec L = jambe (1 unité × échelle), θ = amplitude, T = durée du cycle → 4·L·sin(θ)/T.
-/// Marche : θ = 60°, T = 0,667 s (≈ 3,5 m/s) ; sprint : θ = 90°, T = 0,5 s (≈ 5,3 m/s).
-const WALK_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE * 0.866 / 0.667;
-const RUN_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE / 0.5;
-/// Sous cette vitesse : immobile ; au-dessus du milieu marche/sprint : course.
+/// Vitesse « naturelle » : 4·L·sin(θ)/T. Les durées T viennent des clips UAL (marche 1,333 s,
+/// trot 0,933 s, sprint 0,667 s) ; `playback_rate` les cale sur la vitesse réelle.
+const WALK_CYCLE_SECS: f32 = 1.333_333_4;
+const TROT_CYCLE_SECS: f32 = 0.933_333_34;
+const SPRINT_CYCLE_SECS: f32 = 0.666_666_7;
+const WALK_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE * 0.866 / WALK_CYCLE_SECS;
+const TROT_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE * 0.866 / TROT_CYCLE_SECS;
+const SPRINT_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE / SPRINT_CYCLE_SECS;
+/// Sous cette vitesse : immobile ; les autres seuils séparent les trois allures.
 const IDLE_BELOW: f32 = 0.2;
-const RUN_ABOVE: f32 = (WALK_SPEED + SPRINT_SPEED) / 2.0;
+const WALK_TROT_ABOVE: f32 = (WALK_SPEED + TROT_SPEED) / 2.0;
+const TROT_SPRINT_ABOVE: f32 = (TROT_SPEED + SPRINT_SPEED) / 2.0;
 /// Durée du fondu entre deux animations.
 const ANIM_BLEND: Duration = Duration::from_millis(200);
 /// Vivacité de la rotation du modèle vers sa direction de déplacement (1/s).
@@ -99,11 +109,11 @@ impl Default for OrbitCamera {
     }
 }
 
-/// Graphe d'animation du personnage : clips idle, walk, run (dans l'ordre de `Gait`).
+/// Graphe d'animation du personnage : clips idle, walk, trot, sprint (dans l'ordre de `Gait`).
 #[derive(Resource)]
 struct PlayerAnims {
     graph: Handle<AnimationGraph>,
-    nodes: [AnimationNodeIndex; 3],
+    nodes: [AnimationNodeIndex; 4],
     /// Clips d'action (P41) : poings, substitut au coup de pied, mort, visée et tirs.
     actions: [AnimationNodeIndex; 8],
     driving: AnimationNodeIndex,
@@ -133,9 +143,23 @@ impl PlayerAnims {
 #[derive(Component)]
 struct PlayerModel {
     yaw: f32,
+    lean: f32,
+    recoil: f32,
+    recoil_side: f32,
+    fall_roll: f32,
+    fall_pitch: f32,
+    jump_height: f32,
+    jump_velocity: f32,
     gait: Gait,
     pose: Pose,
     two_handed: bool,
+}
+
+#[derive(Resource, Default)]
+struct GaitIntent {
+    held_for: f32,
+    trot: bool,
+    sprinting: bool,
 }
 
 /// Marque l'entité de la scène qui porte l'`AnimationPlayer` du personnage.
@@ -158,6 +182,7 @@ pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OrbitCamera>()
+            .init_resource::<GaitIntent>()
             .init_resource::<feel::CameraShake>()
             .init_resource::<MouseSensitivity>()
             .register_type::<MouseSensitivity>()
@@ -172,6 +197,7 @@ impl Plugin for PlayerPlugin {
                 Update,
                 (
                     cursor_toggle,
+                    update_gait_intent,
                     (
                         request_enter.run_if(in_state(PlayerMode::OnFoot)),
                         request_exit,
@@ -199,6 +225,12 @@ impl Plugin for PlayerPlugin {
                 (animate_player, apply_outfit)
                     .after(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                PostUpdate,
+                procedural::apply_ik
+                    .after(AnimationSystems)
+                    .before(TransformSystems::Propagate),
             )
             .add_systems(
                 FixedUpdate,
@@ -233,7 +265,12 @@ fn spawn_player(
     cam.focus = pos;
     commands.insert_resource(PlayerAnims {
         graph: characters.graph.clone(),
-        nodes: [characters.idle, characters.walk, characters.sprint],
+        nodes: [
+            characters.idle,
+            characters.walk,
+            characters.jog,
+            characters.sprint,
+        ],
         actions: [
             characters.punch_jab,
             characters.punch_cross,
@@ -251,6 +288,13 @@ fn spawn_player(
         Name::new("PlayerModel"),
         PlayerModel {
             yaw,
+            lean: 0.0,
+            recoil: 0.0,
+            recoil_side: 0.0,
+            fall_roll: 0.0,
+            fall_pitch: 0.0,
+            jump_height: 0.0,
+            jump_velocity: 0.0,
             gait: Gait::Idle,
             pose: Pose::Free,
             two_handed: false,
@@ -289,12 +333,19 @@ fn model_transform(yaw: f32) -> Transform {
         .with_scale(Vec3::splat(MODEL_SCALE))
 }
 
+fn body_rotation(yaw: f32, lean: f32, recoil: f32, recoil_side: f32, fall: Vec2) -> Quat {
+    Quat::from_rotation_y(yaw)
+        * Quat::from_rotation_z(lean + recoil_side * recoil * 0.12 + fall.x)
+        * Quat::from_rotation_x(-recoil * 0.16 + fall.y)
+}
+
 /// Scène chargée : le fichier de personnage contient un rig, mais pas de clips intégrés.
 fn start_animation(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     children: Query<&Children>,
     names: Query<&Name>,
+    parents: Query<&ChildOf>,
     anims: Res<PlayerAnims>,
 ) {
     let Some(animator) =
@@ -303,6 +354,17 @@ fn start_animation(
         error!("Impossible de trouver le squelette Armature du joueur");
         return;
     };
+    if let Some(actor) = parents.get(ready.entity).ok().map(ChildOf::parent) {
+        procedural::attach(
+            ready.entity,
+            actor,
+            animator,
+            0.0,
+            &mut commands,
+            &children,
+            &names,
+        );
+    }
     commands.entity(animator).insert((
         AnimationGraphHandle(anims.graph.clone()),
         AnimationTransitions::new(),
@@ -316,38 +378,106 @@ fn start_animation(
 fn animate_player(
     time: Res<Time>,
     mode: Res<State<PlayerMode>>,
+    keys: Res<ButtonInput<Action>>,
     anims: Option<Res<PlayerAnims>>,
     action: Res<PlayerAction>,
     cam: Res<OrbitCamera>,
-    body: Single<&LinearVelocity, With<Player>>,
+    mut hits: MessageReader<Damage>,
+    body: Single<(Entity, &LinearVelocity), With<Player>>,
     model: Single<(&mut Transform, &mut PlayerModel)>,
-    mut animators: Query<(&mut AnimationPlayer, &mut AnimationTransitions), With<PlayerAnimator>>,
+    mut animators: Query<
+        (
+            &mut AnimationPlayer,
+            &mut AnimationTransitions,
+            Option<&mut ProceduralLegs>,
+        ),
+        With<PlayerAnimator>,
+    >,
 ) {
     let Some(anims) = anims else { return };
     let (mut tf, mut model) = model.into_inner();
+    let dt = time.delta_secs();
+    for hit in hits.read().filter(|hit| hit.target == body.0) {
+        let local = Quat::from_rotation_y(-model.yaw) * Vec3::new(hit.dir.x, 0.0, hit.dir.y);
+        model.recoil = 1.0;
+        model.recoil_side = -local.x.signum();
+        model.fall_roll = -local.x.signum() * 1.0;
+        model.fall_pitch = local.z.signum() * 1.0;
+        if model.jump_height <= 0.0 && action.pose != Pose::Down {
+            model.jump_velocity = STARTLE_UPWARD_SPEED;
+        }
+    }
+    model.recoil = (model.recoil - dt * 2.8).max(0.0);
     if *mode.get() != PlayerMode::OnFoot {
-        for (mut player, mut transitions) in &mut animators {
+        model.jump_height = 0.0;
+        model.jump_velocity = 0.0;
+        for (mut player, mut transitions, rig) in &mut animators {
+            if let Some(mut rig) = rig {
+                rig.speed = 0.0;
+                rig.stride_distance = 4.0 * MODEL_SCALE * 0.866;
+                rig.airborne = false;
+                rig.torso_pitch = 0.0;
+            }
             if player.animation(anims.driving).is_none() {
                 transitions
                     .play(&mut player, anims.driving, ANIM_BLEND)
                     .repeat();
             }
         }
-        model.gait = Gait::Run;
+        model.gait = Gait::Sprint;
         model.pose = Pose::Free;
         return;
     }
+    if action.pose == Pose::Free && keys.just_pressed(Action::Jump) && model.jump_height <= 0.0 {
+        model.jump_velocity = (2.0_f32 * 24.0 * 0.5).sqrt();
+    }
+    if action.pose == Pose::Down {
+        model.jump_height = 0.0;
+        model.jump_velocity = 0.0;
+    } else if model.jump_height > 0.0 || model.jump_velocity > 0.0 {
+        model.jump_height += model.jump_velocity * dt - 12.0 * dt * dt;
+        model.jump_velocity -= 24.0 * dt;
+        model.jump_height = model.jump_height.max(0.0);
+        if model.jump_height == 0.0 {
+            model.jump_velocity = 0.0;
+        }
+    }
+    tf.translation.y = -HEIGHT / 2.0 + model.jump_height / MODEL_SCALE;
     // Coup, chute ou arme brandie (P41, P42) : le clip d'action remplace la marche ; il joue
     // une fois (en boucle pour la visée), et le modèle regarde où regarde la caméra.
     if action.pose != Pose::Free {
+        for (_, _, rig) in &mut animators {
+            if let Some(mut rig) = rig {
+                rig.speed = 0.0;
+                rig.stride_distance = 4.0 * MODEL_SCALE * 0.866;
+                rig.airborne = model.jump_height > 0.02 || action.pose == Pose::Down;
+                rig.torso_pitch = if action.pose == Pose::Aim {
+                    -cam.pitch * 0.35
+                } else if action.pose == Pose::Shoot {
+                    0.06
+                } else {
+                    0.0
+                } + model.recoil * 0.12;
+            }
+        }
         if !matches!(action.pose, Pose::Down) {
             model.yaw = ease_angle(model.yaw, cam.yaw, TURN_RATE * 2.0, time.delta_secs());
-            tf.rotation = model_transform(model.yaw).rotation;
         }
+        tf.rotation = body_rotation(
+            model.yaw,
+            model.lean,
+            model.recoil,
+            model.recoil_side,
+            if action.pose == Pose::Down {
+                Vec2::new(model.fall_roll, model.fall_pitch)
+            } else {
+                Vec2::ZERO
+            },
+        );
         if (model.pose, model.two_handed) != (action.pose, action.two_handed)
             && let Some(node) = anims.action(action.pose, action.two_handed)
         {
-            for (mut player, mut transitions) in &mut animators {
+            for (mut player, mut transitions, _) in &mut animators {
                 let a = transitions.play(&mut player, node, ANIM_BLEND / 2);
                 if action.pose == Pose::Aim {
                     a.repeat();
@@ -362,20 +492,42 @@ fn animate_player(
     }
     let from_action = model.pose != Pose::Free;
     model.pose = Pose::Free;
-    let v = body.0.with_y(0.0);
+    let v = body.1.0.with_y(0.0);
     let speed = v.length();
-    let gait = gait_for_speed(speed, IDLE_BELOW, RUN_ABOVE);
+    let gait = gait_for_speed(speed, IDLE_BELOW, WALK_TROT_ABOVE, TROT_SPRINT_ABOVE);
     if speed >= IDLE_BELOW {
         let target = (-v.x).atan2(-v.z);
+        let yaw_delta = (target - model.yaw + PI).rem_euclid(2.0 * PI) - PI;
         model.yaw = ease_angle(model.yaw, target, TURN_RATE, time.delta_secs());
-        tf.rotation = model_transform(model.yaw).rotation;
+        let target_lean = (-(yaw_delta / dt.max(1e-4)) * 0.035).clamp(-0.26, 0.26);
+        model.lean += (target_lean - model.lean) * (1.0 - (-8.0 * dt).exp());
+    } else {
+        model.lean += (0.0 - model.lean) * (1.0 - (-8.0 * dt).exp());
     }
+    tf.rotation = body_rotation(
+        model.yaw,
+        model.lean,
+        model.recoil,
+        model.recoil_side,
+        Vec2::ZERO,
+    );
     let rate = match gait {
         Gait::Idle => 1.0,
         Gait::Walk => playback_rate(speed, WALK_CLIP_SPEED),
-        Gait::Run => playback_rate(speed, RUN_CLIP_SPEED),
+        Gait::Trot => playback_rate(speed, TROT_CLIP_SPEED),
+        Gait::Sprint => playback_rate(speed, SPRINT_CLIP_SPEED),
     };
-    for (mut player, mut transitions) in &mut animators {
+    for (mut player, mut transitions, rig) in &mut animators {
+        if let Some(mut rig) = rig {
+            rig.speed = speed;
+            rig.stride_distance = if gait == Gait::Sprint {
+                4.0 * MODEL_SCALE
+            } else {
+                4.0 * MODEL_SCALE * 0.866
+            };
+            rig.airborne = model.jump_height > 0.02;
+            rig.torso_pitch = 0.0;
+        }
         if gait != model.gait || from_action || player.animation(anims.node(gait)).is_none() {
             transitions
                 .play(&mut player, anims.node(gait), ANIM_BLEND)
@@ -439,10 +591,39 @@ fn cursor_toggle(keys: Res<ButtonInput<Action>>, mut cursor: Single<&mut CursorO
     }
 }
 
+/// Un appui bref sur Shift bascule le trot; maintenir Shift déclenche le sprint.
+fn update_gait_intent(
+    time: Res<Time>,
+    keys: Res<ButtonInput<Action>>,
+    mode: Res<State<PlayerMode>>,
+    mut intent: ResMut<GaitIntent>,
+) {
+    if *mode.get() != PlayerMode::OnFoot {
+        intent.held_for = 0.0;
+        intent.sprinting = false;
+        return;
+    }
+    if keys.just_pressed(Action::Sprint) {
+        intent.held_for = 0.0;
+        intent.sprinting = false;
+    }
+    if keys.pressed(Action::Sprint) {
+        intent.held_for += time.delta_secs();
+        intent.sprinting = intent.held_for >= SPRINT_HOLD_SECS;
+    } else {
+        if keys.just_released(Action::Sprint) && !intent.sprinting {
+            intent.trot = !intent.trot;
+        }
+        intent.held_for = 0.0;
+        intent.sprinting = false;
+    }
+}
+
 /// Marche relative à la caméra : on écrit directement la vitesse (pas de force).
 fn walk(
     axes: Res<Axes>,
     keys: Res<ButtonInput<Action>>,
+    intent: Res<GaitIntent>,
     cam: Res<OrbitCamera>,
     action: Res<PlayerAction>,
     mut player: Single<&mut LinearVelocity, With<Player>>,
@@ -451,8 +632,10 @@ fn walk(
         player.0 = Vec3::ZERO; // hors service : on ne bouge plus
         return;
     }
-    let speed = if keys.pressed(Action::Sprint) {
+    let speed = if intent.sprinting && keys.pressed(Action::Sprint) {
         SPRINT_SPEED
+    } else if intent.trot {
+        TROT_SPEED
     } else {
         WALK_SPEED
     };
@@ -779,6 +962,13 @@ mod tests {
         app.world_mut().spawn((
             PlayerModel {
                 yaw: 0.0,
+                lean: 0.0,
+                recoil: 0.0,
+                recoil_side: 0.0,
+                fall_roll: 0.0,
+                fall_pitch: 0.0,
+                jump_height: 0.0,
+                jump_velocity: 0.0,
                 gait: Gait::Idle,
                 pose: Pose::Free,
                 two_handed: false,

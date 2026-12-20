@@ -17,6 +17,7 @@ use crate::core::{
     Player, RoadGraph,
 };
 use crate::player::character::{self, CharacterLibrary};
+use crate::player::procedural::{self, ProceduralLegs};
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
 use rules::{
     EndIndex, LINK_RADIUS, WALL_MARGIN, flee_dir, gunshot_flee, launch_height, launch_velocity,
@@ -135,6 +136,8 @@ struct Ped {
     idx: usize,
     seg: usize,
     yaw: f32,
+    lean: f32,
+    fall_pitch: f32,
     anim: Anim,
 }
 
@@ -221,6 +224,7 @@ impl Plugin for NpcPlugin {
                 ped_damage,
                 flee_gunshots,
                 move_peds,
+                orient_ped_visuals,
                 animate_peds,
             )
                 .chain()
@@ -285,7 +289,7 @@ fn build_sidewalks(
     commands.insert_resource(PedAnims {
         graph: characters.graph.clone(),
         walk: characters.walk,
-        run: characters.sprint,
+        run: characters.jog,
         die: characters.death,
     });
     let mesh = meshes.add(
@@ -495,6 +499,8 @@ fn manage_peds(
                     idx: 1,
                     seg,
                     yaw,
+                    lean: 0.0,
+                    fall_pitch: 0.0,
                     anim: Anim::Walk,
                 },
                 ped_transform(pos, 0.0, yaw),
@@ -541,6 +547,9 @@ fn start_animation(
     let pick = peds
         .get(owner)
         .map_or(0, |ped| ped.variant.min(TINTS.len() - 1));
+    let phase = peds
+        .get(owner)
+        .map_or(0.0, |ped| f32::from(ped.animation_phase) / 3.0);
     for e in children.iter_descendants(ready.entity) {
         let Ok(name) = names.get(e) else { continue };
         if !(name.as_str().starts_with("Superhero") || name.as_str().starts_with("SuperHero")) {
@@ -577,6 +586,15 @@ fn start_animation(
         AnimationTransitions::new(),
         PedAnimator(owner),
     ));
+    procedural::attach(
+        ready.entity,
+        owner,
+        animator,
+        phase,
+        &mut commands,
+        &children,
+        &names,
+    );
 }
 
 /// Véhicules en mouvement : position, avant, vitesse vectorielle, et conduit par le joueur.
@@ -655,6 +673,14 @@ fn ped_damage(
         if health.hp <= 0.0 {
             tf.translation.x += hit.dir.x * KNOCK_BACK;
             tf.translation.z += hit.dir.y * KNOCK_BACK;
+            let dir = if hit.dir == Vec2::ZERO {
+                Vec2::NEG_Y
+            } else {
+                hit.dir.normalize()
+            };
+            ped.yaw = yaw_of(dir);
+            ped.lean = 0.0;
+            ped.fall_pitch = -0.9;
             ped.state = State::Down { left: DOWN_TIME };
         } else {
             ped.state = State::Flee {
@@ -748,14 +774,15 @@ fn move_peds(
                     pos + dir * step
                 };
                 if dir != Vec2::ZERO {
-                    ped.yaw = crate::player::logic::ease_angle(ped.yaw, yaw_of(dir), TURN_RATE, dt);
+                    turn_ped(&mut ped, yaw_of(dir), TURN_RATE, dt);
+                } else {
+                    settle_lean(&mut ped, dt);
                 }
                 *tf = ped_transform(new, 0.0, ped.yaw);
             }
             State::Flee { dir, left } => {
                 let new = pos + dir * FLEE_SPEED * dt;
-                ped.yaw =
-                    crate::player::logic::ease_angle(ped.yaw, yaw_of(dir), TURN_RATE * 2.0, dt);
+                turn_ped(&mut ped, yaw_of(dir), TURN_RATE * 2.0, dt);
                 *tf = ped_transform(new, 0.0, ped.yaw);
                 if left - dt <= 0.0 {
                     // Calmé : on reprend un trottoir à proximité.
@@ -780,6 +807,11 @@ fn move_peds(
                 let new = pos + vel * dt;
                 let vel = vel * (1.0 - (LAUNCH_DRAG * dt).min(1.0));
                 let y = launch_height(t, LAUNCH_UP, LAUNCH_GRAVITY);
+                let dir = vel.normalize_or_zero();
+                if dir != Vec2::ZERO {
+                    ped.yaw = yaw_of(dir);
+                    ped.fall_pitch = -0.9;
+                }
                 *tf = ped_transform(new, y, ped.yaw);
                 ped.state = if y <= 0.0 && t > 0.1 {
                     State::Down { left: DOWN_TIME }
@@ -794,6 +826,29 @@ fn move_peds(
     }
 }
 
+fn turn_ped(ped: &mut Ped, target: f32, rate: f32, dt: f32) {
+    let previous = ped.yaw;
+    ped.yaw = crate::player::logic::ease_angle(previous, target, rate, dt);
+    let delta = (ped.yaw - previous + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    let target_lean = (-delta / dt.max(0.001) * 0.025).clamp(-0.22, 0.22);
+    ped.lean += (target_lean - ped.lean) * (1.0 - (-8.0 * dt).exp());
+}
+
+fn settle_lean(ped: &mut Ped, dt: f32) {
+    ped.lean += (0.0 - ped.lean) * (1.0 - (-8.0 * dt).exp());
+}
+
+fn orient_ped_visuals(peds: Query<(&Ped, &PedVisual)>, mut transforms: Query<&mut Transform>) {
+    for (ped, visual) in &peds {
+        let Ok(mut transform) = transforms.get_mut(visual.model) else {
+            continue;
+        };
+        transform.rotation =
+            Quat::from_rotation_z(ped.lean) * Quat::from_rotation_x(ped.fall_pitch);
+    }
+}
+
 /// Allure jouée selon l'état, et cadence de lecture calée sur la vitesse pour ne pas glisser.
 fn animate_peds(
     anims: Option<Res<PedAnims>>,
@@ -803,16 +858,36 @@ fn animate_peds(
         &mut AnimationPlayer,
         &mut AnimationTransitions,
         &PedAnimator,
+        Option<&mut ProceduralLegs>,
     )>,
     mut frame: Local<u32>,
 ) {
     let Some(anims) = anims else { return };
     let current_frame = *frame;
     *frame = current_frame.wrapping_add(1);
-    for (mut anim_player, mut transitions, link) in &mut animators {
+    for (mut anim_player, mut transitions, link, legs) in &mut animators {
         let Ok((transform, mut ped)) = peds.get_mut(link.0) else {
             continue;
         };
+        if let Some(mut legs) = legs {
+            match ped.state {
+                State::Walk => {
+                    legs.speed = ped.speed;
+                    legs.stride_distance = 4.0 * ped.scale * 0.866;
+                    legs.airborne = false;
+                }
+                State::Flee { .. } => {
+                    legs.speed = FLEE_SPEED;
+                    legs.stride_distance = 4.0 * ped.scale * 0.866;
+                    legs.airborne = false;
+                }
+                State::Flying { .. } | State::Down { .. } => {
+                    legs.speed = 0.0;
+                    legs.airborne = true;
+                }
+            }
+            legs.torso_pitch = 0.0;
+        }
         let distance = transform.translation.distance(player_transform.translation);
         let cadence = if distance <= ANIMATION_STEP_1 {
             1
@@ -841,8 +916,8 @@ fn animate_peds(
         }
         // Pieds posés : un cycle balaie 4·L·sin(θ)/T mètres (voir `player`), L = jambe × échelle.
         let rate = match want {
-            Anim::Walk => ped.speed / (4.0 * ped.scale * 0.866 / 0.667),
-            Anim::Run => FLEE_SPEED / (4.0 * ped.scale / 0.5),
+            Anim::Walk => ped.speed / (4.0 * ped.scale * 0.866 / 1.333_333_4),
+            Anim::Run => FLEE_SPEED / (4.0 * ped.scale * 0.866 / 0.933_333_34),
             Anim::Die => 1.0,
         };
         if let Some(active) = anim_player.animation_mut(anims.node(want)) {
@@ -876,6 +951,8 @@ mod tests {
                     idx: 0,
                     seg: 0,
                     yaw: 0.0,
+                    lean: 0.0,
+                    fall_pitch: 0.0,
                     anim: Anim::Walk,
                 },
             ))
@@ -961,6 +1038,8 @@ mod tests {
                     idx: 0,
                     seg: 0,
                     yaw: 0.0,
+                    lean: 0.0,
+                    fall_pitch: 0.0,
                     anim: Anim::Walk,
                 },
             ))
@@ -1007,6 +1086,8 @@ mod tests {
                         idx: 0,
                         seg: 0,
                         yaw: 0.0,
+                        lean: 0.0,
+                        fall_pitch: 0.0,
                         anim: Anim::Walk,
                     },
                 ))

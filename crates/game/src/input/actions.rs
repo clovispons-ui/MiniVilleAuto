@@ -11,6 +11,7 @@ pub enum Action {
     MoveLeft,
     MoveRight,
     Sprint,
+    Jump,
     Interact,
     Confirm,
     Pause,
@@ -55,6 +56,7 @@ impl Action {
             "move_left" => Action::MoveLeft,
             "move_right" => Action::MoveRight,
             "sprint" => Action::Sprint,
+            "jump" => Action::Jump,
             "interact" => Action::Interact,
             "confirm" => Action::Confirm,
             "pause" => Action::Pause,
@@ -168,11 +170,12 @@ pub const TABLE: &[Binding] = &[
     b(
         A::Sprint,
         Foot,
-        "Courir",
+        "Trot / sprint",
         &[K::ShiftLeft, K::ShiftRight],
         &[],
         &[G::LeftThumb],
     ),
+    b(A::Jump, Foot, "Sauter", &[K::Space], &[], &[G::South]),
     b(
         A::Interact,
         Any,
@@ -318,6 +321,7 @@ mod tests {
     fn every_bound_gameplay_action_has_a_phone_name() {
         let named = |n: &str| Action::from_name(n);
         assert_eq!(named("fire"), Some(Action::Fire));
+        assert_eq!(named("jump"), Some(Action::Jump));
         assert_eq!(named("slot5"), Some(Action::Slot5));
         assert_eq!(
             named("debug_fps"),

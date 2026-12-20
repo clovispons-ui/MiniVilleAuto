@@ -46,6 +46,7 @@ small{font-weight:500;color:var(--dim);font-size:.7em}
 #b-fire{right:calc(var(--sr,0px) + var(--u)*4);bottom:calc(var(--sb,0px) + var(--u)*5)}
 #b-aim{right:calc(var(--sr,0px) + var(--u)*30);bottom:calc(var(--sb,0px) + var(--u)*7);width:calc(var(--u)*17);height:calc(var(--u)*17)}
 #b-melee{right:calc(var(--sr,0px) + var(--u)*5);bottom:calc(var(--sb,0px) + var(--u)*31)}
+#b-jump{right:calc(var(--sr,0px) + var(--u)*23);bottom:calc(var(--sb,0px) + var(--u)*5)}
 #b-enter{right:calc(var(--sr,0px) + var(--u)*23);bottom:calc(var(--sb,0px) + var(--u)*27)}
 #b-heal{right:calc(var(--sr,0px) + var(--u)*41);bottom:calc(var(--sb,0px) + var(--u)*27);width:calc(var(--u)*14);height:calc(var(--u)*14)}
 #b-weapon{right:calc(var(--sr,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*12)}

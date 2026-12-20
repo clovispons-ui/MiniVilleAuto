@@ -39,18 +39,56 @@ pub fn spring_dist(current: f32, target: f32, out_rate: f32, dt: f32) -> f32 {
 pub enum Gait {
     Idle,
     Walk,
-    Run,
+    Trot,
+    Sprint,
 }
 
-/// Allure pour une vitesse (m/s) : arrêt sous `idle_below`, course au-delà de `run_above`.
-pub fn gait_for_speed(speed: f32, idle_below: f32, run_above: f32) -> Gait {
+/// Allure pour une vitesse (m/s), avec des seuils placés entre les vitesses de consigne.
+pub fn gait_for_speed(speed: f32, idle_below: f32, walk_trot: f32, trot_sprint: f32) -> Gait {
     if speed < idle_below {
         Gait::Idle
-    } else if speed > run_above {
-        Gait::Run
-    } else {
+    } else if speed < walk_trot {
         Gait::Walk
+    } else if speed < trot_sprint {
+        Gait::Trot
+    } else {
+        Gait::Sprint
     }
+}
+
+/// Genou dans le plan (avant, haut) pour deux os de longueur `upper` et `lower`.
+/// `bend` choisit le côté du pli : -1 vers l'avant, +1 vers l'arrière.
+pub fn solve_two_bone_ik(hip: Vec2, foot: Vec2, upper: f32, lower: f32, bend: f32) -> Option<Vec2> {
+    if !upper.is_finite()
+        || !lower.is_finite()
+        || !bend.is_finite()
+        || upper <= 0.0
+        || lower <= 0.0
+        || bend == 0.0
+    {
+        return None;
+    }
+
+    let delta = foot - hip;
+    let distance = delta.length();
+    if !distance.is_finite() || distance <= f32::EPSILON {
+        return None;
+    }
+    let min = (upper - lower).abs() + 1e-4;
+    let max = upper + lower - 1e-4;
+    let distance = distance.clamp(min, max);
+    let direction = delta / delta.length();
+    let along = (upper * upper - lower * lower + distance * distance) / (2.0 * distance);
+    let across = (upper * upper - along * along).max(0.0).sqrt();
+    let perpendicular = Vec2::new(-direction.y, direction.x) * bend.signum();
+    Some(hip + direction * along + perpendicular * across)
+}
+
+/// Le pied se replace si la cible a dérivé de 8,5 cm ou si le corps a tourné de 0,5 rad.
+pub fn should_replant_foot(target: Vec3, planted: Vec3, yaw_delta: f32) -> bool {
+    const DISTANCE: f32 = 0.085;
+    const ANGLE: f32 = 0.5;
+    (target - planted).length_squared() > DISTANCE * DISTANCE || yaw_delta.abs() > ANGLE
 }
 
 /// Vitesse de lecture de l'animation pour que les pieds ne glissent pas : vitesse réelle
@@ -65,9 +103,36 @@ mod tests {
 
     #[test]
     fn gait_thresholds() {
-        assert_eq!(gait_for_speed(0.1, 0.2, 5.5), Gait::Idle);
-        assert_eq!(gait_for_speed(4.0, 0.2, 5.5), Gait::Walk);
-        assert_eq!(gait_for_speed(7.0, 0.2, 5.5), Gait::Run);
+        assert_eq!(gait_for_speed(0.1, 0.2, 2.45, 4.9), Gait::Idle);
+        assert_eq!(gait_for_speed(1.5, 0.2, 2.45, 4.9), Gait::Walk);
+        assert_eq!(gait_for_speed(3.4, 0.2, 2.45, 4.9), Gait::Trot);
+        assert_eq!(gait_for_speed(6.4, 0.2, 2.45, 4.9), Gait::Sprint);
+    }
+
+    #[test]
+    fn two_bone_ik_reaches_the_foot_with_both_segments() {
+        let hip = Vec2::new(0.0, 0.9);
+        let foot = Vec2::new(0.18, 0.07);
+        let knee = solve_two_bone_ik(hip, foot, 0.46, 0.46, -1.0).expect("solution");
+        assert!(((knee - hip).length() - 0.46).abs() < 1e-4);
+        assert!(((foot - knee).length() - 0.46).abs() < 1e-4);
+        assert!(knee.x < 0.0, "le genou doit plier vers l'avant");
+    }
+
+    #[test]
+    fn foot_replants_only_after_distance_or_turn_threshold() {
+        let planted = Vec3::ZERO;
+        assert!(!should_replant_foot(
+            Vec3::new(0.08, 0.0, 0.0),
+            planted,
+            0.4
+        ));
+        assert!(should_replant_foot(
+            Vec3::new(0.086, 0.0, 0.0),
+            planted,
+            0.0
+        ));
+        assert!(should_replant_foot(Vec3::ZERO, planted, 0.51));
     }
 
     #[test]
