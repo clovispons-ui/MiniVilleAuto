@@ -52,6 +52,11 @@ pub fn key_axis(plus: bool, minus: bool) -> f32 {
     f32::from(u8::from(plus)) - f32::from(u8::from(minus))
 }
 
+/// Courbe analogique du volant : conserve la précision près du centre sans réduire la butée.
+pub fn steering_curve(value: f32) -> f32 {
+    value.signum() * value.abs().clamp(0.0, 1.0).powf(1.5)
+}
+
 /// Le stick, s'il est incliné, l'emporte sur le clavier. Longueur limitée à 1.
 pub fn merge_move(stick: Vec2, keys: Vec2) -> Vec2 {
     if stick == Vec2::ZERO {
@@ -129,5 +134,13 @@ mod tests {
             [false, false, false, true]
         );
         assert_eq!(stick_arrows(Vec2::new(0.4, -0.4)), [false; 4]);
+    }
+
+    #[test]
+    fn steering_curve_keeps_sign_and_softens_the_center() {
+        assert_eq!(steering_curve(1.0), 1.0);
+        assert_eq!(steering_curve(-1.0), -1.0);
+        assert!((steering_curve(0.5) - 0.5_f32.powf(1.5)).abs() < 1e-6);
+        assert_eq!(steering_curve(0.0), 0.0);
     }
 }

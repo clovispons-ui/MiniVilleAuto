@@ -5,9 +5,9 @@ use bevy::math::Vec2;
 use mapgen::types::RoadGraph;
 
 /// Angle (rad) vers la cible à partir duquel on braque à fond.
-const FULL_STEER_ANGLE: f32 = 0.5;
+const FULL_STEER_ANGLE: f32 = 0.42;
 /// Vitesse visée (m/s) dans un virage à 90° ou plus.
-const CORNER_SPEED: f32 = 7.0;
+const CORNER_SPEED: f32 = 5.5;
 /// Accélérateur minimal en virage : à l'arrêt, une voiture ne tourne pas (`yaw_rate`).
 const MIN_THROTTLE: f32 = 0.3;
 /// Déblocage : sous `STUCK_SPEED` (m/s) en accélérant pendant `STUCK_SECS` (s), marche arrière
@@ -315,6 +315,16 @@ mod tests {
         let east = Vec2::new(10.0, 0.0);
         let (_, throttle) = steer_throttle(fwd, Vec2::ZERO, 3.0, 22.0, east, east);
         assert!((throttle - MIN_THROTTLE).abs() < EPS, "{throttle}");
+    }
+
+    #[test]
+    fn pursuit_brakes_before_a_tight_turn_at_the_new_grip_limit() {
+        let fwd = Vec2::new(0.0, -1.0);
+        let corner = Vec2::new(10.0, 0.0);
+        let (_, throttle) = steer_throttle(fwd, Vec2::ZERO, 7.0, 22.0, corner, corner);
+        assert_eq!(throttle, -1.0);
+        let (_, throttle) = steer_throttle(fwd, Vec2::ZERO, 5.5, 22.0, corner, corner);
+        assert!((throttle - MIN_THROTTLE).abs() < EPS);
     }
 
     #[test]

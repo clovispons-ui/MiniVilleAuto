@@ -80,7 +80,7 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P70 | Armes générées par le code | mergé (20/12/2026) — tests, rendu et alignement en main non validés |
 | P71 | Arsenal v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P72 | Particules v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
-| P73 | Conduite v3 | à faire |
+| P73 | Conduite v3 | mergé (20/12/2026) — aucun test/build/clippy/jeu/banc lancé à la demande de l'humain |
 | P74 | Monter en voiture, mis en scène | à faire |
 | P75 | HUD v2 | à faire |
 | P76 | Mort et arrestation mises en scène | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 72/80 (Avancement — projet : 90 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 73/80 (Avancement — projet : 91 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2259,3 +2259,17 @@ Branche `p72-particules-v2`, mergée sur `main` en fast-forward.
 
 ### Limites et validation
 - À la demande de l'humain, aucun build, cargo check, clippy, test ou lancement du jeu n'a été exécuté. Le formatage seul a été appliqué; les effets et les draw calls restent à valider par l'humain.
+
+## P73 — Conduite v3
+
+Branche `p73-conduite-v3`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Physique** (`vehicle/control.rs`, `vehicle/mod.rs`) : modèle bicyclette avec la courbe de pneu demandée, charge avant/arrière transférée par l'accélération, traction réduite en dérive, assistance de lacet au-delà de 5° et essieu arrière à 0,4 d'adhérence au frein à main. Le braquage progressif prend 0,17 s à l'arrêt et 0,75 s à 150 km/h. Les rotations X/Z restent verrouillées.
+- **Commandes** (`input/`) : courbe de braquage du stick en |x|^1,5; les commandes analogiques du téléphone restent continues. L'adhérence réduite par la pluie et les flaques est conservée.
+- **Moteur** (`audio/mod.rs`) : boucle spatiale avec cinq rapports virtuels et coupure de 85 ms aux changements; seules les six voitures actives les plus proches ont une boucle. La police utilise également cette gestion audio.
+- **Conduite IA** (`police/ai.rs`, `traffic/mod.rs`) : vitesse de virage abaissée pour rester dans les limites d'adhérence et distance de visée du trafic raccourcie pour le nouveau braquage progressif.
+- **Tests ajoutés, non exécutés** : forme de la courbe pneu, temps de braquage, transfert de charge/frein à main, courbe de stick, rapports moteur et freinage de poursuite avant un virage serré.
+
+### Limites et validation
+- À la demande de l'humain, aucun cargo check, build, clippy, test, banc ou lancement du jeu n'a été exécuté. Seul `cargo fmt --all` a été lancé; la maniabilité, la poursuite et le son restent à valider par l'humain.

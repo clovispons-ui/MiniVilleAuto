@@ -416,10 +416,10 @@ fn drive_traffic(
         {
             path.extend(next.path.iter().copied());
         }
-        let ahead = (3.0 + 0.5 * speed.max(0.0)).clamp(4.0, 10.0);
+        let ahead = (2.5 + 0.38 * speed.max(0.0)).clamp(3.5, 8.0);
         let (Some(aim), Some(far)) = (
             aim_point(&path, pos, ahead),
-            aim_point(&path, pos, ahead * 2.0),
+            aim_point(&path, pos, ahead * 1.6),
         ) else {
             continue;
         };

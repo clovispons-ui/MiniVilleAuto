@@ -200,7 +200,7 @@ fn read_devices(
     } else if stick.x == 0.0 {
         key_move.x
     } else {
-        stick.x
+        rules::steering_curve(stick.x)
     };
     axes.throttle = if rt > 0.0 {
         rt

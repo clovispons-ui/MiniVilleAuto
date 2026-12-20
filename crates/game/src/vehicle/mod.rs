@@ -15,7 +15,10 @@ mod visual;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 pub use control::{Handling, VehicleTuning, nearest_road_point};
-use control::{nearest_road_dir, step_lateral, step_speed, yaw_rate};
+use control::{
+    SteeringAngle, assisted_yaw_rate, axle_loads, bicycle_lateral_accel, bicycle_yaw_rate,
+    nearest_road_dir, step_speed, step_steering, traction_control,
+};
 pub use parked::Alarm;
 
 use crate::core::{
@@ -116,6 +119,7 @@ fn car_physics(size: Vec3) -> impl Bundle {
         Restitution::ZERO,
         SweptCcd::default(), // pas de tunnel à pleine vitesse contre un mur fin
         TransformInterpolation, // rendu fluide malgré le pas fixe
+        SteeringAngle::default(),
     )
 }
 
@@ -184,6 +188,7 @@ fn rescue(
 
 /// Ce que `drive` lit et écrit sur une voiture.
 type DriveData = (
+    Entity,
     &'static Transform,
     &'static VehicleInput,
     Option<&'static Handling>,
@@ -192,6 +197,7 @@ type DriveData = (
     Option<&'static mut VehicleHealth>,
     &'static mut LinearVelocity,
     &'static mut AngularVelocity,
+    Option<&'static mut SteeringAngle>,
 );
 
 /// Ce que le contrôleur a demandé au dernier pas (vitesse et position). Au pas suivant, l'écart
@@ -224,6 +230,7 @@ fn wet_paint(
 /// les chocs de la voiture conduite : dégâts (`VehicleHealth`) et message `VehicleCrash`.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn drive(
+    mut commands: Commands,
     time: Res<Time>,
     tuning: Res<VehicleTuning>,
     weather: Option<Res<crate::world::Weather>>,
@@ -232,7 +239,19 @@ fn drive(
 ) {
     let dt = time.delta_secs();
     let wet = weather.map_or(0.0, |w| w.wet);
-    for (tf, input, handling, driven, mut intended, mut health, mut lin, mut ang) in &mut cars {
+    for (
+        car,
+        tf,
+        input,
+        handling,
+        driven,
+        mut intended,
+        mut health,
+        mut lin,
+        mut ang,
+        mut steering,
+    ) in &mut cars
+    {
         if let Some(prev) = intended.as_deref() {
             let dv = (lin.0 - prev.velocity).length();
             let teleported = tf.translation.distance(prev.position) > TELEPORT_DIST;
@@ -260,10 +279,38 @@ fn drive(
         let puddle = crate::map::puddle_amount(tf.translation.x, tf.translation.z, wet);
         tuning.grip *= crate::world::grip_factor(wet, puddle);
         let (fwd, right) = (*tf.forward(), *tf.right());
-        let vf = step_speed(lin.dot(fwd), input.throttle, input.handbrake, dt, &tuning);
-        let vl = step_lateral(lin.dot(right), input.handbrake, dt, &tuning);
+        let vf_before = lin.dot(fwd);
+        let vl_before = lin.dot(right);
+        let throttle = traction_control(input.throttle, vf_before, vl_before);
+        let vf = step_speed(vf_before, throttle, input.handbrake, dt, &tuning);
+        let current_steering = steering.as_ref().map_or(0.0, |angle| angle.0);
+        let steering_angle = step_steering(current_steering, input.steer, vf, dt, &tuning);
+        if let Some(angle) = steering.as_deref_mut() {
+            angle.0 = steering_angle;
+        } else {
+            commands.entity(car).insert(SteeringAngle(steering_angle));
+        }
+        let yaw_target = bicycle_yaw_rate(vf, steering_angle, &tuning)
+            * if input.handbrake {
+                tuning.handbrake_yaw_mult
+            } else {
+                1.0
+            };
+        let acceleration = if dt > 0.0 { (vf - vf_before) / dt } else { 0.0 };
+        let (front_load, rear_load) = axle_loads(tuning.mass, acceleration, tuning.wheelbase);
+        let lateral_accel = bicycle_lateral_accel(
+            vf,
+            vl_before,
+            yaw_target,
+            steering_angle,
+            input.handbrake,
+            front_load,
+            rear_load,
+            &tuning,
+        );
+        let vl = vl_before + lateral_accel * dt;
         lin.0 = (fwd * vf + right * vl).with_y(0.0);
-        ang.0 = Vec3::Y * yaw_rate(input.steer, vf, input.handbrake, &tuning);
+        ang.0 = Vec3::Y * assisted_yaw_rate(yaw_target, vf, vl, &tuning);
         if let Some(prev) = intended.as_deref_mut() {
             *prev = Intended {
                 velocity: lin.0,

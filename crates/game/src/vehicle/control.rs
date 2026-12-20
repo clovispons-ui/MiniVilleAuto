@@ -34,6 +34,12 @@ pub struct VehicleTuning {
     pub high_speed_steer_loss: f32,
     /// Le frein à main fait tourner plus vite (multiplicateur).
     pub handbrake_yaw_mult: f32,
+    /// Empattement de la voiture de référence (m).
+    pub wheelbase: f32,
+    /// Masse de la voiture de référence (kg).
+    pub mass: f32,
+    /// Angle maximal des roues avant (rad).
+    pub max_steering_angle: f32,
 }
 
 impl Default for VehicleTuning {
@@ -46,13 +52,16 @@ impl Default for VehicleTuning {
             brake_decel: 25.0,
             rolling_decel: 3.0,
             drag: 0.1,
-            grip: 8.0,
-            grip_handbrake: 1.2,
+            grip: 0.9,
+            grip_handbrake: 0.36,
             handbrake_decel: 4.0,
             max_yaw_rate: 2.0,
             steer_ref_speed: 6.0,
             high_speed_steer_loss: 0.4,
             handbrake_yaw_mult: 1.6,
+            wheelbase: 2.6,
+            mass: 1300.0,
+            max_steering_angle: 0.55,
         }
     }
 }
@@ -103,8 +112,17 @@ impl VehicleTuning {
     }
 }
 
+#[derive(Component, Default, Clone, Copy)]
+pub(super) struct SteeringAngle(pub f32);
+
 /// En dessous de cette vitesse (m/s), on considère la voiture à l'arrêt : pas de « freinage ».
 const STOP_EPS: f32 = 0.3;
+const STEERING_STOP_RESPONSE: f32 = 0.17;
+const STEERING_RESPONSE_AT_150_KMH: f32 = 0.75;
+const SPEED_150_KMH: f32 = 150.0 / 3.6;
+const GRAVITY: f32 = 9.81;
+const MAX_LATERAL_SLIP: f32 = 20.0_f32.to_radians();
+const YAW_ASSIST_START: f32 = 5.0_f32.to_radians();
 
 /// Rapproche `v` de zéro de `amount`, sans jamais passer de l'autre côté.
 fn toward_zero(v: f32, amount: f32) -> f32 {
@@ -128,6 +146,84 @@ pub fn step_speed(vf: f32, throttle: f32, handbrake: bool, dt: f32, t: &VehicleT
         v = toward_zero(v, t.handbrake_decel * dt);
     }
     v.clamp(-t.max_reverse, t.max_speed)
+}
+
+/// Vitesse de lacet attendue par le modèle bicyclette pour l'angle des roues avant.
+pub fn bicycle_yaw_rate(forward_speed: f32, steering_angle: f32, t: &VehicleTuning) -> f32 {
+    (-forward_speed / t.wheelbase * steering_angle.tan()).clamp(-t.max_yaw_rate, t.max_yaw_rate)
+}
+
+/// Réduit la poussée quand la vitesse latérale révèle une perte d'adhérence.
+pub fn traction_control(throttle: f32, forward_speed: f32, lateral_speed: f32) -> f32 {
+    let throttle = throttle.clamp(-1.0, 1.0);
+    if throttle <= 0.0 {
+        return throttle;
+    }
+    let slip = lateral_speed.abs().atan2(forward_speed.abs().max(1.0));
+    let cut = ((slip - YAW_ASSIST_START) / (MAX_LATERAL_SLIP - YAW_ASSIST_START)).clamp(0.0, 0.65);
+    throttle * (1.0 - cut)
+}
+
+/// Adhérence pneumatique selon la courbe Pacejka simplifiée du contrôleur.
+pub fn tire_force(peak: f32, slip_angle: f32) -> f32 {
+    peak * (1.4 * (14.0 * slip_angle).atan()).sin()
+}
+
+/// Charge verticale sur les essieux avant et arrière après transfert longitudinal.
+pub fn axle_loads(mass: f32, acceleration: f32, wheelbase: f32) -> (f32, f32) {
+    let total = mass * GRAVITY;
+    let front =
+        (total * 0.52 - mass * acceleration * 0.55 / wheelbase).clamp(total * 0.15, total * 0.85);
+    (front, total - front)
+}
+
+/// Braque progressivement : 0,17 s à l'arrêt, 0,75 s à 150 km/h pour aller de butée à butée.
+pub fn step_steering(
+    current: f32,
+    steer: f32,
+    forward_speed: f32,
+    dt: f32,
+    t: &VehicleTuning,
+) -> f32 {
+    let speed_ratio = (forward_speed.abs() / SPEED_150_KMH).clamp(0.0, 1.0);
+    let response = STEERING_STOP_RESPONSE
+        + (STEERING_RESPONSE_AT_150_KMH - STEERING_STOP_RESPONSE) * speed_ratio;
+    let target = steer.clamp(-1.0, 1.0) * t.max_steering_angle;
+    let step = t.max_steering_angle * dt / response;
+    current + (target - current).clamp(-step, step)
+}
+
+/// Force latérale résultante du modèle bicyclette, avec transfert de charge et frein à main.
+pub fn bicycle_lateral_accel(
+    forward_speed: f32,
+    lateral_speed: f32,
+    yaw_rate: f32,
+    steering_angle: f32,
+    handbrake: bool,
+    front_load: f32,
+    rear_load: f32,
+    t: &VehicleTuning,
+) -> f32 {
+    let speed = forward_speed.abs().max(1.0);
+    let half_wheelbase = t.wheelbase * 0.5;
+    let front_slip = steering_angle - ((lateral_speed - yaw_rate * half_wheelbase) / speed).atan();
+    let rear_slip = -((lateral_speed + yaw_rate * half_wheelbase) / speed).atan();
+    let rear_grip = if handbrake { 0.4 } else { 1.0 };
+    let front_force = tire_force(front_load * t.grip, front_slip);
+    let rear_force = tire_force(rear_load * t.grip * rear_grip, rear_slip);
+    (front_force + rear_force) / t.mass
+}
+
+/// Assistance de lacet au-delà de 5° de dérive, bornée par le taux de rotation du véhicule.
+pub fn assisted_yaw_rate(
+    target_rate: f32,
+    forward_speed: f32,
+    lateral_speed: f32,
+    t: &VehicleTuning,
+) -> f32 {
+    let slip = lateral_speed.atan2(forward_speed.abs().max(1.0));
+    let excess = (slip.abs() - YAW_ASSIST_START).max(0.0);
+    (target_rate - slip.signum() * excess * 2.5).clamp(-t.max_yaw_rate, t.max_yaw_rate)
 }
 
 /// Nouvelle vitesse latérale : on en retire une fraction à chaque pas.
@@ -276,6 +372,38 @@ mod tests {
         assert!(step_lateral(5.0, true, DT, &t) > step_lateral(5.0, false, DT, &t));
         assert!(step_lateral(5.0, false, DT, &t) < 5.0);
         assert_eq!(step_lateral(0.0, false, DT, &t), 0.0);
+    }
+
+    #[test]
+    fn tyre_curve_is_zero_at_zero_slip_and_saturates_with_the_requested_shape() {
+        assert_eq!(tire_force(900.0, 0.0), 0.0);
+        let slip = 0.12;
+        let expected = 900.0 * (1.4 * (14.0_f32 * slip).atan()).sin();
+        assert!((tire_force(900.0, slip) - expected).abs() < 1e-4);
+        assert!(tire_force(900.0, 0.3) < 900.0);
+    }
+
+    #[test]
+    fn steering_reaches_both_lock_times() {
+        let tuning = t();
+        let reach_lock = |speed, response| {
+            let mut angle = 0.0;
+            for _ in 0..(response * 1000.0) as usize {
+                angle = step_steering(angle, 1.0, speed, 0.001, &tuning);
+            }
+            angle
+        };
+        assert!((reach_lock(0.0, 0.17) - tuning.max_steering_angle).abs() < 0.005);
+        assert!((reach_lock(SPEED_150_KMH, 0.75) - tuning.max_steering_angle).abs() < 0.005);
+    }
+
+    #[test]
+    fn load_transfer_and_handbrake_reduce_rear_tyre_force() {
+        let tuning = t();
+        let (front, rear) = axle_loads(tuning.mass, 4.0, tuning.wheelbase);
+        assert!(front < tuning.mass * GRAVITY * 0.52);
+        assert!((front + rear - tuning.mass * GRAVITY).abs() < 0.01);
+        assert!(tire_force(rear * tuning.grip * 0.4, 0.1) < tire_force(rear * tuning.grip, 0.1));
     }
 
     #[test]

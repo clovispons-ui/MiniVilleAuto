@@ -1,4 +1,4 @@
-//! Sons : moteur de la voiture du joueur, sirènes de police spatialisées, chocs, alarmes de vol.
+//! Sons : moteurs proches, sirènes de police spatialisées, chocs, alarmes de vol.
 //!
 //! API de `bevy_audio` 0.20.1 (vérifiée dans la source) :
 //! - `AudioPlayer` + `PlaybackSettings` lancent un son ; une fois l'asset chargé, Bevy ajoute
@@ -14,18 +14,22 @@ mod foley;
 mod radio;
 
 use avian3d::prelude::{Collisions, ComputedMass, LinearVelocity};
-use bevy::audio::{SpatialScale, Volume};
+use bevy::audio::{AudioSinkPlayback, SpatialAudioSink, SpatialScale, Volume};
 use bevy::prelude::*;
 
-use crate::core::{AppState, CrimeCommitted, DrivenBy, GameSet, Player, Police, VehicleInput};
+use crate::core::{
+    AppState, CrimeCommitted, DrivenBy, GameSet, Player, Police, Vehicle, VehicleInput,
+};
+use crate::vehicle::{Handling, VehicleTuning};
 
 /// Volume du moteur (avant le volume général).
 const ENGINE_VOLUME: f32 = 0.25;
-/// Vitesse de lecture du moteur à l'arrêt et à la vitesse maximale (1 = son d'origine).
+/// Vitesse de lecture du moteur au ralenti et au régime maximal (1 = son d'origine).
 const ENGINE_PITCH_IDLE: f32 = 0.75;
 const ENGINE_PITCH_MAX: f32 = 2.0;
-/// Vitesse (m/s) à laquelle le moteur atteint `ENGINE_PITCH_MAX` (`VehicleTuning::max_speed`).
-const ENGINE_TOP_SPEED: f32 = 22.0;
+const ENGINE_GEAR_COUNT: u8 = 5;
+const ENGINE_SHIFT_CUT: f32 = 0.085;
+const ENGINE_VOICES: usize = 6;
 /// Rapidité du lissage de la hauteur du moteur (1/s).
 const ENGINE_SMOOTHING: f32 = 6.0;
 /// Volume de l'ensemble des sirènes, partagé entre les voitures de police (3 au plus) : même
@@ -70,13 +74,17 @@ impl AudioSettings {
 /// Sons chargés une fois au démarrage.
 #[derive(Resource)]
 struct Sounds {
+    engine: Handle<AudioSource>,
     siren: Handle<AudioSource>,
     crash: Handle<AudioSource>,
     alarm: Handle<AudioSource>,
 }
 
-#[derive(Component)]
-struct Engine;
+#[derive(Component, Default)]
+struct Engine {
+    gear: u8,
+    shift_cut: f32,
+}
 
 #[derive(Component)]
 struct Siren;
@@ -115,18 +123,14 @@ impl Plugin for SoundPlugin {
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+    // Les boucles spatiales ne sont créées que pour les six voitures les plus proches.
+    let engine = assets.load("sounds/engine_loop.ogg");
     commands.insert_resource(Sounds {
+        engine,
         siren: assets.load("sounds/siren_loop.ogg"),
         crash: assets.load("sounds/crash.ogg"),
         alarm: assets.load("sounds/car_alarm.ogg"),
     });
-    // Le moteur tourne en boucle tout le temps, muet quand le joueur est à pied.
-    commands.spawn((
-        Name::new("Son moteur"),
-        Engine,
-        AudioPlayer::new(assets.load("sounds/engine_loop.ogg")),
-        PlaybackSettings::LOOP.with_volume(Volume::SILENT),
-    ));
 }
 
 fn spatial() -> PlaybackSettings {
@@ -176,39 +180,117 @@ fn siren_volume(
     }
 }
 
-/// Hauteur du moteur selon la vitesse (m/s) : ralenti à l'arrêt, aigu à pleine vitesse.
-fn engine_pitch(speed: f32) -> f32 {
-    let t = (speed.abs() / ENGINE_TOP_SPEED).clamp(0.0, 1.0);
-    ENGINE_PITCH_IDLE + (ENGINE_PITCH_MAX - ENGINE_PITCH_IDLE) * t
+/// Rapport virtuel (1 à 5) à partir de la vitesse maximale du modèle.
+fn engine_gear(speed: f32, max_speed: f32) -> u8 {
+    (((speed.abs() / max_speed.max(1.0)).clamp(0.0, 1.0) * f32::from(ENGINE_GEAR_COUNT)).floor()
+        as u8)
+        .saturating_add(1)
+        .min(ENGINE_GEAR_COUNT)
 }
 
-/// Le moteur suit la voiture conduite par le joueur ; muet à pied ou hors partie.
+/// Hauteur du moteur dans le rapport courant.
+fn engine_pitch(speed: f32, max_speed: f32, gear: u8) -> f32 {
+    let ratio = (speed.abs() / max_speed.max(1.0)).clamp(0.0, 1.0);
+    let low = f32::from(gear.saturating_sub(1)) / f32::from(ENGINE_GEAR_COUNT);
+    let high = f32::from(gear.min(ENGINE_GEAR_COUNT)) / f32::from(ENGINE_GEAR_COUNT);
+    let progress = ((ratio - low) / (high - low).max(0.001)).clamp(0.0, 1.0);
+    ENGINE_PITCH_IDLE + (ENGINE_PITCH_MAX - ENGINE_PITCH_IDLE) * progress
+}
+
+/// Gère des boucles moteur spatiales pour les six voitures actives les plus proches.
 fn engine(
+    mut commands: Commands,
     time: Res<Time>,
     state: Res<State<AppState>>,
     settings: Res<AudioSettings>,
-    player: Query<Entity, With<Player>>,
-    cars: Query<(&DrivenBy, &LinearVelocity, &VehicleInput)>,
-    mut sink: Query<&mut AudioSink, With<Engine>>,
+    sounds: Res<Sounds>,
+    tuning: Res<VehicleTuning>,
+    player: Query<(Entity, &Transform), With<Player>>,
+    cars: Query<
+        (
+            Entity,
+            &Transform,
+            &LinearVelocity,
+            Option<&VehicleInput>,
+            Option<&DrivenBy>,
+            Option<&Handling>,
+        ),
+        Or<(With<Vehicle>, With<Police>)>,
+    >,
+    mut engines: Query<(Entity, &ChildOf, &mut Engine, Option<&mut SpatialAudioSink>)>,
 ) {
-    let Ok(mut sink) = sink.single_mut() else {
-        return; // son pas encore chargé
-    };
-    let car = player.single().ok().and_then(|p| {
-        cars.iter()
-            .find(|(by, ..)| by.0 == p)
-            .map(|(_, v, input)| (v.length(), input.throttle.abs()))
-    });
-    let Some((speed, throttle)) = car.filter(|_| *state.get() == AppState::Playing) else {
-        sink.set_volume(Volume::SILENT);
+    let playing = *state.get() == AppState::Playing;
+    let Ok((player_entity, player_transform)) = player.single() else {
+        for (engine, ..) in &mut engines {
+            commands.entity(engine).despawn();
+        }
         return;
     };
-    // Accélérer fait monter un peu le régime et le volume, même à vitesse égale.
-    let target = engine_pitch(speed) + 0.15 * throttle;
-    let k = 1.0 - (-ENGINE_SMOOTHING * time.delta_secs()).exp();
-    let pitch = sink.speed() + (target - sink.speed()) * k;
-    sink.set_speed(pitch);
-    sink.set_volume(settings.volume(ENGINE_VOLUME * (0.7 + 0.3 * throttle)));
+    let cars_snapshot: Vec<_> = cars.iter().collect();
+    let listener = cars_snapshot
+        .iter()
+        .find(|(_, _, _, _, driver, _)| driver.is_some_and(|driver| driver.0 == player_entity))
+        .map_or(player_transform.translation, |(_, tf, ..)| tf.translation);
+    let mut selected: Vec<_> = if playing {
+        cars_snapshot
+            .iter()
+            .filter(|(_, _, _, input, _, _)| input.is_some())
+            .map(|(car, tf, ..)| (tf.translation.distance_squared(listener), *car))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    selected.sort_by(|a, b| a.0.total_cmp(&b.0));
+    selected.truncate(ENGINE_VOICES);
+    let selected_cars: Vec<Entity> = selected.iter().map(|(_, car)| *car).collect();
+    let existing: Vec<Entity> = engines
+        .iter()
+        .map(|(_, parent, ..)| parent.parent())
+        .collect();
+    for car in &selected_cars {
+        if !existing.contains(car) {
+            commands.entity(*car).with_child((
+                Engine::default(),
+                AudioPlayer::new(sounds.engine.clone()),
+                spatial().with_volume(Volume::SILENT),
+                Transform::default(),
+            ));
+        }
+    }
+
+    for (entity, parent, mut engine, sink) in &mut engines {
+        let car = parent.parent();
+        if !selected_cars.contains(&car) || cars.get(car).is_err() {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let Some(mut sink) = sink else {
+            continue;
+        };
+        let Ok((_, transform, velocity, input, _, handling)) = cars.get(car) else {
+            sink.set_volume(Volume::SILENT);
+            continue;
+        };
+        let car_tuning = handling.map_or_else(|| tuning.clone(), |h| tuning.with(h));
+        let speed = velocity.length();
+        let gear = engine_gear(speed, car_tuning.max_speed);
+        if engine.gear != 0 && engine.gear != gear {
+            engine.shift_cut = ENGINE_SHIFT_CUT;
+        }
+        engine.gear = gear;
+        engine.shift_cut = (engine.shift_cut - time.delta_secs()).max(0.0);
+        if engine.shift_cut > 0.0 {
+            sink.set_volume(Volume::SILENT);
+            continue;
+        }
+        let throttle = input.map_or(0.0, |input| input.throttle.abs());
+        let target = engine_pitch(speed, car_tuning.max_speed, gear) + 0.15 * throttle;
+        let k = 1.0 - (-ENGINE_SMOOTHING * time.delta_secs()).exp();
+        sink.set_speed(sink.speed() + (target - sink.speed()) * k);
+        let distance = transform.translation.distance(listener);
+        let distance_gain = (1.0 - distance / 180.0).clamp(0.0, 1.0);
+        sink.set_volume(settings.volume(ENGINE_VOLUME * (0.7 + 0.3 * throttle) * distance_gain));
+    }
 }
 
 /// Volume relatif d'un choc selon la variation de vitesse (m/s) ; `None` sous le seuil.
@@ -279,11 +361,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_pitch_rises_with_speed_and_saturates() {
-        assert_eq!(engine_pitch(0.0), ENGINE_PITCH_IDLE);
-        assert!(engine_pitch(10.0) > engine_pitch(5.0));
-        assert_eq!(engine_pitch(ENGINE_TOP_SPEED * 2.0), ENGINE_PITCH_MAX);
-        assert_eq!(engine_pitch(-5.0), engine_pitch(5.0), "marche arrière");
+    fn engine_has_five_gears_and_each_has_a_pitch_range() {
+        assert_eq!(engine_gear(0.0, 22.0), 1);
+        assert_eq!(engine_gear(22.0, 22.0), 5);
+        assert_eq!(engine_pitch(0.0, 22.0, 1), ENGINE_PITCH_IDLE);
+        assert!(engine_pitch(22.0, 22.0, 5) > engine_pitch(18.0, 22.0, 5));
+        assert_eq!(engine_pitch(22.0, 22.0, 5), engine_pitch(44.0, 22.0, 5));
+        assert_eq!(
+            engine_pitch(-5.0, 22.0, 2),
+            engine_pitch(5.0, 22.0, 2),
+            "marche arrière"
+        );
     }
 
     #[test]
