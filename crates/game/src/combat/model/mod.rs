@@ -1,0 +1,106 @@
+//! Modèles d'armes procéduraux, en fonctions pures et dans un repère commun.
+//!
+//! Les proportions et les primitives s'inspirent de `src/characters/guns.js` du dépôt
+//! GTA-Times-Square, commit `46247fd70c84b1059c1e2bbf3e3291f36e0c8fdb` (MIT).
+
+mod geometry;
+pub(crate) mod render;
+mod weapons;
+
+pub(crate) use weapons::build_weapon;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum WeaponKind {
+    Knife,
+    Pistol,
+    SubmachineGun,
+    Shotgun,
+    AssaultRifle,
+    SniperRifle,
+    RocketLauncher,
+    Grenade,
+}
+
+impl WeaponKind {
+    pub const ALL: [Self; 8] = [
+        Self::Knife,
+        Self::Pistol,
+        Self::SubmachineGun,
+        Self::Shotgun,
+        Self::AssaultRifle,
+        Self::SniperRifle,
+        Self::RocketLauncher,
+        Self::Grenade,
+    ];
+
+    pub const PLAYER_WEAPONS: [Self; 3] = [Self::Pistol, Self::SubmachineGun, Self::Shotgun];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Knife => "Couteau",
+            Self::Pistol => "Pistolet",
+            Self::SubmachineGun => "Pistolet-mitrailleur",
+            Self::Shotgun => "Fusil à pompe",
+            Self::AssaultRifle => "Fusil d'assaut",
+            Self::SniperRifle => "Fusil de précision",
+            Self::RocketLauncher => "Lance-roquettes",
+            Self::Grenade => "Grenade",
+        }
+    }
+
+    pub const fn is_firearm(self) -> bool {
+        matches!(
+            self,
+            Self::Pistol
+                | Self::SubmachineGun
+                | Self::Shotgun
+                | Self::AssaultRifle
+                | Self::SniperRifle
+                | Self::RocketLauncher
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PartNode {
+    Root,
+    Slide,
+    Magazine,
+    FrontSight,
+    RearSight,
+    Rocket,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Surface {
+    Polymer,
+    DarkSteel,
+    Steel,
+    Aluminum,
+    Wood,
+    Rubber,
+    Brass,
+    Blade,
+    OlivePolymer,
+}
+
+pub(crate) struct WeaponPart {
+    pub(crate) node: PartNode,
+    pub(crate) surface: Surface,
+    pub(crate) mesh: crate::map::MeshData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WeaponPoints {
+    pub(crate) right_grip: [f32; 3],
+    pub(crate) trigger: [f32; 3],
+    pub(crate) left_hand: Option<[f32; 3]>,
+    pub(crate) muzzle: Option<[f32; 3]>,
+    pub(crate) eye: Option<[f32; 3]>,
+}
+
+pub(crate) struct WeaponModel {
+    pub(crate) kind: WeaponKind,
+    pub(crate) parts: Vec<WeaponPart>,
+    pub(crate) points: WeaponPoints,
+}

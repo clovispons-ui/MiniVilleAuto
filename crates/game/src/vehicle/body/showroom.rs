@@ -1,8 +1,8 @@
 //! Mode `--showroom` (P58) : les dix types de voitures côte à côte sur des plateaux qui tournent,
 //! pour les juger à l'œil. Pas de monde, pas de physique : une application Bevy à part.
 //!
-//! Touches : ← → choisit une voiture, Échap revient à la vue d'ensemble, 1 2 3 changent le niveau
-//! de détail. `--shot=<dossier>` prend une série de captures puis quitte (essais automatiques).
+//! Touches : ← → choisit une voiture ou une arme, W passe du parc auto au râtelier, Échap revient
+//! à la vue d'ensemble. 1 2 3 changent le niveau de détail. `--shot=<dossier>` capture les voitures.
 
 use std::path::PathBuf;
 
@@ -12,6 +12,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use super::details::build_car;
 use super::loft::{BodyMesh, Slot};
 use super::spec::{BodySpec, KINDS};
+use crate::combat::model::{WeaponKind, render::spawn_weapon_model};
 use crate::map::to_mesh;
 
 /// Distance entre deux plateaux (m), et rayon d'un plateau.
@@ -24,6 +25,8 @@ const DOOR_OPEN: f32 = 1.1;
 /// Voiture choisie : la caméra se place à cette distance, en trois-quarts avant.
 const FOCUS_OFFSET: Vec3 = Vec3::new(5.6, 2.3, 8.2);
 const OVERVIEW: Vec3 = Vec3::new(0.0, 15.0, 27.0);
+const WEAPON_RACK_CENTER: Vec3 = Vec3::new(0.0, 0.0, 43.0);
+const WEAPON_OVERVIEW: Vec3 = Vec3::new(0.0, 8.0, 62.0);
 /// Teinte de peinture par type, dans l'ordre de `KINDS`.
 const PAINT: [[f32; 3]; 10] = [
     [0.70, 0.07, 0.08],
@@ -45,6 +48,8 @@ struct Showroom {
     /// Triangles de chaque voiture au niveau de détail courant (légende).
     tris: Vec<usize>,
     focus: Option<usize>,
+    weapons_view: bool,
+    weapon_focus: Option<usize>,
     doors_open: bool,
     /// Vrai : la caméra saute à sa place au lieu de glisser (captures).
     snap: bool,
@@ -133,6 +138,8 @@ pub fn run(args: &[String], asset_root: String) {
         lod,
         tris: Vec::new(),
         focus: None,
+        weapons_view: false,
+        weapon_focus: None,
         doors_open: args.iter().any(|a| a == "--open"),
         snap: shots.is_some(),
         fixed_angle: shots.as_ref().map(|_| 0.0),
@@ -157,6 +164,10 @@ pub fn run(args: &[String], asset_root: String) {
 fn plate_pos(i: usize) -> Vec3 {
     let (col, row) = ((i % 5) as f32, (i / 5) as f32);
     Vec3::new((col - 2.0) * SPACING_X, 0.0, (row - 0.5) * SPACING_Z)
+}
+
+fn weapon_pos(i: usize) -> Vec3 {
+    Vec3::new((i as f32 - 3.5) * 1.6, 1.28, WEAPON_RACK_CENTER.z)
 }
 
 fn setup(
@@ -215,6 +226,35 @@ fn setup(
             Transform::from_translation(pos),
         ));
     }
+    let rack_mat = mats.add(StandardMaterial {
+        base_color: Color::srgb(0.18, 0.19, 0.2),
+        metallic: 0.35,
+        perceptual_roughness: 0.48,
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::new(14.2, 0.16, 1.2))),
+        MeshMaterial3d(rack_mat.clone()),
+        Transform::from_translation(WEAPON_RACK_CENTER + Vec3::new(0.0, 0.56, 0.0)),
+    ));
+    let stand_mesh = meshes.add(Cuboid::new(0.14, 0.65, 0.34));
+    for (i, kind) in WeaponKind::ALL.into_iter().enumerate() {
+        let pos = weapon_pos(i);
+        commands.spawn((
+            Mesh3d(stand_mesh.clone()),
+            MeshMaterial3d(rack_mat.clone()),
+            Transform::from_translation(pos - Vec3::new(0.0, 0.32, 0.0)),
+        ));
+        spawn_weapon_model(
+            &mut commands,
+            &mut meshes,
+            &mut mats,
+            kind,
+            Transform::from_translation(pos)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+            Visibility::Visible,
+        );
+    }
     commands.spawn((
         Caption,
         Text::new(""),
@@ -233,6 +273,27 @@ fn setup(
 }
 
 fn input(keys: Res<ButtonInput<KeyCode>>, mut room: ResMut<Showroom>) {
+    if keys.just_pressed(KeyCode::KeyW) {
+        room.weapons_view = !room.weapons_view;
+        room.focus = None;
+        room.weapon_focus = None;
+    }
+    if room.weapons_view {
+        let count = WeaponKind::ALL.len();
+        if keys.just_pressed(KeyCode::ArrowRight) {
+            room.weapon_focus = Some(room.weapon_focus.map_or(0, |i| (i + 1) % count));
+        }
+        if keys.just_pressed(KeyCode::ArrowLeft) {
+            room.weapon_focus = Some(
+                room.weapon_focus
+                    .map_or(count - 1, |i| (i + count - 1) % count),
+            );
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            room.weapon_focus = None;
+        }
+        return;
+    }
     let n = room.specs.len();
     if keys.just_pressed(KeyCode::ArrowRight) {
         room.focus = Some(room.focus.map_or(0, |f| (f + 1) % n));
@@ -508,12 +569,25 @@ fn spin(time: Res<Time>, room: Res<Showroom>, mut plates: Query<&mut Transform, 
 }
 
 fn camera(time: Res<Time>, room: Res<Showroom>, mut cam: Single<&mut Transform, With<Camera3d>>) {
-    let (eye, look) = match room.focus {
-        Some(i) => {
-            let c = plate_pos(i);
-            (c + FOCUS_OFFSET, c + Vec3::new(0.0, 0.7, 0.0))
+    let (eye, look) = if room.weapons_view {
+        match room.weapon_focus {
+            Some(i) => {
+                let c = weapon_pos(i);
+                (c + Vec3::new(3.2, 1.5, 5.2), c)
+            }
+            None => (
+                WEAPON_OVERVIEW,
+                WEAPON_RACK_CENTER + Vec3::new(0.0, 1.1, 0.0),
+            ),
         }
-        None => (OVERVIEW, Vec3::new(0.0, 0.0, 1.0)),
+    } else {
+        match room.focus {
+            Some(i) => {
+                let c = plate_pos(i);
+                (c + FOCUS_OFFSET, c + Vec3::new(0.0, 0.7, 0.0))
+            }
+            None => (OVERVIEW, Vec3::new(0.0, 0.0, 1.0)),
+        }
     };
     let k = if room.snap {
         1.0
@@ -528,6 +602,23 @@ fn camera(time: Res<Time>, room: Res<Showroom>, mut cam: Single<&mut Transform, 
 }
 
 fn caption(room: Res<Showroom>, mut text: Single<&mut Text, With<Caption>>) {
+    if room.weapons_view {
+        let head = room.weapon_focus.map_or_else(
+            || "râtelier d'armes — vue d'ensemble".to_string(),
+            |i| {
+                format!(
+                    "{} / {} · {}",
+                    i + 1,
+                    WeaponKind::ALL.len(),
+                    WeaponKind::ALL[i].display_name()
+                )
+            },
+        );
+        **text = Text::new(format!(
+            "{head}  |  gauche/droite : arme, Échap : râtelier, W : voitures"
+        ));
+        return;
+    }
     let head = match room.focus {
         Some(i) => format!(
             "{} ({} triangles)",
@@ -537,7 +628,7 @@ fn caption(room: Res<Showroom>, mut text: Single<&mut Text, With<Caption>>) {
         None => "vue d'ensemble".to_string(),
     };
     **text = Text::new(format!(
-        "{head}  |  detail {}  |  gauche/droite : voiture, Echap : ensemble, 1 2 3 : detail, O : portes",
+        "{head}  |  detail {}  |  gauche/droite : voiture, Echap : ensemble, 1 2 3 : détail, O : portes, W : armes",
         room.lod + 1
     ));
 }

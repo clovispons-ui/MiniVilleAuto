@@ -77,7 +77,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P67 | Personnages réalistes CC0 | mergé (20/12/2026) — rendu et FPS à valider par l'humain |
 | P68 | Animation procédurale | mergé (20/12/2026) — tests et rendu à valider par l'humain |
 | P69 | Caméra et visée v2 | mergé (20/12/2026) — tests et rendu à valider par l'humain |
-| P70 | Armes générées par le code | à faire |
+| P70 | Armes générées par le code | mergé (20/12/2026) — tests, rendu et alignement en main non validés |
 | P71 | Arsenal v2 | à faire |
 | P72 | Particules v2 | à faire |
 | P73 | Conduite v3 | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 69/80 (Avancement — projet : 86,25 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 70/80 (Avancement — projet : 87,5 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2213,3 +2213,19 @@ Branche `p69-camera-v2` (20/12/2026), mergée sur `main` en fast-forward.
 ### Limites et validation
 - À la demande de l'humain, aucune compilation, aucun clippy, aucun test et aucun lancement du jeu n'ont été faits; seul `cargo fmt --all` a été exécuté. La caméra intérieure, le contournement des murs et le FOV restent à valider visuellement; les FPS ne sont pas relevés.
 - La position des yeux du conducteur reprend le repère du siège créé en P59; elle pourra nécessiter un ajustement visuel selon les proportions des carrosseries.
+
+## P70 — Armes générées par le code
+
+Branche `p70-armes-generees` (20/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+- **Modèles purs** (`combat/model/`) : profils extrudés avec faces chanfreinées et arêtes éclaircies en couleur de sommet, sections longitudinales, tubes, pièces tournées, rails crantés et bagues striées. Les huit modèles génériques partagent le repère +Z avant, la prise droite et la détente; garde-main, bouche et œil sont des points nommés.
+- **Pièces et matériaux** : corps, glissière/culasse, chargeur, organes de visée et roquette disposent de nœuds distincts. Les matériaux différencient polymère, acier, aluminium, caoutchouc, laiton, lame et bois.
+- **En jeu** (`combat/guns.rs`) : pistolet, pistolet-mitrailleur et fusil à pompe remplacent les cuboïdes et sont tournés pour suivre l'axe du bras droit.
+- **Showroom** (`vehicle/body/showroom.rs`) : le mode `--showroom` contient un râtelier des huit modèles; W bascule entre les voitures et les armes, les flèches sélectionnent une arme.
+- **Tests ajoutés** : prise et détente communes, bouche devant, nœuds requis pour les armes à feu, limite de triangles et rejet des triangles dégénérés.
+- **Crédits** (`assets/CREDITS.md`) : ajout de `src/characters/guns.js` comme source MIT portée.
+
+### Limites et validation
+- À la demande de l'humain, aucun build, cargo check, clippy, test ou lancement du jeu n'a été exécuté; seul `cargo fmt --all` est utilisé. Les tests ajoutés, le râtelier et l'alignement des armes en main restent donc à valider.
+- Les trois armes jouables restent celles de P42. Le rechargement, l'animation des pièces et l'usage des autres modèles en jeu sont prévus dans P71.

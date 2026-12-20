@@ -42,6 +42,7 @@ Dépôt `pattssun/GTA-Times-Square`, commit `46247fd70c84b1059c1e2bbf3e3291f36e0
 - `tools/phone/phone.js` : d'après `phone/phone.js` (zones tactiles, disposition, réglages), P53.
 - `crates/game/src/vehicle/body/loft.rs` : d'après `src/vehicles/body.js` (`buildBody`, `creaseNormals`), P58.
 - `crates/game/src/vehicle/body/spec.rs` et `assets/vehicles/*.json` : d'après `src/vehicles/specs.js` (fiches berline, citadine, SUV), P58. Camionnette, camion, SUV de luxe, sportive et course sont de nous.
+- `crates/game/src/combat/model/` : d'après `src/characters/guns.js` (primitives et proportions génériques des armes), P70.
 
 ```
 MIT License

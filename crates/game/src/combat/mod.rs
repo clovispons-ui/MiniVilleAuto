@@ -7,6 +7,7 @@
 //! lancées sur lui à pied.
 
 pub(crate) mod guns;
+pub mod model;
 pub mod rules;
 
 use avian3d::prelude::*;

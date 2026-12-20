@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::GunShot;
+use super::model::{WeaponKind, render::spawn_weapon_model};
 use super::rules::{self, WEAPONS, Weapon};
 use crate::audio::AudioSettings;
 use crate::core::{
@@ -199,8 +200,7 @@ fn select_weapon(
     }
 }
 
-/// Les armes en cuboïdes dans la main droite du personnage (os `arm-right`) : le bras pend
-/// le long de -Y, le canon suit cet axe. Créées une fois, affichées selon l'arme en main.
+/// Les armes générées se fixent à la main droite : le +Z du modèle devient le -Y de l'avant-bras.
 fn attach_guns(
     mut commands: Commands,
     mut done: Local<bool>,
@@ -220,83 +220,24 @@ fn attach_guns(
         return;
     };
     *done = true;
-    let mut mat = |c: [f32; 3]| {
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(c[0], c[1], c[2]),
-            perceptual_roughness: 0.7,
-            ..default()
-        })
-    };
-    let (steel, dark, wood) = (
-        mat([0.22, 0.23, 0.26]),
-        mat([0.10, 0.10, 0.12]),
-        mat([0.40, 0.26, 0.14]),
-    );
-    // (centre, taille, matière) dans le repère de l'os, en unités du modèle (2,7 de haut).
-    type Part = (Vec3, Vec3, Handle<StandardMaterial>);
-    let guns: [Vec<Part>; 3] = [
-        vec![
-            (
-                Vec3::new(0.0, -0.75, 0.0),
-                Vec3::new(0.12, 0.45, 0.16),
-                steel.clone(),
-            ),
-            (
-                Vec3::new(0.0, -0.55, 0.12),
-                Vec3::new(0.1, 0.22, 0.12),
-                dark.clone(),
-            ),
-        ],
-        vec![
-            (
-                Vec3::new(0.0, -0.85, 0.0),
-                Vec3::new(0.14, 0.7, 0.18),
-                dark.clone(),
-            ),
-            (
-                Vec3::new(0.0, -0.6, 0.18),
-                Vec3::new(0.09, 0.3, 0.1),
-                steel.clone(),
-            ),
-            (
-                Vec3::new(0.0, -0.45, -0.05),
-                Vec3::new(0.1, 0.2, 0.12),
-                steel.clone(),
-            ),
-        ],
-        vec![
-            (Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.1, 1.0, 0.1), steel),
-            (
-                Vec3::new(0.0, -0.7, 0.06),
-                Vec3::new(0.16, 0.5, 0.14),
-                wood.clone(),
-            ),
-            (
-                Vec3::new(0.0, -0.4, -0.02),
-                Vec3::new(0.14, 0.3, 0.16),
-                wood,
-            ),
-        ],
-    ];
-    commands.entity(hand).with_children(|h| {
-        for (i, parts) in guns.into_iter().enumerate() {
-            h.spawn((
-                Name::new(WEAPONS[i].name),
-                GunModel(i),
-                Transform::default(),
+    let rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let weapons: Vec<Entity> = WeaponKind::PLAYER_WEAPONS
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| {
+            let entity = spawn_weapon_model(
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                kind,
+                Transform::from_rotation(rotation),
                 Visibility::Hidden,
-            ))
-            .with_children(|g| {
-                for (center, size, material) in parts {
-                    g.spawn((
-                        Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
-                        MeshMaterial3d(material),
-                        Transform::from_translation(center),
-                    ));
-                }
-            });
-        }
-    });
+            );
+            commands.entity(entity).insert(GunModel(index));
+            entity
+        })
+        .collect();
+    commands.entity(hand).add_children(&weapons);
 }
 
 fn show_guns(
