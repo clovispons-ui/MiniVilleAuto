@@ -4,14 +4,15 @@
 //! simplification (Ramer-Douglas-Peucker), suppression des anneaux dégénérés et des petites
 //! emprises, puis orientation des anneaux.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use geo::{Coord, LineString, Polygon, Simplify};
 use serde::Deserialize;
 
 use crate::projection::project;
-use crate::read_pages;
-use crate::types::Building;
+use crate::types::{Building, HorizonBox, Rect};
+use crate::{read_optional_pages, read_pages};
 
 /// Anneau ouvert de sommets `[x, z]` en mètres.
 pub type Ring = Vec<[f32; 2]>;
@@ -101,6 +102,92 @@ pub fn load_dir(dir: &Path) -> (Vec<Building>, Stats) {
         }
     }
     (buildings, stats)
+}
+
+/// Boîte orientée d'aire minimale d'un anneau `[x, z]` : renvoie `(centre, [largeur, longueur], yaw)`.
+/// `yaw` tourne l'axe local +X sur le premier axe de la boîte (`cos(yaw), -sin(yaw)`).
+pub fn oriented_box(ring: &[[f32; 2]]) -> Option<([f32; 2], [f32; 2], f32)> {
+    let n = ring.len();
+    if n < 3 {
+        return None;
+    }
+    let mut best: Option<(f32, [f32; 2], [f32; 2], f32)> = None;
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if len < 1e-4 {
+            continue;
+        }
+        let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+        let v = [-u[1], u[0]];
+        let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in ring {
+            let tu = p[0] * u[0] + p[1] * u[1];
+            let tv = p[0] * v[0] + p[1] * v[1];
+            u0 = u0.min(tu);
+            u1 = u1.max(tu);
+            v0 = v0.min(tv);
+            v1 = v1.max(tv);
+        }
+        let (su, sv) = ((u1 - u0).max(0.5), (v1 - v0).max(0.5));
+        let area = su * sv;
+        if best.is_none_or(|(ba, ..)| area < ba) {
+            let (cu, cv) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+            let center = [cu * u[0] + cv * v[0], cu * u[1] + cv * v[1]];
+            let yaw = (-u[1]).atan2(u[0]);
+            best = Some((area, center, [su, sv], yaw));
+        }
+    }
+    best.map(|(_, c, s, y)| (c, s, y))
+}
+
+/// Lit `horizon_batiment_000.json`, `_001`… et renvoie les bâtiments de l'anneau extérieur
+/// (`horizon_bbox` hors `data_bbox` et hors `known_ids`) en boîtes orientées simplifiées.
+pub fn load_horizon_dir(
+    dir: &Path,
+    data_bbox: &Rect,
+    horizon_bbox: &Rect,
+    known_ids: &HashSet<String>,
+) -> Vec<HorizonBox> {
+    let mut out = BTreeMap::new();
+    let round1 = |x: f32| (x * 10.0).round() / 10.0;
+    let round3 = |x: f32| (x * 1000.0).round() / 1000.0;
+    for collection in read_optional_pages::<FeatureCollection>(dir, "horizon_batiment") {
+        for feature in collection.features {
+            let p = feature.properties;
+            let (wall_h, roof_h) =
+                heights(p.hauteur, p.altitude_minimale_sol, p.altitude_maximale_toit);
+            let h = round1((wall_h + roof_h * 0.5).max(3.0));
+            for (i, rings) in feature.geometry.coordinates.iter().enumerate() {
+                let id = match i {
+                    0 => p.cleabs.clone(),
+                    _ => format!("{}#{i}", p.cleabs),
+                };
+                if known_ids.contains(&id) || out.contains_key(&id) {
+                    continue;
+                }
+                let Some((outer, _)) = clean_polygon(rings) else {
+                    continue;
+                };
+                let Some((center, size, yaw)) = oriented_box(&outer) else {
+                    continue;
+                };
+                if data_bbox.contains(center) || !horizon_bbox.contains(center) {
+                    continue;
+                }
+                out.insert(
+                    id,
+                    HorizonBox {
+                        center: [round1(center[0]), round1(center[1])],
+                        size: [round1(size[0]), round1(size[1])],
+                        yaw: round3(yaw),
+                        height: h,
+                    },
+                );
+            }
+        }
+    }
+    out.into_values().collect()
 }
 
 /// Renvoie `(wall_h, roof_h)` en mètres.
@@ -264,5 +351,26 @@ mod tests {
         assert_eq!(heights(Some(6.0), Some(10.0), None), (6.0, 2.0));
         assert_eq!(heights(Some(6.0), Some(10.0), Some(15.0)), (6.0, 0.0)); // négatif → 0
         assert_eq!(heights(Some(6.0), Some(10.0), Some(30.0)), (6.0, 6.0)); // 14 → 6
+    }
+
+    #[test]
+    fn oriented_box_recovers_rotated_rectangle() {
+        let angle = 0.6_f32;
+        let (c, s) = (angle.cos(), angle.sin());
+        let (cx, cz, hw, hd) = (12.0_f32, -8.0_f32, 6.0_f32, 2.5_f32);
+        let rect: Vec<[f32; 2]> = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]
+            .into_iter()
+            .map(|[lx, lz]| [cx + lx * c - lz * s, cz + lx * s + lz * c])
+            .collect();
+        let (got_c, got_s, yaw) = oriented_box(&rect).expect("boîte");
+        assert!((got_c[0] - cx).abs() < 1e-4 && (got_c[1] - cz).abs() < 1e-4);
+        assert!((got_s[0] * got_s[1] - 4.0 * hw * hd).abs() < 1e-3);
+        // L'axe X local tourné de yaw (-sin pour Z) doit retrouver une des deux arêtes.
+        let ax = [yaw.cos(), -yaw.sin()];
+        let edge_u = [c, s];
+        let edge_v = [-s, c];
+        let aligned = (ax[0] * edge_u[0] + ax[1] * edge_u[1]).abs() > 0.999
+            || (ax[0] * edge_v[0] + ax[1] * edge_v[1]).abs() > 0.999;
+        assert!(aligned, "yaw={yaw} ax={ax:?}");
     }
 }

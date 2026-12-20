@@ -364,7 +364,22 @@
   "tv_share": 0.14,
   "curtain_share": 0.45
  },
- "horizon": null,
- "horizon_bbox": null,
+ "horizon": {
+  "distance": 1800.0,
+  "base_height": 10.0,
+  "color": [0.28, 0.34, 0.42],
+  "ridges": [
+   { "azimuth_deg": 65.0, "span_deg": 35.0, "height": 58.0 },
+   { "azimuth_deg": 105.0, "span_deg": 40.0, "height": 72.0 },
+   { "azimuth_deg": 145.0, "span_deg": 28.0, "height": 42.0 },
+   { "azimuth_deg": 315.0, "span_deg": 30.0, "height": 34.0 }
+  ]
+ },
+ "horizon_bbox": {
+  "west": -0.265,
+  "south": 44.8997,
+  "east": -0.221,
+  "north": 44.9303
+ },
  "title_shots": []
 }

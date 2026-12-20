@@ -73,7 +73,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P63 | Route mouillée et pluie v2 | mergé (19/12/2026) |
 | P64 | Détails de rue | mergé (19/12/2026) |
 | P65 | Façades v3 | mergé (20/12/2026) |
-| P66 | Horizon et lointain | à faire |
+| P66 | Horizon et lointain | mergé (20/12/2026) |
 | P67 | Personnages réalistes CC0 | à faire |
 | P68 | Animation procédurale | à faire |
 | P69 | Caméra et visée v2 | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 65/80 (Avancement — projet : 81 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57) et M11 (voitures générées, P58 à P60) terminées ; M12 (la nuit, la ville et ses détails) en cours avec P65 terminé. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 66/80 (Avancement — projet : 83 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2138,3 +2138,32 @@ Branche `p65-facades-v3` (19–20/12/2026), mergée sur `main` en fast-forward.
 - Le shader et `facade.rs` partagent les rectangles de l'atlas (fenêtre, volets, vitrine) : changer l'atlas oblige à changer `facade.wesl`.
 - Le prepass (SSAO) utilise le matériau de base : sans écart visible, car le shader ne découpe rien.
 - Les balcons n'ont pas de collider (on passe dessous, ils sont à 3 m).
+
+## P66 — Horizon et lointain
+
+Branche `p66-horizon-lointain` (20/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+- **Profil de ville** (`assets/cities/libourne.json`, `mapgen/src/city.rs`) : `horizon_bbox` couvre environ 1 km autour de `data_bbox`; `horizon` décrit la distance, la hauteur de base, la couleur et les reliefs par azimut. Les intervalles, dimensions et couleurs sont validés avec un message clair.
+- **Récupération des données** (`tools/fetch_data.sh --horizon`) : requête seulement l'anneau extérieur en quatre rectangles, dans `horizon_batiment_*.json`; les snapshots de la zone de jeu ne sont pas modifiés.
+- **Mapgen** (`mapgen/src/buildings.rs`, `types.rs`, `main.rs`) : chaque emprise lointaine devient une boîte orientée simplifiée; les doublons et les bâtiments dont le centre tombe dans `data_bbox` sont ignorés. Le champ `horizon_buildings` est séparé; `MAP_VERSION` passe à 5. Après génération, toutes les données de l'ancienne carte sont identiques (hors numéro de version), avec 8 017 boîtes ajoutées.
+- **Rendu** (`map/horizon.rs`, `map/mod.rs`, `world/mod.rs`, `map/quality.rs`) : bâtiments lointains instanciés avec maillage et matériau partagés; relief en silhouette défini par le profil; points lumineux visibles la nuit. Cellules de 200 m avec 24 m d'hystérésis; détails de rue à 260 m; bâtiments visibles jusqu'à 120 m au-delà du brouillard. En Haute/Ultra, brouillard jusqu'à 600 m et plan lointain à 2,4 km. Les lumières lointaines ne sont pas noyées par le brouillard.
+- `docs/CHANGER_DE_VILLE.md` documente les nouveaux champs du profil et l'option de récupération de l'anneau.
+
+### Réglages choisis
+- `HORIZON_CELL_SIZE` = 200 m, `LOD_HYSTERESIS` = 24 m, `DETAIL_LOD_DIST` = 260 m, `BUILDING_LOD_MARGIN` = 120 m.
+- Profil de Libourne : silhouette à 1 800 m, base à 10 m, quatre reliefs angulaires; zone de données élargie d'environ 1 km.
+- Quatre fichiers de données lointaines; 8 017 bâtiments simplifiés dans la carte régénérée.
+
+### Banc (`--release -- --bench --no-vsync`, Haute)
+Les 15 vues donnent 35,3 à 53,1 fps de moyenne, 17,5 à 35,4 fps minimum; 23 à 368 draw calls. La machine cible utilise une Intel Iris Xe. Le banc n'a pas de seuil bloquant; les captures se trouvent dans `target/bench/`.
+Essai nocturne ciblé (`--hour=22 --bench-from=1`) : 40,1 à 47,1 fps de moyenne sur les 14 vues, 15,7 à 34,3 fps minimum; 65 à 405 draw calls. Capture de la vue haute : les points lumineux sont visibles au-dessus de la ville dans le brouillard.
+
+### Vérifié
+- `cargo check --workspace`, `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` : réussis (423 tests jeu, 44 mapgen).
+- La carte a été régénérée par `cargo run -p mapgen --release -- --city=libourne`; le diff JSON confirme que le reste des données est inchangé.
+- Le contrôle des valeurs propres à une ville dans le code ne trouve que `DEFAULT_CITY`.
+
+### À valider par l'humain
+- Depuis les quais, vérifier que les bâtiments lointains comblent le vide au-delà de la ville; observer la silhouette à l'est.
+- De nuit, vérifier que les points lumineux distants sont visibles sans artefacts.

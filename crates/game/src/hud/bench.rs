@@ -77,7 +77,12 @@ impl Plugin for BenchPlugin {
             min_fps: f32::INFINITY,
             ..default()
         })
-        .add_systems(PostUpdate, run_bench.before(TransformSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            run_bench
+                .before(crate::map::update_lod_cells)
+                .before(TransformSystems::Propagate),
+        )
         .add_systems(Update, demo_cars)
         // Pas de menu en mesure : on part directement en partie.
         .add_systems(

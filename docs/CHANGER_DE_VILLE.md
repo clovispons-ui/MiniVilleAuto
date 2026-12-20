@@ -12,7 +12,7 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
 
 1. **Copier le profil** : `cp assets/cities/libourne.json assets/cities/<id>.json`. L'`id` : minuscules, chiffres et `_` seulement ; c'est aussi le nom de la carte (`assets/map/<id>.json`).
 2. **Remplir la zone** : `play_bbox` (zone jouable) et `data_bbox` (zone jouable + environ 150 m de marge), en degrés `west/south/east/north` (WGS84). `origin`, `garage` et `hôpital` doivent tomber dans `play_bbox`. Une zone invalide est refusée avec un message clair, par le jeu comme par `mapgen`.
-3. **Récupérer les données** : `tools/fetch_data.sh <id>` lit la zone dans le profil (`cargo run -p mapgen -- --city <id> --print-bbox` affiche `ouest sud est nord`) puis écrit `data/raw/`. Les snapshots de plusieurs villes ne cohabitent pas encore dans `data/raw/` : commite ceux de la ville en cours (voir `raw_dir` dans le profil).
+3. **Récupérer les données** : `tools/fetch_data.sh <id>` lit la zone dans le profil (`cargo run -p mapgen -- --city <id> --print-bbox` affiche `ouest sud est nord`) puis écrit `data/raw/`. Si `horizon_bbox` est rempli, `tools/fetch_data.sh --horizon <id>` récupère l'anneau extérieur dans `data/raw/horizon_*.json` sans toucher aux fichiers de jeu. Les snapshots de plusieurs villes ne cohabitent pas encore dans `data/raw/` : commite ceux de la ville en cours (voir `raw_dir` dans le profil).
 4. **Générer la carte** : `cargo run -p mapgen --release -- --city=<id>` écrit `assets/map/<id>.json`.
 5. **Adapter les tables du profil** (les coordonnées sont en mètres, repère du jeu : X est, Z sud, origine = `origin`) :
    - `spawn_square` : nom (sans casse, tiret = espace) de la place d'apparition. Repli : la mairie.
@@ -23,6 +23,7 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
    - `venues` : concession (`dealer`), carrosserie (`paint`), armurerie (`arms`) avec leur point `target` et leur couleur `accent`.
    - `signs.banks` : trois noms de banque inventés, distincts, en majuscules sans accent.
    - `facade_style` : style des façades (`interior_windows`, parts de volets/balcons/vitrines en retrait/pièces allumées/télés/rideaux, couleurs de volets et de pièces). Facultatif (valeurs neutres par défaut).
+   - `horizon_bbox` et `horizon` : zone élargie (≈ +1 km autour de `data_bbox`) pour les bâtiments lointains et relief en silhouette (`distance`, `base_height`, `color`, `ridges` avec azimut, largeur et hauteur). Facultatifs.
    - `attribution` : texte affiché en permanence en jeu (ASCII).
 6. **Réécrire les missions** : les missions (`assets/missions/*.json`, champ `missions_dir`) parlent de lieux et de personnages de la ville. Elles sont aujourd'hui compilées dans le jeu : une autre ville a besoin de nouveaux fichiers et d'une liste adaptée dans `crates/game/src/mission/script.rs`.
 7. **Choisir la source des hauteurs** : `buildings_source` ne connaît que `bdtopo` (France). Hors de France, il faudra coder un autre lecteur (OSM `height` et `building:levels`, ou un jeu de données ouvert du pays) dans `crates/mapgen/src/buildings.rs`, puis l'ajouter à la liste de `validate()`.
@@ -30,7 +31,7 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
 
 ## Champs réservés
 
-`horizon` et `horizon_bbox` (P66), `title_shots` (P77) existent dans le profil mais sont vides : les prompts suivants les rempliront.
+`title_shots` (P77) existe dans le profil mais est vide : le prompt correspondant le remplira.
 
 ## Vérifier
 

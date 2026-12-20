@@ -9,6 +9,7 @@ mod decals;
 mod facade;
 mod facade_mat;
 mod geometry;
+mod horizon;
 mod landmarks;
 mod neon;
 mod props;
@@ -18,6 +19,7 @@ mod roads;
 mod roof;
 pub(crate) mod shops;
 
+pub use horizon::{DistantLights, HorizonVisuals, update_lod_cells};
 pub use quality::{Quality, Sun, fog_end, hdr_on};
 use quality::{apply_quality, follow_camera, spawn_lights};
 
@@ -110,6 +112,11 @@ impl Plugin for MapPlugin {
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
             .add_systems(Update, (apply_quality, follow_camera, update_lenses))
+            .add_systems(
+                PostUpdate,
+                (horizon::update_lod_cells, horizon::update_relief_visibility)
+                    .before(TransformSystems::Propagate),
+            )
             .add_plugins(neon::plugin)
             .add_plugins(MaterialPlugin::<RoadMaterial>::default())
             .add_plugins(MaterialPlugin::<FacadeMaterial>::default())
@@ -531,17 +538,32 @@ fn spawn_map(
     });
 
     // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
-    let mut spawn = |name: &str, data: MeshData, material: &dyn Paint, casts_shadow: bool| {
+    let mut spawn_lod = |name: &str,
+                         data: MeshData,
+                         material: &dyn Paint,
+                         casts_shadow: bool,
+                         lod: Option<((i32, i32), f32, horizon::LodKind)>| {
         if !data.is_empty() {
             let mut e = commands.spawn((
                 Name::new(name.to_string()),
                 Mesh3d(meshes.add(to_mesh(data))),
+                Visibility::Visible,
             ));
             material.put(&mut e);
             if !casts_shadow {
                 e.insert(NotShadowCaster);
             }
+            if let Some(((cx, cz), cell_size, kind)) = lod {
+                e.insert(horizon::LodCell {
+                    center: horizon::cell_center(cx, cz, cell_size),
+                    kind,
+                    visible: true,
+                });
+            }
         }
+    };
+    let mut spawn = |name: &str, data: MeshData, material: &dyn Paint, casts_shadow: bool| {
+        spawn_lod(name, data, material, casts_shadow, None);
     };
 
     // Sol et eau : quelques gros polygones, un mesh chacun (les trous sont gérés par earcut).
@@ -694,14 +716,32 @@ fn spawn_map(
     info!("toits : {gabled} à deux pans sur {}", map.buildings.len());
     let mut wall_colliders = Vec::new();
     for ((cx, cz), d) in balconies {
-        spawn(&format!("Balconies {cx},{cz}"), d, &balcony_material, true);
+        spawn_lod(
+            &format!("Balconies {cx},{cz}"),
+            d,
+            &balcony_material,
+            true,
+            Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Detail)),
+        );
     }
     for ((cx, cz), [walls, plain, roofs]) in buildings {
         if let Some(c) = wall_collider(&plain) {
             wall_colliders.push((format!("Wall collider {cx},{cz}"), c));
         }
-        spawn(&format!("Walls {cx},{cz}"), walls, &wall, true);
-        spawn(&format!("Roofs {cx},{cz}"), roofs, &roof, true);
+        spawn_lod(
+            &format!("Walls {cx},{cz}"),
+            walls,
+            &wall,
+            true,
+            Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Buildings)),
+        );
+        spawn_lod(
+            &format!("Roofs {cx},{cz}"),
+            roofs,
+            &roof,
+            true,
+            Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Buildings)),
+        );
     }
 
     // Routes (P27) : chaussée, trottoirs surélevés avec bordure, marquages. Par chunk.
@@ -715,9 +755,27 @@ fn spawn_map(
         roads::planar_uvs(&mut top, roads::SIDEWALK_TILE);
         roads::add_curbs(&mut curbs, &side, roads::CURB_H);
         road_tris += (flat.indices.len() + top.indices.len() + curbs.indices.len()) / 3;
-        spawn(&format!("Asphalt {cx},{cz}"), flat, &asphalt, false);
-        spawn(&format!("Sidewalk {cx},{cz}"), top, &sidewalk, false);
-        spawn(&format!("Curb {cx},{cz}"), curbs, &curb, false);
+        spawn_lod(
+            &format!("Asphalt {cx},{cz}"),
+            flat,
+            &asphalt,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Buildings)),
+        );
+        spawn_lod(
+            &format!("Sidewalk {cx},{cz}"),
+            top,
+            &sidewalk,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Buildings)),
+        );
+        spawn_lod(
+            &format!("Curb {cx},{cz}"),
+            curbs,
+            &curb,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Buildings)),
+        );
     }
     let junctions = roads::junctions(&map.graph);
     let mut quads = roads::road_lines(&map.roads, &junctions);
@@ -739,7 +797,13 @@ fn spawn_map(
     }
     for ((cx, cz), mut d) in marks {
         roads::planar_uvs(&mut d, WORN_TILE);
-        spawn(&format!("Markings {cx},{cz}"), d, &marking, false);
+        spawn_lod(
+            &format!("Markings {cx},{cz}"),
+            d,
+            &marking,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     // Décalques de chaussée (P64) : fissures, rustines, taches, plaques et grilles, en quads à plat.
     let decal_list = decals::place(&map);
@@ -751,7 +815,13 @@ fn spawn_map(
         ..default()
     });
     for ((cx, cz), d) in decals::meshes(&decal_list) {
-        spawn(&format!("Decals {cx},{cz}"), d, &decal_material, false);
+        spawn_lod(
+            &format!("Decals {cx},{cz}"),
+            d,
+            &decal_material,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     info!(
         "routes : {road_tris} triangles, {lines} morceaux de ligne, {stripes} bandes de zébra, \
@@ -770,7 +840,13 @@ fn spawn_map(
     });
     let signs = placed.len();
     for ((cx, cz), d) in shops::meshes(&placed) {
-        spawn(&format!("Shopfronts {cx},{cz}"), d, &shop_material, false);
+        spawn_lod(
+            &format!("Shopfronts {cx},{cz}"),
+            d,
+            &shop_material,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     info!("commerces : {signs} enseignes");
 
@@ -779,14 +855,26 @@ fn spawn_map(
     let props = props::build(&map);
     let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();
     for ((cx, cz), d) in props.chunks {
-        spawn(&format!("Props {cx},{cz}"), d, &decor, true);
+        spawn_lod(
+            &format!("Props {cx},{cz}"),
+            d,
+            &decor,
+            true,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     let lamp_material = materials.add(StandardMaterial {
         emissive: LinearRgba::BLACK,
         ..default()
     });
     for ((cx, cz), d) in props.heads {
-        spawn(&format!("Lamp heads {cx},{cz}"), d, &lamp_material, false);
+        spawn_lod(
+            &format!("Lamp heads {cx},{cz}"),
+            d,
+            &lamp_material,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     // Néons, affiches d'abribus et taches de lumière des vitrines (P62).
     let ads_image = images.add(atlas_image(neon::ads_atlas()));
@@ -799,30 +887,55 @@ fn spawn_map(
     });
     let posters = decals::posters(&map, &placed);
     for ((cx, cz), d) in decals::poster_meshes(&posters) {
-        spawn(&format!("Posters {cx},{cz}"), d, &poster_material, false);
+        spawn_lod(
+            &format!("Posters {cx},{cz}"),
+            d,
+            &poster_material,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     // Terrasses des cafés et restaurants, sacs-poubelles devant les commerces (P64).
     for ((cx, cz), d) in props::street_furniture(&placed) {
-        spawn(&format!("Terraces {cx},{cz}"), d, &decor, true);
+        spawn_lod(
+            &format!("Terraces {cx},{cz}"),
+            d,
+            &decor,
+            true,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     let neon = neon::build(&placed, &props.ads);
     for ((cx, cz), groups) in neon.tubes {
         for (g, d) in groups.into_iter().enumerate() {
-            spawn(
+            spawn_lod(
                 &format!("Neon {cx},{cz} #{g}"),
                 d,
                 &neon_mats.tubes[g],
                 false,
+                Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
             );
         }
     }
     for ((cx, cz), groups) in neon.ads {
         for (m, d) in groups.into_iter().enumerate() {
-            spawn(&format!("Ads {cx},{cz} #{m}"), d, &neon_mats.ads[m], false);
+            spawn_lod(
+                &format!("Ads {cx},{cz} #{m}"),
+                d,
+                &neon_mats.ads[m],
+                false,
+                Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+            );
         }
     }
     for ((cx, cz), d) in neon.patches {
-        spawn(&format!("Shop light {cx},{cz}"), d, &neon_mats.patch, false);
+        spawn_lod(
+            &format!("Shop light {cx},{cz}"),
+            d,
+            &neon_mats.patch,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
     }
     commands.insert_resource(neon_mats);
     commands.insert_resource(neon::AdState::new());
@@ -865,7 +978,21 @@ fn spawn_map(
         ],
         road: asphalt.clone(),
     });
-    info!("décor : {tris} triangles, {} feux", props.lenses.len());
+    // Horizon (P66) : bâtiments lointains en instances, relief en silhouette, nuage de lumières.
+    let horizon_vis = horizon::spawn_horizon(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &map.data_bbox,
+        &map.horizon_buildings,
+        crate::city::profile().horizon.as_ref(),
+    );
+    commands.insert_resource(horizon_vis);
+    info!(
+        "décor : {tris} triangles, {} feux ; horizon : {} boîtes",
+        props.lenses.len(),
+        map.horizon_buildings.len()
+    );
 
     // Murs invisibles : couche Building (tout le monde s'y cogne), marqués `Boundary`.
     if let Some(c) = boundary {

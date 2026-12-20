@@ -171,6 +171,68 @@ impl FacadeStyle {
     }
 }
 
+/// Relief en silhouette à l'horizon (une colline ou un coteau, P66).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct HorizonRidge {
+    /// Azimut du centre (degrés : 0 nord, 90 est, 180 sud, 270 ouest).
+    pub azimuth_deg: f32,
+    /// Demi-largeur angulaire (degrés, dans ]0, 180]).
+    pub span_deg: f32,
+    /// Hauteur maximale au-dessus du sol (m, ≥ 0).
+    pub height: f32,
+}
+
+/// Configuration du relief à l'horizon (P66).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct HorizonConfig {
+    /// Rayon du ruban de relief autour du centre de la ville (m).
+    pub distance: f32,
+    /// Hauteur minimale tout autour (m).
+    pub base_height: f32,
+    /// Couleur sRGB du relief de jour (mêlée au ciel/brouillard).
+    pub color: [f32; 3],
+    /// Collines ou coteaux en silhouette.
+    pub ridges: Vec<HorizonRidge>,
+}
+
+impl Default for HorizonConfig {
+    fn default() -> Self {
+        Self {
+            distance: 1800.0,
+            base_height: 8.0,
+            color: [0.30, 0.35, 0.42],
+            ridges: Vec::new(),
+        }
+    }
+}
+
+impl HorizonConfig {
+    fn validate(&self) -> Result<(), String> {
+        if !(200.0..=20_000.0).contains(&self.distance) {
+            return Err("horizon.distance : doit être entre 200 et 20 000 m".into());
+        }
+        if self.base_height < 0.0 || self.base_height > 500.0 {
+            return Err("horizon.base_height : entre 0 et 500 m".into());
+        }
+        if self.color.iter().any(|c| !(0.0..=1.0).contains(c)) {
+            return Err("horizon.color : composantes de 0 à 1".into());
+        }
+        for r in &self.ridges {
+            if !(0.0..360.0).contains(&r.azimuth_deg) {
+                return Err("horizon.ridges[].azimuth_deg : dans [0, 360[".into());
+            }
+            if !(0.0..=180.0).contains(&r.span_deg) || r.span_deg <= 0.0 {
+                return Err("horizon.ridges[].span_deg : dans ]0, 180]".into());
+            }
+            if r.height < 0.0 || r.height > 1000.0 {
+                return Err("horizon.ridges[].height : entre 0 et 1000 m".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct CityProfile {
     pub id: String,
@@ -201,12 +263,13 @@ pub struct CityProfile {
     /// Style des façades (P65).
     #[serde(default)]
     pub facade_style: FacadeStyle,
-    // Champs réservés, vides pour l'instant : relief de l'horizon et sa zone de données (P66),
-    // plans de l'écran titre (P77).
+    /// Relief en silhouette à l'horizon (P66).
     #[serde(default)]
-    pub horizon: Option<serde_json::Value>,
+    pub horizon: Option<HorizonConfig>,
+    /// Zone élargie (≈ +1 km autour de `data_bbox`) pour les bâtiments lointains (P66).
     #[serde(default)]
     pub horizon_bbox: Option<BBox>,
+    // Champ réservé, vide pour l'instant : plans de l'écran titre (P77).
     #[serde(default)]
     pub title_shots: Vec<serde_json::Value>,
 }
@@ -233,9 +296,11 @@ impl CityProfile {
             ));
         }
         for (name, b) in [
-            ("play_bbox", &self.play_bbox),
-            ("data_bbox", &self.data_bbox),
+            ("play_bbox", Some(&self.play_bbox)),
+            ("data_bbox", Some(&self.data_bbox)),
+            ("horizon_bbox", self.horizon_bbox.as_ref()),
         ] {
+            let Some(b) = b else { continue };
             let in_range = (-180.0..=180.0).contains(&b.west)
                 && (-180.0..=180.0).contains(&b.east)
                 && (-90.0..=90.0).contains(&b.south)
@@ -256,6 +321,13 @@ impl CityProfile {
             return Err(
                 "data_bbox doit contenir play_bbox (zone des données = zone jouable + marge)"
                     .into(),
+            );
+        }
+        if let Some(hb) = &self.horizon_bbox
+            && !hb.contains_box(&self.data_bbox)
+        {
+            return Err(
+                "horizon_bbox doit contenir data_bbox (anneau extérieur pour l'horizon)".into(),
             );
         }
         for (name, p) in [
@@ -309,6 +381,9 @@ impl CityProfile {
             ));
         }
         self.facade_style.validate()?;
+        if let Some(h) = &self.horizon {
+            h.validate()?;
+        }
         if !matches!(self.buildings_source.as_str(), "bdtopo") {
             return Err(format!(
                 "buildings_source « {} » inconnue (seule « bdtopo » est codée)",
@@ -327,6 +402,14 @@ impl CityProfile {
     pub fn print_bbox(&self) -> String {
         let [w, s, e, n] = self.data_bbox.array();
         format!("{w} {s} {e} {n}")
+    }
+
+    /// `horizon_bbox` suivie de `data_bbox` (`hw hs he hn dw ds de dn`), pour `fetch_data.sh --horizon`.
+    pub fn print_horizon_bbox(&self) -> Option<String> {
+        let h = self.horizon_bbox?;
+        let [hw, hs, he, hn] = h.array();
+        let [dw, ds, de, dn] = self.data_bbox.array();
+        Some(format!("{hw} {hs} {he} {hn} {dw} {ds} {de} {dn}"))
     }
 }
 
@@ -383,8 +466,39 @@ mod tests {
         assert_eq!(p.venues.len(), 3);
         assert!(p.race_circuit.len() >= 3);
         assert_eq!(p.map_path(), format!("assets/map/{}.json", p.id));
-        assert_eq!(p.horizon, None, "champs réservés vides");
+        assert!(p.horizon.is_some() && p.horizon_bbox.is_some());
+        assert!(p.title_shots.is_empty(), "champ réservé vide");
         assert_eq!(p.facade_style.recess_depth, 0.3);
+    }
+
+    #[test]
+    fn horizon_config_and_bbox_are_checked() {
+        let mut j = json();
+        j["horizon_bbox"]["west"] =
+            serde_json::json!(j["data_bbox"]["west"].as_f64().unwrap() + 0.001);
+        let err = parse(&j.to_string()).expect_err("horizon_bbox plus petite que data_bbox");
+        assert!(err.contains("horizon_bbox"), "{err}");
+
+        let mut j = json();
+        j["horizon"]["ridges"][0]["span_deg"] = serde_json::json!(0.0);
+        assert!(
+            parse(&j.to_string())
+                .expect_err("span nul")
+                .contains("span_deg")
+        );
+
+        let mut j = json();
+        j["horizon"]["ridges"][0]["azimuth_deg"] = serde_json::json!(-1.0);
+        assert!(
+            parse(&j.to_string())
+                .expect_err("azimut hors intervalle")
+                .contains("azimuth_deg")
+        );
+
+        let mut j = json();
+        j.as_object_mut().expect("objet").remove("horizon");
+        j.as_object_mut().expect("objet").remove("horizon_bbox");
+        assert!(parse(&j.to_string()).is_ok());
     }
 
     #[test]

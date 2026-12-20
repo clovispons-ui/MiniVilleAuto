@@ -1,0 +1,403 @@
+//! Horizon et lointain (P66) : bâtiments simplifiés en instances, relief en silhouette,
+//! nuage de lumières la nuit et cellules LOD avec 24 m d'hystérésis.
+
+use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
+
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use mapgen::city::HorizonConfig;
+use mapgen::types::{HorizonBox, Rect};
+
+use super::geometry::MeshData;
+use super::quality::{Quality, fog_end, hdr_on};
+
+/// Taille des cellules LOD pour les bâtiments de l'horizon (m).
+pub const HORIZON_CELL_SIZE: f32 = 200.0;
+/// Marge d'hystérésis des cellules LOD (m) : évite tout clignotement à la frontière.
+pub const LOD_HYSTERESIS: f32 = 24.0;
+/// Portée d'affichage du décor fin (balcons, mobilier, décalques, affiches, terrasses).
+pub const DETAIL_LOD_DIST: f32 = 260.0;
+/// Marge au-delà du brouillard pour garder les cellules de bâtiments visibles avant disparition.
+pub const BUILDING_LOD_MARGIN: f32 = 120.0;
+
+/// Nombre de segments du ruban de relief autour de la ville.
+const RELIEF_SEGMENTS: usize = 180;
+/// Bas du ruban de relief (m, sous le niveau de l'eau).
+const RELIEF_BOTTOM: f32 = -15.0;
+/// Distance du sol extérieur autour de `data_bbox` (m).
+const OUTER_GROUND_EXTENT: f32 = 2200.0;
+/// Pas d'échantillonnage des lumières lointaines (1 bâtiment d'horizon sur N).
+const LIGHT_STRIDE: usize = 4;
+/// Demi-largeur d'un croisillon de lumière lointaine (m).
+const LIGHT_HALF: f32 = 0.55;
+
+/// Catégorie d'une cellule LOD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LodKind {
+    /// Détails de rue proches (balcons, mobilier, terrasses, décalques, affiches, vitrines).
+    Detail,
+    /// Murs et toits des bâtiments de la carte.
+    Buildings,
+    /// Boîtes simplifiées de l'anneau extérieur.
+    Horizon,
+}
+
+/// Cellule LOD posée sur un nœud parent : contrôle `Visibility` avec hystérésis.
+#[derive(Component, Debug)]
+pub struct LodCell {
+    pub center: Vec2,
+    pub kind: LodKind,
+    pub visible: bool,
+}
+
+/// Entité racine du nuage de lumières lointaines, basculée selon le niveau de nuit.
+#[derive(Component)]
+pub struct DistantLights;
+
+/// Matériaux pilotés par l'heure (`world/mod.rs`) pour le relief et les lumières lointaines.
+#[derive(Resource)]
+pub struct HorizonVisuals {
+    pub relief: Option<(Handle<StandardMaterial>, [f32; 3])>,
+    pub lights: Option<Handle<StandardMaterial>>,
+}
+
+/// Règle pure d'hystérésis : devient visible sous `show_dist`, ne disparaît qu'au-delà de
+/// `show_dist + hysteresis`.
+pub fn step_lod_hysteresis(was_visible: bool, dist: f32, show_dist: f32, hysteresis: f32) -> bool {
+    if was_visible {
+        dist <= show_dist + hysteresis
+    } else {
+        dist < show_dist
+    }
+}
+
+/// Centre `[x, z]` d'une cellule carrée `(cx, cz)` de côté `cell_size`.
+pub fn cell_center(cx: i32, cz: i32, cell_size: f32) -> Vec2 {
+    Vec2::new((cx as f32 + 0.5) * cell_size, (cz as f32 + 0.5) * cell_size)
+}
+
+/// Hauteur du relief à l'azimut `azimuth_rad` (0 = nord -Z, π/2 = est +X).
+pub fn ridge_height_at(cfg: &HorizonConfig, azimuth_rad: f32) -> f32 {
+    let mut h = cfg.base_height;
+    for r in &cfg.ridges {
+        let center = r.azimuth_deg.to_radians();
+        let span = r.span_deg.to_radians().max(1e-3);
+        let mut diff = (azimuth_rad - center + PI).rem_euclid(TAU) - PI;
+        diff = diff.abs();
+        if diff < span {
+            let bump = 0.5 * (1.0 + (PI * diff / span).cos());
+            h += r.height * bump;
+        }
+    }
+    h
+}
+
+/// Anneau fermé du relief en silhouette autour du centre, normales tournées vers la ville.
+pub fn build_relief_mesh(cfg: &HorizonConfig) -> MeshData {
+    let mut d = MeshData::default();
+    let r = cfg.distance;
+    for i in 0..RELIEF_SEGMENTS {
+        let a0 = (i as f32 / RELIEF_SEGMENTS as f32) * TAU;
+        let a1 = ((i + 1) as f32 / RELIEF_SEGMENTS as f32) * TAU;
+        let pt = |a: f32, y: f32| [r * a.sin(), y, -r * a.cos()];
+        let h0 = ridge_height_at(cfg, a0);
+        let h1 = ridge_height_at(cfg, a1);
+        let mid = 0.5 * (a0 + a1);
+        let n = [-mid.sin(), 0.0, mid.cos()];
+        d.push_quad(
+            [
+                pt(a0, RELIEF_BOTTOM),
+                pt(a1, RELIEF_BOTTOM),
+                pt(a1, h1),
+                pt(a0, h0),
+            ],
+            [[0.0, 0.0]; 4],
+            n,
+            [1.0; 4],
+        );
+    }
+    d
+}
+
+/// Quatre bandes de sol extérieur autour de `data_bbox` (à `y = -0.05`) pour que les bâtiments
+/// lointains reposent sur un sol et non sur le vide du ciel.
+pub fn outer_ground_mesh(data_bbox: &Rect) -> MeshData {
+    let mut d = MeshData::default();
+    let y = -0.05;
+    let [dx0, dz0] = data_bbox.min;
+    let [dx1, dz1] = data_bbox.max;
+    let e = OUTER_GROUND_EXTENT;
+    let n = [0.0, 1.0, 0.0];
+    let c = [1.0; 4];
+    for (x0, z0, x1, z1) in [
+        (-e, -e, dx0, e),
+        (dx1, -e, e, e),
+        (dx0, -e, dx1, dz0),
+        (dx0, dz1, dx1, e),
+    ] {
+        d.push_quad(
+            [[x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0]],
+            [[0.0; 2]; 4],
+            n,
+            c,
+        );
+    }
+    d
+}
+
+/// Nuage de points lumineux pour la nuit, posé sur un sous-ensemble des bâtiments lointains.
+/// Chaque lumière est un croisillon de deux quads verticaux visible de partout, en un seul mesh.
+pub fn distant_lights_mesh(boxes: &[HorizonBox]) -> MeshData {
+    let mut d = MeshData::default();
+    for (i, b) in boxes.iter().enumerate() {
+        if i % LIGHT_STRIDE != 0 {
+            continue;
+        }
+        // Couleur : majorité de sodium chaud, quelques blancs froids, balise rouge sur les tours.
+        let (y, color) = if b.height >= 18.0 && i % (LIGHT_STRIDE * 3) == 0 {
+            (b.height + 0.6, [1.0, 0.22, 0.18, 1.0])
+        } else if i % (LIGHT_STRIDE * 5) == 0 {
+            (5.5, [0.90, 0.95, 1.0, 1.0])
+        } else {
+            (5.5, [1.0, 0.72, 0.40, 1.0])
+        };
+        // Léger décalage devant la boîte pour ne pas être caché dedans.
+        let off = 0.5 * b.size[1] + 1.2;
+        let (s, c) = (b.yaw.sin(), b.yaw.cos());
+        let x = b.center[0] + off * s;
+        let z = b.center[1] + off * c;
+        let r = LIGHT_HALF;
+        d.push_quad(
+            [
+                [x - r, y - r, z],
+                [x + r, y - r, z],
+                [x + r, y + r, z],
+                [x - r, y + r, z],
+            ],
+            [[0.0; 2]; 4],
+            [0.0, 0.0, 1.0],
+            color,
+        );
+        d.push_quad(
+            [
+                [x, y - r, z - r],
+                [x, y - r, z + r],
+                [x, y + r, z + r],
+                [x, y + r, z - r],
+            ],
+            [[0.0; 2]; 4],
+            [1.0, 0.0, 0.0],
+            color,
+        );
+    }
+    d
+}
+
+/// Fait naître le sol extérieur, les bâtiments lointains en instances (groupés par cellule LOD),
+/// le relief en silhouette et le nuage de lumières de nuit.
+pub fn spawn_horizon(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    data_bbox: &Rect,
+    horizon_boxes: &[HorizonBox],
+    relief_cfg: Option<&HorizonConfig>,
+) -> HorizonVisuals {
+    // Sol extérieur : teinte neutre proche du sol de la ville, sans ombres portées.
+    let outer_ground_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.32, 0.34, 0.30),
+        perceptual_roughness: 0.98,
+        ..default()
+    });
+    commands.spawn((
+        Name::new("Outer Ground"),
+        Mesh3d(meshes.add(super::to_mesh(outer_ground_mesh(data_bbox)))),
+        MeshMaterial3d(outer_ground_mat),
+        NotShadowCaster,
+    ));
+
+    // Bâtiments lointains : un seul mesh cube + un seul matériau partagés → Bevy les instancie.
+    if !horizon_boxes.is_empty() {
+        let box_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let box_mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.76, 0.72, 0.65),
+            perceptual_roughness: 0.95,
+            ..default()
+        });
+        let mut cells: HashMap<(i32, i32), Vec<&HorizonBox>> = HashMap::new();
+        for b in horizon_boxes {
+            let cx = (b.center[0] / HORIZON_CELL_SIZE).floor() as i32;
+            let cz = (b.center[1] / HORIZON_CELL_SIZE).floor() as i32;
+            cells.entry((cx, cz)).or_default().push(b);
+        }
+        for ((cx, cz), list) in cells {
+            let center = cell_center(cx, cz, HORIZON_CELL_SIZE);
+            commands
+                .spawn((
+                    Name::new(format!("Horizon Cell {cx},{cz}")),
+                    LodCell {
+                        center,
+                        kind: LodKind::Horizon,
+                        visible: true,
+                    },
+                    Transform::default(),
+                    Visibility::Visible,
+                ))
+                .with_children(|parent| {
+                    for b in list {
+                        parent.spawn((
+                            Mesh3d(box_mesh.clone()),
+                            MeshMaterial3d(box_mat.clone()),
+                            Transform::from_xyz(b.center[0], b.height * 0.5, b.center[1])
+                                .with_rotation(Quat::from_rotation_y(b.yaw))
+                                .with_scale(Vec3::new(b.size[0], b.height, b.size[1])),
+                            NotShadowCaster,
+                        ));
+                    }
+                });
+        }
+    }
+
+    let relief = relief_cfg.map(|cfg| {
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(cfg.color[0], cfg.color[1], cfg.color[2]),
+            unlit: true,
+            fog_enabled: false,
+            ..default()
+        });
+        commands.spawn((
+            Name::new("Horizon Relief"),
+            HorizonReliefTag,
+            Mesh3d(meshes.add(super::to_mesh(build_relief_mesh(cfg)))),
+            MeshMaterial3d(mat.clone()),
+            NotShadowCaster,
+        ));
+        (mat, cfg.color)
+    });
+
+    let lights_data = distant_lights_mesh(horizon_boxes);
+    let lights = (!lights_data.is_empty()).then(|| {
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba::BLACK),
+            unlit: true,
+            fog_enabled: false,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        commands.spawn((
+            Name::new("Distant Lights"),
+            DistantLights,
+            Mesh3d(meshes.add(super::to_mesh(lights_data))),
+            MeshMaterial3d(mat.clone()),
+            Visibility::Hidden,
+            NotShadowCaster,
+        ));
+        mat
+    });
+
+    HorizonVisuals { relief, lights }
+}
+
+/// Met à jour la visibilité des cellules LOD d'après la distance à la caméra et la qualité,
+/// avec 24 m d'hystérésis.
+pub fn update_lod_cells(
+    quality: Res<Quality>,
+    camera: Query<&Transform, With<Camera3d>>,
+    mut cells: Query<(&mut LodCell, &mut Visibility)>,
+) {
+    let Ok(cam) = camera.single() else { return };
+    let cam_xz = Vec2::new(cam.translation.x, cam.translation.z);
+    let building_dist = fog_end(*quality) + BUILDING_LOD_MARGIN;
+    let detail_dist = DETAIL_LOD_DIST.min(building_dist);
+    for (mut cell, mut vis) in &mut cells {
+        let limit = match cell.kind {
+            LodKind::Detail => detail_dist,
+            LodKind::Buildings | LodKind::Horizon => building_dist,
+        };
+        let dist = cam_xz.distance(cell.center);
+        let want = step_lod_hysteresis(cell.visible, dist, limit, LOD_HYSTERESIS);
+        if want != cell.visible {
+            cell.visible = want;
+            *vis = if want {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+        }
+    }
+}
+
+/// Cache le relief lointain en qualité Basse / Moyenne (brouillard plus proche), et le montre
+/// en Haute / Ultra.
+pub fn update_relief_visibility(
+    quality: Res<Quality>,
+    mut reliefs: Query<&mut Visibility, With<HorizonReliefTag>>,
+) {
+    let want = if hdr_on(*quality) {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    for mut v in &mut reliefs {
+        if *v != want {
+            *v = want;
+        }
+    }
+}
+
+/// Marqueur du ruban de relief (pour le masquer quand le brouillard est court).
+#[derive(Component)]
+pub struct HorizonReliefTag;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mapgen::city::HorizonRidge;
+
+    #[test]
+    fn hysteresis_prevents_oscillation_around_threshold() {
+        let show = 230.0;
+        let hyst = 24.0;
+        assert!(!step_lod_hysteresis(false, 235.0, show, hyst));
+        assert!(step_lod_hysteresis(false, 229.0, show, hyst));
+        assert!(step_lod_hysteresis(true, 235.0, show, hyst));
+        assert!(step_lod_hysteresis(true, 253.0, show, hyst));
+        assert!(!step_lod_hysteresis(true, 255.0, show, hyst));
+    }
+
+    #[test]
+    fn ridge_peaks_at_azimuth_and_drops_to_base_outside_span() {
+        let cfg = HorizonConfig {
+            distance: 1800.0,
+            base_height: 10.0,
+            color: [0.3; 3],
+            ridges: vec![HorizonRidge {
+                azimuth_deg: 90.0,
+                span_deg: 30.0,
+                height: 60.0,
+            }],
+        };
+        assert!((ridge_height_at(&cfg, 90.0_f32.to_radians()) - 70.0).abs() < 1e-4);
+        assert!((ridge_height_at(&cfg, 180.0_f32.to_radians()) - 10.0).abs() < 1e-4);
+        let mesh = build_relief_mesh(&cfg);
+        assert_eq!(mesh.triangle_count(), RELIEF_SEGMENTS * 2);
+    }
+
+    #[test]
+    fn distant_lights_only_emit_at_stride_with_crossed_quads() {
+        let boxes: Vec<HorizonBox> = (0..10)
+            .map(|i| HorizonBox {
+                center: [800.0 + i as f32 * 20.0, 0.0],
+                size: [10.0, 8.0],
+                yaw: 0.0,
+                height: 9.0,
+            })
+            .collect();
+        let mesh = distant_lights_mesh(&boxes);
+        // 10 boîtes avec stride 4 → indices 0, 4, 8 (3 lumières × 2 quads = 6 quads = 12 triangles).
+        assert_eq!(mesh.triangle_count(), 12);
+        assert_eq!(mesh.colors.len(), mesh.positions.len());
+    }
+}

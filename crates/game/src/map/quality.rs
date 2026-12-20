@@ -91,7 +91,8 @@ impl Quality {
 pub fn fog_end(q: Quality) -> f32 {
     match q {
         Quality::Low => 150.0,
-        Quality::Medium | Quality::High | Quality::Ultra => 220.0,
+        Quality::Medium => 220.0,
+        Quality::High | Quality::Ultra => 600.0,
     }
 }
 
@@ -155,9 +156,14 @@ const VOLUMETRIC_BOX: Vec3 = Vec3::new(400.0, 60.0, 400.0);
 #[derive(Component)]
 pub struct SunFogVolume;
 
-/// Plan lointain : juste après le brouillard, pour ne pas dessiner ce qu'on ne voit plus.
+/// Plan lointain : juste après le brouillard en Basse/Moyenne ; repoussé à 2,4 km en
+/// Haute/Ultra pour inclure le relief de l'horizon (les bâtiments restent bornés par les cellules LOD).
 pub fn far_plane(q: Quality) -> f32 {
-    fog_end(q) + FAR_MARGIN
+    if hdr_on(q) {
+        2400.0
+    } else {
+        fog_end(q) + FAR_MARGIN
+    }
 }
 
 /// Marqueur du soleil (lumière directionnelle).
@@ -338,6 +344,8 @@ mod tests {
     fn low_fog_is_closer_and_has_no_shadows() {
         assert_eq!(fog_end(Quality::Low), 150.0);
         assert_eq!(fog_end(Quality::Medium), 220.0);
+        assert_eq!(fog_end(Quality::High), 600.0);
+        assert_eq!(fog_end(Quality::Ultra), 600.0);
         assert!(!shadows_on(Quality::Low));
         for q in [Quality::Medium, Quality::High, Quality::Ultra] {
             assert!(shadows_on(q), "{q:?}");
@@ -385,7 +393,9 @@ mod tests {
     fn far_plane_is_just_past_fog() {
         for q in Quality::ALL {
             assert!(far_plane(q) > fog_end(q));
-            assert!(far_plane(q) < fog_end(q) * 1.2);
+            if !hdr_on(q) {
+                assert!(far_plane(q) < fog_end(q) * 1.2);
+            }
         }
     }
 }

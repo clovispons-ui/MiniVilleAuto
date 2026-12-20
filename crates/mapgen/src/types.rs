@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Version du format. À incrémenter à chaque changement de structure.
-pub const MAP_VERSION: u32 = 4;
+pub const MAP_VERSION: u32 = 5;
 
 /// Contenu complet du fichier de map.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -54,6 +54,23 @@ pub struct MapFile {
     pub footways: Vec<Vec<[f32; 2]>>,
     /// Espaces verts (pelouses, parcs, jardins…), anneaux ouverts comme `Building`.
     pub green: Vec<Area>,
+    /// Bâtiments lointains (anneau `horizon_bbox` hors `data_bbox`) en boîtes orientées
+    /// simplifiées (P66). Ajouté en fin de structure pour préserver le reste de la carte.
+    #[serde(default)]
+    pub horizon_buildings: Vec<HorizonBox>,
+}
+
+/// Boîte orientée simplifiée d'un bâtiment lointain (P66).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct HorizonBox {
+    /// Centre au sol `[x, z]` (m).
+    pub center: [f32; 2],
+    /// Dimensions `[largeur, longueur]` (m), dans le repère tourné de `yaw`.
+    pub size: [f32; 2],
+    /// Orientation autour de Y (rad).
+    pub yaw: f32,
+    /// Hauteur totale (m).
+    pub height: f32,
 }
 
 /// Un point d'intérêt OSM. Le nom n'est jamais exporté (enseignes réelles).

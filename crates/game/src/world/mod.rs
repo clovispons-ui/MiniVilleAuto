@@ -17,7 +17,9 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 
 use crate::core::{Pause, TimeOfDay};
-use crate::map::{FacadeMaterial, NightLit, Quality, Sun, fog_end, hdr_on};
+use crate::map::{
+    DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, fog_end, hdr_on,
+};
 pub use look::{LookSettings, vignette};
 pub use weather::{Weather, grip_factor};
 
@@ -119,6 +121,8 @@ fn apply_sky(
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
     mut fogs: Query<&mut DistanceFog>,
+    horizon: Option<Res<HorizonVisuals>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let s = sky::sky_at(tod.hours, weather.rain);
     let (mut tf, mut light) = sun.into_inner();
@@ -142,6 +146,14 @@ fn apply_sky(
             end,
         };
     }
+    // Relief en silhouette : teinte du profil fondue dans la brume du ciel (80 % ciel, 20 % relief).
+    if let Some((handle, base)) = horizon.as_ref().and_then(|h| h.relief.as_ref())
+        && let Some(mut m) = materials.get_mut(handle)
+    {
+        let day = 1.0 - s.night * 0.85;
+        let mix_c = [0, 1, 2].map(|i| s.sky[i] * 0.78 + base[i] * day * 0.22);
+        m.base_color = rgb(mix_c);
+    }
     ambience.night = s.night;
 }
 
@@ -149,8 +161,10 @@ fn apply_sky(
 fn apply_night(
     ambience: Res<Ambience>,
     lit: Option<Res<NightLit>>,
+    horizon: Option<Res<HorizonVisuals>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut walls: ResMut<Assets<FacadeMaterial>>,
+    mut distant_lights: Query<&mut Visibility, With<DistantLights>>,
     mut last: Local<f32>,
 ) {
     let Some(lit) = lit else { return };
@@ -172,6 +186,22 @@ fn apply_night(
     ] {
         if let Some(mut m) = materials.get_mut(handle) {
             m.emissive = color;
+        }
+    }
+    // Nuage de lumières lointaines : masqué de jour, allumé la nuit avec les lampadaires.
+    if let Some(handle) = horizon.as_ref().and_then(|h| h.lights.as_ref())
+        && let Some(mut m) = materials.get_mut(handle)
+    {
+        m.base_color = Color::LinearRgba(LinearRgba::gray(4.0 * on));
+    }
+    let vis = if on > 0.02 {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    for mut v in &mut distant_lights {
+        if *v != vis {
+            *v = vis;
         }
     }
 }

@@ -3,19 +3,23 @@
 #   - OSM (routes et repères) : Overpass, ou l'API principale d'OSM en secours ;
 #   - BD TOPO® de l'IGN (bâtiments et surfaces d'eau) via le WFS de la Géoplateforme.
 # Écrit aussi data/raw/SOURCES.md (date, URLs, licences, nombre d'objets).
-# À lancer rarement : les données sont commitées. Usage : tools/fetch_data.sh [ville]
-# La zone vient du profil assets/cities/<ville>.json (ville par défaut : celle de mapgen).
+# À lancer rarement : les données sont commitées. Usage : tools/fetch_data.sh [--horizon] [ville]
+# Sans --horizon : zone de données ; avec --horizon : anneau extérieur (`horizon_*.json`) seulement,
+# sans toucher aux fichiers de la zone de jeu.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 OUT=data/raw
 
-# Zone de données (zone jouable + marge, degrés WGS84), lue dans le profil de la ville.
+HORIZON=0
 CITY_ARGS=()
-[ $# -ge 1 ] && CITY_ARGS=(--city "$1")
-read -r W S E N < <(cargo run -q -p mapgen --release -- "${CITY_ARGS[@]}" --print-bbox) ||
-  { echo "ERREUR : profil de ville illisible" >&2; exit 1; }
-MID=$(awk -v w="$W" -v e="$E" 'BEGIN { printf "%.4f", (w + e) / 2 }') # longitude du centre, pour couper la zone en deux si besoin
+for arg in "$@"; do
+  if [ "$arg" = "--horizon" ]; then
+    HORIZON=1
+  else
+    CITY_ARGS=(--city "$arg")
+  fi
+done
 
 CURL=(curl -sS --connect-timeout 20 --max-time 300 --retry 4 --retry-delay 30 -A 'fetch_data.sh (curl)')
 
@@ -35,30 +39,57 @@ count() { tr -d ' \n' <"$1" | { grep -oE "$2" || true; } | wc -l; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# fetch_wfs_bbox <couche> <préfixe> <W> <S> <E> <N> <page_départ> : renvoie le prochain numéro de page.
+fetch_wfs_bbox() {
+  local layer="$1" prefix="$2" w="$3" s="$4" e="$5" n_lat="$6" page="$7"
+  local wfs="https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&COUNT=5000&SORTBY=cleabs&BBOX=$s,$w,$n_lat,$e,urn:ogc:def:crs:EPSG::4326&OUTPUTFORMAT=application/json"
+  local start=0 total=0 matched="" n f
+  while :; do
+    f=$(printf '%s/%s_%03d.json' "$tmp" "$prefix" "$page")
+    echo "WFS $layer ($w,$s,$e,$n_lat) : STARTINDEX=$start" >&2
+    "${CURL[@]}" -f -o "$f" "$wfs&TYPENAMES=BDTOPO_V3:$layer&STARTINDEX=$start"
+    is_json "$f" || die "$layer : la réponse n'est pas du JSON ($(head -c 200 "$f"))"
+    n=$(grep -oE '"numberReturned":[0-9]+' "$f" | cut -d: -f2) || die "$layer : numberReturned absent"
+    [ -n "$matched" ] || matched=$(grep -oE '"numberMatched":[0-9]+' "$f" | cut -d: -f2) || die "$layer : numberMatched absent"
+    total=$((total + n))
+    if [ "$n" -eq 0 ] && [ "$page" -gt 0 ]; then
+      rm "$f"
+      break
+    fi
+    page=$((page + 1))
+    [ "$n" -lt 5000 ] && break
+    start=$((start + 5000))
+  done
+  [ "$total" -eq "$matched" ] || die "$layer : $total objets reçus sur $matched annoncés"
+  echo "$page"
+}
+
+if [ "$HORIZON" -eq 1 ]; then
+  read -r HW HS HE HN DW DS DE DN < <(cargo run -q -p mapgen --release -- "${CITY_ARGS[@]}" --print-horizon-bbox) ||
+    die "horizon_bbox absente ou profil de ville illisible"
+  p=0
+  p=$(fetch_wfs_bbox batiment horizon_batiment "$HW" "$HS" "$DW" "$HN" "$p")
+  p=$(fetch_wfs_bbox batiment horizon_batiment "$DE" "$HS" "$HE" "$HN" "$p")
+  p=$(fetch_wfs_bbox batiment horizon_batiment "$DW" "$HS" "$DE" "$DS" "$p")
+  p=$(fetch_wfs_bbox batiment horizon_batiment "$DW" "$DN" "$DE" "$HN" "$p")
+  mkdir -p "$OUT"
+  rm -f "$OUT"/horizon_*.json
+  mv "$tmp"/horizon_*.json "$OUT"/
+  echo "OK : $p fichiers horizon écrits dans $OUT/ (fichiers de jeu inchangés)"
+  exit 0
+fi
+
+# Zone de données (zone jouable + marge, degrés WGS84), lue dans le profil de la ville.
+read -r W S E N < <(cargo run -q -p mapgen --release -- "${CITY_ARGS[@]}" --print-bbox) ||
+  die "profil de ville illisible"
+MID=$(awk -v w="$W" -v e="$E" 'BEGIN { printf "%.4f", (w + e) / 2 }') # longitude du centre, pour couper la zone en deux si besoin
+
 # --- BD TOPO (IGN) : WFS paginé. Attention, la BBOX est en lat,lon. ---
 WFS="https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&COUNT=5000&SORTBY=cleabs&BBOX=$S,$W,$N,$E,urn:ogc:def:crs:EPSG::4326&OUTPUTFORMAT=application/json"
 
 # fetch_wfs <couche> <préfixe> : pages <préfixe>_000.json, _001.json… jusqu'à une page de moins de 5000 objets.
 fetch_wfs() {
-  local start=0 page=0 total=0 matched="" n f
-  while :; do
-    f=$(printf '%s/%s_%03d.json' "$tmp" "$2" "$page")
-    echo "WFS $1 : STARTINDEX=$start"
-    "${CURL[@]}" -f -o "$f" "$WFS&TYPENAMES=BDTOPO_V3:$1&STARTINDEX=$start"
-    is_json "$f" || die "$1 : la réponse n'est pas du JSON ($(head -c 200 "$f"))"
-    n=$(grep -oE '"numberReturned":[0-9]+' "$f" | cut -d: -f2) || die "$1 : numberReturned absent"
-    [ -n "$matched" ] || matched=$(grep -oE '"numberMatched":[0-9]+' "$f" | cut -d: -f2) || die "$1 : numberMatched absent"
-    total=$((total + n))
-    if [ "$n" -eq 0 ] && [ "$page" -gt 0 ]; then
-      rm "$f" # page vide : le total était un multiple de 5000
-      break
-    fi
-    [ "$n" -lt 5000 ] && break
-    start=$((start + 5000))
-    page=$((page + 1))
-  done
-  # Protège contre une limite serveur plus petite que COUNT, qui tronquerait sans le dire.
-  [ "$total" -eq "$matched" ] || die "$1 : $total objets reçus sur $matched annoncés"
+  fetch_wfs_bbox "$1" "$2" "$W" "$S" "$E" "$N" 0 >/dev/null
 }
 
 fetch_wfs batiment bdtopo_batiment

@@ -50,6 +50,14 @@ fn main() {
         println!("{}", profile.print_bbox());
         return;
     }
+    if args.iter().any(|a| a == "--print-horizon-bbox") {
+        let Some(b) = profile.print_horizon_bbox() else {
+            eprintln!("ERREUR : horizon_bbox absent du profil {}", profile.id);
+            std::process::exit(1);
+        };
+        println!("{b}");
+        return;
+    }
     set_origin(profile.origin.lon, profile.origin.lat);
     let root = city::repo_root();
     let raw = root.join(&profile.raw_dir);
@@ -89,6 +97,12 @@ fn main() {
     let (spawn_label, police_label) = (label(spawn), label(police));
     let (spawn, police_station) = (spawn.pos, police.pos);
 
+    let known_ids: HashSet<String> = buildings.iter().map(|b| b.id.clone()).collect();
+    let horizon_buildings = profile
+        .horizon_bbox
+        .map(|hb| buildings::load_horizon_dir(&raw, &data_bbox, &rect(hb.array()), &known_ids))
+        .unwrap_or_default();
+
     let map = MapFile {
         version: MAP_VERSION,
         origin: [profile.origin.lon, profile.origin.lat],
@@ -113,6 +127,7 @@ fn main() {
         traffic_signals,
         footways: osm::lines(&elements, &data_bbox, osm::is_footway),
         green: osm::green_areas(&elements, &data_bbox),
+        horizon_buildings,
     };
 
     let json = serde_json::to_vec(&map).expect("sérialisation de la map");
@@ -165,6 +180,10 @@ fn main() {
         median(in_play.iter().map(|b| b.roof_h).collect())
     );
     println!("Sommets : {vertices} ({holes} cours intérieures)");
+    println!(
+        "Bâtiments lointains (horizon) : {}",
+        map.horizon_buildings.len()
+    );
     println!(
         "Fichier : {}, {:.2} Mo",
         profile.map_path(),
