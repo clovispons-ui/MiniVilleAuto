@@ -5,6 +5,7 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 
 use super::AudioSettings;
+use crate::combat::LifeCinematic;
 use crate::core::{AppState, PlayerMode, TimeOfDay};
 use crate::world::Weather;
 
@@ -78,6 +79,7 @@ fn set_levels(
     tod: Res<TimeOfDay>,
     weather: Res<Weather>,
     settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
     mut beds: Query<(&Bed, &mut Level, &mut AudioSink)>,
 ) {
     let playing = *state.get() == AppState::Playing;
@@ -97,7 +99,7 @@ fn set_levels(
         let target = if playing { target * inside } else { 0.0 };
         level.0 += (target - level.0) * k;
         sink.set_volume(Volume::Linear(
-            base * level.0 * settings.master.clamp(0.0, 1.0),
+            base * level.0 * settings.master.clamp(0.0, 1.0) * cinematic.0.audio_gain(),
         ));
     }
 }

@@ -17,6 +17,7 @@ use avian3d::prelude::{Collisions, ComputedMass, LinearVelocity};
 use bevy::audio::{AudioSinkPlayback, SpatialAudioSink, SpatialScale, Volume};
 use bevy::prelude::*;
 
+use crate::combat::LifeCinematic;
 use crate::core::{
     AppState, CrimeCommitted, DrivenBy, GameSet, Player, Police, Vehicle, VehicleInput,
 };
@@ -140,9 +141,13 @@ fn spatial() -> PlaybackSettings {
 }
 
 /// Les sons ponctuels (chocs, alarmes) prennent le volume général au démarrage.
-fn sync_global_volume(settings: Res<AudioSettings>, mut global: ResMut<GlobalVolume>) {
-    if settings.is_changed() {
-        global.volume = settings.volume(1.0);
+fn sync_global_volume(
+    settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
+    mut global: ResMut<GlobalVolume>,
+) {
+    if settings.is_changed() || cinematic.is_changed() {
+        global.volume = settings.volume(cinematic.0.audio_gain());
     }
 }
 
@@ -172,11 +177,12 @@ fn add_sirens(
 
 fn siren_volume(
     settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
     mut sirens: Query<&mut SpatialAudioSink, With<Siren>>,
 ) {
     let n = sirens.iter().count().max(1) as f32;
     for mut sink in &mut sirens {
-        sink.set_volume(settings.volume(SIRENS_TOTAL_VOLUME / n));
+        sink.set_volume(settings.volume(SIRENS_TOTAL_VOLUME / n * cinematic.0.audio_gain()));
     }
 }
 
@@ -203,6 +209,7 @@ fn engine(
     time: Res<Time>,
     state: Res<State<AppState>>,
     settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
     sounds: Res<Sounds>,
     tuning: Res<VehicleTuning>,
     player: Query<(Entity, &Transform), With<Player>>,
@@ -289,7 +296,9 @@ fn engine(
         sink.set_speed(sink.speed() + (target - sink.speed()) * k);
         let distance = transform.translation.distance(listener);
         let distance_gain = (1.0 - distance / 180.0).clamp(0.0, 1.0);
-        sink.set_volume(settings.volume(ENGINE_VOLUME * (0.7 + 0.3 * throttle) * distance_gain));
+        sink.set_volume(settings.volume(
+            ENGINE_VOLUME * (0.7 + 0.3 * throttle) * distance_gain * cinematic.0.audio_gain(),
+        ));
     }
 }
 
@@ -337,19 +346,24 @@ fn alarms(
     mut commands: Commands,
     time: Res<Time>,
     sounds: Res<Sounds>,
+    settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
     mut crimes: MessageReader<CrimeCommitted>,
-    mut running: Query<(Entity, &mut Alarm)>,
+    mut running: Query<(Entity, &mut Alarm, Option<&mut SpatialAudioSink>)>,
 ) {
     for crime in crimes.read().filter(|c| c.alarm) {
         commands.spawn((
             Name::new("Alarme"),
             Alarm(Timer::from_seconds(ALARM_SECONDS, TimerMode::Once)),
             AudioPlayer::new(sounds.alarm.clone()),
-            spatial().with_volume(Volume::Linear(ALARM_VOLUME)),
+            spatial().with_volume(settings.volume(ALARM_VOLUME * cinematic.0.audio_gain())),
             Transform::from_translation(crime.pos),
         ));
     }
-    for (e, mut alarm) in &mut running {
+    for (e, mut alarm, sink) in &mut running {
+        if let Some(mut sink) = sink {
+            sink.set_volume(settings.volume(ALARM_VOLUME * cinematic.0.audio_gain()));
+        }
         if alarm.0.tick(time.delta()).is_finished() {
             commands.entity(e).despawn();
         }

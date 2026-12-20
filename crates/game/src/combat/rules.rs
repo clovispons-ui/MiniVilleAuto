@@ -4,6 +4,109 @@
 pub const PLAYER_HP: f32 = 100.0;
 pub const PED_HP: f32 = 30.0;
 
+pub const LIFE_INTRO_SECS: f32 = 2.0;
+pub const LIFE_REVEAL_SECS: f32 = 2.0;
+pub const LIFE_HOLD_SECS: f32 = 6.0;
+pub const LIFE_RESPAWN_SECS: f32 = 2.5;
+pub const LIFE_RESPAWN_AT: f32 = LIFE_INTRO_SECS + LIFE_REVEAL_SECS + LIFE_HOLD_SECS;
+pub const LIFE_SEQUENCE_SECS: f32 = LIFE_RESPAWN_AT + LIFE_RESPAWN_SECS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifeOutcome {
+    Death,
+    Arrest,
+}
+
+impl LifeOutcome {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Death => "HORS SERVICE",
+            Self::Arrest => "ARRÊTÉ",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifeStage {
+    Intro,
+    Reveal,
+    Hold,
+    Respawn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LifeSequence {
+    outcome: Option<LifeOutcome>,
+    elapsed: f32,
+}
+
+impl Default for LifeSequence {
+    fn default() -> Self {
+        Self {
+            outcome: None,
+            elapsed: 0.0,
+        }
+    }
+}
+
+impl LifeSequence {
+    pub fn start(&mut self, outcome: LifeOutcome) {
+        self.outcome = Some(outcome);
+        self.elapsed = 0.0;
+    }
+
+    pub fn advance(&mut self, dt: f32) {
+        if self.outcome.is_some() {
+            self.elapsed = (self.elapsed + dt.max(0.0)).min(LIFE_SEQUENCE_SECS);
+            if self.elapsed >= LIFE_SEQUENCE_SECS {
+                self.outcome = None;
+                self.elapsed = 0.0;
+            }
+        }
+    }
+
+    pub fn outcome(self) -> Option<LifeOutcome> {
+        self.outcome
+    }
+
+    pub fn stage(self) -> Option<LifeStage> {
+        self.outcome?;
+        Some(if self.elapsed < LIFE_INTRO_SECS {
+            LifeStage::Intro
+        } else if self.elapsed < LIFE_INTRO_SECS + LIFE_REVEAL_SECS {
+            LifeStage::Reveal
+        } else if self.elapsed < LIFE_RESPAWN_AT {
+            LifeStage::Hold
+        } else {
+            LifeStage::Respawn
+        })
+    }
+
+    pub fn time_scale(self) -> f32 {
+        if self.outcome.is_none() {
+            1.0
+        } else if self.elapsed < LIFE_INTRO_SECS {
+            0.6
+        } else if self.elapsed < LIFE_INTRO_SECS + LIFE_REVEAL_SECS {
+            0.2
+        } else {
+            1.0
+        }
+    }
+
+    pub fn audio_gain(self) -> f32 {
+        if self.outcome.is_some() { 0.15 } else { 1.0 }
+    }
+
+    pub fn fade_alpha(self) -> f32 {
+        if self.outcome.is_some() && self.elapsed >= LIFE_RESPAWN_AT {
+            ((self.elapsed - LIFE_RESPAWN_AT) / LIFE_RESPAWN_SECS).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Les deux coups du joueur : dégâts, portée (m), demi-angle du cône d'attaque (rad), délai
 /// avant de pouvoir frapper à nouveau (s) et instant du coup dans l'animation (s).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -437,6 +540,29 @@ pub fn spread_dir(dir: [f32; 3], spread: f32, r1: f32, r2: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn life_sequence_uses_real_time_stages_and_ends_after_respawn() {
+        let mut sequence = LifeSequence::default();
+        assert_eq!(sequence.time_scale(), 1.0);
+        sequence.start(LifeOutcome::Arrest);
+        assert_eq!(sequence.stage(), Some(LifeStage::Intro));
+        assert_eq!(sequence.outcome().map(LifeOutcome::word), Some("ARRÊTÉ"));
+        assert_eq!(sequence.time_scale(), 0.6);
+        assert_eq!(sequence.audio_gain(), 0.15);
+
+        sequence.advance(LIFE_INTRO_SECS);
+        assert_eq!(sequence.stage(), Some(LifeStage::Reveal));
+        assert_eq!(sequence.time_scale(), 0.2);
+        sequence.advance(LIFE_REVEAL_SECS + LIFE_HOLD_SECS);
+        assert_eq!(sequence.stage(), Some(LifeStage::Respawn));
+        assert_eq!(sequence.fade_alpha(), 0.0);
+        sequence.advance(LIFE_RESPAWN_SECS / 2.0);
+        assert_eq!(sequence.fade_alpha(), 0.5);
+        sequence.advance(LIFE_RESPAWN_SECS / 2.0);
+        assert_eq!(sequence.stage(), None);
+        assert_eq!(sequence.audio_gain(), 1.0);
+    }
 
     #[test]
     fn reach_is_a_cone_in_front() {

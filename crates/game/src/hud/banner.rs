@@ -3,8 +3,8 @@
 
 use bevy::prelude::*;
 
+use crate::combat::{LifeCinematic, rules::LifeStage};
 use crate::core::{CarDelivered, PlayerBusted, SessionScore};
-use crate::police::{Arrest, BUST_FADE_SECS};
 use crate::session::DeliveryRefused;
 use crate::session::logic::format_money;
 
@@ -75,7 +75,7 @@ pub(super) fn spawn_banner(commands: &mut Commands) {
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 pub(super) fn update_banner(
     time: Res<Time>,
-    arrest: Res<Arrest>,
+    cinematic: Res<LifeCinematic>,
     score: Res<SessionScore>,
     mut busted: MessageReader<PlayerBusted>,
     mut delivered: MessageReader<CarDelivered>,
@@ -86,9 +86,29 @@ pub(super) fn update_banner(
     mut banner: Single<(&mut Text, &mut TextColor, &mut Visibility), With<Banner>>,
 ) {
     let dt = time.delta_secs();
-    let shown = if busted.read().count() > 0 {
+    let busted_now = busted.read().count() > 0;
+    let life_banner = if cinematic.0.outcome().is_some_and(|o| {
+        o == crate::combat::rules::LifeOutcome::Arrest
+            && matches!(
+                cinematic.0.stage(),
+                Some(LifeStage::Reveal | LifeStage::Hold | LifeStage::Respawn)
+            )
+    }) {
+        Some((
+            crate::combat::rules::LifeOutcome::Arrest.word().to_string(),
+            BUSTED_COLOR,
+        ))
+    } else {
+        None
+    };
+    let shown = if let Some(message) = life_banner {
+        Some(message)
+    } else if busted_now {
         state.fade_in = FADE_IN_SECS;
-        Some(("ARRÊTÉ".to_string(), BUSTED_COLOR))
+        Some((
+            crate::combat::rules::LifeOutcome::Arrest.word().to_string(),
+            BUSTED_COLOR,
+        ))
     } else if let Some(d) = delivered.read().last() {
         Some((format!("+{} €", format_money(d.value)), LOOT_COLOR))
     } else if refused.read().count() > 0 {
@@ -116,9 +136,10 @@ pub(super) fn update_banner(
     } else {
         Visibility::Hidden
     });
-    let alpha = match arrest.0 {
-        Some(left) => 1.0 - left / BUST_FADE_SECS,
-        None => state.fade_in / FADE_IN_SECS,
+    let alpha = if cinematic.0.outcome().is_some() {
+        cinematic.0.fade_alpha()
+    } else {
+        state.fade_in / FADE_IN_SECS
     };
     fade.set_if_neq(BackgroundColor(
         Color::BLACK.with_alpha(alpha.clamp(0.0, 1.0)),

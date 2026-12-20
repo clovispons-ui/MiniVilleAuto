@@ -14,6 +14,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use mapgen::parking::{ParkingSpot, overlaps_building};
 
+use crate::combat::{LifeCinematic, rules::LifeOutcome};
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Player,
     PlayerBusted, Police, RoadGraph, VehicleHealth, VehicleInput, WantedLevel,
@@ -53,8 +54,6 @@ const BRAKE_LOOKAHEAD: f32 = 10.0;
 const DIRECT_RANGE: f32 = 40.0;
 const LEAD_SECS: f32 = 0.5;
 
-/// Fondu au noir entre l'arrestation et la réapparition au commissariat (s).
-pub const BUST_FADE_SECS: f32 = 1.0;
 /// Une police bloquée depuis plus de `TELEPORT_AFTER` (s) et hors de vue saute plus loin sur
 /// son chemin.
 const TELEPORT_AFTER: f32 = 10.0;
@@ -581,13 +580,14 @@ fn chase(
     }
 }
 
-/// Arrestation (règles : `rules::arrest_step`) : lance un fondu au noir de `BUST_FADE_SECS`,
-/// puis supprime les polices, remet les étoiles à 0 et envoie `PlayerBusted`.
+/// Arrestation (règles : `rules::arrest_step`) : lance la séquence cinématique, puis supprime les
+/// polices, remet les étoiles à 0 et envoie `PlayerBusted`.
 #[allow(clippy::too_many_arguments)]
 fn arrest(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     mut state: ResMut<Arrest>,
+    mut cinematic: ResMut<LifeCinematic>,
     mut wanted: ResMut<WantedLevel>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
@@ -625,7 +625,8 @@ fn arrest(
     *timer = t;
     if caught {
         *timer = 0.0;
-        state.0 = Some(BUST_FADE_SECS);
+        state.0 = Some(crate::combat::rules::LIFE_SEQUENCE_SECS);
+        cinematic.0.start(LifeOutcome::Arrest);
         info!("arrestation ({:.1} m de la police)", cop_dist);
     }
 }
@@ -840,8 +841,8 @@ mod tests {
         crimes
     }
 
-    /// À pied à 3 m d'une police avec 1 étoile : fondu de 1 s, puis `PlayerBusted`, étoiles à 0
-    /// et police supprimée.
+    /// À pied près d'une police : la séquence de 12,5 s précède `PlayerBusted` et le retour au
+    /// commissariat.
     #[test]
     fn busted_on_foot_after_fade() {
         let mut app = App::new();
@@ -854,6 +855,7 @@ mod tests {
                 ..default()
             })
             .init_resource::<Arrest>()
+            .init_resource::<LifeCinematic>()
             .add_message::<PlayerBusted>()
             .add_systems(Update, arrest);
         let world = app.world_mut();
@@ -871,12 +873,7 @@ mod tests {
         app.update();
         assert!(app.world().resource::<Arrest>().0.is_some(), "fondu lancé");
         let mut total = 0;
-        for _ in 0..8 {
-            app.update();
-            total += busted(&mut app);
-        }
-        assert_eq!(total, 0, "pas avant la fin du fondu");
-        for _ in 0..4 {
+        for _ in 0..130 {
             app.update();
             total += busted(&mut app);
         }

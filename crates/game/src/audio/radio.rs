@@ -6,6 +6,7 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 
 use super::AudioSettings;
+use crate::combat::LifeCinematic;
 use crate::core::{AppState, GameRng, GameSet, PlayerMode};
 use crate::input::Action;
 
@@ -199,6 +200,7 @@ fn play(
     mode: Res<State<PlayerMode>>,
     state: Res<State<AppState>>,
     settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
     mut rng: ResMut<GameRng>,
     mut radio: ResMut<Radio>,
     mut players: Query<(Entity, &RadioPlayer, Option<&mut AudioSink>)>,
@@ -211,7 +213,7 @@ fn play(
         }
         return;
     };
-    let level = RADIO_VOLUME * settings.master.clamp(0.0, 1.0);
+    let level = RADIO_VOLUME * settings.master.clamp(0.0, 1.0) * cinematic.0.audio_gain();
     if let Ok((_, player, sink)) = players.single_mut() {
         if let Some(mut sink) = sink {
             sink.set_volume(Volume::Linear(level * player.gain));

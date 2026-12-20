@@ -21,7 +21,7 @@ pub(crate) mod shops;
 
 pub use horizon::{DistantLights, HorizonVisuals, update_lod_cells};
 pub use quality::{Quality, Sun, fog_end, hdr_on};
-use quality::{apply_quality, follow_camera, spawn_lights};
+use quality::{apply_quality, follow_camera, spawn_lights, sync_life_grading};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -111,7 +111,15 @@ impl Plugin for MapPlugin {
         app.init_resource::<Quality>()
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
-            .add_systems(Update, (apply_quality, follow_camera, update_lenses))
+            .add_systems(
+                Update,
+                (
+                    apply_quality,
+                    follow_camera,
+                    sync_life_grading,
+                    update_lenses,
+                ),
+            )
             .add_systems(
                 PostUpdate,
                 (horizon::update_lod_cells, horizon::update_relief_visibility)

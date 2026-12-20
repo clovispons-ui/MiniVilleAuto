@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::view::{ColorGrading, Msaa, Tonemapping};
 
+use crate::combat::LifeCinematic;
 use crate::world::{LookSettings, vignette};
 
 /// Couleur du ciel et du brouillard (nuit tombante, bleu-gris).
@@ -321,6 +322,23 @@ pub fn apply_quality(
             cam.insert(ContrastAdaptiveSharpening::default());
         } else {
             cam.remove::<ContrastAdaptiveSharpening>();
+        }
+    }
+}
+
+/// La mort et l'arrestation passent en noir et blanc via l'étalonnage global existant.
+pub fn sync_life_grading(
+    cinematic: Res<LifeCinematic>,
+    mut cameras: Query<&mut ColorGrading, With<Camera3d>>,
+) {
+    let saturation = if cinematic.0.outcome().is_some() {
+        0.0
+    } else {
+        1.0
+    };
+    for mut grading in &mut cameras {
+        if grading.global.post_saturation != saturation {
+            grading.global.post_saturation = saturation;
         }
     }
 }

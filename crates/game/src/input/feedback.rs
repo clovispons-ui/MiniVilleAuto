@@ -17,6 +17,7 @@ use super::remote::{Link, Remote};
 use crate::combat::GunShot;
 use crate::combat::guns::Equipped;
 use crate::combat::rules::WEAPONS;
+use crate::combat::{LifeCinematic, rules::LifeOutcome};
 use crate::core::{
     AppState, Damage, DrivenBy, Health, Pause, Player, PlayerAction, PlayerMode, Pose, Traffic,
     Vehicle, VehicleCrash, WantedLevel,
@@ -264,6 +265,7 @@ pub struct Snapshot<'w, 's> {
     pause: Option<Res<'w, State<Pause>>>,
     mode: Res<'w, State<PlayerMode>>,
     action: Res<'w, PlayerAction>,
+    life: Res<'w, LifeCinematic>,
     wanted: Res<'w, WantedLevel>,
     equipped: Res<'w, Equipped>,
     gear: Res<'w, Gear>,
@@ -277,7 +279,8 @@ impl Snapshot<'_, '_> {
             .pause
             .as_ref()
             .is_some_and(|p| *p.get() == Pause::Paused);
-        let dead = self.action.pose == Pose::Down;
+        let outcome = self.life.0.outcome();
+        let dead = self.action.pose == Pose::Down || outcome.is_some();
         let driving = *self.mode.get() == PlayerMode::Driving;
         let mut s = PhoneState {
             mode: mode_name(*self.app.get(), paused, dead, driving),
@@ -293,7 +296,7 @@ impl Snapshot<'_, '_> {
         s.hpmax = Some(health.max.round() as u32);
         s.stars = Some(self.wanted.stars);
         if dead {
-            s.word = Some(DEAD_WORD);
+            s.word = Some(outcome.map(LifeOutcome::word).unwrap_or(DEAD_WORD));
         } else if driving {
             let own = self.cars.iter().find(|c| c.3.is_some_and(|d| d.0 == me));
             let speed = own.map_or(0.0, |c| c.2.length());

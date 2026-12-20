@@ -83,13 +83,13 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P73 | Conduite v3 | mergé (20/12/2026) — aucun test/build/clippy/jeu/banc lancé à la demande de l'humain |
 | P74 | Monter en voiture, mis en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P75 | HUD v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
-| P76 | Mort et arrestation mises en scène | à faire |
+| P76 | Mort et arrestation mises en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P77 | Titre, pause et chargement | à faire |
 | P78 | Trafic, piétons et police v2 | à faire |
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 75/80 (Avancement — projet : 93,75 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 76/80 (Avancement — projet : 95 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) en cours. M15 (ville plus vivante, P78 et P79) suit. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2300,3 +2300,15 @@ Branche `p75-hud-v2`, mergée sur `main` en fast-forward.
 
 ### Limites et validation
 - À la demande de l'humain, aucun cargo check, build, clippy, test, banc ou lancement du jeu n'a été exécuté. `cargo fmt --all` et `git diff --check` ont été lancés; la compilation et le rendu en 1080p/4K restent à valider par l'humain.
+
+## P76 — Mort et arrestation mises en scène
+
+Branche `p76-mort-arrestation`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Séquence pure** (`combat/rules.rs`) : machine à états de 12,5 s — ralenti à 0,6 puis 0,2 pendant 2 s chacun, affichage du mot pendant 6 s, fondu final de 2,5 s; mots centralisés « HORS SERVICE » et « ARRÊTÉ ». Un test unitaire couvre les étapes et les bornes, non exécuté.
+- **Mort et arrestation** (`combat/`, `police/`) : retour à l'hôpital au début du fondu final; arrestation après la séquence complète, puis retour au commissariat existant. Les commandes restent bloquées pendant l'arrestation.
+- **Image, audio et téléphone** (`map/quality.rs`, `map/mod.rs`, `audio/`, `hud/`, `input/feedback.rs`) : saturation globale ramenée à zéro sans nouvelle passe; volume réduit à 15 % pour les effets futurs et les boucles présentes; le téléphone reçoit le même mot que le bandeau.
+
+### Limites et validation
+- À la demande de l'humain, aucun cargo check, build, clippy, test, banc ou lancement du jeu n'a été exécuté. Seuls `cargo fmt --all` et `git diff --check` ont été lancés; la compilation, les effets visuels/sonores et les lieux de réapparition restent à valider par l'humain.

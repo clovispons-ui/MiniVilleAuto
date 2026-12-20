@@ -17,7 +17,7 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameSet, Health, MapData, Money, Player,
-    PlayerAction, PlayerMode, Pose, Vehicle, VehicleCrash, WantedLevel,
+    PlayerAction, PlayerBusted, PlayerMode, Pose, Vehicle, VehicleCrash, WantedLevel,
 };
 use crate::input::Action;
 use crate::interior::Inside;
@@ -25,10 +25,6 @@ use crate::player::OrbitCamera;
 use crate::session::estate::Gear;
 use rules::{Blow, KICK, MEDKIT_HEAL, PLAYER_HP, PUNCH, SNACK_HEAL};
 
-/// Durées de la mort (s, temps réel) : à terre, début du fondu, réapparition, fin du fondu.
-const FADE_START: f32 = 1.6;
-const RESPAWN_AT: f32 = 2.4;
-const DEATH_END: f32 = 3.3;
 /// On ne se fait pas écraser en voiture à pied à moins de cette distance du centre (m).
 const CAR_HIT_RADIUS: f32 = 1.4;
 
@@ -45,6 +41,9 @@ struct Swing {
 /// Mort en cours : secondes depuis la chute (`None` : en vie).
 #[derive(Resource, Default, Debug)]
 struct Death(Option<f32>);
+
+#[derive(Resource, Default)]
+pub(crate) struct LifeCinematic(pub rules::LifeSequence);
 
 #[derive(Component)]
 struct DeathBanner;
@@ -66,7 +65,14 @@ impl Plugin for CombatPlugin {
         app.add_message::<GunShot>()
             .init_resource::<Swing>()
             .init_resource::<Death>()
+            .init_resource::<LifeCinematic>()
             .add_systems(OnEnter(AppState::Playing), (reset, spawn_death_ui))
+            .add_systems(
+                Update,
+                update_life_cinematic
+                    .in_set(GameSet::Ui)
+                    .run_if(in_state(AppState::Playing)),
+            )
             .add_systems(
                 Update,
                 (give_health, start_swing, use_items)
@@ -93,14 +99,35 @@ impl Plugin for CombatPlugin {
 fn reset(
     mut swing: ResMut<Swing>,
     mut death: ResMut<Death>,
+    mut cinematic: ResMut<LifeCinematic>,
     mut action: ResMut<PlayerAction>,
+    mut virtual_time: ResMut<Time<Virtual>>,
     mut health: Query<&mut Health, With<Player>>,
 ) {
     *swing = Swing::default();
     *death = Death::default();
+    *cinematic = LifeCinematic::default();
     *action = PlayerAction::default();
+    virtual_time.set_relative_speed(1.0);
     for mut h in &mut health {
         *h = Health::full(PLAYER_HP);
+    }
+}
+
+fn update_life_cinematic(
+    time: Res<Time<Real>>,
+    mut cinematic: ResMut<LifeCinematic>,
+    mut virtual_time: ResMut<Time<Virtual>>,
+    mut action: ResMut<PlayerAction>,
+    mut busted: MessageReader<PlayerBusted>,
+) {
+    cinematic.0.advance(time.delta_secs());
+    virtual_time.set_relative_speed(cinematic.0.time_scale());
+    let busted_now = busted.read().count() > 0;
+    if cinematic.0.outcome() == Some(rules::LifeOutcome::Arrest) && !busted_now {
+        action.pose = Pose::Down;
+    } else if busted_now {
+        action.pose = Pose::Free;
     }
 }
 
@@ -308,6 +335,7 @@ fn car_hits_player(
 fn check_death(
     mut commands: Commands,
     mut death: ResMut<Death>,
+    mut cinematic: ResMut<LifeCinematic>,
     mut action: ResMut<PlayerAction>,
     mut swing: ResMut<Swing>,
     mut mode: ResMut<NextState<PlayerMode>>,
@@ -318,6 +346,7 @@ fn check_death(
         return;
     }
     death.0 = Some(0.0);
+    cinematic.0.start(rules::LifeOutcome::Death);
     swing.blow = None;
     action.pose = Pose::Down;
     if let Some((car, _, tf)) = cars.iter().find(|(_, d, _)| d.0 == player.0) {
@@ -360,9 +389,13 @@ fn run_death(
         return;
     };
     let t = t + time.delta_secs();
-    banner.set_if_neq(Visibility::Inherited);
+    banner.set_if_neq(if t >= rules::LIFE_INTRO_SECS {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
     player.3.0 = Vec3::ZERO;
-    if t >= RESPAWN_AT && player.0.hp <= 0.0 {
+    if t >= rules::LIFE_RESPAWN_AT && player.0.hp <= 0.0 {
         let [x, z] = map.hospital;
         let y = player.1.translation.y;
         player.1.translation = Vec3::new(x, y, z);
@@ -370,18 +403,13 @@ fn run_death(
         *player.0 = Health::full(PLAYER_HP);
         money.0 -= rules::hospital_fee(money.0);
         *wanted = WantedLevel::default();
+    }
+    let alpha = ((t - rules::LIFE_RESPAWN_AT) / rules::LIFE_RESPAWN_SECS).clamp(0.0, 1.0);
+    fade.set_if_neq(BackgroundColor(Color::BLACK.with_alpha(alpha)));
+    if t >= rules::LIFE_SEQUENCE_SECS {
         action.pose = Pose::Free;
     }
-    let alpha = if t < RESPAWN_AT {
-        ((t - FADE_START) / (RESPAWN_AT - FADE_START)).clamp(0.0, 1.0)
-    } else {
-        (1.0 - (t - RESPAWN_AT) / (DEATH_END - RESPAWN_AT)).clamp(0.0, 1.0)
-    };
-    fade.set_if_neq(BackgroundColor(Color::BLACK.with_alpha(alpha)));
-    if t >= RESPAWN_AT {
-        banner.set_if_neq(Visibility::Hidden);
-    }
-    death.0 = (t < DEATH_END).then_some(t);
+    death.0 = (t < rules::LIFE_SEQUENCE_SECS).then_some(t);
 }
 
 #[cfg(test)]
@@ -412,6 +440,7 @@ mod tests {
             .init_resource::<NextState<PlayerMode>>()
             .init_resource::<Swing>()
             .init_resource::<Death>()
+            .init_resource::<LifeCinematic>()
             .init_resource::<PlayerAction>()
             .insert_resource(Money(1000))
             .insert_resource(WantedLevel {
@@ -442,7 +471,7 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<PlayerAction>().pose, Pose::Down);
         assert!(app.world().resource::<Death>().0.is_some());
-        for _ in 0..40 {
+        for _ in 0..135 {
             app.update();
         }
         let tf = app.world().get::<Transform>(player).expect("tf");
