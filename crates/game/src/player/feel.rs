@@ -1,19 +1,23 @@
-//! Caméra en voiture (P32) : champ de vision qui s'élargit avec la vitesse, tremblement aux chocs.
+//! Sensations de caméra (P32, P69) : FOV dynamique et tremblement aux chocs.
 
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::PI;
 
 use avian3d::prelude::LinearVelocity;
 use bevy::prelude::*;
 
 use super::DrivenCar;
-use crate::core::VehicleCrash;
+use super::logic::critically_damped;
+use crate::core::{PlayerAction, VehicleCrash};
+use crate::input::Axes;
 
-/// Champ de vision de base (celui de Bevy) et gain maximal à pleine vitesse (rad).
-const BASE_FOV: f32 = FRAC_PI_4;
-const FOV_GAIN: f32 = 0.22;
-/// Vitesse (m/s) du gain maximal, et rapidité du lissage (1/s).
+/// FOV à pied et en visée, puis base voiture et élargissement maximal en virage (rad).
+const FOOT_FOV: f32 = 58.0 * PI / 180.0;
+const AIM_FOV: f32 = 46.0 * PI / 180.0;
+const BASE_FOV: f32 = 57.0 * PI / 180.0;
+const FOV_GAIN: f32 = 7.0 * PI / 180.0;
+/// Vitesse à laquelle le braquage produit le FOV maximal (m/s) et pulsation du ressort.
 const FOV_FULL_SPEED: f32 = 25.0;
-const FOV_RATE: f32 = 4.0;
+const FOV_SPRING_OMEGA: f32 = 9.0;
 /// Tremblement : choc (m/s) qui donne le tremblement maximal, décroissance (1/s), amplitude (m).
 const SHAKE_FULL_DV: f32 = 18.0;
 const SHAKE_DECAY: f32 = 1.8;
@@ -24,11 +28,13 @@ const SHAKE_ROLL: f32 = 0.03;
 #[derive(Resource, Default)]
 pub(super) struct CameraShake {
     trauma: f32,
+    fov_velocity: f32,
 }
 
-/// Champ de vision cible pour une vitesse (m/s) : base à l'arrêt, plus large en roulant vite.
-pub fn fov_for_speed(speed: f32) -> f32 {
-    BASE_FOV + FOV_GAIN * (speed.abs() / FOV_FULL_SPEED).clamp(0.0, 1.0)
+/// Champ de vision voiture : 57° de base, jusqu'à 7° de plus en virage à vitesse élevée.
+pub fn fov_for_speed(speed: f32, steering: f32) -> f32 {
+    BASE_FOV
+        + FOV_GAIN * (speed.abs() / FOV_FULL_SPEED).clamp(0.0, 1.0) * steering.abs().clamp(0.0, 1.0)
 }
 
 /// Décalage `(x, y, roulis)` de la caméra pour une intensité `trauma` et un temps `t` (s) :
@@ -44,6 +50,8 @@ pub fn shake_offset(trauma: f32, t: f32) -> (f32, f32, f32) {
 
 pub(super) fn camera_feel(
     time: Res<Time>,
+    axes: Res<Axes>,
+    action: Res<PlayerAction>,
     mut crashes: MessageReader<VehicleCrash>,
     mut shake: ResMut<CameraShake>,
     car: Query<&LinearVelocity, DrivenCar>,
@@ -56,8 +64,13 @@ pub(super) fn camera_feel(
     shake.trauma = (shake.trauma - SHAKE_DECAY * dt).max(0.0);
     let (tf, projection) = &mut *cam;
     if let Projection::Perspective(p) = &mut **projection {
-        let target = car.single().map_or(BASE_FOV, |v| fov_for_speed(v.length()));
-        p.fov += (target - p.fov) * (1.0 - (-FOV_RATE * dt).exp());
+        let target = match car.single() {
+            Ok(velocity) => fov_for_speed(velocity.length(), axes.steer),
+            Err(_) if action.aiming => AIM_FOV,
+            Err(_) => FOOT_FOV,
+        };
+        (p.fov, shake.fov_velocity) =
+            critically_damped(p.fov, shake.fov_velocity, target, FOV_SPRING_OMEGA, dt);
     }
     if shake.trauma > 0.0 {
         let (x, y, roll) = shake_offset(shake.trauma, time.elapsed_secs());
@@ -72,12 +85,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fov_widens_with_speed_and_is_bounded() {
-        assert_eq!(fov_for_speed(0.0), BASE_FOV);
-        assert!(fov_for_speed(10.0) > BASE_FOV);
-        assert!(fov_for_speed(25.0) > fov_for_speed(10.0));
-        assert_eq!(fov_for_speed(500.0), BASE_FOV + FOV_GAIN);
-        assert_eq!(fov_for_speed(-25.0), fov_for_speed(25.0));
+    fn fov_widens_only_for_a_fast_turn_and_is_bounded() {
+        assert_eq!(fov_for_speed(0.0, 1.0), BASE_FOV);
+        assert_eq!(fov_for_speed(25.0, 0.0), BASE_FOV);
+        assert!(fov_for_speed(10.0, 1.0) > BASE_FOV);
+        assert_eq!(fov_for_speed(500.0, 1.0), BASE_FOV + FOV_GAIN);
+        assert_eq!(fov_for_speed(-25.0, 1.0), fov_for_speed(25.0, -1.0));
     }
 
     #[test]

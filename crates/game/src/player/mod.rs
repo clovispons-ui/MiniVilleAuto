@@ -15,7 +15,8 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
 use bevy::{app::AnimationSystems, transform::TransformSystems};
 use logic::{
-    Gait, ease_angle, gait_for_speed, orbit_position, playback_rate, spring_dist, walk_velocity,
+    Gait, critically_damped, critically_damped_angle, critically_damped_vec3, ease_angle,
+    gait_for_speed, orbit_position, playback_rate, walk_velocity,
 };
 
 use crate::core::{
@@ -46,22 +47,30 @@ const EXIT_SIDE: f32 = 1.6;
 // Caméra.
 const CAM_DIST_FOOT: f32 = 4.0;
 const CAM_DIST_CAR: f32 = 7.0;
-/// Caméra de visée (P42) : plus près, et décalée par-dessus l'épaule droite (m).
-const CAM_DIST_AIM: f32 = 2.4;
-const AIM_SHIFT: f32 = 0.7;
+/// Écart de distance sous accélération ou freinage (m).
+const CAM_DIST_ACCEL: f32 = 0.3;
+const CAM_DIST_BRAKE: f32 = 0.5;
+/// Caméra de visée (P69), décalée par-dessus l'épaule droite (m).
+const CAM_DIST_AIM: f32 = 2.3;
+const FOOT_SHIFT: f32 = 0.55;
+const AIM_SHIFT: f32 = 0.9;
 const CAM_FOCUS_UP: f32 = 1.2;
-const CAM_FOLLOW: f32 = 10.0;
 const CAM_SENSITIVITY: f32 = 0.0025;
 const PITCH_MIN: f32 = -0.1;
 const PITCH_MAX: f32 = 1.2;
-/// En voiture, sans mouvement de souris, le lacet revient derrière la voiture à cette vivacité (1/s).
-const CAM_RECENTER: f32 = 2.0;
-/// Anti-murs : rayon de la sphère lancée, marge laissée devant le mur, distance minimale,
-/// vivacité du retour quand la voie se libère (1/s).
+/// Pulsations des ressorts de suivi, de recentrage et de contournement (rad/s).
+const CAM_SPRING_OMEGA: f32 = 10.0;
+const CAM_RECENTER_OMEGA: f32 = 8.0;
+const CAM_WALL_OMEGA: f32 = 8.0;
+const CAM_RECENTER_DELAY: f32 = 1.0;
+/// Anti-murs : rayon de la sphère lancée, marge laissée devant le mur et distance minimale.
 const CAM_PROBE_RADIUS: f32 = 0.2;
 const CAM_WALL_MARGIN: f32 = 0.1;
 const CAM_MIN_DIST: f32 = 0.5;
-const CAM_OUT_RATE: f32 = 2.0;
+const CAM_WALL_SWEEP: [f32; 5] = [-0.8, -0.4, 0.0, 0.4, 0.8];
+const CAM_WALL_ANGLE_COST: f32 = 0.25;
+/// Position des yeux du conducteur, dans le repère local de la voiture.
+const DRIVER_EYE: Vec3 = Vec3::new(0.37, 0.84, -0.6);
 /// Hauteur native des personnages Quaternius, mesurée des pieds au sommet du crâne.
 const MODEL_UNITS: f32 = 1.81;
 const MODEL_SCALE: f32 = HEIGHT / MODEL_UNITS;
@@ -94,7 +103,23 @@ pub(crate) struct OrbitCamera {
     dist: f32,
     /// Distance réelle après l'anti-murs (≤ `dist`).
     boom: f32,
+    boom_velocity: f32,
     focus: Vec3,
+    focus_velocity: Vec3,
+    dist_velocity: f32,
+    yaw_velocity: f32,
+    wall_offset: f32,
+    wall_offset_velocity: f32,
+    look_idle: f32,
+    view: CameraView,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+enum CameraView {
+    #[default]
+    ThirdPerson,
+    FirstPerson,
+    Rear,
 }
 
 impl Default for OrbitCamera {
@@ -104,7 +129,15 @@ impl Default for OrbitCamera {
             pitch: 0.35,
             dist: CAM_DIST_FOOT,
             boom: CAM_DIST_FOOT,
+            boom_velocity: 0.0,
             focus: Vec3::ZERO,
+            focus_velocity: Vec3::ZERO,
+            dist_velocity: 0.0,
+            yaw_velocity: 0.0,
+            wall_offset: 0.0,
+            wall_offset_velocity: 0.0,
+            look_idle: 0.0,
+            view: CameraView::ThirdPerson,
         }
     }
 }
@@ -262,7 +295,17 @@ fn spawn_player(
     let pos = Vec3::new(x, HEIGHT / 2.0, z);
     // La caméra regarde dans le sens de la route (lacet de -Z vers (dx, dz)).
     cam.yaw = (-dx).atan2(-dz);
+    cam.dist = CAM_DIST_FOOT;
+    cam.boom = CAM_DIST_FOOT;
     cam.focus = pos;
+    cam.focus_velocity = Vec3::ZERO;
+    cam.dist_velocity = 0.0;
+    cam.boom_velocity = 0.0;
+    cam.yaw_velocity = 0.0;
+    cam.wall_offset = 0.0;
+    cam.wall_offset_velocity = 0.0;
+    cam.look_idle = 0.0;
+    cam.view = CameraView::ThirdPerson;
     commands.insert_resource(PlayerAnims {
         graph: characters.graph.clone(),
         nodes: [
@@ -299,6 +342,7 @@ fn spawn_player(
             pose: Pose::Free,
             two_handed: false,
         },
+        Visibility::Inherited,
         WorldAssetRoot(characters.male.clone()),
         model_transform(yaw),
     );
@@ -797,25 +841,55 @@ fn on_busted(
     next.set(PlayerMode::OnFoot);
     let look = (station - at).normalize_or(Vec2::NEG_Y);
     cam.yaw = (-look.x).atan2(-look.y);
+    cam.dist = CAM_DIST_FOOT;
+    cam.boom = CAM_DIST_FOOT;
     cam.focus = pos;
+    cam.focus_velocity = Vec3::ZERO;
+    cam.dist_velocity = 0.0;
+    cam.boom_velocity = 0.0;
+    cam.yaw_velocity = 0.0;
+    cam.wall_offset = 0.0;
+    cam.wall_offset_velocity = 0.0;
+    cam.look_idle = 0.0;
 }
 
-/// Caméra à la souris autour du joueur (ou de la voiture conduite), suivi lissé.
+/// Caméra orbitale, première personne, vue arrière et contournement des murs.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn orbit_camera(
     time: Res<Time>,
     axes: Res<Axes>,
     sensitivity: Res<MouseSensitivity>,
     cursor: Single<&CursorOptions>,
+    keys: Res<ButtonInput<Action>>,
+    mode: Res<State<PlayerMode>>,
     mut orbit: ResMut<OrbitCamera>,
     action: Res<PlayerAction>,
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
+    mut avatar: Single<&mut Visibility, With<PlayerModel>>,
     car: Query<&Transform, DrivenCar>,
     mut cam: Single<&mut Transform, With<Camera3d>>,
     spatial: SpatialQuery,
     boundaries: Query<Entity, With<crate::map::Boundary>>,
 ) {
     let dt = time.delta_secs();
+    if keys.just_pressed(Action::View) {
+        orbit.view = match (*mode.get(), orbit.view) {
+            (PlayerMode::OnFoot, CameraView::FirstPerson) => CameraView::ThirdPerson,
+            (PlayerMode::OnFoot, _) => CameraView::FirstPerson,
+            (PlayerMode::Driving, CameraView::ThirdPerson) => CameraView::FirstPerson,
+            (PlayerMode::Driving, CameraView::FirstPerson) => CameraView::Rear,
+            (PlayerMode::Driving, CameraView::Rear) => CameraView::ThirdPerson,
+        };
+    }
+    if *mode.get() != PlayerMode::Driving && orbit.view == CameraView::Rear {
+        orbit.view = CameraView::ThirdPerson;
+    }
+    **avatar = if orbit.view == CameraView::FirstPerson {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+
     let captured = cursor.grab_mode != CursorGrabMode::None;
     let mouse = if captured {
         axes.look_mouse
@@ -824,50 +898,138 @@ fn orbit_camera(
     };
     let delta = mouse + axes.look_pad;
     let k = CAM_SENSITIVITY * sensitivity.0;
-    orbit.yaw -= delta.x * k;
+    if delta.length_squared() > 0.0 {
+        orbit.look_idle = 0.0;
+        orbit.yaw -= delta.x * k;
+        orbit.yaw_velocity = 0.0;
+        orbit.wall_offset_velocity = 0.0;
+    } else {
+        orbit.look_idle += dt;
+    }
     orbit.pitch = (orbit.pitch + delta.y * k).clamp(PITCH_MIN, PITCH_MAX);
 
-    let (target, dist) = match car.single() {
-        Ok(c) => {
-            if delta == Vec2::ZERO {
-                let back = c.back();
-                orbit.yaw = ease_angle(orbit.yaw, back.x.atan2(back.z), CAM_RECENTER, dt);
-            }
-            (c.translation, CAM_DIST_CAR)
+    let driving = car.single().ok();
+    let recenter_rear = orbit.view == CameraView::Rear && delta == Vec2::ZERO;
+    if let Some(car_tf) = driving
+        && (recenter_rear || orbit.look_idle >= CAM_RECENTER_DELAY)
+    {
+        let back = car_tf.back();
+        let rear_offset = if orbit.view == CameraView::Rear {
+            PI
+        } else {
+            0.0
+        };
+        let target_yaw = back.x.atan2(back.z) + rear_offset;
+        (orbit.yaw, orbit.yaw_velocity) = critically_damped_angle(
+            orbit.yaw,
+            orbit.yaw_velocity,
+            target_yaw,
+            CAM_RECENTER_OMEGA,
+            dt,
+        );
+    }
+
+    let is_first_person = orbit.view == CameraView::FirstPerson;
+    let (target_focus, target_dist, shoulder) = match driving {
+        Some(car_tf) => {
+            let adjustment = if axes.throttle > 0.0 {
+                CAM_DIST_ACCEL * axes.throttle
+            } else {
+                -CAM_DIST_BRAKE * axes.brake
+            };
+            (
+                car_tf.translation + Vec3::Y * CAM_FOCUS_UP,
+                CAM_DIST_CAR + adjustment,
+                Vec3::ZERO,
+            )
         }
-        Err(_) if action.aiming => (player.translation, CAM_DIST_AIM),
-        Err(_) => (player.translation, CAM_DIST_FOOT),
+        None => {
+            let shift = if action.aiming { AIM_SHIFT } else { FOOT_SHIFT };
+            (
+                player.translation + Vec3::Y * CAM_FOCUS_UP,
+                if action.aiming {
+                    CAM_DIST_AIM
+                } else {
+                    CAM_DIST_FOOT
+                },
+                Vec3::new(orbit.yaw.cos(), 0.0, -orbit.yaw.sin()) * shift,
+            )
+        }
     };
-    // Visée : le point regardé est décalé à droite, le joueur passe à gauche de l'écran.
-    let shoulder = if action.aiming && car.is_empty() {
-        Vec3::new(orbit.yaw.cos(), 0.0, -orbit.yaw.sin()) * AIM_SHIFT
-    } else {
-        Vec3::ZERO
-    };
-    let k = 1.0 - (-CAM_FOLLOW * dt).exp();
-    orbit.focus = orbit
-        .focus
-        .lerp(target + Vec3::Y * CAM_FOCUS_UP + shoulder, k);
-    orbit.dist += (dist - orbit.dist) * k;
+    (orbit.focus, orbit.focus_velocity) = critically_damped_vec3(
+        orbit.focus,
+        orbit.focus_velocity,
+        target_focus + shoulder,
+        CAM_SPRING_OMEGA,
+        dt,
+    );
+    (orbit.dist, orbit.dist_velocity) = critically_damped(
+        orbit.dist,
+        orbit.dist_velocity,
+        target_dist,
+        CAM_SPRING_OMEGA,
+        dt,
+    );
+
+    if is_first_person {
+        let camera_pos = driving.map_or(player.translation + Vec3::Y * 0.68, |car_tf| {
+            car_tf.transform_point(DRIVER_EYE)
+        });
+        cam.translation = camera_pos;
+        cam.rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-orbit.pitch);
+        return;
+    }
 
     // Anti-murs : une petite sphère part du point visé vers la position voulue ; seuls les
-    // bâtiments l'arrêtent (pas les murs invisibles des bords).
-    let dir = orbit_position(Vec3::ZERO, orbit.yaw, orbit.pitch, 1.0);
+    // bâtiments l'arrêtent (pas les murs invisibles des bords). Cinq rayons permettent de
+    // chercher une sortie latérale jusqu'à ±0,8 rad sans faire tourner la caméra brutalement.
     let filter = SpatialQueryFilter::from_mask(GameLayer::Building)
         .with_excluded_entities(boundaries.iter());
-    let target = spatial
-        .cast_shape(
-            &Collider::sphere(CAM_PROBE_RADIUS),
-            orbit.focus,
-            Quat::IDENTITY,
-            Dir3::new(dir).unwrap_or(Dir3::Z),
-            &ShapeCastConfig::from_max_distance(orbit.dist),
-            &filter,
-        )
-        .map_or(orbit.dist, |hit| {
-            (hit.distance - CAM_WALL_MARGIN).clamp(CAM_MIN_DIST, orbit.dist)
-        });
-    orbit.boom = spring_dist(orbit.boom, target, CAM_OUT_RATE, dt);
+    let clear_distance = |yaw: f32| {
+        let direction = orbit_position(Vec3::ZERO, yaw, orbit.pitch, 1.0);
+        spatial
+            .cast_shape(
+                &Collider::sphere(CAM_PROBE_RADIUS),
+                orbit.focus,
+                Quat::IDENTITY,
+                Dir3::new(direction).unwrap_or(Dir3::Z),
+                &ShapeCastConfig::from_max_distance(orbit.dist),
+                &filter,
+            )
+            .map_or(orbit.dist, |hit| {
+                (hit.distance - CAM_WALL_MARGIN).clamp(CAM_MIN_DIST, orbit.dist)
+            })
+    };
+    let (target_offset, _) = CAM_WALL_SWEEP
+        .into_iter()
+        .map(|offset| {
+            let distance = clear_distance(orbit.yaw + offset);
+            (offset, distance - offset.abs() * CAM_WALL_ANGLE_COST)
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((0.0, orbit.dist));
+    (orbit.wall_offset, orbit.wall_offset_velocity) = critically_damped(
+        orbit.wall_offset,
+        orbit.wall_offset_velocity,
+        target_offset,
+        CAM_WALL_OMEGA,
+        dt,
+    );
+    let yaw = orbit.yaw + orbit.wall_offset;
+    let wall_distance = clear_distance(yaw);
+    if wall_distance < orbit.boom {
+        orbit.boom = wall_distance;
+        orbit.boom_velocity = 0.0;
+    } else {
+        (orbit.boom, orbit.boom_velocity) = critically_damped(
+            orbit.boom,
+            orbit.boom_velocity,
+            wall_distance.min(orbit.dist),
+            CAM_WALL_OMEGA,
+            dt,
+        );
+    }
+    let dir = orbit_position(Vec3::ZERO, yaw, orbit.pitch, 1.0);
     cam.translation = orbit.focus + dir * orbit.boom;
     cam.look_at(orbit.focus, Vec3::Y);
 }

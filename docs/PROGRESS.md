@@ -76,7 +76,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P66 | Horizon et lointain | mergé (20/12/2026) |
 | P67 | Personnages réalistes CC0 | mergé (20/12/2026) — rendu et FPS à valider par l'humain |
 | P68 | Animation procédurale | mergé (20/12/2026) — tests et rendu à valider par l'humain |
-| P69 | Caméra et visée v2 | à faire |
+| P69 | Caméra et visée v2 | mergé (20/12/2026) — tests et rendu à valider par l'humain |
 | P70 | Armes générées par le code | à faire |
 | P71 | Arsenal v2 | à faire |
 | P72 | Particules v2 | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 68/80 (Avancement — projet : 85 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 69/80 (Avancement — projet : 86,25 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2198,3 +2198,18 @@ Branche `p68-animation-procedurale` (20/12/2026), mergée sur `main` en fast-for
 ### Limites et validation
 - À la demande de l'humain, aucune compilation, aucun clippy, aucun test et aucun lancement du jeu n'ont été faits; seul `cargo fmt --all` a été exécuté. Le code, les animations, l'IK et la disposition du bouton tactile restent à valider par l'humain; les FPS ne sont pas relevés.
 - Les noms d'os sont ceux des personnages Quaternius importés en P67. Si un autre rig est utilisé, l'IK se désactive avec un avertissement plutôt que de modifier des os inconnus.
+
+## P69 — Caméra et visée v2
+
+Branche `p69-camera-v2` (20/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+- **Suivi** (`player/logic.rs`, `player/mod.rs`) : ressort critiquement amorti et testé pour la position, la distance, le FOV, le recentrage automobile et le contournement des murs.
+- **Voiture** (`player/mod.rs`, `player/feel.rs`) : FOV de 57° plus jusqu'à 7° selon vitesse et braquage, recul de 0,3 m à l'accélération, rapprochement de 0,5 m au freinage, recentrage après une seconde sans commande de regard; V parcourt caméra extérieure, première personne et vue arrière.
+- **À pied** : caméra à 4 m avec décalage d'épaule de 0,55 m, ou 2,3 m et 0,9 m en visée; FOV 58° ou 46°. Cinq rayons contournent les murs sur ±0,8 rad.
+- **Première personne** : V bascule à pied entre troisième personne et première personne; en voiture, la caméra s'installe au repère des yeux du conducteur. Le modèle du joueur est masqué pour éviter le clipping.
+- **Tests ajoutés** : convergence sans dépassement et chemin angulaire court du ressort; bornes du FOV selon vitesse et braquage.
+
+### Limites et validation
+- À la demande de l'humain, aucune compilation, aucun clippy, aucun test et aucun lancement du jeu n'ont été faits; seul `cargo fmt --all` a été exécuté. La caméra intérieure, le contournement des murs et le FOV restent à valider visuellement; les FPS ne sont pas relevés.
+- La position des yeux du conducteur reprend le repère du siège créé en P59; elle pourra nécessiter un ajustement visuel selon les proportions des carrosseries.

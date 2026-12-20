@@ -12,6 +12,7 @@ pub enum Action {
     MoveRight,
     Sprint,
     Jump,
+    View,
     Interact,
     Confirm,
     Pause,
@@ -57,6 +58,7 @@ impl Action {
             "move_right" => Action::MoveRight,
             "sprint" => Action::Sprint,
             "jump" => Action::Jump,
+            "view" => Action::View,
             "interact" => Action::Interact,
             "confirm" => Action::Confirm,
             "pause" => Action::Pause,
@@ -176,6 +178,7 @@ pub const TABLE: &[Binding] = &[
         &[G::LeftThumb],
     ),
     b(A::Jump, Foot, "Sauter", &[K::Space], &[], &[G::South]),
+    b(A::View, Any, "Changer de vue", &[K::KeyV], &[], &[]),
     b(
         A::Interact,
         Any,

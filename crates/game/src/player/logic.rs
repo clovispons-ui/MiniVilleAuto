@@ -23,15 +23,51 @@ pub fn orbit_position(focus: Vec3, yaw: f32, pitch: f32, dist: f32) -> Vec3 {
     focus + Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch) * (Vec3::Z * dist)
 }
 
-/// Distance « à ressort » de la caméra : saute tout de suite vers `target` si un mur la
-/// rapproche, repart lentement (vivacité `out_rate`, 1/s) quand la voie se libère.
-/// Cette asymétrie évite que la caméra clignote dans les ruelles.
-pub fn spring_dist(current: f32, target: f32, out_rate: f32, dt: f32) -> f32 {
-    if target <= current {
-        target
-    } else {
-        current + (target - current) * (1.0 - (-out_rate * dt).exp())
+/// Intégration exacte d'un ressort critiquement amorti à cible fixe pendant `dt`.
+/// `omega` est sa pulsation en radians par seconde; le retour inclut la nouvelle vitesse.
+pub fn critically_damped(
+    current: f32,
+    velocity: f32,
+    target: f32,
+    omega: f32,
+    dt: f32,
+) -> (f32, f32) {
+    if dt <= 0.0 || omega <= 0.0 {
+        return (current, velocity);
     }
+    let offset = current - target;
+    let decay = (-omega * dt).exp();
+    let helper = (velocity + omega * offset) * dt;
+    (
+        target + (offset + helper) * decay,
+        (velocity - omega * helper) * decay,
+    )
+}
+
+/// Variante vectorielle du ressort critiquement amorti.
+pub fn critically_damped_vec3(
+    current: Vec3,
+    velocity: Vec3,
+    target: Vec3,
+    omega: f32,
+    dt: f32,
+) -> (Vec3, Vec3) {
+    let (x, vx) = critically_damped(current.x, velocity.x, target.x, omega, dt);
+    let (y, vy) = critically_damped(current.y, velocity.y, target.y, omega, dt);
+    let (z, vz) = critically_damped(current.z, velocity.z, target.z, omega, dt);
+    (Vec3::new(x, y, z), Vec3::new(vx, vy, vz))
+}
+
+/// Ressort angulaire : choisit l'équivalent de `target` le plus proche de `current`.
+pub fn critically_damped_angle(
+    current: f32,
+    velocity: f32,
+    target: f32,
+    omega: f32,
+    dt: f32,
+) -> (f32, f32) {
+    let delta = (target - current + PI).rem_euclid(TAU) - PI;
+    critically_damped(current, velocity, current + delta, omega, dt)
 }
 
 /// Allure du personnage, choisie d'après sa vitesse au sol.
@@ -162,16 +198,23 @@ mod tests {
     }
 
     #[test]
-    fn spring_snaps_in_and_eases_out() {
-        assert_eq!(spring_dist(4.0, 1.5, 2.0, 0.016), 1.5);
-        let d = spring_dist(1.5, 4.0, 2.0, 0.016);
-        assert!(d > 1.5 && d < 1.6, "repart trop vite : {d}");
-        // Une seconde après, on est revenu de plus de 80 % (1 - e^-2).
-        let mut d = 1.5;
-        for _ in 0..60 {
-            d = spring_dist(d, 4.0, 2.0, 1.0 / 60.0);
+    fn critically_damped_spring_converges_without_overshoot() {
+        let (mut value, mut velocity) = (0.0, 0.0);
+        for _ in 0..120 {
+            (value, velocity) = critically_damped(value, velocity, 10.0, 8.0, 1.0 / 60.0);
+            assert!((0.0..=10.0).contains(&value));
         }
-        assert!(d > 3.5 && d < 4.0, "{d}");
+        assert!(value > 9.99);
+        assert!(velocity.abs() < 0.01);
+    }
+
+    #[test]
+    fn critically_damped_angle_uses_the_short_path() {
+        let current = 170f32.to_radians();
+        let target = (-170f32).to_radians();
+        let (next, _) = critically_damped_angle(current, 0.0, target, 8.0, 0.1);
+        assert!(next > current);
+        assert!(next < PI + 0.01);
     }
 
     #[test]
