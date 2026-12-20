@@ -43,6 +43,8 @@ const DRIVER_SHARE: f32 = 0.4;
 const CAR_DAMAGE: f32 = 4.0;
 /// Dispersion (m) d'une balle qui rate, autour de la cible.
 const MISS_SPREAD: f32 = 1.8;
+/// Anticipation (s) du déplacement du joueur pour le tir des agents.
+const SHOT_LEAD_SECS: f32 = 0.35;
 const SHOT_VOLUME: f32 = 0.6;
 const HEAR_DIST: f32 = 90.0;
 const HIT_REACTION_SECS: f32 = 0.45;
@@ -350,8 +352,16 @@ fn officer_ai(
         officer.animation = OfficerAnimation::Shoot;
         officer.cooldown = fire_interval(wanted.stars);
         let hit = rng.chance(hit_chance(dist, speed, wanted.stars));
-        let muzzle = eye + Vec3::new(dir.x, 0.0, dir.y) * MUZZLE_FWD;
-        let aimed = target3 + Vec3::Y * 0.9;
+        let target_xz = xz(target3);
+        let velocity_xz = xz(velocity);
+        let lead = super::rules::lead_target(
+            [target_xz.x, target_xz.y],
+            [velocity_xz.x, velocity_xz.y],
+            SHOT_LEAD_SECS,
+        );
+        let aimed = Vec3::new(lead[0], target3.y, lead[1]) + Vec3::Y * 0.9;
+        let shot_dir = (aimed - eye).normalize_or_zero();
+        let muzzle = eye + shot_dir * MUZZLE_FWD;
         let end = if hit {
             aimed
         } else {

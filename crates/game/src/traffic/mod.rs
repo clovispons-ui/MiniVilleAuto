@@ -13,7 +13,7 @@ use mapgen::types::RoadGraph as Graph;
 
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Parked,
-    Player, RoadGraph, Stolen, Traffic, TrafficLights, Vehicle, VehicleInput,
+    Player, Police, RoadGraph, Stolen, Traffic, TrafficLights, Vehicle, VehicleInput, WantedLevel,
 };
 use crate::police::ai::{Stuck, aim_point, steer_throttle, unstick};
 use crate::vehicle::civilian;
@@ -30,12 +30,18 @@ const TARGET_CARS: usize = 32;
 /// Anneau d'apparition (m) : ni trop près, ni au-delà du brouillard (~250 m).
 const SPAWN_MIN: f32 = 110.0;
 const SPAWN_MAX: f32 = 230.0;
-/// Au-delà de cette distance (m), une voiture peut apparaître même face au joueur (brouillard).
-const UNSEEN_DIST: f32 = 200.0;
+/// Les voitures apparaissent derrière la caméra, y compris au-delà du brouillard.
+const UNSEEN_DIST: f32 = SPAWN_MAX + 1.0;
 /// Sinon, elle apparaît derrière : angle minimal avec la direction de la caméra (rad).
 const BEHIND_ANGLE: f32 = 1.2;
 /// Disparition : plus loin que ça du joueur (m).
 const DESPAWN_DIST: f32 = 260.0;
+const DESPAWN_VIEW_ANGLE: f32 = 1.15;
+/// Distance de rangement à l'approche d'une voiture de police avec sirène.
+const SIREN_RANGE: f32 = 55.0;
+const PULL_OVER_OFFSET: f32 = 2.0;
+const PULL_OVER_SPEED: f32 = 2.0;
+const WARNING_DURATION: f32 = 12.0;
 /// Délai entre deux décisions d'apparition (s) et essais de lieu par décision.
 const SPAWN_TICK: f32 = 0.35;
 const SPAWN_TRIES: usize = 24;
@@ -43,8 +49,8 @@ const SPAWN_TRIES: usize = 24;
 const SPAWN_CLEARANCE: f32 = 9.0;
 /// Routes trop courtes pour y apparaître (m).
 const MIN_EDGE: f32 = 20.0;
-/// Changement d'arête : on bascule sur la voie suivante à moins de cette distance de la fin (m).
-const SWITCH_DIST: f32 = 4.0;
+/// Changement d'arête après le sommet (m), pour laisser se terminer le virage de Bézier.
+const SWITCH_DIST: f32 = 1.0;
 /// On commence à ralentir pour un carrefour sans feux à cette distance (m).
 const JUNCTION_APPROACH: f32 = 28.0;
 /// Détection de la voiture de devant : portée du balayage (m).
@@ -84,6 +90,21 @@ struct TrafficAi {
     stuck: Stuck,
     /// Secondes avant de pouvoir klaxonner de nouveau.
     honk: f32,
+    pull_over: Option<Vec2>,
+}
+
+#[derive(Component)]
+struct WarningState {
+    remaining: f32,
+}
+
+#[derive(Component)]
+struct WarningLamp(Entity);
+
+#[derive(Resource)]
+struct WarningAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
 }
 
 /// Une voiture du trafic klaxonne en `pos` (jouée par `audio`).
@@ -109,6 +130,7 @@ impl Plugin for TrafficPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Honk>()
             .add_message::<CarJackRequest>()
+            .add_systems(Startup, build_warning_assets)
             .insert_resource(SpawnTimer(Timer::from_seconds(
                 SPAWN_TICK,
                 TimerMode::Repeating,
@@ -121,8 +143,30 @@ impl Plugin for TrafficPlugin {
                     drive_traffic.in_set(GameSet::Ai),
                 )
                     .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                Update,
+                update_warning_lights
+                    .in_set(GameSet::Simulation)
+                    .run_if(in_state(AppState::Playing)),
             );
     }
+}
+
+fn build_warning_assets(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(WarningAssets {
+        mesh: meshes.add(Cuboid::new(0.24, 0.1, 0.1)),
+        material: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.32, 0.04),
+            emissive: LinearRgba::rgb(3.0, 0.8, 0.05),
+            unlit: true,
+            ..default()
+        }),
+    });
 }
 
 fn to_v2(p: [f32; 2]) -> Vec2 {
@@ -275,7 +319,8 @@ fn manage_traffic(
             );
         }
         slow += usize::from(ai.stuck.blocked > 25.0);
-        let far = Vec2::new(tf.translation.x, tf.translation.z).distance(me) > DESPAWN_DIST;
+        let to = Vec2::new(tf.translation.x, tf.translation.z) - me;
+        let far = to.length() > DESPAWN_DIST && view.angle_to(to).abs() > DESPAWN_VIEW_ANGLE;
         if far || ai.stuck.blocked > BLOCKED_DESPAWN {
             commands.entity(e).despawn();
         } else {
@@ -324,9 +369,86 @@ fn manage_traffic(
                 next,
                 stuck: Stuck::default(),
                 honk: HONK_EVERY,
+                pull_over: None,
             },
         ));
         return; // une voiture par décision : l'anneau se remplit en quelques secondes
+    }
+}
+
+fn update_warning_lights(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut hits: MessageReader<CollisionStart>,
+    assets: Res<WarningAssets>,
+    mut cars: Query<(Entity, Option<&mut WarningState>), With<Traffic>>,
+    lamps: Query<(Entity, &WarningLamp)>,
+    mut visibility: Query<&mut Visibility, With<WarningLamp>>,
+) {
+    let mut initialized = HashSet::new();
+    for hit in hits.read() {
+        let car = [
+            hit.body1,
+            Some(hit.collider1),
+            hit.body2,
+            Some(hit.collider2),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|candidate| cars.get_mut(*candidate).is_ok());
+        let Some(car) = car else { continue };
+        let Ok((_, warning)) = cars.get_mut(car) else {
+            continue;
+        };
+        if let Some(mut warning) = warning {
+            warning.remaining = WARNING_DURATION;
+            continue;
+        }
+        if !initialized.insert(car) {
+            continue;
+        }
+        commands.entity(car).insert(WarningState {
+            remaining: WARNING_DURATION,
+        });
+        for x in [-0.62, 0.62] {
+            for z in [-1.85, 1.85] {
+                commands.spawn((
+                    WarningLamp(car),
+                    Mesh3d(assets.mesh.clone()),
+                    MeshMaterial3d(assets.material.clone()),
+                    Transform::from_xyz(x, 1.15, z),
+                    Visibility::Hidden,
+                    ChildOf(car),
+                ));
+            }
+        }
+    }
+
+    let dt = time.delta_secs();
+    for (car, warning) in &mut cars {
+        let Some(mut warning) = warning else { continue };
+        warning.remaining -= dt;
+        if warning.remaining <= 0.0 {
+            commands.entity(car).remove::<WarningState>();
+        }
+    }
+
+    let blink_on = (time.elapsed_secs() * 4.0).floor() as u32 % 2 == 0;
+    for (lamp_entity, lamp) in &lamps {
+        let active = cars
+            .get_mut(lamp.0)
+            .is_ok_and(|(_, warning)| warning.is_some_and(|warning| warning.remaining > 0.0));
+        if active {
+            if let Ok(mut visible) = visibility.get_mut(lamp_entity) {
+                visible.set_if_neq(if blink_on {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
+        } else {
+            commands.entity(lamp_entity).despawn();
+        }
     }
 }
 
@@ -338,9 +460,11 @@ fn drive_traffic(
     graph: Res<RoadGraph>,
     net: Res<Net>,
     lights: Res<TrafficLights>,
+    wanted: Res<WantedLevel>,
     spatial: SpatialQuery,
     mut rng: ResMut<GameRng>,
     mut honks: MessageWriter<Honk>,
+    police: Query<&Transform, With<Police>>,
     parked: Query<Entity, With<Parked>>,
     mut cars: Query<
         (
@@ -361,6 +485,28 @@ fn drive_traffic(
         let fwd3 = *tf.forward();
         let fwd = Vec2::new(fwd3.x, fwd3.z).normalize_or(Vec2::NEG_Y);
         let speed = lin.dot(fwd3);
+        let siren_near = wanted.stars > 0
+            && police.iter().any(|cop| {
+                Vec2::new(cop.translation.x, cop.translation.z).distance(pos) <= SIREN_RANGE
+            });
+        if siren_near && ai.pull_over.is_none() {
+            if let Some(lane_pos) = aim_point(&ai.cur.path, pos, 0.0) {
+                let right = Vec2::new(-fwd.y, fwd.x);
+                ai.pull_over = Some(lane_pos + right * PULL_OVER_OFFSET);
+            }
+        } else if !siren_near {
+            ai.pull_over = None;
+        }
+        if let Some(target) = ai.pull_over
+            && pos.distance(target) <= 0.6
+        {
+            *input = VehicleInput {
+                throttle: if speed.abs() > 0.3 { -1.0 } else { 0.0 },
+                steer: 0.0,
+                handbrake: false,
+            };
+            continue;
+        }
 
         // Fin de la voie : on passe à la suivante et on tire la suivante encore.
         if remaining(&ai.cur.path, pos) < SWITCH_DIST
@@ -386,6 +532,13 @@ fn drive_traffic(
                 cap = cap.min(stop_speed(to_line));
                 why = "feu";
             }
+        }
+        if siren_near {
+            let pull_over_cap = ai.pull_over.map_or(PULL_OVER_SPEED, |target| {
+                PULL_OVER_SPEED * (pos.distance(target) / PULL_OVER_OFFSET).clamp(0.0, 1.0)
+            });
+            cap = cap.min(pull_over_cap);
+            why = "sirène";
         }
         let origin = tf.translation + fwd3 * 2.3;
         let filter = SpatialQueryFilter::from_mask([
@@ -416,12 +569,16 @@ fn drive_traffic(
         }
 
         // Volant et accélérateur : les fonctions de la police, avec notre plafond de vitesse.
-        let mut path = ai.cur.path.clone();
-        if left < 30.0
+        let path = if let Some(target) = ai.pull_over {
+            vec![pos, target]
+        } else if left < 30.0
             && let Some(next) = &ai.next
         {
-            path.extend(next.path.iter().copied());
-        }
+            let radius = rules::turn_radius(ai.cur.cruise, next.cruise);
+            rules::bezier_turn(&ai.cur.path, &next.path, radius)
+        } else {
+            ai.cur.path.clone()
+        };
         let ahead = (2.5 + 0.38 * speed.max(0.0)).clamp(3.5, 8.0);
         let (Some(aim), Some(far)) = (
             aim_point(&path, pos, ahead),

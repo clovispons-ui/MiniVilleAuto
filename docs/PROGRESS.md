@@ -85,11 +85,18 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P75 | HUD v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P76 | Mort et arrestation mises en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P77 | Titre, pause et chargement | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
-| P78 | Trafic, piétons et police v2 | à faire |
+| P78 | Trafic, piétons et police v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 77/80 (Avancement — projet : 96 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) suit. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 78/80 (Avancement — projet : 98 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) suit. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+
+### P78 — Trafic, piétons et police v2
+
+- Trafic : apparition derrière la caméra, disparition lointaine hors champ, rangement latéral à l'approche d'une police recherchée à 55 m, warnings orange pendant 12 s après collision, virages Bézier de 5,5 m ou 8,5 m selon la vitesse des voies. La règle orange reste v²/7 et possède un test de seuil.
+- Piétons : groupes de 2 à 4, parapluies procéduraux sous la pluie, attente aux passages signalés jusqu'au rouge des deux groupes, fuite tirée entre 10 et 16 s. Aucun cri audible n'est généré : aucun son de cri n'est fourni par les assets actuels.
+- Police : approche prudente à 1–2 étoiles, percussion à partir de 3, tirs anticipés de 0,35 s, décroissance après 9 s puis toutes les 6 s.
+- Les tests unitaires des règles pures ont été ajoutés ou adaptés, mais ne sont pas exécutés à la demande de l'humain. Seul `cargo fmt --all` et le contrôle statique du diff ont été lancés.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 

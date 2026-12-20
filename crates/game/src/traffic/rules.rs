@@ -201,6 +201,81 @@ pub fn remaining(path: &[Vec2], pos: Vec2) -> f32 {
     proj.distance(path[seg + 1]) + tail
 }
 
+/// Rayon de virage selon les vitesses de croisière des deux voies.
+pub fn turn_radius(incoming_speed: f32, outgoing_speed: f32) -> f32 {
+    if incoming_speed.min(outgoing_speed) >= 12.0 {
+        8.5
+    } else {
+        5.5
+    }
+}
+
+/// Lisse un carrefour par une courbe de Bézier cubique, en retirant `radius` mètres avant et
+/// après le sommet pour conserver le cap des deux voies.
+pub fn bezier_turn(incoming: &[Vec2], outgoing: &[Vec2], radius: f32) -> Vec<Vec2> {
+    if incoming.len() < 2 {
+        return outgoing.to_vec();
+    }
+    if outgoing.len() < 2 {
+        return incoming.to_vec();
+    }
+    let head = trim_end(incoming, radius.max(0.0));
+    let tail = trim_start(outgoing, radius.max(0.0));
+    let Some(&p0) = head.last() else {
+        return incoming.to_vec();
+    };
+    let Some(&p3) = tail.first() else {
+        return incoming
+            .iter()
+            .chain(outgoing.iter().skip(1))
+            .copied()
+            .collect();
+    };
+    let in_dir = (p0 - head[head.len().saturating_sub(2)]).normalize_or(Vec2::NEG_Y);
+    let out_dir = (tail.get(1).copied().unwrap_or(p3) - p3).normalize_or(in_dir);
+    let handle = radius.max(0.0) * 0.55;
+    let p1 = p0 + in_dir * handle;
+    let p2 = p3 - out_dir * handle;
+    let mut path = head;
+    for step in 1..=8 {
+        let t = step as f32 / 8.0;
+        let u = 1.0 - t;
+        path.push(
+            p0 * u.powi(3)
+                + p1 * (3.0 * u.powi(2) * t)
+                + p2 * (3.0 * u * t.powi(2))
+                + p3 * t.powi(3),
+        );
+    }
+    path.extend(tail.into_iter().skip(1));
+    path
+}
+
+fn trim_start(path: &[Vec2], distance: f32) -> Vec<Vec2> {
+    let Some(&first) = path.first() else {
+        return Vec::new();
+    };
+    let mut left = distance;
+    for (i, segment) in path.windows(2).enumerate() {
+        let len = segment[0].distance(segment[1]);
+        if len >= left && len > 1e-6 {
+            let start = segment[0].lerp(segment[1], left / len);
+            return std::iter::once(start)
+                .chain(path[i + 1..].iter().copied())
+                .collect();
+        }
+        left -= len;
+    }
+    vec![path.last().copied().unwrap_or(first)]
+}
+
+fn trim_end(path: &[Vec2], distance: f32) -> Vec<Vec2> {
+    let mut reversed: Vec<Vec2> = path.iter().rev().copied().collect();
+    reversed = trim_start(&reversed, distance);
+    reversed.reverse();
+    reversed
+}
+
 fn closest(a: Vec2, b: Vec2, p: Vec2) -> Vec2 {
     let ab = b - a;
     let len2 = ab.length_squared();
@@ -446,6 +521,24 @@ mod tests {
         assert!(stop_speed(20.0) > stop_speed(5.0));
         let v = stop_speed(20.0);
         assert!(v * v / (2.0 * COMFORT_DECEL) <= 20.0 + 1e-3);
+        assert!(must_stop(Orange, 7.0, 7.0), "seuil exact v²/7");
+        assert!(!must_stop(Orange, 6.99, 7.0), "trop près pour s'arrêter");
+    }
+
+    #[test]
+    fn junction_turn_uses_a_smooth_bezier_between_the_two_road_legs() {
+        let incoming = [Vec2::new(-10.0, 0.0), Vec2::ZERO];
+        let outgoing = [Vec2::ZERO, Vec2::new(0.0, 10.0)];
+        let path = bezier_turn(&incoming, &outgoing, 5.5);
+        assert_eq!(path.first(), incoming.first());
+        assert_eq!(path.last(), outgoing.last());
+        assert!(path.len() >= 10);
+        assert!(
+            path[4].distance(Vec2::ZERO) > 1.0,
+            "la trajectoire arrondit le coin"
+        );
+        assert_eq!(turn_radius(14.0, 12.0), 8.5);
+        assert_eq!(turn_radius(12.0, 10.0), 5.5);
     }
 
     #[test]

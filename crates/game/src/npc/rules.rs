@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use bevy::math::Vec2;
 
+use crate::core::SignalPhase;
+
 /// Largeur de la bande entre le bord de chaussée et le piéton (m).
 pub const SIDEWALK_GAP: f32 = 1.1;
 /// Marge minimale entre un piéton et un mur (m) : en dessous, le trottoir n'existe pas.
@@ -13,6 +15,18 @@ pub const WALL_MARGIN: f32 = 0.45;
 pub const LINK_RADIUS: f32 = 9.0;
 /// Taille d'une case de l'index des extrémités (m).
 const CELL: f32 = 10.0;
+pub const FLEE_DURATION_MIN: f32 = 10.0;
+pub const FLEE_DURATION_MAX: f32 = 16.0;
+
+/// Durée de fuite d'un piéton, selon un tirage `roll` entre 0 et 1.
+pub fn flee_duration(roll: f32) -> f32 {
+    FLEE_DURATION_MIN + (FLEE_DURATION_MAX - FLEE_DURATION_MIN) * roll.clamp(0.0, 1.0)
+}
+
+/// Un piéton ne s'engage que lorsque les deux groupes de circulation sont rouges.
+pub fn should_wait_at_crossing(group0: SignalPhase, group1: SignalPhase) -> bool {
+    group0 != SignalPhase::Red || group1 != SignalPhase::Red
+}
 
 /// Décalage du trottoir par rapport à l'axe d'une route de largeur `width`.
 pub fn sidewalk_offset(width: f32) -> f32 {
@@ -183,6 +197,22 @@ mod tests {
         assert_eq!(gunshot_flee(shot, Vec2::new(41.0, 0.0), 40.0), None);
         // Pile sur le tireur : une direction quelconque, jamais nulle.
         assert_eq!(gunshot_flee(shot, shot, 40.0), Some(Vec2::X));
+    }
+
+    #[test]
+    fn pedestrians_wait_for_both_traffic_groups_and_flee_for_ten_to_sixteen_seconds() {
+        assert!(should_wait_at_crossing(
+            SignalPhase::Green,
+            SignalPhase::Red
+        ));
+        assert!(should_wait_at_crossing(
+            SignalPhase::Red,
+            SignalPhase::Orange
+        ));
+        assert!(!should_wait_at_crossing(SignalPhase::Red, SignalPhase::Red));
+        assert_eq!(flee_duration(0.0), FLEE_DURATION_MIN);
+        assert_eq!(flee_duration(1.0), FLEE_DURATION_MAX);
+        assert_eq!(flee_duration(2.0), FLEE_DURATION_MAX);
     }
 
     #[test]

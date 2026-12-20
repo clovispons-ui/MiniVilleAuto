@@ -75,6 +75,7 @@ impl Plugin for PolicePlugin {
         app.register_type::<Police>()
             .init_resource::<Arrest>()
             .init_resource::<SearchZone>()
+            .init_resource::<WantedDecay>()
             .add_systems(
                 Update,
                 ram_police
@@ -122,6 +123,9 @@ pub struct PoliceAi {
     /// Déblocage : marche arrière, temps bloquée.
     stuck: ai::Stuck,
 }
+
+#[derive(Resource, Debug, Default)]
+struct WantedDecay(rules::DecayPhase);
 
 /// Arrestation en cours : temps restant (s) avant la réapparition, pendant le fondu au noir.
 /// Le HUD le lit pour assombrir l'écran.
@@ -249,11 +253,15 @@ fn on_crimes(
     cops: Query<&Transform, With<Police>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
+    mut decay: ResMut<WantedDecay>,
 ) {
     for c in crimes.read() {
         let police_saw = cops.iter().any(|t| sees(&spatial, t.translation, c.pos));
         let before = wanted.stars;
         *wanted = rules::apply_crime(*wanted, c.kind, c.alarm, police_saw);
+        if wanted.stars > before {
+            decay.0 = rules::DecayPhase::default();
+        }
         info!(
             "{:?} (alarme {}, vu par la police {police_saw}) : recherche {before} → {}",
             c.kind, c.alarm, wanted.stars
@@ -271,9 +279,11 @@ fn update_wanted(
     helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
+    mut decay: ResMut<WantedDecay>,
     mut zone: ResMut<SearchZone>,
 ) {
     if wanted.stars == 0 {
+        decay.0 = rules::DecayPhase::default();
         *zone = SearchZone::default();
         return;
     }
@@ -284,7 +294,7 @@ fn update_wanted(
             .iter()
             .any(|t| xz(t.translation).distance(xz(target)) <= air::SIGHT);
     let before = wanted.stars;
-    *wanted = rules::tick(*wanted, time.delta_secs(), seen);
+    *wanted = rules::tick(*wanted, time.delta_secs(), seen, &mut decay.0);
     let last = *zone.last_seen.get_or_insert(xz(target));
     if seen {
         zone.last_seen = Some(xz(target));
@@ -505,7 +515,8 @@ fn chase(
         let speed = lin.0.dot(*tf.forward());
         let direct = pos.distance(target) < DIRECT_RANGE && sees(&spatial, tf.translation, target3);
         let (near, far) = if direct || brain.path.is_empty() {
-            let lead = target + xz(vel) * LEAD_SECS;
+            let lead_secs = if wanted.stars >= 3 { LEAD_SECS } else { 0.1 };
+            let lead = target + xz(vel) * lead_secs;
             (lead, lead)
         } else {
             let ahead = BRAKE_LOOKAHEAD + speed.max(0.0);
@@ -514,7 +525,9 @@ fn chase(
                 ai::aim_point(&brain.path, pos, ahead).unwrap_or(target),
             )
         };
-        let (steer, throttle) = ai::steer_throttle(fwd, pos, speed, tuning.max_speed, near, far);
+        let speed_cap =
+            rules::chase_speed_cap(wanted.stars, pos.distance(target), tuning.max_speed);
+        let (steer, throttle) = ai::steer_throttle(fwd, pos, speed, speed_cap, near, far);
         brain.stuck = ai::unstick(brain.stuck, dt, speed, throttle);
         *input = if brain.stuck.reverse > 0.0 {
             // Marche arrière, volant inversé : le nez s'écarte de l'obstacle.

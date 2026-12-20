@@ -5,8 +5,16 @@ use crate::core::{CrimeKind, WantedLevel};
 pub const MAX_STARS: u8 = 5;
 /// En vue d'une police pendant la recherche : +1 étoile toutes les `ESCALATE_SECS` (cumulées).
 pub const ESCALATE_SECS: f32 = 45.0;
-/// Hors de vue pendant `DECAY_SECS_PER_STAR × étoiles` : -1 étoile.
-pub const DECAY_SECS_PER_STAR: f32 = 15.0;
+/// Temps hors de vue avant la première étoile perdue, puis avant chaque étoile suivante.
+pub const DECAY_FIRST_SECS: f32 = 9.0;
+pub const DECAY_NEXT_SECS: f32 = 6.0;
+/// À moins de cette distance, la police ralentit pour éviter de percuter à 2 étoiles ou moins.
+pub const NON_RAMMING_DIST: f32 = 10.0;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DecayPhase {
+    first_decay_done: bool,
+}
 
 /// Arrestation en voiture : roule à moins de `ARREST_CAR_SPEED` (m/s) avec une police à moins de
 /// `ARREST_CAR_DIST` (m) pendant `ARREST_CAR_SECS` (s). À pied : une police à moins de
@@ -130,6 +138,23 @@ pub fn fire_interval(stars: u8) -> f32 {
     }
 }
 
+/// Plafond de vitesse en poursuite : en dessous de 3 étoiles, approche prudente du joueur.
+pub fn chase_speed_cap(stars: u8, dist: f32, max_speed: f32) -> f32 {
+    if stars >= 3 {
+        max_speed
+    } else {
+        max_speed * ((dist / NON_RAMMING_DIST).clamp(0.0, 1.0))
+    }
+}
+
+/// Position visée par un tir anticipé.
+pub fn lead_target(target: [f32; 2], velocity: [f32; 2], lead_secs: f32) -> [f32; 2] {
+    [
+        target[0] + velocity[0] * lead_secs.max(0.0),
+        target[1] + velocity[1] * lead_secs.max(0.0),
+    ]
+}
+
 /// Avance le compteur d'arrestation de `dt`. `car_speed` : vitesse de la voiture conduite, `None`
 /// à pied ; `cop_dist` : distance à la police la plus proche. Renvoie `(compteur, arrêté)`.
 pub fn arrest_step(timer: f32, dt: f32, car_speed: Option<f32>, cop_dist: f32) -> (f32, bool) {
@@ -176,26 +201,38 @@ pub fn apply_crime(
 }
 
 /// Avance le temps de `dt` secondes. `seen` : une police a le joueur en ligne de vue.
-pub fn tick(state: WantedLevel, dt: f32, seen: bool) -> WantedLevel {
+pub fn tick(state: WantedLevel, dt: f32, seen: bool, decay: &mut DecayPhase) -> WantedLevel {
     if state.stars == 0 {
+        *decay = DecayPhase::default();
         return WantedLevel::default();
     }
     let mut s = state;
     if seen {
         s.seen_timer = 0.0;
+        *decay = DecayPhase::default();
         s.escalate_timer += dt;
         if s.escalate_timer >= ESCALATE_SECS {
             s.escalate_timer -= ESCALATE_SECS;
             s.stars = (s.stars + 1).min(MAX_STARS);
         }
     } else {
-        s.seen_timer += dt;
-        if s.seen_timer >= DECAY_SECS_PER_STAR * f32::from(s.stars) {
-            s.seen_timer = 0.0;
+        s.seen_timer += dt.max(0.0);
+        while s.stars > 0 {
+            let threshold = if decay.first_decay_done {
+                DECAY_NEXT_SECS
+            } else {
+                DECAY_FIRST_SECS
+            };
+            if s.seen_timer < threshold {
+                break;
+            }
+            s.seen_timer -= threshold;
             s.stars -= 1;
+            decay.first_decay_done = true;
         }
     }
     if s.stars == 0 {
+        *decay = DecayPhase::default();
         WantedLevel::default()
     } else {
         s
@@ -236,8 +273,9 @@ mod tests {
 
     /// Fait avancer le temps par pas de 0,1 s.
     fn run(mut s: WantedLevel, secs: f32, seen: bool) -> WantedLevel {
+        let mut decay = DecayPhase::default();
         for _ in 0..(secs * 10.0).round() as u32 {
-            s = tick(s, 0.1, seen);
+            s = tick(s, 0.1, seen, &mut decay);
         }
         s
     }
@@ -359,22 +397,28 @@ mod tests {
     }
 
     #[test]
-    fn decay_takes_15_s_per_star() {
-        let s = run(at(2), 29.5, false);
+    fn decay_waits_nine_seconds_then_six_seconds_per_star() {
+        let mut s = at(2);
+        let mut decay = DecayPhase::default();
+        for _ in 0..89 {
+            s = tick(s, 0.1, false, &mut decay);
+        }
         assert_eq!(s.stars, 2);
-        let s = run(s, 1.0, false); // 30 s pour passer de 2 à 1
+        s = tick(s, 0.2, false, &mut decay);
         assert_eq!(s.stars, 1);
-        let s = run(s, 14.0, false);
+        for _ in 0..59 {
+            s = tick(s, 0.1, false, &mut decay);
+        }
         assert_eq!(s.stars, 1);
-        let s = run(s, 1.5, false); // puis 15 s de 1 à 0
+        s = tick(s, 0.2, false, &mut decay);
         assert_eq!(s, at(0));
     }
 
     #[test]
     fn being_seen_resets_decay() {
-        let s = run(at(1), 14.0, false);
+        let s = run(at(1), 8.0, false);
         let s = run(s, 0.1, true);
-        assert_eq!(run(s, 14.0, false).stars, 1);
+        assert_eq!(run(s, 8.9, false).stars, 1);
     }
 
     #[test]
@@ -384,24 +428,32 @@ mod tests {
             stars: 4,
             ..Default::default()
         };
-        s = tick(s, ESCALATE_SECS, true);
+        let mut decay = DecayPhase::default();
+        s = tick(s, ESCALATE_SECS, true, &mut decay);
         assert_eq!(s.stars, 5);
-        s = tick(s, ESCALATE_SECS, true);
+        s = tick(s, ESCALATE_SECS, true, &mut decay);
         assert_eq!(s.stars, 5, "pas de 6e étoile");
         let hit = apply_crime(s, CrimeKind::PoliceCollision, false, true);
         assert_eq!(hit.stars, 5);
     }
 
     #[test]
-    fn losing_five_stars_takes_a_long_time_hidden() {
+    fn large_hidden_steps_keep_the_remaining_decay_time() {
         let mut s = WantedLevel {
             stars: 5,
             ..Default::default()
         };
-        s = tick(s, DECAY_SECS_PER_STAR * 5.0 - 1.0, false);
-        assert_eq!(s.stars, 5);
-        s = tick(s, 1.0, false);
-        assert_eq!(s.stars, 4);
+        let mut decay = DecayPhase::default();
+        s = tick(s, 9.0 + 6.0 * 2.0, false, &mut decay);
+        assert_eq!(s.stars, 2);
+        assert_eq!(s.seen_timer, 0.0);
+    }
+
+    #[test]
+    fn pursuit_is_cautious_until_three_stars_and_shots_lead_motion() {
+        assert!(chase_speed_cap(2, 5.0, 20.0) < 20.0);
+        assert_eq!(chase_speed_cap(3, 5.0, 20.0), 20.0);
+        assert_eq!(lead_target([0.0, 0.0], [1.0, 0.0], 0.5), [0.5, 0.0]);
     }
 
     #[test]

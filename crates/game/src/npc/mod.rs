@@ -14,12 +14,13 @@ use crate::combat::GunShot;
 use crate::combat::rules::PED_HP;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
-    Player, RoadGraph,
+    Player, RoadGraph, TrafficLights,
 };
 use crate::player::character::{self, CharacterLibrary};
 use crate::player::procedural::{self, ProceduralLegs};
 use crate::traffic::CarJackRequest;
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
+use crate::world::Weather;
 use rules::{
     EndIndex, LINK_RADIUS, WALL_MARGIN, flee_dir, gunshot_flee, launch_height, launch_velocity,
     length, path_from, route_onto, should_flee, sidewalk_offset, struck, walkable_class,
@@ -36,9 +37,10 @@ const UNSEEN_DIST: f32 = 55.0;
 const BEHIND_ANGLE: f32 = 1.2;
 /// Disparition : plus loin que ça du joueur (m).
 const DESPAWN_DIST: f32 = 110.0;
-/// Délai entre deux rafales d'apparition (s), piétons par rafale, essais de lieu par piéton.
+/// Délai entre deux apparitions groupées (s) et essais de lieu par groupe.
 const SPAWN_TICK: f32 = 0.25;
-const SPAWN_BURST: usize = 3;
+const SPAWN_GROUP_MIN: usize = 2;
+const SPAWN_GROUP_MAX: usize = 4;
 const SPAWN_TRIES: usize = 10;
 /// Échelle aléatoire du personnage et vitesse de marche (m/s).
 const HEIGHT_SCALE_RANGE: (f32, f32) = (0.965, 1.035);
@@ -53,12 +55,10 @@ const ANIMATION_STEP_2: f32 = 30.0;
 /// Fuite : vitesse de course (m/s), durée (s), vitesse minimale de la voiture qui fait peur
 /// (m/s) et portée de la peur (m).
 const FLEE_SPEED: f32 = 4.6;
-const FLEE_TIME: f32 = 3.5;
 const FLEE_MIN_CAR_SPEED: f32 = 6.0;
 const FLEE_RANGE: f32 = 22.0;
-/// Un coup de feu s'entend à cette distance (m) ; le piéton fuit plus longtemps qu'un coup de poing.
+/// Distance (m) à laquelle un piéton entend un coup de feu.
 const SHOT_HEARING: f32 = 45.0;
-const SHOT_FLEE_TIME: f32 = 6.0;
 /// Impact : vitesse minimale de la voiture (m/s), demi-dimensions de sa boîte (m), rayon du piéton.
 const HIT_MIN_SPEED: f32 = 2.5;
 const CAR_HALF_LEN: f32 = 2.3;
@@ -146,11 +146,15 @@ struct Ped {
 struct PedVisual {
     model: Entity,
     shadow: Entity,
+    umbrella: Entity,
     detailed: bool,
 }
 
 #[derive(Component)]
 struct PedContactShadow;
+
+#[derive(Component)]
+struct PedUmbrella;
 
 /// Posé sur l'entité qui porte l'`AnimationPlayer` : pointe vers son piéton.
 #[derive(Component)]
@@ -202,6 +206,10 @@ struct CrowdAssets {
     materials: [Handle<StandardMaterial>; 2],
     shadow_mesh: Handle<Mesh>,
     shadow_material: Handle<StandardMaterial>,
+    umbrella_mesh: Handle<Mesh>,
+    umbrella_shaft: Handle<Mesh>,
+    umbrella_materials: [Handle<StandardMaterial>; 4],
+    umbrella_shaft_material: Handle<StandardMaterial>,
 }
 
 #[derive(Resource)]
@@ -306,6 +314,13 @@ fn build_sidewalks(
         unlit: true,
         ..default()
     });
+    let umbrella_mesh = meshes.add(
+        Sphere::new(0.5)
+            .mesh()
+            .ico(2)
+            .expect("parapluie basse résolution"),
+    );
+    let umbrella_shaft = meshes.add(Cylinder::new(0.025, 0.72));
     commands.insert_resource(CrowdAssets {
         mesh: mesh.clone(),
         materials: [
@@ -320,6 +335,30 @@ fn build_sidewalks(
         ],
         shadow_mesh: mesh,
         shadow_material,
+        umbrella_mesh,
+        umbrella_shaft,
+        umbrella_materials: [
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.16, 0.30, 0.52),
+                ..default()
+            }),
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.58, 0.15, 0.12),
+                ..default()
+            }),
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.18, 0.42, 0.24),
+                ..default()
+            }),
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.68, 0.54, 0.18),
+                ..default()
+            }),
+        ],
+        umbrella_shaft_material: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.12, 0.12, 0.13),
+            ..default()
+        }),
     });
 }
 
@@ -384,6 +423,7 @@ fn spawn_carjack_drivers(
     cars: Query<&Transform>,
     characters: Res<CharacterLibrary>,
     crowd: Res<CrowdAssets>,
+    mut rng: ResMut<GameRng>,
 ) {
     for request in requests.read() {
         let Ok(car) = cars.get(request.vehicle) else {
@@ -401,7 +441,7 @@ fn spawn_carjack_drivers(
                 Ped {
                     state: State::Flee {
                         dir: direction,
-                        left: FLEE_TIME,
+                        left: flee_duration(&mut rng),
                     },
                     speed: FLEE_SPEED,
                     scale: 1.0,
@@ -431,9 +471,11 @@ fn spawn_carjack_drivers(
             &crowd,
         );
         let shadow = spawn_contact_shadow(&mut commands, driver, &crowd);
+        let umbrella = spawn_umbrella(&mut commands, driver, MODEL_UNITS, 0, &crowd);
         commands.entity(driver).insert(PedVisual {
             model,
             shadow,
+            umbrella,
             detailed: true,
         });
     }
@@ -452,6 +494,36 @@ fn spawn_contact_shadow(commands: &mut Commands, owner: Entity, crowd: &CrowdAss
         .id()
 }
 
+fn spawn_umbrella(
+    commands: &mut Commands,
+    owner: Entity,
+    height: f32,
+    variant: usize,
+    crowd: &CrowdAssets,
+) -> Entity {
+    let umbrella = commands
+        .spawn((
+            PedUmbrella,
+            Transform::from_xyz(0.0, height + 0.12, 0.0),
+            Visibility::Hidden,
+            ChildOf(owner),
+        ))
+        .id();
+    commands.spawn((
+        Mesh3d(crowd.umbrella_mesh.clone()),
+        MeshMaterial3d(crowd.umbrella_materials[variant % crowd.umbrella_materials.len()].clone()),
+        Transform::from_xyz(0.0, 0.12, 0.0).with_scale(Vec3::new(1.1, 0.28, 1.1)),
+        ChildOf(umbrella),
+    ));
+    commands.spawn((
+        Mesh3d(crowd.umbrella_shaft.clone()),
+        MeshMaterial3d(crowd.umbrella_shaft_material.clone()),
+        Transform::from_xyz(0.0, -0.22, 0.0),
+        ChildOf(umbrella),
+    ));
+    umbrella
+}
+
 /// Fait apparaître des piétons hors de vue et retire ceux qui s'éloignent ou qui ont fini de
 /// gésir.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
@@ -462,11 +534,13 @@ fn manage_peds(
     walks: Option<Res<Sidewalks>>,
     characters: Res<CharacterLibrary>,
     crowd: Res<CrowdAssets>,
+    weather: Res<Weather>,
     mut rng: ResMut<GameRng>,
     player: Query<&Transform, With<Player>>,
     cam: Query<&Transform, With<Camera3d>>,
     mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
+    mut umbrellas: Query<&mut Visibility, With<PedUmbrella>>,
 ) {
     let (Some(walks), Ok(me)) = (walks, player.single()) else {
         return;
@@ -486,6 +560,13 @@ fn manage_peds(
         }
         if let Ok(mut shadow) = shadows.get_mut(visual.shadow) {
             shadow.set_if_neq(if distance > CONTACT_SHADOW_DISTANCE {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+        if let Ok(mut umbrella) = umbrellas.get_mut(visual.umbrella) {
+            umbrella.set_if_neq(if weather.rain > 0.15 {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -516,9 +597,10 @@ fn manage_peds(
     });
     debug!("piétons : {alive} en vie");
     let mut spawned = 0;
-    'bursts: for _ in 0..SPAWN_TRIES * SPAWN_BURST {
-        if alive + spawned >= TARGET_PEDS || spawned >= SPAWN_BURST {
-            break 'bursts;
+    for _ in 0..SPAWN_TRIES {
+        let room = TARGET_PEDS.saturating_sub(alive + spawned);
+        if room < SPAWN_GROUP_MIN {
+            break;
         }
         let Some(seg) = walks.pick(rng.0.next_f32()) else {
             return;
@@ -539,54 +621,76 @@ fn manage_peds(
         ) {
             continue;
         }
-        let path = path_from(pts, at, rng.0.next_f32() < 0.5);
-        let Some(&second) = path.get(1) else { continue };
-        let scale = range(&mut rng, HEIGHT_SCALE_RANGE);
-        let width_scale = range(&mut rng, WIDTH_SCALE_RANGE);
-        let female = rng.0.next_f32() < 0.5;
-        let variant = (rng.0.next_f32() * TINTS.len() as f32) as usize;
-        let yaw = yaw_of((second - pos).normalize_or(Vec2::NEG_Y));
-        let entity = commands
-            .spawn((
-                Name::new("Pedestrian"),
-                Health::full(PED_HP),
-                Ped {
-                    state: State::Walk,
-                    speed: range(&mut rng, WALK_RANGE),
-                    scale,
-                    width_scale,
-                    female,
-                    variant,
-                    animation_phase: (rng.0.next_f32() * 3.0) as u8,
-                    path,
-                    idx: 1,
-                    seg,
-                    yaw,
-                    lean: 0.0,
-                    fall_pitch: 0.0,
-                    anim: Anim::Walk,
-                },
-                ped_transform(pos, 0.0, yaw),
-            ))
-            .id();
-        let detailed = to.length() <= DETAIL_DISTANCE;
-        let model = spawn_ped_visual(
-            &mut commands,
-            entity,
-            detailed,
-            female,
-            scale,
-            width_scale,
-            &characters,
-            &crowd,
-        );
-        let shadow = spawn_contact_shadow(&mut commands, entity, &crowd);
-        commands.entity(entity).insert(PedVisual {
-            model,
-            shadow,
-            detailed,
-        });
-        spawned += 1;
+        let group_size = (SPAWN_GROUP_MIN
+            + (rng.0.next_f32() * (SPAWN_GROUP_MAX - SPAWN_GROUP_MIN + 1) as f32) as usize)
+            .min(SPAWN_GROUP_MAX)
+            .min(room);
+        let forward = rng.0.next_f32() < 0.5;
+        let segment_length = length(pts);
+        for member in 0..group_size {
+            let offset = member as f32 * 1.25;
+            let member_at = if forward {
+                (at - offset).max(0.0)
+            } else {
+                (at + offset).min(segment_length)
+            };
+            let path = path_from(pts, member_at, forward);
+            let Some((&pos, &second)) = path.first().zip(path.get(1)) else {
+                continue;
+            };
+            let scale = range(&mut rng, HEIGHT_SCALE_RANGE);
+            let width_scale = range(&mut rng, WIDTH_SCALE_RANGE);
+            let female = rng.0.next_f32() < 0.5;
+            let variant = (rng.0.next_f32() * TINTS.len() as f32) as usize;
+            let yaw = yaw_of((second - pos).normalize_or(Vec2::NEG_Y));
+            let entity = commands
+                .spawn((
+                    Name::new("Pedestrian"),
+                    Health::full(PED_HP),
+                    Ped {
+                        state: State::Walk,
+                        speed: range(&mut rng, WALK_RANGE),
+                        scale,
+                        width_scale,
+                        female,
+                        variant,
+                        animation_phase: (rng.0.next_f32() * 3.0) as u8,
+                        path,
+                        idx: 1,
+                        seg,
+                        yaw,
+                        lean: 0.0,
+                        fall_pitch: 0.0,
+                        anim: Anim::Walk,
+                    },
+                    ped_transform(pos, 0.0, yaw),
+                ))
+                .id();
+            let detailed = to.length() <= DETAIL_DISTANCE;
+            let model = spawn_ped_visual(
+                &mut commands,
+                entity,
+                detailed,
+                female,
+                scale,
+                width_scale,
+                &characters,
+                &crowd,
+            );
+            let shadow = spawn_contact_shadow(&mut commands, entity, &crowd);
+            let umbrella =
+                spawn_umbrella(&mut commands, entity, MODEL_UNITS * scale, variant, &crowd);
+            commands.entity(entity).insert(PedVisual {
+                model,
+                shadow,
+                umbrella,
+                detailed,
+            });
+            spawned += 1;
+        }
+        if spawned > 0 {
+            break;
+        }
     }
 }
 
@@ -668,6 +772,7 @@ type Movers<'w, 's> = Query<'w, 's, (&'static Transform, &'static LinearVelocity
 fn react_to_vehicles(
     mut peds: Query<(&Transform, &mut Ped)>,
     cars: Movers,
+    mut rng: ResMut<GameRng>,
     mut crimes: MessageWriter<CrimeCommitted>,
 ) {
     let movers: Vec<(Vec2, Vec2, Vec2, bool)> = cars
@@ -713,7 +818,7 @@ fn react_to_vehicles(
             {
                 ped.state = State::Flee {
                     dir: flee_dir(car, vel, pos),
-                    left: FLEE_TIME,
+                    left: flee_duration(&mut rng),
                 };
             }
         }
@@ -724,6 +829,7 @@ fn react_to_vehicles(
 fn ped_damage(
     mut hits: MessageReader<Damage>,
     mut peds: Query<(&mut Transform, &mut Ped, &mut Health)>,
+    mut rng: ResMut<GameRng>,
 ) {
     for hit in hits.read() {
         let Ok((mut tf, mut ped, mut health)) = peds.get_mut(hit.target) else {
@@ -752,14 +858,18 @@ fn ped_damage(
                 } else {
                     hit.dir
                 },
-                left: FLEE_TIME,
+                left: flee_duration(&mut rng),
             };
         }
     }
 }
 
 /// Un coup de feu (le joueur, la police, une explosion) fait fuir les piétons qui l'entendent.
-fn flee_gunshots(mut shots: MessageReader<GunShot>, mut peds: Query<(&Transform, &mut Ped)>) {
+fn flee_gunshots(
+    mut shots: MessageReader<GunShot>,
+    mut peds: Query<(&Transform, &mut Ped)>,
+    mut rng: ResMut<GameRng>,
+) {
     for shot in shots.read() {
         let at = Vec2::new(shot.pos.x, shot.pos.z);
         for (tf, mut ped) in &mut peds {
@@ -770,11 +880,15 @@ fn flee_gunshots(mut shots: MessageReader<GunShot>, mut peds: Query<(&Transform,
             if let Some(dir) = gunshot_flee(at, pos, SHOT_HEARING) {
                 ped.state = State::Flee {
                     dir,
-                    left: SHOT_FLEE_TIME,
+                    left: flee_duration(&mut rng),
                 };
             }
         }
     }
+}
+
+fn flee_duration(rng: &mut GameRng) -> f32 {
+    rules::flee_duration(rng.0.next_f32())
 }
 
 /// Tronçon suivant, tiré parmi ceux qui commencent ou finissent près de `pos` (de préférence pas
@@ -805,6 +919,8 @@ fn next_path(
 fn move_peds(
     time: Res<Time>,
     walks: Option<Res<Sidewalks>>,
+    map: Res<MapData>,
+    lights: Res<TrafficLights>,
     mut rng: ResMut<GameRng>,
     mut peds: Query<(&mut Transform, &mut Ped)>,
 ) {
@@ -827,6 +943,22 @@ fn move_peds(
                     }
                     continue;
                 };
+                let waiting = map.0.crossings.iter().any(|crossing| {
+                    map.0
+                        .traffic_signals
+                        .iter()
+                        .any(|signal| signal.node == crossing.node)
+                        && Vec2::from(crossing.pos).distance(pos) <= 5.5
+                        && Vec2::from(crossing.pos).distance(target) <= 5.5
+                        && rules::should_wait_at_crossing(
+                            lights.phase(crossing.node, 0),
+                            lights.phase(crossing.node, 1),
+                        )
+                });
+                if waiting {
+                    settle_lean(&mut ped, dt);
+                    continue;
+                }
                 let to = target - pos;
                 let step = ped.speed * dt;
                 let dir = to.normalize_or_zero();
