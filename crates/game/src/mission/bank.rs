@@ -346,7 +346,7 @@ mod tests {
             .insert_resource(Equipped(Some(0)))
             .insert_resource(Gear {
                 arms: 1,
-                ammo: [10, 0, 0],
+                ammo: [10, 0, 0, 0, 0, 0, 0, 0],
                 ..default()
             })
             .insert_resource(GameRng(XorShift64::new(11)))

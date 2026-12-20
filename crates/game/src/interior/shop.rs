@@ -169,19 +169,26 @@ pub fn offers(stock: Stock) -> Vec<Offer> {
             .iter()
             .enumerate()
             .map(|(i, w)| {
-                offer(
-                    &format!("{} ({} balles)", w.name, w.start_ammo),
-                    w.price,
-                    Effect::Weapon(i),
-                )
+                let name = if w.uses_ammo {
+                    format!("{} ({} balles)", w.name, w.start_ammo)
+                } else {
+                    w.name.to_owned()
+                };
+                offer(&name, w.price, Effect::Weapon(i))
             })
-            .chain(WEAPONS.iter().enumerate().map(|(i, w)| {
-                offer(
-                    &format!("{} : {} balles", w.name, w.box_size),
-                    w.box_price,
-                    Effect::Ammo(i),
-                )
-            }))
+            .chain(
+                WEAPONS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| w.uses_ammo)
+                    .map(|(i, w)| {
+                        offer(
+                            &format!("{} : {} balles", w.name, w.box_size),
+                            w.box_price,
+                            Effect::Ammo(i),
+                        )
+                    }),
+            )
             .collect(),
         Stock::Paint => (0..palette().len())
             .map(|i| offer(&paint_name(i), REPAINT_PRICE, Effect::Paint(i)))
@@ -238,9 +245,14 @@ pub fn purchase(
         }
         Effect::Weapon(i) => {
             gear.arms |= 1 << i;
-            gear.ammo[i] = (gear.ammo[i] + WEAPONS[i].start_ammo).min(MAX_AMMO);
+            let weapon = WEAPONS[i];
+            gear.loaded[i] = weapon.start_ammo.min(weapon.magazine_size);
+            gear.ammo[i] = (gear.ammo[i] + weapon.start_ammo).min(MAX_AMMO);
             *money -= offer.price;
             Ok(Outcome::Done(format!("{} acheté", WEAPONS[i].name)))
+        }
+        Effect::Ammo(i) if !WEAPONS[i].uses_ammo => {
+            Err("Cette arme n'utilise pas de munitions".to_owned())
         }
         Effect::Ammo(i) if !gear.owns_weapon(i) => {
             Err(format!("Achète d'abord : {}", WEAPONS[i].name))
@@ -666,12 +678,16 @@ mod tests {
     fn arms_are_sold_with_their_ammo() {
         let (mut money, mut gear, mut estate) = rich();
         let rows = offers(Stock::Arms);
-        assert_eq!(rows.len(), 2 * WEAPONS.len());
+        assert_eq!(
+            rows.len(),
+            WEAPONS.len() + WEAPONS.iter().filter(|w| w.uses_ammo).count()
+        );
         // Des munitions sans l'arme : refusé, rien ne change.
         assert!(purchase(&rows[WEAPONS.len()], &mut money, &mut gear, &mut estate).is_err());
-        assert_eq!((money, gear.ammo), (100_000, [0; 3]));
+        assert_eq!((money, gear.ammo), (100_000, [0; 8]));
         purchase(&rows[0], &mut money, &mut gear, &mut estate).expect("pistolet");
         assert!(gear.owns_weapon(0) && !gear.owns_weapon(1));
+        assert_eq!(gear.loaded[0], WEAPONS[0].magazine_size);
         assert_eq!(gear.ammo[0], WEAPONS[0].start_ammo);
         assert_eq!(money, 100_000 - WEAPONS[0].price);
         assert!(purchase(&rows[0], &mut money, &mut gear, &mut estate).is_err());

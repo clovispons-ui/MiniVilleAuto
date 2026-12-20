@@ -78,7 +78,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P68 | Animation procédurale | mergé (20/12/2026) — tests et rendu à valider par l'humain |
 | P69 | Caméra et visée v2 | mergé (20/12/2026) — tests et rendu à valider par l'humain |
 | P70 | Armes générées par le code | mergé (20/12/2026) — tests, rendu et alignement en main non validés |
-| P71 | Arsenal v2 | à faire |
+| P71 | Arsenal v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P72 | Particules v2 | à faire |
 | P73 | Conduite v3 | à faire |
 | P74 | Monter en voiture, mis en scène | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 70/80 (Avancement — projet : 87,5 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 71/80 (Avancement — projet : 88,75 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2229,3 +2229,19 @@ Branche `p70-armes-generees` (20/12/2026), mergée sur `main` en fast-forward.
 ### Limites et validation
 - À la demande de l'humain, aucun build, cargo check, clippy, test ou lancement du jeu n'a été exécuté; seul `cargo fmt --all` est utilisé. Les tests ajoutés, le râtelier et l'alignement des armes en main restent donc à valider.
 - Les trois armes jouables restent celles de P42. Le rechargement, l'animation des pièces et l'usage des autres modèles en jeu sont prévus dans P71.
+
+## P71 — Arsenal v2
+
+Branche `p71-arsenal-v2`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Arsenal** (`combat/rules.rs`, `combat/guns.rs`) : huit armes équipables, sélection 0–8, chargeurs, rechargement, recul, tirs à la tête, marqueur de touche, roquette et grenade avec explosion, rebonds et secousse.
+- **Modèles et visée** (`combat/model/`, `player/`) : les huit modèles de P70 sont équipables; la main gauche soutient l'arme, les pièces mobiles s'animent, le fusil de précision utilise un FOV de 11° et une sensibilité réduite.
+- **Achats et sauvegarde** (`interior/shop.rs`, `session/`) : l'armurerie vend les nouvelles armes et les munitions; les anciennes sauvegardes à trois armes sont migrées vers les chargeurs.
+- **Entrées** (`input/`, `tools/phone/`) : touches 0–8, roue ralentie sur Q à pied, rechargement sur R et roue tactile par appui long.
+- **Fixtures de missions** : tableaux de munitions portés à huit éléments pour suivre le nouveau format de `Gear`.
+- **Tests ajoutés** : règles pures de projectiles, explosions, tirs à la tête, rechargement, rebonds, migration de sauvegarde et géométrie de soutien de la main.
+
+### Limites et validation
+- À la demande de l'humain, aucun build, cargo check, clippy, test ou lancement du jeu n'a été exécuté. Le formatage seul a été appliqué; les changements restent à valider par l'humain.
+- `mission/bank.rs` et `mission/heist.rs` ne changent que leurs fixtures, rendues incompatibles par l'extension du tableau de munitions.

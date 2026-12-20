@@ -68,6 +68,8 @@ pub struct PhoneState {
     pub weapon: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ammo: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<u32>,
     /// À pied : une voiture est à portée.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enter: Option<bool>,
@@ -300,7 +302,12 @@ impl Snapshot<'_, '_> {
         } else {
             let weapon = self.equipped.0.filter(|&i| self.gear.owns_weapon(i));
             s.weapon = Some(weapon.map_or("Mains nues", |i| WEAPONS[i].name));
-            s.ammo = weapon.map(|i| self.gear.ammo[i]);
+            s.ammo = weapon
+                .filter(|&i| WEAPONS[i].uses_ammo)
+                .map(|i| self.gear.loaded[i]);
+            s.reserve = weapon
+                .filter(|&i| WEAPONS[i].uses_ammo)
+                .map(|i| self.gear.ammo[i].saturating_sub(self.gear.loaded[i]));
             let near = crate::player::nearest_enterable(
                 at.translation,
                 self.cars.iter().map(|c| (c.0, c.1, c.2, c.4)),

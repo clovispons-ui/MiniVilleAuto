@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::estate::Gear;
+use crate::combat::rules::WEAPONS;
 
 /// Version du format ; un fichier d'une autre version est ignoré.
 pub const VERSION: u32 = 1;
@@ -58,6 +59,30 @@ pub fn parse(text: &str) -> Option<SaveData> {
             .filter(|n| n.is_finite())
             .map_or(0, |n| n.clamp(0.0, 1e9) as u32)
     };
+    let ammo = {
+        let a = v.get("ammo").and_then(Value::as_array);
+        std::array::from_fn(|i| {
+            a.and_then(|a| a.get(i))
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite())
+                .map_or(0, |n| n.clamp(0.0, 1e9) as u32)
+        })
+    };
+    let has_loaded = v.get("loaded").and_then(Value::as_array).is_some();
+    let loaded = if has_loaded {
+        let a = v.get("loaded").and_then(Value::as_array);
+        std::array::from_fn(|i| {
+            a.and_then(|a| a.get(i))
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite())
+                .map_or(0, |n| n.clamp(0.0, 1e9) as u32)
+        })
+    } else {
+        std::array::from_fn(|i| {
+            let loaded = ammo[i].min(WEAPONS[i].magazine_size);
+            loaded
+        })
+    };
     let gear = Gear {
         medkits: count("medkits"),
         snacks: count("snacks"),
@@ -68,15 +93,8 @@ pub fn parse(text: &str) -> Option<SaveData> {
         },
         outfit: count("outfit") as usize,
         arms: count("arms"),
-        ammo: {
-            let a = v.get("ammo").and_then(Value::as_array);
-            std::array::from_fn(|i| {
-                a.and_then(|a| a.get(i))
-                    .and_then(Value::as_f64)
-                    .filter(|n| n.is_finite())
-                    .map_or(0, |n| n.clamp(0.0, 1e9) as u32)
-            })
-        },
+        ammo,
+        loaded,
     }
     .sanitized();
     Some(SaveData {
@@ -103,6 +121,7 @@ pub fn to_json(s: &SaveData) -> String {
         "outfit": s.gear.outfit,
         "arms": s.gear.arms,
         "ammo": s.gear.ammo,
+        "loaded": s.gear.loaded,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
@@ -144,7 +163,8 @@ mod tests {
                 wardrobe: 0b11,
                 outfit: 1,
                 arms: 0b101,
-                ammo: [12, 0, 7],
+                ammo: [12, 0, 7, 0, 0, 0, 0, 0],
+                loaded: [6, 0, 4, 0, 0, 0, 0, 0],
             },
         }
     }
@@ -172,6 +192,15 @@ mod tests {
             parse(r#"{"version": 1, "money": "x", "pos": [0,0], "hours": 1}"#),
             None
         );
+    }
+
+    #[test]
+    fn old_three_weapon_save_loads_the_existing_ammo_into_magazines() {
+        let save =
+            parse(r#"{"version":1,"money":0,"pos":[0,0],"hours":12,"arms":7,"ammo":[24,60,16]}"#)
+                .expect("ancienne sauvegarde");
+        assert_eq!(save.gear.ammo, [24, 60, 16, 0, 0, 0, 0, 0]);
+        assert_eq!(save.gear.loaded, [12, 30, 8, 0, 0, 0, 0, 0]);
     }
 
     #[test]

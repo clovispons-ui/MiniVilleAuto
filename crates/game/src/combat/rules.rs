@@ -87,75 +87,280 @@ pub fn next_punch(left_last: bool) -> bool {
     !left_last
 }
 
-/// Une arme à feu : dégâts par plomb, portée (m), dispersion (rad), cadence (s entre deux tirs),
-/// plombs par tir, tir en rafale tant qu'on appuie, munitions fournies à l'achat et prix.
+/// Mode de fonctionnement d'une arme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeaponMode {
+    Melee,
+    Hitscan,
+    Rocket,
+    Grenade,
+}
+
+/// Une arme : dégâts, portée, cadence, munitions, prix, sensations et mode de tir.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weapon {
     pub name: &'static str,
+    pub mode: WeaponMode,
     pub damage: f32,
     pub range: f32,
     pub spread: f32,
     pub interval: f32,
     pub pellets: u32,
     pub auto: bool,
+    pub uses_ammo: bool,
     pub start_ammo: u32,
     pub price: u32,
-    /// Boîte de munitions : nombre et prix.
+    /// Taille du chargeur, durée de rechargement et munitions vendues par boîte.
+    pub magazine_size: u32,
+    pub reload_secs: f32,
     pub box_size: u32,
     pub box_price: u32,
     /// Hauteur du son (1 = d'origine).
     pub pitch: f32,
     /// À deux mains ?
     pub two_handed: bool,
+    /// Recul permanent et à-coup initial (radians), puis récupération de l'à-coup (rad/s).
+    pub recoil: f32,
+    pub kick: f32,
+    pub recoil_recovery: f32,
 }
 
-pub const WEAPONS: [Weapon; 3] = [
+pub const WEAPONS: [Weapon; 8] = [
     Weapon {
         name: "Pistolet",
+        mode: WeaponMode::Hitscan,
         damage: 12.0,
         range: 90.0,
         spread: 0.012,
         interval: 0.33,
         pellets: 1,
         auto: false,
+        uses_ammo: true,
         start_ammo: 24,
         price: 600,
+        magazine_size: 12,
+        reload_secs: 1.35,
         box_size: 24,
         box_price: 60,
         pitch: 1.0,
         two_handed: false,
+        recoil: 0.008,
+        kick: 0.035,
+        recoil_recovery: 0.9,
     },
     Weapon {
         name: "Pistolet-mitrailleur",
+        mode: WeaponMode::Hitscan,
         damage: 9.0,
         range: 70.0,
         spread: 0.035,
         interval: 0.1,
         pellets: 1,
         auto: true,
+        uses_ammo: true,
         start_ammo: 60,
         price: 1800,
+        magazine_size: 30,
+        reload_secs: 1.8,
         box_size: 60,
         box_price: 120,
         pitch: 1.35,
         two_handed: true,
+        recoil: 0.002,
+        kick: 0.012,
+        recoil_recovery: 1.2,
     },
     Weapon {
         name: "Fusil à pompe",
+        mode: WeaponMode::Hitscan,
         damage: 8.0,
         range: 35.0,
         spread: 0.09,
         interval: 0.85,
         pellets: 6,
         auto: false,
+        uses_ammo: true,
         start_ammo: 16,
         price: 2500,
+        magazine_size: 8,
+        reload_secs: 2.4,
         box_size: 16,
         box_price: 80,
         pitch: 1.0,
         two_handed: true,
+        recoil: 0.018,
+        kick: 0.075,
+        recoil_recovery: 0.75,
+    },
+    Weapon {
+        name: "Couteau",
+        mode: WeaponMode::Melee,
+        damage: 35.0,
+        range: 1.8,
+        spread: 0.0,
+        interval: 0.55,
+        pellets: 1,
+        auto: false,
+        uses_ammo: false,
+        start_ammo: 0,
+        price: 350,
+        magazine_size: 0,
+        reload_secs: 0.0,
+        box_size: 0,
+        box_price: 0,
+        pitch: 1.0,
+        two_handed: false,
+        recoil: 0.0,
+        kick: 0.0,
+        recoil_recovery: 0.0,
+    },
+    Weapon {
+        name: "Fusil d'assaut",
+        mode: WeaponMode::Hitscan,
+        damage: 18.0,
+        range: 120.0,
+        spread: 0.018,
+        interval: 0.105,
+        pellets: 1,
+        auto: true,
+        uses_ammo: true,
+        start_ammo: 120,
+        price: 4200,
+        magazine_size: 30,
+        reload_secs: 2.1,
+        box_size: 60,
+        box_price: 240,
+        pitch: 0.92,
+        two_handed: true,
+        recoil: 0.003,
+        kick: 0.018,
+        recoil_recovery: 1.1,
+    },
+    Weapon {
+        name: "Fusil de précision",
+        mode: WeaponMode::Hitscan,
+        damage: 80.0,
+        range: 250.0,
+        spread: 0.001,
+        interval: 1.15,
+        pellets: 1,
+        auto: false,
+        uses_ammo: true,
+        start_ammo: 20,
+        price: 9000,
+        magazine_size: 5,
+        reload_secs: 2.8,
+        box_size: 10,
+        box_price: 800,
+        pitch: 0.75,
+        two_handed: true,
+        recoil: 0.025,
+        kick: 0.12,
+        recoil_recovery: 0.6,
+    },
+    Weapon {
+        name: "Lance-roquettes",
+        mode: WeaponMode::Rocket,
+        damage: 70.0,
+        range: 160.0,
+        spread: 0.0,
+        interval: 1.1,
+        pellets: 1,
+        auto: false,
+        uses_ammo: true,
+        start_ammo: 6,
+        price: 12_000,
+        magazine_size: 1,
+        reload_secs: 2.6,
+        box_size: 4,
+        box_price: 1200,
+        pitch: 0.7,
+        two_handed: true,
+        recoil: 0.02,
+        kick: 0.16,
+        recoil_recovery: 0.55,
+    },
+    Weapon {
+        name: "Grenade",
+        mode: WeaponMode::Grenade,
+        damage: 60.0,
+        range: 80.0,
+        spread: 0.0,
+        interval: 0.7,
+        pellets: 1,
+        auto: false,
+        uses_ammo: true,
+        start_ammo: 6,
+        price: 500,
+        magazine_size: 1,
+        reload_secs: 1.0,
+        box_size: 4,
+        box_price: 400,
+        pitch: 1.0,
+        two_handed: true,
+        recoil: 0.0,
+        kick: 0.025,
+        recoil_recovery: 0.8,
     },
 ];
+
+/// Vitesse des projectiles (m/s) et rayon de souffle (m), conformément à P71.
+pub const ROCKET_SPEED: f32 = 39.0;
+pub const GRENADE_SPEED: f32 = 15.0;
+pub const GRENADE_FUSE: f32 = 2.6;
+pub const BLAST_RADIUS: f32 = 8.0;
+pub const BLAST_DAMAGE: f32 = 120.0;
+pub const BLAST_CAR_PUSH: f32 = 22.0;
+pub const GRENADE_RESTITUTION: f32 = 0.48;
+pub const PROJECTILE_GRAVITY: f32 = 9.81;
+pub const HEADSHOT_HEIGHT: f32 = 1.5;
+pub const HEADSHOT_MULTIPLIER: f32 = 2.0;
+pub const HEADSHOT_MARKER_SECS: f32 = 0.15;
+pub const WHEEL_SLOWDOWN: f32 = 0.2;
+pub const BLAST_SHAKE_RADIUS: f32 = 45.0;
+
+pub fn projectile_speed(mode: WeaponMode) -> Option<f32> {
+    match mode {
+        WeaponMode::Rocket => Some(ROCKET_SPEED),
+        WeaponMode::Grenade => Some(GRENADE_SPEED),
+        WeaponMode::Melee | WeaponMode::Hitscan => None,
+    }
+}
+
+pub fn blast_falloff(distance: f32, radius: f32) -> f32 {
+    if radius <= 0.0 || distance >= radius {
+        0.0
+    } else {
+        (1.0 - distance.max(0.0) / radius).powi(2)
+    }
+}
+
+pub fn is_headshot(hit_y: f32, base_y: f32) -> bool {
+    hit_y > base_y + HEADSHOT_HEIGHT
+}
+
+pub fn hit_damage(damage: f32, headshot: bool) -> f32 {
+    damage * if headshot { HEADSHOT_MULTIPLIER } else { 1.0 }
+}
+
+pub fn reload_count(ammo_total: u32, loaded: u32, magazine_size: u32) -> u32 {
+    magazine_size
+        .saturating_sub(loaded)
+        .min(ammo_total.saturating_sub(loaded))
+}
+
+pub fn bounced_velocity(velocity: [f32; 3], normal: [f32; 3], restitution: f32) -> [f32; 3] {
+    let dot = velocity[0] * normal[0] + velocity[1] * normal[1] + velocity[2] * normal[2];
+    if dot >= 0.0 {
+        return velocity;
+    }
+    let factor = (1.0 + restitution.clamp(0.0, 1.0)) * dot;
+    [
+        velocity[0] - factor * normal[0],
+        velocity[1] - factor * normal[1],
+        velocity[2] - factor * normal[2],
+    ]
+}
 
 /// Plafond de munitions par arme.
 /// Part des dégâts d'une balle qui abîme une voiture (le reste est absorbé par la tôle).
@@ -329,13 +534,28 @@ mod tests {
 
     #[test]
     fn weapons_are_sane() {
+        assert_eq!(WEAPONS.len(), 8);
         for w in WEAPONS {
             assert!(
                 w.damage > 0.0 && w.interval > 0.0 && w.pellets >= 1,
                 "{}",
                 w.name
             );
-            assert!(w.price > w.box_price && w.start_ammo > 0 && w.box_size > 0);
+            assert!(w.price > 0 && w.recoil >= 0.0 && w.kick >= 0.0);
+            if w.uses_ammo {
+                assert!(
+                    w.start_ammo > 0
+                        && w.box_size > 0
+                        && w.magazine_size > 0
+                        && w.reload_secs > 0.0
+                        && w.price > w.box_price,
+                    "{}",
+                    w.name
+                );
+            } else {
+                assert_eq!(w.mode, WeaponMode::Melee);
+                assert_eq!(w.magazine_size, 0);
+            }
         }
         // Un pistolet tue un piéton en trois balles, un fusil à pompe en un tir à bout portant.
         assert!(after_hit(PED_HP, WEAPONS[0].damage * 3.0) == 0.0);
@@ -344,6 +564,37 @@ mod tests {
         assert!(
             WEAPONS[1].interval < WEAPONS[0].interval,
             "le pistolet-mitrailleur tire plus vite"
+        );
+    }
+
+    #[test]
+    fn new_weapon_rules_match_projectile_and_headshot_requirements() {
+        assert_eq!(projectile_speed(WeaponMode::Rocket), Some(39.0));
+        assert_eq!(projectile_speed(WeaponMode::Grenade), Some(15.0));
+        assert_eq!(projectile_speed(WeaponMode::Hitscan), None);
+        assert_eq!(GRENADE_FUSE, 2.6);
+        assert_eq!(BLAST_RADIUS, 8.0);
+        assert_eq!(blast_falloff(0.0, BLAST_RADIUS), 1.0);
+        assert!(blast_falloff(4.0, BLAST_RADIUS) > 0.0);
+        assert_eq!(blast_falloff(BLAST_RADIUS, BLAST_RADIUS), 0.0);
+        assert!(!is_headshot(1.5, 0.0));
+        assert!(is_headshot(1.51, 0.0));
+        assert_eq!(hit_damage(12.0, true), 24.0);
+        assert_eq!(HEADSHOT_MARKER_SECS, 0.15);
+        assert_eq!(reload_count(24, 4, 12), 8);
+        assert_eq!(reload_count(12, 12, 12), 0);
+        assert_eq!(reload_count(5, 5, 12), 0);
+    }
+
+    #[test]
+    fn grenade_bounces_away_from_surfaces() {
+        assert_eq!(
+            bounced_velocity([1.0, -2.0, 0.0], [0.0, 1.0, 0.0], GRENADE_RESTITUTION),
+            [1.0, 0.96, 0.0]
+        );
+        assert_eq!(
+            bounced_velocity([1.0, 2.0, 0.0], [0.0, 1.0, 0.0], GRENADE_RESTITUTION),
+            [1.0, 2.0, 0.0]
         );
     }
 }

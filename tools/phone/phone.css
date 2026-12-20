@@ -50,6 +50,10 @@ small{font-weight:500;color:var(--dim);font-size:.7em}
 #b-enter{right:calc(var(--sr,0px) + var(--u)*23);bottom:calc(var(--sb,0px) + var(--u)*27)}
 #b-heal{right:calc(var(--sr,0px) + var(--u)*41);bottom:calc(var(--sb,0px) + var(--u)*27);width:calc(var(--u)*14);height:calc(var(--u)*14)}
 #b-weapon{right:calc(var(--sr,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*12)}
+#b-reload{right:calc(var(--sr,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*25);height:calc(var(--u)*9)}
+#weapon-wheel{display:none;position:absolute;z-index:15;left:50%;top:50%;transform:translate(-50%,-50%);width:min(82vw,calc(var(--u)*76));padding:calc(var(--u)*2);grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(var(--u)*1.5);border:1px solid var(--line);border-radius:calc(var(--u)*4);background:#14110df2;box-shadow:0 0 calc(var(--u)*6)#000b}
+#ui.wheel-open #weapon-wheel{display:grid}
+#weapon-wheel .btn{position:static;width:auto;height:calc(var(--u)*15);padding:calc(var(--u)*1);font-size:.82em;touch-action:none}
 
 /* En voiture */
 #wheel{position:absolute;left:calc(50% - var(--u)*25);top:calc(var(--st,0px) + var(--u)*12);width:calc(var(--u)*50);height:calc(var(--u)*31)}

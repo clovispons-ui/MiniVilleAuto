@@ -29,12 +29,17 @@ pub enum Action {
     Kick,
     Medkit,
     Snack,
+    Reload,
+    WeaponWheel,
     Slot0,
     Slot1,
     Slot2,
     Slot3,
     Slot4,
     Slot5,
+    Slot6,
+    Slot7,
+    Slot8,
     Handbrake,
     Horn,
     Rescue,
@@ -71,12 +76,17 @@ impl Action {
             "kick" => Action::Kick,
             "medkit" => Action::Medkit,
             "snack" => Action::Snack,
+            "reload" => Action::Reload,
+            "weapon_wheel" => Action::WeaponWheel,
             "slot0" => Action::Slot0,
             "slot1" => Action::Slot1,
             "slot2" => Action::Slot2,
             "slot3" => Action::Slot3,
             "slot4" => Action::Slot4,
             "slot5" => Action::Slot5,
+            "slot6" => Action::Slot6,
+            "slot7" => Action::Slot7,
+            "slot8" => Action::Slot8,
             "handbrake" => Action::Handbrake,
             "horn" => Action::Horn,
             "rescue" => Action::Rescue,
@@ -235,12 +245,17 @@ pub const TABLE: &[Binding] = &[
         &[],
         &[G::RightTrigger],
     ),
+    b(A::Reload, Foot, "Recharger", &[K::KeyR], &[], &[]),
+    b(A::WeaponWheel, Foot, "Roue des armes", &[K::KeyQ], &[], &[]),
     b(A::Slot0, Foot, "Mains nues", &[K::Digit0], &[], &[]),
     b(A::Slot1, Foot, "Arme 1 / choix 1", &[K::Digit1], &[], &[]),
     b(A::Slot2, Foot, "Arme 2 / choix 2", &[K::Digit2], &[], &[]),
     b(A::Slot3, Foot, "Arme 3 / choix 3", &[K::Digit3], &[], &[]),
     b(A::Slot4, Foot, "Choix 4", &[K::Digit4], &[], &[]),
     b(A::Slot5, Foot, "Choix 5", &[K::Digit5], &[], &[]),
+    b(A::Slot6, Foot, "Choix 6", &[K::Digit6], &[], &[]),
+    b(A::Slot7, Foot, "Choix 7", &[K::Digit7], &[], &[]),
+    b(A::Slot8, Foot, "Choix 8", &[K::Digit8], &[], &[]),
     b(
         A::Handbrake,
         Vehicle,
@@ -326,6 +341,9 @@ mod tests {
         assert_eq!(named("fire"), Some(Action::Fire));
         assert_eq!(named("jump"), Some(Action::Jump));
         assert_eq!(named("slot5"), Some(Action::Slot5));
+        assert_eq!(named("reload"), Some(Action::Reload));
+        assert_eq!(named("weapon_wheel"), Some(Action::WeaponWheel));
+        assert_eq!(named("slot8"), Some(Action::Slot8));
         assert_eq!(
             named("debug_fps"),
             None,

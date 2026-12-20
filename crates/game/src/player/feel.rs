@@ -7,12 +7,15 @@ use bevy::prelude::*;
 
 use super::DrivenCar;
 use super::logic::critically_damped;
-use crate::core::{PlayerAction, VehicleCrash};
+use crate::combat::guns::{Equipped, ExplosionShake};
+use crate::core::{DrivenBy, Player, PlayerAction, VehicleCrash};
 use crate::input::Axes;
+use crate::session::estate::Gear;
 
 /// FOV à pied et en visée, puis base voiture et élargissement maximal en virage (rad).
 const FOOT_FOV: f32 = 58.0 * PI / 180.0;
 const AIM_FOV: f32 = 46.0 * PI / 180.0;
+const SNIPER_FOV: f32 = 11.0 * PI / 180.0;
 const BASE_FOV: f32 = 57.0 * PI / 180.0;
 const FOV_GAIN: f32 = 7.0 * PI / 180.0;
 /// Vitesse à laquelle le braquage produit le FOV maximal (m/s) et pulsation du ressort.
@@ -52,20 +55,37 @@ pub(super) fn camera_feel(
     time: Res<Time>,
     axes: Res<Axes>,
     action: Res<PlayerAction>,
+    equipped: Res<Equipped>,
+    gear: Res<Gear>,
     mut crashes: MessageReader<VehicleCrash>,
+    mut explosions: MessageReader<ExplosionShake>,
     mut shake: ResMut<CameraShake>,
     car: Query<&LinearVelocity, DrivenCar>,
+    car_positions: Query<(Entity, &Transform, &DrivenBy), DrivenCar>,
+    player: Single<(Entity, &Transform), With<Player>>,
     mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
 ) {
     let dt = time.delta_secs();
     for crash in crashes.read() {
         shake.trauma = (shake.trauma + crash.dv / SHAKE_FULL_DV).min(1.0);
     }
+    let player_pos = car_positions
+        .iter()
+        .find(|(_, _, driver)| driver.0 == player.0)
+        .map_or(player.1.translation, |(_, tf, _)| tf.translation);
+    for explosion in explosions.read() {
+        let distance = player_pos.distance(explosion.pos);
+        if distance < crate::combat::rules::BLAST_SHAKE_RADIUS {
+            let strength = 1.0 - distance / crate::combat::rules::BLAST_SHAKE_RADIUS;
+            shake.trauma = (shake.trauma + strength * 0.8).min(1.0);
+        }
+    }
     shake.trauma = (shake.trauma - SHAKE_DECAY * dt).max(0.0);
     let (tf, projection) = &mut *cam;
     if let Projection::Perspective(p) = &mut **projection {
         let target = match car.single() {
             Ok(velocity) => fov_for_speed(velocity.length(), axes.steer),
+            Err(_) if action.aiming && equipped.0 == Some(5) && gear.owns_weapon(5) => SNIPER_FOV,
             Err(_) if action.aiming => AIM_FOV,
             Err(_) => FOOT_FOV,
         };

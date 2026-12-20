@@ -11,11 +11,15 @@ use avian3d::prelude::*;
 use bevy::audio::Volume;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::time::Virtual;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::GunShot;
-use super::model::{WeaponKind, render::spawn_weapon_model};
-use super::rules::{self, WEAPONS, Weapon};
+use super::model::{
+    PartNode, WeaponKind,
+    render::{WeaponAnchors, WeaponPartNode, spawn_weapon_model},
+};
+use super::rules::{self, WEAPONS, Weapon, WeaponMode};
 use crate::audio::AudioSettings;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameRng, GameSet, Health,
@@ -24,6 +28,7 @@ use crate::core::{
 use crate::input::{Action, Axes};
 use crate::interior::Inside;
 use crate::map::Boundary;
+use crate::player::OrbitCamera;
 use crate::session::estate::Gear;
 
 /// Rayon (m) et hauteur (m) du cylindre qui représente un piéton pour les balles.
@@ -42,15 +47,40 @@ const STILL_BELOW: f32 = 0.5;
 const SHOT_VOLUME: f32 = 0.7;
 /// On ne dessine que les trois premières traces d'une salve (le fusil tire six plombs).
 const MAX_TRACERS: usize = 3;
+const WHEEL_SLOT_COUNT: usize = WEAPONS.len() + 1;
 
 /// L'arme en main (indice dans `WEAPONS`), `None` : à mains nues.
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct Equipped(pub Option<usize>);
 
 #[derive(Resource, Default)]
-struct Fire {
+pub(crate) struct Fire {
     cooldown: f32,
     shoot_t: f32,
+    reload_t: f32,
+    reload_weapon: Option<usize>,
+    pub(crate) kick: f32,
+    hit_marker_t: f32,
+}
+
+#[derive(Resource, Default)]
+struct WeaponWheel {
+    open: bool,
+    selection: usize,
+}
+
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct ExplosionShake {
+    pub(crate) pos: Vec3,
+}
+
+#[derive(Component)]
+struct Projectile {
+    mode: WeaponMode,
+    owner: Entity,
+    velocity: Vec3,
+    left: f32,
+    bounces: u8,
 }
 
 #[derive(Resource)]
@@ -71,25 +101,38 @@ struct Fx {
 }
 
 #[derive(Component)]
-struct GunModel(usize);
+pub(crate) struct GunModel {
+    pub(crate) index: usize,
+    pub(crate) first_person: bool,
+}
 #[derive(Component)]
 struct Crosshair;
 #[derive(Component)]
 struct WeaponText;
+#[derive(Component)]
+struct HitMarker;
+#[derive(Component)]
+struct WheelRoot;
+#[derive(Component)]
+struct WheelText;
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Equipped>()
         .init_resource::<Fire>()
+        .init_resource::<WeaponWheel>()
+        .add_message::<ExplosionShake>()
         .add_systems(OnEnter(AppState::Playing), setup)
+        .add_systems(OnExit(AppState::Playing), leave_playing)
         .add_systems(
             Update,
-            select_weapon
+            (select_weapon, start_reload)
+                .chain()
                 .in_set(GameSet::Input)
                 .run_if(in_state(AppState::Playing)),
         )
         .add_systems(
             Update,
-            (fire_weapon, tick_fx)
+            (fire_weapon, tick_projectiles, tick_fx)
                 .chain()
                 .after(super::run_swing)
                 .in_set(GameSet::Simulation)
@@ -97,7 +140,14 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (attach_guns, show_guns, update_hud)
+            (
+                attach_guns,
+                show_guns,
+                position_first_person_weapons,
+                animate_weapon_parts,
+                update_hud,
+            )
+                .chain()
                 .in_set(GameSet::Ui)
                 .run_if(in_state(AppState::Playing)),
         );
@@ -109,9 +159,13 @@ fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut equipped: ResMut<Equipped>,
     mut fire: ResMut<Fire>,
+    mut wheel: ResMut<WeaponWheel>,
+    mut virtual_time: ResMut<Time<Virtual>>,
 ) {
     *equipped = Equipped::default();
     *fire = Fire::default();
+    *wheel = WeaponWheel::default();
+    virtual_time.set_relative_speed(1.0);
     let mut unlit = |c: Color| {
         materials.add(StandardMaterial {
             base_color: c,
@@ -144,6 +198,30 @@ fn setup(
         Visibility::Hidden,
     ));
     commands.spawn((
+        Name::new("Marqueur de touche"),
+        HitMarker,
+        DespawnOnExit(AppState::Playing),
+        GlobalZIndex(21),
+        Node {
+            position_type: PositionType::Absolute,
+            left: percent(50),
+            top: percent(50),
+            width: px(24),
+            height: px(24),
+            margin: UiRect::new(px(-12), px(0), px(-12), px(0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        Text::new("×"),
+        TextFont {
+            font_size: FontSize::Px(24.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        Visibility::Hidden,
+    ));
+    commands.spawn((
         Name::new("Arme et munitions"),
         WeaponText,
         DespawnOnExit(AppState::Playing),
@@ -161,52 +239,181 @@ fn setup(
         },
         TextColor(Color::srgb(1.0, 0.9, 0.5)),
     ));
+    commands
+        .spawn((
+            Name::new("Roue des armes"),
+            WheelRoot,
+            DespawnOnExit(AppState::Playing),
+            GlobalZIndex(22),
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(34),
+                top: percent(34),
+                width: px(420),
+                padding: UiRect::all(px(14)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.04, 0.035, 0.03, 0.92)),
+            Visibility::Hidden,
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                WheelText,
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(20.0),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+        });
 }
 
-/// Choix de l'arme : 1 à 3 (une seconde pression la range), 0 range, molette fait défiler.
+fn leave_playing(mut virtual_time: ResMut<Time<Virtual>>, mut wheel: ResMut<WeaponWheel>) {
+    virtual_time.set_relative_speed(1.0);
+    *wheel = WeaponWheel::default();
+}
+
+/// Choix direct ou roue tenue : la molette fait défiler les armes possédées.
 fn select_weapon(
     keys: Res<ButtonInput<Action>>,
     axes: Res<Axes>,
     gear: Res<Gear>,
+    mode: Res<State<PlayerMode>>,
+    inside: Res<Inside>,
     mut equipped: ResMut<Equipped>,
+    mut wheel: ResMut<WeaponWheel>,
+    mut virtual_time: ResMut<Time<Virtual>>,
 ) {
-    for (i, key) in [Action::Slot1, Action::Slot2, Action::Slot3]
-        .into_iter()
-        .enumerate()
-    {
-        if keys.just_pressed(key) && gear.owns_weapon(i) {
-            equipped.0 = if equipped.0 == Some(i) { None } else { Some(i) };
-        }
+    let can_open = *mode.get() == PlayerMode::OnFoot && inside.0.is_none();
+    if !can_open {
+        wheel.open = false;
+        virtual_time.set_relative_speed(1.0);
+        return;
     }
-    if keys.just_pressed(Action::Slot0) {
-        equipped.0 = None;
+
+    if keys.just_pressed(Action::WeaponWheel) {
+        wheel.open = true;
+        let current = equipped.0.map_or(0, |i| i + 1);
+        wheel.selection = if slot_is_owned(current, &gear) {
+            current
+        } else {
+            0
+        };
+    }
+    if wheel.open {
+        virtual_time.set_relative_speed(rules::WHEEL_SLOWDOWN);
+        if axes.scroll != 0.0 {
+            wheel.selection = cycle_slot(
+                &gear,
+                wheel.selection,
+                if axes.scroll > 0.0 { 1 } else { -1 },
+            );
+        }
+        for (slot, action) in slot_actions().into_iter().enumerate() {
+            if keys.just_pressed(action) && slot_is_owned(slot, &gear) {
+                wheel.selection = slot;
+            }
+        }
+        if keys.just_released(Action::WeaponWheel) || !keys.pressed(Action::WeaponWheel) {
+            if slot_is_owned(wheel.selection, &gear) {
+                equipped.0 = weapon_for_slot(wheel.selection);
+            }
+            wheel.open = false;
+            virtual_time.set_relative_speed(1.0);
+        }
+        return;
+    }
+
+    virtual_time.set_relative_speed(1.0);
+    for (slot, action) in slot_actions().into_iter().enumerate() {
+        if keys.just_pressed(action) && slot_is_owned(slot, &gear) {
+            let selected = weapon_for_slot(slot);
+            equipped.0 = if equipped.0 == selected {
+                None
+            } else {
+                selected
+            };
+        }
     }
     if axes.scroll != 0.0 {
-        let owned: Vec<usize> = (0..WEAPONS.len())
-            .filter(|&i| gear.owns_weapon(i))
-            .collect();
-        if owned.is_empty() {
-            return;
-        }
-        // Cycle : mains nues, puis chaque arme possédée.
-        let slots = owned.len() + 1;
-        let now = equipped
-            .0
-            .and_then(|e| owned.iter().position(|&o| o == e))
-            .map_or(0, |p| p + 1);
-        let step = if axes.scroll > 0.0 { 1 } else { slots - 1 };
-        let next = (now + step) % slots;
-        equipped.0 = (next > 0).then(|| owned[next - 1]);
+        let current = equipped.0.map_or(0, |i| i + 1);
+        equipped.0 = weapon_for_slot(cycle_slot(
+            &gear,
+            current,
+            if axes.scroll > 0.0 { 1 } else { -1 },
+        ));
     }
 }
 
-/// Les armes générées se fixent à la main droite : le +Z du modèle devient le -Y de l'avant-bras.
+fn slot_actions() -> [Action; WHEEL_SLOT_COUNT] {
+    [
+        Action::Slot0,
+        Action::Slot1,
+        Action::Slot2,
+        Action::Slot3,
+        Action::Slot4,
+        Action::Slot5,
+        Action::Slot6,
+        Action::Slot7,
+        Action::Slot8,
+    ]
+}
+
+fn weapon_for_slot(slot: usize) -> Option<usize> {
+    if slot > 0 && slot <= WEAPONS.len() {
+        Some(slot - 1)
+    } else {
+        None
+    }
+}
+
+fn slot_is_owned(slot: usize, gear: &Gear) -> bool {
+    weapon_for_slot(slot).is_none_or(|i| gear.owns_weapon(i))
+}
+
+fn cycle_slot(gear: &Gear, current: usize, direction: i32) -> usize {
+    let owned: Vec<usize> = (0..WHEEL_SLOT_COUNT)
+        .filter(|&slot| slot_is_owned(slot, gear))
+        .collect();
+    let index = owned.iter().position(|&slot| slot == current).unwrap_or(0);
+    let next = (index as i32 + direction).rem_euclid(owned.len() as i32) as usize;
+    owned[next]
+}
+
+fn start_reload(
+    keys: Res<ButtonInput<Action>>,
+    mode: Res<State<PlayerMode>>,
+    inside: Res<Inside>,
+    equipped: Res<Equipped>,
+    gear: Res<Gear>,
+    mut fire: ResMut<Fire>,
+) {
+    if !keys.just_pressed(Action::Reload)
+        || *mode.get() != PlayerMode::OnFoot
+        || inside.0.is_some()
+        || fire.reload_weapon.is_some()
+    {
+        return;
+    }
+    let Some(i) = equipped.0.filter(|&i| gear.owns_weapon(i)) else {
+        return;
+    };
+    let weapon = WEAPONS[i];
+    if weapon.uses_ammo && gear.loaded[i] < weapon.magazine_size && gear.ammo[i] > gear.loaded[i] {
+        fire.reload_weapon = Some(i);
+        fire.reload_t = weapon.reload_secs;
+    }
+}
+
+/// Les armes se fixent à la main droite ; le modèle de première personne est enfant de la caméra.
 fn attach_guns(
     mut commands: Commands,
     mut done: Local<bool>,
     arms: Query<(Entity, &Name)>,
     parents: Query<&ChildOf>,
     player: Query<Entity, With<Player>>,
+    cameras: Query<Entity, With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -215,46 +422,72 @@ fn attach_guns(
     }
     let Ok(me) = player.single() else { return };
     let Some(hand) = arms.iter().find_map(|(e, n)| {
-        (n.as_str() == "arm-right" && parents.iter_ancestors(e).any(|a| a == me)).then_some(e)
+        (n.as_str() == "hand_r" && parents.iter_ancestors(e).any(|a| a == me)).then_some(e)
     }) else {
         return;
     };
+    let Ok(camera) = cameras.single() else {
+        return;
+    };
     *done = true;
-    let rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    let weapons: Vec<Entity> = WeaponKind::PLAYER_WEAPONS
-        .into_iter()
-        .enumerate()
-        .map(|(index, kind)| {
-            let entity = spawn_weapon_model(
-                &mut commands,
-                &mut meshes,
-                &mut materials,
-                kind,
-                Transform::from_rotation(rotation),
-                Visibility::Hidden,
-            );
-            commands.entity(entity).insert(GunModel(index));
-            entity
-        })
-        .collect();
-    commands.entity(hand).add_children(&weapons);
+    let hand_rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let mut hand_models = Vec::with_capacity(WeaponKind::PLAYER_WEAPONS.len());
+    let mut first_person_models = Vec::with_capacity(WeaponKind::PLAYER_WEAPONS.len());
+    for (index, kind) in WeaponKind::PLAYER_WEAPONS.into_iter().enumerate() {
+        let entity = spawn_weapon_model(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            kind,
+            Transform::from_rotation(hand_rotation),
+            Visibility::Hidden,
+        );
+        commands.entity(entity).insert(GunModel {
+            index,
+            first_person: false,
+        });
+        hand_models.push(entity);
+
+        let entity = spawn_weapon_model(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            kind,
+            Transform {
+                translation: Vec3::new(0.22, -0.17, -0.48),
+                rotation: Quat::from_rotation_y(std::f32::consts::PI),
+                ..default()
+            },
+            Visibility::Hidden,
+        );
+        commands.entity(entity).insert(GunModel {
+            index,
+            first_person: true,
+        });
+        first_person_models.push(entity);
+    }
+    commands.entity(hand).add_children(&hand_models);
+    commands.entity(camera).add_children(&first_person_models);
 }
 
 fn show_guns(
     equipped: Res<Equipped>,
     mode: Res<State<PlayerMode>>,
     action: Res<PlayerAction>,
+    orbit: Res<OrbitCamera>,
     mut guns: Query<(&GunModel, &mut Visibility)>,
 ) {
     let shown = (*mode.get() == PlayerMode::OnFoot && action.pose != Pose::Down)
         .then_some(equipped.0)
         .flatten();
     for (gun, mut vis) in &mut guns {
-        vis.set_if_neq(if shown == Some(gun.0) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        vis.set_if_neq(
+            if shown == Some(gun.index) && gun.first_person == orbit.is_first_person() {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
     }
 }
 
@@ -263,8 +496,14 @@ fn update_hud(
     gear: Res<Gear>,
     mode: Res<State<PlayerMode>>,
     action: Res<PlayerAction>,
+    wheel: Res<WeaponWheel>,
+    time: Res<Time>,
+    mut fire: ResMut<Fire>,
     mut cross: Single<&mut Visibility, With<Crosshair>>,
     mut text: Single<&mut Text, With<WeaponText>>,
+    mut marker: Single<&mut Visibility, With<HitMarker>>,
+    mut wheel_root: Single<&mut Visibility, With<WheelRoot>>,
+    mut wheel_text: Single<&mut Text, With<WheelText>>,
 ) {
     let current = equipped.0.filter(|&i| gear.owns_weapon(i));
     cross.set_if_neq(
@@ -275,10 +514,98 @@ fn update_hud(
         },
     );
     let s = current.map_or_else(String::new, |i| {
-        format!("{} · {}", WEAPONS[i].name.to_uppercase(), gear.ammo[i])
+        let weapon = WEAPONS[i];
+        if weapon.uses_ammo {
+            format!(
+                "{} · {}/{}",
+                weapon.name.to_uppercase(),
+                gear.loaded[i],
+                gear.ammo[i].saturating_sub(gear.loaded[i])
+            )
+        } else {
+            weapon.name.to_uppercase()
+        }
     });
     if text.0 != s {
         text.0 = s;
+    }
+    fire.hit_marker_t = (fire.hit_marker_t - time.delta_secs()).max(0.0);
+    marker.set_if_neq(if fire.hit_marker_t > 0.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    wheel_root.set_if_neq(if wheel.open {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    let mut list = String::from("ROUE DES ARMES\n");
+    for slot in 0..WHEEL_SLOT_COUNT {
+        let label = if slot == 0 {
+            "Mains nues"
+        } else {
+            WEAPONS[slot - 1].name
+        };
+        let marker = if wheel.selection == slot { "> " } else { "  " };
+        let locked = if slot_is_owned(slot, &gear) {
+            ""
+        } else {
+            " (non possédée)"
+        };
+        list.push_str(&format!("{marker}{slot} · {label}{locked}\n"));
+    }
+    if wheel_text.0 != list {
+        wheel_text.0 = list;
+    }
+}
+
+fn position_first_person_weapons(
+    action: Res<PlayerAction>,
+    mut guns: Query<(&GunModel, &WeaponAnchors, &mut Transform)>,
+) {
+    for (gun, anchors, mut transform) in &mut guns {
+        if !gun.first_person {
+            continue;
+        }
+        let grip = Vec3::from(anchors.0.right_grip);
+        if action.aiming
+            && let (Some(eye), Some(muzzle)) = (anchors.0.eye, anchors.0.muzzle)
+        {
+            let eye = Vec3::from(eye);
+            let direction = (Vec3::from(muzzle) - eye).normalize_or(-Vec3::Z);
+            transform.rotation = Quat::from_rotation_arc(direction, Vec3::NEG_Z);
+            transform.translation = -(transform.rotation * eye);
+        } else {
+            transform.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+            transform.translation = Vec3::new(0.22, -0.17, -0.48) - transform.rotation * grip;
+        }
+    }
+}
+
+fn animate_weapon_parts(
+    fire: Res<Fire>,
+    equipped: Res<Equipped>,
+    guns: Query<&GunModel>,
+    mut parts: Query<(&WeaponPartNode, &ChildOf, &mut Transform)>,
+) {
+    for (part, parent, mut transform) in &mut parts {
+        let Ok(gun) = guns.get(parent.parent()) else {
+            continue;
+        };
+        transform.translation = match part.0 {
+            PartNode::Slide if equipped.0 == Some(gun.index) => {
+                Vec3::new(0.0, 0.0, -fire.kick * 0.45)
+            }
+            PartNode::Magazine if fire.reload_weapon == Some(gun.index) => {
+                let weapon = WEAPONS[gun.index];
+                let progress = 1.0 - fire.reload_t / weapon.reload_secs;
+                let pull = ((progress - 0.25) / 0.3).clamp(0.0, 1.0)
+                    * ((0.75 - progress) / 0.3).clamp(0.0, 1.0);
+                Vec3::new(0.0, -0.09 * pull, 0.0)
+            }
+            _ => Vec3::ZERO,
+        };
     }
 }
 
@@ -312,6 +639,15 @@ struct Controls<'w, 's> {
 struct Output<'w, 's> {
     commands: Commands<'w, 's>,
     fx: Option<Res<'w, FxAssets>>,
+    models: Query<
+        'w,
+        's,
+        (
+            &'static GunModel,
+            &'static WeaponAnchors,
+            &'static GlobalTransform,
+        ),
+    >,
     assets: Res<'w, AssetServer>,
     settings: Option<Res<'w, AudioSettings>>,
     damage: MessageWriter<'w, Damage>,
@@ -328,12 +664,22 @@ fn fire_weapon(
     mut gear: ResMut<Gear>,
     mut fire: ResMut<Fire>,
     mut action: ResMut<PlayerAction>,
+    mut orbit: ResMut<OrbitCamera>,
     cam: Single<&Transform, With<Camera3d>>,
     player: Single<(Entity, &Transform, &LinearVelocity), (With<Player>, Without<Camera3d>)>,
     cars: Query<(Entity, &DrivenBy, &Transform), (With<Vehicle>, Without<Player>)>,
     targets: Query<(Entity, &Transform, &Health), (Without<Player>, Without<Camera3d>)>,
     boundaries: Query<Entity, With<Boundary>>,
-    mut vehicles: Query<(&mut VehicleHealth, Has<Police>)>,
+    mut vehicles: Query<
+        (
+            Entity,
+            &Transform,
+            &mut VehicleHealth,
+            Option<&mut LinearVelocity>,
+            Has<Police>,
+        ),
+        Without<Player>,
+    >,
     spatial: SpatialQuery,
     mut rng: ResMut<GameRng>,
 ) {
@@ -346,6 +692,7 @@ fn fire_weapon(
     let Output {
         commands,
         fx,
+        models: weapon_models,
         assets,
         settings,
         damage,
@@ -353,9 +700,20 @@ fn fire_weapon(
         shots,
     } = &mut out;
     let dt = time.delta_secs();
+    let weapon_index = equipped.0.filter(|&i| gear.owns_weapon(i));
     fire.cooldown = (fire.cooldown - dt).max(0.0);
     fire.shoot_t = (fire.shoot_t - dt).max(0.0);
-    let weapon_index = equipped.0.filter(|&i| gear.owns_weapon(i));
+    let recovery = weapon_index.map_or(1.0, |i| WEAPONS[i].recoil_recovery);
+    fire.kick = (fire.kick - dt * recovery).max(0.0);
+    if let Some(i) = fire.reload_weapon {
+        fire.reload_t -= dt;
+        if fire.reload_t <= 0.0 {
+            gear.loaded[i] +=
+                rules::reload_count(gear.ammo[i], gear.loaded[i], WEAPONS[i].magazine_size);
+            fire.reload_weapon = None;
+            fire.reload_t = 0.0;
+        }
+    }
     let driving = *mode.get() == PlayerMode::Driving;
     // On peut viser dans un intérieur (braquage, P45) mais pas y tirer.
     let on_foot = *mode.get() == PlayerMode::OnFoot
@@ -371,7 +729,8 @@ fn fire_weapon(
     let weapon: &Weapon = &WEAPONS[w];
     let locked = cursor.grab_mode == CursorGrabMode::Locked;
     action.two_handed = weapon.two_handed;
-    action.aiming = on_foot && locked && mouse.pressed(Action::Aim);
+    action.aiming =
+        on_foot && weapon.mode != WeaponMode::Melee && locked && mouse.pressed(Action::Aim);
     if on_foot {
         action.pose = pose_for(fire.shoot_t > 0.0, action.aiming, player.2.0.xz().length());
     } else if matches!(action.pose, Pose::Aim | Pose::Shoot) {
@@ -385,14 +744,23 @@ fn fire_weapon(
         } else {
             mouse.just_pressed(Action::Fire)
         };
-    if !trigger || fire.cooldown > 0.0 || gear.ammo[w] == 0 {
+    if !trigger
+        || fire.cooldown > 0.0
+        || fire.reload_weapon.is_some()
+        || (weapon.uses_ammo && gear.loaded[w] == 0)
+    {
         return;
     }
-    gear.ammo[w] -= 1;
+    if weapon.uses_ammo {
+        gear.ammo[w] -= 1;
+        gear.loaded[w] -= 1;
+    }
     fire.cooldown = weapon.interval;
     if on_foot {
         fire.shoot_t = SHOOT_POSE;
     }
+    orbit.apply_weapon_recoil(weapon.recoil);
+    fire.kick = (fire.kick + weapon.kick).min(0.35);
 
     // Point visé : le rayon de la caméra, arrêté par le décor et les voitures (pas la sienne).
     let own_car = cars.iter().find(|(_, d, _)| d.0 == player.0);
@@ -405,81 +773,170 @@ fn fire_weapon(
         .cast_ray(cam.translation, cam_dir, AIM_RANGE, true, &filter)
         .map_or(AIM_RANGE, |h| h.distance);
     let aim_point = cam.translation + *cam_dir * aim_dist;
-    let muzzle = muzzle_point(player.1.translation, own_car.map(|(_, _, t)| t.translation));
+    let first_person = on_foot && orbit.is_first_person();
+    let muzzle = if on_foot {
+        weapon_muzzle(w, first_person, weapon_models)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| muzzle_point(player.1.translation, own_car.map(|(_, _, t)| t.translation)));
     let base = (aim_point - muzzle).normalize_or(*cam_dir);
 
     let mut hit_ids: Vec<(Entity, Vec3)> = Vec::new();
     let mut hit_cars: Vec<Vec3> = Vec::new();
-    let mut tracers = 0;
-    for _ in 0..weapon.pellets {
-        let d = Vec3::from(rules::spread_dir(
-            base.to_array(),
-            weapon.spread,
-            rng.next_f32(),
-            rng.next_f32(),
-        ));
-        let Ok(dir) = Dir3::new(d) else { continue };
-        let wall_hit = spatial.cast_ray(muzzle, dir, weapon.range, true, &filter);
-        let wall = wall_hit.map(|h| h.distance);
-        let wall_d = wall.unwrap_or(weapon.range);
-        let mut best: Option<(Entity, f32, Vec3)> = None;
-        for (e, tf, health) in &targets {
+    let mut fired_weapon = weapon.mode != WeaponMode::Melee;
+    if weapon.mode == WeaponMode::Melee {
+        let forward = cam.forward().xz().normalize_or_zero();
+        let from = [player.1.translation.x, player.1.translation.z];
+        let mut nearest: Option<(Entity, Vec3, f32)> = None;
+        let blow = rules::Blow {
+            damage: weapon.damage,
+            range: weapon.range,
+            half_angle: 0.75,
+            cooldown: weapon.interval,
+            impact_at: 0.0,
+        };
+        for (entity, tf, health) in &targets {
             if health.hp <= 0.0 {
                 continue;
             }
-            if let Some(t) = rules::ray_vs_cylinder(
-                muzzle.to_array(),
-                d.to_array(),
-                tf.translation.to_array(),
-                BODY_RADIUS,
-                BODY_HEIGHT,
-            ) && t < wall_d
-                && best.is_none_or(|b| t < b.1)
-            {
-                best = Some((e, t, tf.translation));
-            }
-        }
-        let end = best.map_or(wall_d, |b| b.1);
-        let end_point = muzzle + d * end;
-        if tracers < MAX_TRACERS {
-            tracers += 1;
-            spawn_fx(
-                commands,
-                fx,
-                &fx.tracer,
-                (muzzle + end_point) / 2.0,
-                d,
-                Vec3::new(0.03, 0.03, end),
-                0.07,
-            );
-        }
-        if let Some((e, _, pos)) = best {
-            damage.write(Damage {
-                target: e,
-                amount: weapon.damage,
-                dir: d.xz().normalize_or_zero(),
-            });
-            if !hit_ids.iter().any(|(h, _)| *h == e) {
-                hit_ids.push((e, pos));
-            }
-            spawn_fx(
-                commands,
-                fx,
-                &fx.blood,
-                end_point,
-                d,
-                Vec3::splat(0.16),
-                0.3,
-            );
-        } else if let Some(hit) = wall_hit {
-            // Une balle abîme la voiture touchée (P43) ; sur une voiture de police, c'est un crime.
-            if let Ok((mut car, police)) = vehicles.get_mut(hit.entity) {
-                car.hp = (car.hp - weapon.damage * rules::CAR_BULLET_FACTOR).max(0.0);
-                if police {
-                    hit_cars.push(end_point);
+            let at = [tf.translation.x, tf.translation.z];
+            if rules::in_reach(from, forward.to_array(), at, &blow) {
+                let distance = player.1.translation.distance(tf.translation);
+                if nearest.is_none_or(|hit| distance < hit.2) {
+                    nearest = Some((entity, tf.translation, distance));
                 }
             }
-            spawn_fx(commands, fx, &fx.dust, end_point, d, Vec3::splat(0.14), 0.3);
+        }
+        if let Some((entity, pos, _)) = nearest {
+            damage.write(Damage {
+                target: entity,
+                amount: weapon.damage,
+                dir: forward,
+            });
+            hit_ids.push((entity, pos));
+            fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
+        }
+        fired_weapon = false;
+    } else if let Some(speed) = rules::projectile_speed(weapon.mode) {
+        let direction = if weapon.mode == WeaponMode::Grenade {
+            (base + Vec3::Y * 0.24).normalize_or(base)
+        } else {
+            base
+        };
+        let left = if weapon.mode == WeaponMode::Grenade {
+            rules::GRENADE_FUSE
+        } else {
+            weapon.range / speed
+        };
+        let material = if weapon.mode == WeaponMode::Rocket {
+            fx.flash.clone()
+        } else {
+            fx.tracer.clone()
+        };
+        let scale = if weapon.mode == WeaponMode::Rocket {
+            Vec3::new(0.1, 0.1, 0.42)
+        } else {
+            Vec3::splat(0.14)
+        };
+        commands.spawn((
+            Name::new(if weapon.mode == WeaponMode::Rocket {
+                "Roquette en vol"
+            } else {
+                "Grenade en vol"
+            }),
+            Projectile {
+                mode: weapon.mode,
+                owner: player.0,
+                velocity: direction * speed,
+                left,
+                bounces: 0,
+            },
+            Mesh3d(fx.cube.clone()),
+            MeshMaterial3d(material),
+            Transform::from_translation(muzzle + direction * 0.25)
+                .looking_to(direction, Vec3::Y)
+                .with_scale(scale),
+            DespawnOnExit(AppState::Playing),
+            bevy::light::NotShadowCaster,
+        ));
+    } else {
+        let mut tracers = 0;
+        for _ in 0..weapon.pellets {
+            let d = Vec3::from(rules::spread_dir(
+                base.to_array(),
+                weapon.spread,
+                rng.next_f32(),
+                rng.next_f32(),
+            ));
+            let Ok(dir) = Dir3::new(d) else { continue };
+            let wall_hit = spatial.cast_ray(muzzle, dir, weapon.range, true, &filter);
+            let wall_d = wall_hit.map_or(weapon.range, |h| h.distance);
+            let mut best: Option<(Entity, f32, Vec3, bool)> = None;
+            for (e, tf, health) in &targets {
+                if health.hp <= 0.0 {
+                    continue;
+                }
+                if let Some(t) = rules::ray_vs_cylinder(
+                    muzzle.to_array(),
+                    d.to_array(),
+                    tf.translation.to_array(),
+                    BODY_RADIUS,
+                    BODY_HEIGHT,
+                ) && t < wall_d
+                    && best.is_none_or(|b| t < b.1)
+                {
+                    let hit_y = muzzle.y + d.y * t;
+                    best = Some((
+                        e,
+                        t,
+                        tf.translation,
+                        rules::is_headshot(hit_y, tf.translation.y),
+                    ));
+                }
+            }
+            let end = best.map_or(wall_d, |b| b.1);
+            let end_point = muzzle + d * end;
+            if tracers < MAX_TRACERS {
+                tracers += 1;
+                spawn_fx(
+                    commands,
+                    fx,
+                    &fx.tracer,
+                    (muzzle + end_point) / 2.0,
+                    d,
+                    Vec3::new(0.03, 0.03, end),
+                    0.07,
+                );
+            }
+            if let Some((e, _, pos, headshot)) = best {
+                damage.write(Damage {
+                    target: e,
+                    amount: rules::hit_damage(weapon.damage, headshot),
+                    dir: d.xz().normalize_or_zero(),
+                });
+                if !hit_ids.iter().any(|(h, _)| *h == e) {
+                    hit_ids.push((e, pos));
+                }
+                fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
+                spawn_fx(
+                    commands,
+                    fx,
+                    &fx.blood,
+                    end_point,
+                    d,
+                    Vec3::splat(0.16),
+                    0.3,
+                );
+            } else if let Some(hit) = wall_hit {
+                if let Ok((_, _, mut car, _, police)) = vehicles.get_mut(hit.entity) {
+                    car.hp = (car.hp - weapon.damage * rules::CAR_BULLET_FACTOR).max(0.0);
+                    if police {
+                        hit_cars.push(end_point);
+                    }
+                }
+                spawn_fx(commands, fx, &fx.dust, end_point, d, Vec3::splat(0.14), 0.3);
+            }
         }
     }
     for pos in hit_cars.into_iter().take(1) {
@@ -489,7 +946,9 @@ fn fire_weapon(
             alarm: false,
         });
     }
-    shots.write(GunShot { pos: muzzle });
+    if fired_weapon {
+        shots.write(GunShot { pos: muzzle });
+    }
     for (_, pos) in hit_ids {
         crimes.write(CrimeCommitted {
             kind: CrimeKind::Assault,
@@ -497,26 +956,222 @@ fn fire_weapon(
             alarm: false,
         });
     }
-    spawn_fx(
-        commands,
-        fx,
-        &fx.flash,
-        muzzle + base * 0.6,
-        base,
-        Vec3::splat(0.2),
-        0.05,
-    );
-    let master = settings.as_ref().map_or(0.8, |s| s.master);
-    commands.spawn((
-        AudioPlayer::new(assets.load(if w == 2 {
-            "sounds/shot_shotgun.ogg"
+    if fired_weapon {
+        spawn_fx(
+            commands,
+            fx,
+            &fx.flash,
+            muzzle + base * 0.6,
+            base,
+            Vec3::splat(0.2),
+            0.05,
+        );
+        let master = settings.as_ref().map_or(0.8, |s| s.master);
+        commands.spawn((
+            AudioPlayer::new(
+                assets.load(if weapon.mode == WeaponMode::Hitscan && w == 2 {
+                    "sounds/shot_shotgun.ogg"
+                } else {
+                    "sounds/shot_pistol.ogg"
+                }),
+            ),
+            PlaybackSettings::DESPAWN
+                .with_volume(Volume::Linear(SHOT_VOLUME * master))
+                .with_speed(weapon.pitch * (0.95 + 0.1 * rng.next_f32())),
+        ));
+    }
+}
+
+fn weapon_muzzle(
+    index: usize,
+    first_person: bool,
+    models: &Query<(&GunModel, &WeaponAnchors, &GlobalTransform)>,
+) -> Option<Vec3> {
+    models.iter().find_map(|(gun, anchors, transform)| {
+        (gun.index == index && gun.first_person == first_person)
+            .then(|| {
+                anchors
+                    .0
+                    .muzzle
+                    .map(|point| transform.transform_point(Vec3::from(point)))
+            })
+            .flatten()
+    })
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn tick_projectiles(
+    mut commands: Commands,
+    time: Res<Time>,
+    fx: Option<Res<FxAssets>>,
+    boundaries: Query<Entity, With<Boundary>>,
+    mut projectiles: Query<(Entity, &mut Projectile, &mut Transform)>,
+    mut fire: ResMut<Fire>,
+    people: Query<(Entity, &Transform, &Health)>,
+    mut cars: Query<
+        (
+            Entity,
+            &Transform,
+            &mut VehicleHealth,
+            Option<&mut LinearVelocity>,
+            Has<Police>,
+        ),
+        Without<Player>,
+    >,
+    spatial: SpatialQuery,
+    mut damage: MessageWriter<Damage>,
+    mut crimes: MessageWriter<CrimeCommitted>,
+    mut shots: MessageWriter<GunShot>,
+    mut explosions: MessageWriter<ExplosionShake>,
+) {
+    let dt = time.delta_secs();
+    let boundary_entities: Vec<Entity> = boundaries.iter().collect();
+    let mut detonations = Vec::new();
+    for (entity, mut projectile, mut transform) in &mut projectiles {
+        projectile.left -= dt;
+        if projectile.left <= 0.0 {
+            detonations.push((entity, transform.translation));
+            continue;
+        }
+        if projectile.mode == WeaponMode::Grenade {
+            projectile.velocity.y -= rules::PROJECTILE_GRAVITY * dt;
+        }
+        let start = transform.translation;
+        let delta = projectile.velocity * dt;
+        let distance = delta.length();
+        let direction = (distance > 1e-4).then(|| delta / distance);
+        let mut excluded = boundary_entities.clone();
+        excluded.extend([projectile.owner, entity]);
+        let filter = SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle])
+            .with_excluded_entities(excluded);
+        let wall_hit = direction.and_then(|dir| {
+            Dir3::new(dir)
+                .ok()
+                .and_then(|ray| spatial.cast_ray(start, ray, distance, true, &filter))
+        });
+        let mut person_hit: Option<(Entity, f32)> = None;
+        if let Some(dir) = direction {
+            for (target, target_tf, health) in &people {
+                if target == projectile.owner || health.hp <= 0.0 {
+                    continue;
+                }
+                if let Some(hit_distance) = rules::ray_vs_cylinder(
+                    start.to_array(),
+                    dir.to_array(),
+                    target_tf.translation.to_array(),
+                    BODY_RADIUS,
+                    BODY_HEIGHT,
+                ) && hit_distance <= distance
+                    && wall_hit.is_none_or(|wall| hit_distance < wall.distance)
+                    && person_hit.is_none_or(|hit| hit_distance < hit.1)
+                {
+                    person_hit = Some((target, hit_distance));
+                }
+            }
+        }
+        if let Some((_, hit_distance)) = person_hit {
+            detonations.push((
+                entity,
+                start + direction.unwrap_or(Vec3::ZERO) * hit_distance,
+            ));
+            continue;
+        }
+        if let (Some(hit), Some(dir)) = (wall_hit, direction) {
+            if projectile.mode == WeaponMode::Rocket {
+                detonations.push((entity, start + dir * hit.distance));
+            } else {
+                let normal = Vec3::from(hit.normal).normalize_or_zero();
+                projectile.velocity = Vec3::from(rules::bounced_velocity(
+                    projectile.velocity.to_array(),
+                    normal.to_array(),
+                    rules::GRENADE_RESTITUTION,
+                )) * 0.82;
+                projectile.bounces = projectile.bounces.saturating_add(1);
+                transform.translation = start + dir * (hit.distance - 0.04).max(0.0);
+                if projectile.bounces >= 8 || projectile.velocity.length() < 1.0 {
+                    detonations.push((entity, transform.translation));
+                } else {
+                    transform.rotation = Transform::IDENTITY
+                        .looking_to(projectile.velocity, Vec3::Y)
+                        .rotation;
+                }
+            }
+            continue;
+        }
+        let next = start + delta;
+        if next.y <= 0.0 && projectile.mode == WeaponMode::Grenade {
+            let normal = Vec3::Y;
+            projectile.velocity = Vec3::from(rules::bounced_velocity(
+                projectile.velocity.to_array(),
+                normal.to_array(),
+                rules::GRENADE_RESTITUTION,
+            ));
+            let horizontal = projectile.velocity.xz() * 0.82;
+            projectile.velocity.x = horizontal.x;
+            projectile.velocity.z = horizontal.y;
+            projectile.bounces = projectile.bounces.saturating_add(1);
+            transform.translation = next.with_y(0.04);
+            if projectile.bounces >= 8 || projectile.velocity.length() < 1.0 {
+                detonations.push((entity, transform.translation));
+            }
         } else {
-            "sounds/shot_pistol.ogg"
-        })),
-        PlaybackSettings::DESPAWN
-            .with_volume(Volume::Linear(SHOT_VOLUME * master))
-            .with_speed(weapon.pitch * (0.95 + 0.1 * rng.next_f32())),
-    ));
+            transform.translation = next;
+            if let Some(dir) = direction {
+                transform.rotation = Transform::IDENTITY.looking_to(dir, Vec3::Y).rotation;
+            }
+        }
+    }
+
+    let Some(fx) = fx else { return };
+    for (entity, pos) in detonations {
+        commands.entity(entity).despawn();
+        spawn_fx(
+            &mut commands,
+            &fx,
+            &fx.flash,
+            pos,
+            Vec3::Y,
+            Vec3::splat(1.2),
+            0.24,
+        );
+        shots.write(GunShot { pos });
+        crimes.write(CrimeCommitted {
+            kind: CrimeKind::Assault,
+            pos,
+            alarm: false,
+        });
+        explosions.write(ExplosionShake { pos });
+        for (target, transform, health) in &people {
+            if health.hp <= 0.0 {
+                continue;
+            }
+            let force =
+                rules::blast_falloff(pos.distance(transform.translation), rules::BLAST_RADIUS);
+            if force > 0.0 {
+                fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
+                let dir = (transform.translation - pos).xz().normalize_or_zero();
+                damage.write(Damage {
+                    target,
+                    amount: rules::BLAST_DAMAGE * force,
+                    dir,
+                });
+            }
+        }
+        for (_, transform, mut health, velocity, _) in &mut cars {
+            let force =
+                rules::blast_falloff(pos.distance(transform.translation), rules::BLAST_RADIUS);
+            if force <= 0.0 {
+                continue;
+            }
+            health.hp = (health.hp - rules::BLAST_DAMAGE * force).max(0.0);
+            if let Some(mut velocity) = velocity {
+                let away = (transform.translation - pos)
+                    .with_y(0.0)
+                    .normalize_or(Vec3::X);
+                velocity.0 += away * rules::BLAST_CAR_PUSH * force;
+            }
+        }
+    }
 }
 
 fn spawn_fx(

@@ -99,7 +99,7 @@ type DrivenCar = (With<DrivenBy>, Without<Camera3d>, Without<Player>);
 pub(crate) struct OrbitCamera {
     /// Cap de la caméra : 0 regarde vers -Z ; `atan2(-x, -z)` pour regarder vers (x, z).
     pub(crate) yaw: f32,
-    pitch: f32,
+    pub(crate) pitch: f32,
     dist: f32,
     /// Distance réelle après l'anti-murs (≤ `dist`).
     boom: f32,
@@ -112,6 +112,16 @@ pub(crate) struct OrbitCamera {
     wall_offset_velocity: f32,
     look_idle: f32,
     view: CameraView,
+}
+
+impl OrbitCamera {
+    pub(crate) fn apply_weapon_recoil(&mut self, amount: f32) {
+        self.pitch = (self.pitch + amount).clamp(PITCH_MIN, PITCH_MAX);
+    }
+
+    pub(crate) fn is_first_person(&self) -> bool {
+        self.view == CameraView::FirstPerson
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -859,6 +869,8 @@ fn orbit_camera(
     time: Res<Time>,
     axes: Res<Axes>,
     sensitivity: Res<MouseSensitivity>,
+    equipped: Res<crate::combat::guns::Equipped>,
+    recoil: Res<crate::combat::guns::Fire>,
     cursor: Single<&CursorOptions>,
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
@@ -897,7 +909,8 @@ fn orbit_camera(
         Vec2::ZERO
     };
     let delta = mouse + axes.look_pad;
-    let k = CAM_SENSITIVITY * sensitivity.0;
+    let sniper_scope = action.aiming && *mode.get() == PlayerMode::OnFoot && equipped.0 == Some(5);
+    let k = CAM_SENSITIVITY * sensitivity.0 * if sniper_scope { 0.2 } else { 1.0 };
     if delta.length_squared() > 0.0 {
         orbit.look_idle = 0.0;
         orbit.yaw -= delta.x * k;
@@ -907,6 +920,7 @@ fn orbit_camera(
         orbit.look_idle += dt;
     }
     orbit.pitch = (orbit.pitch + delta.y * k).clamp(PITCH_MIN, PITCH_MAX);
+    let pitch = (orbit.pitch + recoil.kick).clamp(PITCH_MIN, PITCH_MAX);
 
     let driving = car.single().ok();
     let recenter_rear = orbit.view == CameraView::Rear && delta == Vec2::ZERO;
@@ -976,7 +990,7 @@ fn orbit_camera(
             car_tf.transform_point(DRIVER_EYE)
         });
         cam.translation = camera_pos;
-        cam.rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-orbit.pitch);
+        cam.rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-pitch);
         return;
     }
 
@@ -986,7 +1000,7 @@ fn orbit_camera(
     let filter = SpatialQueryFilter::from_mask(GameLayer::Building)
         .with_excluded_entities(boundaries.iter());
     let clear_distance = |yaw: f32| {
-        let direction = orbit_position(Vec3::ZERO, yaw, orbit.pitch, 1.0);
+        let direction = orbit_position(Vec3::ZERO, yaw, pitch, 1.0);
         spatial
             .cast_shape(
                 &Collider::sphere(CAM_PROBE_RADIUS),
@@ -1029,7 +1043,7 @@ fn orbit_camera(
             dt,
         );
     }
-    let dir = orbit_position(Vec3::ZERO, yaw, orbit.pitch, 1.0);
+    let dir = orbit_position(Vec3::ZERO, yaw, pitch, 1.0);
     cam.translation = orbit.focus + dir * orbit.boom;
     cam.look_at(orbit.focus, Vec3::Y);
 }

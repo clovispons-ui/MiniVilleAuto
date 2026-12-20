@@ -42,7 +42,19 @@
   <button class="btn m-foot" id="b-jump" data-b="jump">Sauter</button>
   <button class="btn m-foot" id="b-enter" data-b="interact"><svg><use href="#i-door"/></svg>Monter</button>
   <button class="btn m-foot" id="b-heal" data-b="medkit"><svg><use href="#i-plus"/></svg>Soins</button>
-  <button class="btn pill m-foot" id="b-weapon" data-scroll="1">Arme<br><small>suivante</small></button>
+  <button class="btn m-foot" id="b-reload" data-b="reload">Recharger</button>
+  <button class="btn pill m-foot" id="b-weapon">Arme<br><small>suivante</small></button>
+  <div id="weapon-wheel" aria-label="Roue des armes">
+    <button class="btn" data-b="slot0">Mains nues</button>
+    <button class="btn" data-b="slot1">Pistolet</button>
+    <button class="btn" data-b="slot2">Pistolet-mitrailleur</button>
+    <button class="btn" data-b="slot3">Fusil à pompe</button>
+    <button class="btn" data-b="slot4">Couteau</button>
+    <button class="btn" data-b="slot5">Fusil d'assaut</button>
+    <button class="btn" data-b="slot6">Fusil de précision</button>
+    <button class="btn" data-b="slot7">Lance-roquettes</button>
+    <button class="btn" data-b="slot8">Grenade</button>
+  </div>
 
   <!-- En voiture -->
   <canvas id="wheel" class="m-car" width="320" height="200"></canvas>

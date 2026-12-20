@@ -85,10 +85,13 @@ $('#mode').addEventListener('click', () => { manual = true; setMode(MODES[(MODES
 // ---- Ce qui est tenu ---------------------------------------------------------------------------
 const held = new Set();
 const P = { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, touchSteer: null };
+let weaponWheelTimer = 0, weaponWheelHeld = false;
 let started = false;
 const buzz = (p) => { if (S.buzz && started && navigator.vibrate) { try { navigator.vibrate(p); } catch { /* refusé */ } } };
 
 function releaseAll() {
+  clearTimeout(weaponWheelTimer); weaponWheelTimer = 0; weaponWheelHeld = false;
+  ui.classList.remove('wheel-open');
   held.clear(); Object.assign(P, { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, touchSteer: null });
   document.querySelectorAll('.btn.on').forEach((b) => b.classList.remove('on'));
   $('#stick').classList.remove('live', 'sprint');
@@ -142,7 +145,8 @@ function applyFeedback(fb) {
   setGauge('#life-v', s.hp); setGauge('#stars-v', s.stars); setGauge('#speed-v', s.kmh);
   if (s.mode === 'dead' && s.word) $('#banner-t').textContent = s.word;
   flag($('#b-enter'), s.enter); flag($('#b-exit'), s.exit);
-  $('#b-weapon').innerHTML = s.weapon ? s.weapon + '<br><small>' + (s.ammo === undefined ? 'mains nues' : s.ammo + ' balles') + '</small>' : 'Arme<br><small>suivante</small>';
+  const ammo = s.weapon === 'Mains nues' ? 'mains nues' : s.ammo === undefined ? 'corps à corps' : s.ammo + ' + ' + (s.reserve || 0) + ' balles';
+  $('#b-weapon').innerHTML = s.weapon ? s.weapon + '<br><small>' + ammo + '</small>' : 'Arme<br><small>suivante</small>';
   for (const pattern of fb.vibrate || []) buzz(pattern);
 }
 
@@ -155,7 +159,7 @@ function lookBy(dux, duy, dtMs) {
   P.lx += dux * gain; P.ly += duy * gain * 0.8;
   learn('look');
 }
-for (const b of document.querySelectorAll('.btn[data-b], .btn[data-axis], .btn[data-scroll], #open-settings, #bar [data-b]')) {
+for (const b of document.querySelectorAll('.btn[data-b], .btn[data-axis], .btn[data-scroll], #b-weapon, #open-settings, #bar [data-b]')) {
   const name = b.dataset.b, axis = b.dataset.axis;
   let last = null;
   const set = (on) => {
@@ -165,10 +169,31 @@ for (const b of document.querySelectorAll('.btn[data-b], .btn[data-axis], .btn[d
   b.addEventListener('pointerdown', (e) => {
     e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch { /* pointeur déjà fini */ } buzz(10);
     last = [e.clientX, e.clientY, e.timeStamp];
-    if (b.dataset.scroll) { P.scroll += 1; b.classList.add('on'); send(); } else if (name || axis) set(true);
+    if (b.id === 'b-weapon') {
+      weaponWheelHeld = false;
+      clearTimeout(weaponWheelTimer);
+      b.classList.add('on');
+      weaponWheelTimer = setTimeout(() => {
+        weaponWheelHeld = true; held.add('weapon_wheel'); ui.classList.add('wheel-open'); send();
+      }, 420);
+    } else if (b.dataset.scroll) { P.scroll += 1; b.classList.add('on'); send(); } else if (name || axis) set(true);
   });
-  const up = () => { last = null; b.classList.remove('on'); if (!b.dataset.scroll && (name || axis)) set(false); };
-  b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+  const up = (cancelled = false) => {
+    last = null;
+    if (b.id === 'b-weapon') {
+      clearTimeout(weaponWheelTimer); weaponWheelTimer = 0;
+      if (weaponWheelHeld) {
+        weaponWheelHeld = false; held.delete('weapon_wheel'); ui.classList.remove('wheel-open'); b.classList.remove('on'); send();
+      } else {
+        if (!cancelled) P.scroll += 1;
+        b.classList.remove('on'); send();
+      }
+      return;
+    }
+    b.classList.remove('on');
+    if (!b.dataset.scroll && (name || axis)) set(false);
+  };
+  b.addEventListener('pointerup', () => up(false)); b.addEventListener('pointercancel', () => up(true));
   if ('look' in b.dataset) { // glisser sur Tir vise aussi
     b.addEventListener('pointermove', (e) => {
       if (!last) return;

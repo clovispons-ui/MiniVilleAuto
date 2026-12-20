@@ -1,5 +1,9 @@
 use bevy::prelude::*;
 
+use crate::combat::guns::{Equipped, GunModel};
+use crate::combat::model::render::WeaponAnchors;
+use crate::core::{PlayerAction, PlayerMode};
+
 use super::logic::{should_replant_foot, solve_two_bone_ik};
 
 const STANCE_FRACTION: f32 = 0.62;
@@ -10,6 +14,13 @@ struct LegBones {
     thigh: Entity,
     calf: Entity,
     foot: Entity,
+}
+
+#[derive(Clone, Copy)]
+struct ArmBones {
+    upper: Entity,
+    lower: Entity,
+    hand: Entity,
 }
 
 #[derive(Clone, Copy)]
@@ -24,6 +35,7 @@ pub(crate) struct ProceduralLegs {
     model_root: Entity,
     left: LegBones,
     right: LegBones,
+    left_arm: Option<ArmBones>,
     spine: Entity,
     phase: f32,
     plants: [Option<FootPlant>; 2],
@@ -63,6 +75,13 @@ pub(crate) fn attach(
         warn!("Suivi de visée désactivé : os spine_03 absent du personnage");
         return;
     };
+    let left_arm = match (find("upperarm_l"), find("lowerarm_l"), find("hand_l")) {
+        (Some(upper), Some(lower), Some(hand)) => Some(ArmBones { upper, lower, hand }),
+        _ => {
+            warn!("IK de la main gauche désactivée : os du bras absents du personnage");
+            None
+        }
+    };
     commands.entity(animator).insert(ProceduralLegs {
         actor,
         model_root: root,
@@ -76,6 +95,7 @@ pub(crate) fn attach(
             calf: right_calf,
             foot: right_foot,
         },
+        left_arm,
         spine,
         phase: phase.fract(),
         plants: [None, None],
@@ -88,6 +108,10 @@ pub(crate) fn attach(
 
 pub(crate) fn apply_ik(
     time: Res<Time>,
+    action: Res<PlayerAction>,
+    mode: Res<State<PlayerMode>>,
+    equipped: Res<Equipped>,
+    weapons: Query<(&GunModel, &WeaponAnchors, &GlobalTransform)>,
     mut rigs: Query<&mut ProceduralLegs>,
     parents: Query<&ChildOf>,
     mut transforms: Query<&mut Transform>,
@@ -97,11 +121,6 @@ pub(crate) fn apply_ik(
         if let Ok(mut spine) = transforms.get_mut(rig.spine) {
             spine.rotation *= Quat::from_rotation_x(rig.torso_pitch);
         }
-        if rig.airborne || rig.speed < 0.1 {
-            rig.plants = [None, None];
-            continue;
-        }
-
         let Some(actor_tf) = transform_copy(rig.actor, &mut transforms) else {
             continue;
         };
@@ -112,6 +131,29 @@ pub(crate) fn apply_ik(
         let model_from_world = model_world.inverse();
         let forward = actor_tf.rotation * model_tf.rotation * Vec3::NEG_Z;
         let yaw = (-forward.x).atan2(-forward.z);
+
+        if action.two_handed
+            && *mode.get() == PlayerMode::OnFoot
+            && action.pose != crate::core::Pose::Down
+            && let Some(index) = equipped.0
+            && let Some(arm) = rig.left_arm
+            && let Some(target) = weapons.iter().find_map(|(gun, anchors, transform)| {
+                (gun.index == index && !gun.first_person)
+                    .then(|| anchors.0.left_hand)
+                    .flatten()
+                    .map(|point| {
+                        model_from_world
+                            .transform_point3(transform.transform_point(Vec3::from(point)))
+                    })
+            })
+        {
+            solve_arm(rig.model_root, arm, target, &parents, &mut transforms);
+        }
+
+        if rig.airborne || rig.speed < 0.1 {
+            rig.plants = [None, None];
+            continue;
+        }
 
         let phase = rig.phase;
         for (i, bones) in [rig.left, rig.right].into_iter().enumerate() {
@@ -145,9 +187,104 @@ pub(crate) fn apply_ik(
     }
 }
 
+fn elbow_position(shoulder: Vec3, target: Vec3, upper: f32, lower: f32) -> Option<Vec3> {
+    if upper <= 0.0 || lower <= 0.0 {
+        return None;
+    }
+    let raw = target - shoulder;
+    if raw.length_squared() < 1e-8 {
+        return None;
+    }
+    let distance = raw
+        .length()
+        .clamp((upper - lower).abs() + 1e-4, upper + lower - 1e-4);
+    let direction = raw.normalize();
+    let mut bend = Vec3::NEG_Y - direction * direction.dot(Vec3::NEG_Y);
+    if bend.length_squared() < 1e-8 {
+        bend = Vec3::X - direction * direction.dot(Vec3::X);
+    }
+    bend = bend.normalize_or_zero();
+    if bend == Vec3::ZERO {
+        return None;
+    }
+    let along = (upper * upper - lower * lower + distance * distance) / (2.0 * distance);
+    let across = (upper * upper - along * along).max(0.0).sqrt();
+    Some(shoulder + direction * along + bend * across)
+}
+
+fn solve_arm(
+    root: Entity,
+    bones: ArmBones,
+    target: Vec3,
+    parents: &Query<&ChildOf>,
+    transforms: &mut Query<&mut Transform>,
+) {
+    let Some(upper_parent) = parents.get(bones.upper).ok().map(ChildOf::parent) else {
+        return;
+    };
+    let Some(parent_tf) = relative_transform(root, upper_parent, parents, transforms) else {
+        return;
+    };
+    let Some(upper_tf) = relative_transform(root, bones.upper, parents, transforms) else {
+        return;
+    };
+    let Some(lower_local) = transform_copy(bones.lower, transforms) else {
+        return;
+    };
+    let Some(hand_local) = transform_copy(bones.hand, transforms) else {
+        return;
+    };
+    let Some(elbow) = elbow_position(
+        upper_tf.translation,
+        target,
+        lower_local.translation.length(),
+        hand_local.translation.length(),
+    ) else {
+        return;
+    };
+    let upper_direction = (elbow - upper_tf.translation).normalize_or_zero();
+    let lower_direction = (target - elbow).normalize_or_zero();
+    if upper_direction == Vec3::ZERO || lower_direction == Vec3::ZERO {
+        return;
+    }
+    let parent_rotation = parent_tf.rotation;
+    let upper_local_direction = parent_rotation.inverse() * upper_direction;
+    let Ok(mut upper) = transforms.get_mut(bones.upper) else {
+        return;
+    };
+    upper.rotation = Quat::from_rotation_arc(
+        lower_local.translation.normalize_or_zero(),
+        upper_local_direction,
+    );
+    let lower_parent_rotation = parent_rotation * upper.rotation;
+    let lower_local_direction = lower_parent_rotation.inverse() * lower_direction;
+    drop(upper);
+    if let Ok(mut lower) = transforms.get_mut(bones.lower) {
+        lower.rotation = Quat::from_rotation_arc(
+            hand_local.translation.normalize_or_zero(),
+            lower_local_direction,
+        );
+    }
+}
+
 fn angle_delta(current: f32, previous: f32) -> f32 {
     (current - previous + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn support_hand_elbow_keeps_both_arm_segments_reachable() {
+        let shoulder = Vec3::new(0.0, 0.0, 0.0);
+        let target = Vec3::new(0.0, 0.0, 1.2);
+        let elbow = elbow_position(shoulder, target, 0.8, 0.8).expect("bras atteignable");
+        assert!((elbow.distance(shoulder) - 0.8).abs() < 1e-4);
+        assert!((elbow.distance(target) - 0.8).abs() < 1e-4);
+        assert!(elbow.y < shoulder.y, "le coude plie vers le bas");
+    }
 }
 
 fn transform_copy(entity: Entity, transforms: &mut Query<&mut Transform>) -> Option<Transform> {

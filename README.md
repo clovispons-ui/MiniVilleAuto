@@ -64,8 +64,9 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`).
 | Se replacer sur la route si bloqué | U (R est réservée au rechargement, P71) |
 | Caméra | souris (clic dans la fenêtre pour capturer le curseur) |
 | Frapper (poing) / coup de pied | F ou clic gauche / X |
-| Choisir une arme | 1, 2, 3 (0 : mains nues) ou molette |
+| Choisir une arme | 1 à 8 (0 : mains nues), molette ou Q (roue ralentie) |
 | Viser / tirer | clic droit / clic gauche |
+| Recharger | R |
 | Trousse de soins / vivre (à pied) | H / J |
 | Ranger ou sortir une voiture (garage d'une planque) | G |
 | Radio (en voiture) | Q |

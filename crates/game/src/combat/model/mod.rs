@@ -33,7 +33,16 @@ impl WeaponKind {
         Self::Grenade,
     ];
 
-    pub const PLAYER_WEAPONS: [Self; 3] = [Self::Pistol, Self::SubmachineGun, Self::Shotgun];
+    pub const PLAYER_WEAPONS: [Self; 8] = [
+        Self::Pistol,
+        Self::SubmachineGun,
+        Self::Shotgun,
+        Self::Knife,
+        Self::AssaultRifle,
+        Self::SniperRifle,
+        Self::RocketLauncher,
+        Self::Grenade,
+    ];
 
     pub const fn display_name(self) -> &'static str {
         match self {
