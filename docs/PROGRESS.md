@@ -74,7 +74,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P64 | Détails de rue | mergé (19/12/2026) |
 | P65 | Façades v3 | mergé (20/12/2026) |
 | P66 | Horizon et lointain | mergé (20/12/2026) |
-| P67 | Personnages réalistes CC0 | à faire |
+| P67 | Personnages réalistes CC0 | mergé (20/12/2026) — rendu et FPS à valider par l'humain |
 | P68 | Animation procédurale | à faire |
 | P69 | Caméra et visée v2 | à faire |
 | P70 | Armes générées par le code | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 66/80 (Avancement — projet : 83 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 67/80 (Avancement — projet : 83,75 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2167,3 +2167,19 @@ Essai nocturne ciblé (`--hour=22 --bench-from=1`) : 40,1 à 47,1 fps de moyenne
 ### À valider par l'humain
 - Depuis les quais, vérifier que les bâtiments lointains comblent le vide au-delà de la ville; observer la silhouette à l'est.
 - De nuit, vérifier que les points lumineux distants sont visibles sans artefacts.
+
+## P67 — Personnages réalistes CC0
+
+Branche `p67-personnages-cc0` (20/12/2026), mergée sur `main` en fast-forward.
+
+### Fait
+- **Modèles et animations** (`assets/models/characters/`, `player/character.rs`) : modèles Quaternius Universal Base Characters Standard (masculin et féminin), bibliothèque UAL Standard et licences CC0 incluses. Les clips sont référencés par leurs indices glTF; le rig `Armature` reçoit manuellement ses cibles d'animation, conformément à l'API de Bevy 0.20.1.
+- **Joueur** (`player/mod.rs`) : idle, marche, course, coups, visée, tir, mort et conduite; le modèle est attaché au siège conducteur pendant la conduite.
+- **Piétons** (`npc/mod.rs`) : 12 teintes, deux modèles, échelles aléatoires (hauteur 0,965–1,035; largeur 0,95–1,05), détail animé jusqu'à 46 m, silhouette à maillage partagé au-delà, cadence d'animation 1/2/3 images et ombre de contact au-delà de 22 m.
+- **Police et voyous** (`police/officers.rs`, `mission/thugs.rs`) : personnages animés pour le déplacement, la visée, les tirs, les impacts et la mort; couleurs de tenue différenciées.
+- **Crédits** (`assets/CREDITS.md`) : ajout des deux packs et de leurs sources/licences.
+
+### Limites et validation
+- Aucun vrai coup de pied n'existe dans la bibliothèque Standard : `Sword_Attack` sert de substitut visuel, sans arme affichée.
+- Les variantes reposent sur deux modèles complets recolorés, non sur douze corps distincts. Les scènes de mission déjà écrites en sous-titres/caméra n'ont pas d'acteurs dédiés.
+- À la demande de l'humain, ni compilation, ni clippy, ni tests, ni lancement du jeu n'ont été faits; les FPS ne sont donc pas relevés. Le rendu, les animations, le siège conducteur et la foule restent à valider visuellement.

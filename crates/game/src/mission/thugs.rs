@@ -1,10 +1,13 @@
-//! Les voyous des missions « éliminer » (P47) : des figures en boîtes qui attendent, puis
+//! Les voyous des missions « éliminer » (P47) : des personnages qui attendent, puis
 //! s'approchent du joueur et lui tirent dessus. Le joueur les abat comme les agents de police
 //! (ils ont des points de vie) ; l'avancement de la mission les compte (`runner`).
+
+use std::time::Duration;
 
 use avian3d::prelude::*;
 use bevy::audio::Volume;
 use bevy::prelude::*;
+use bevy::world_serialization::WorldInstanceReady;
 
 use crate::audio::AudioSettings;
 use crate::combat::GunShot;
@@ -12,6 +15,7 @@ use crate::combat::guns::{FxAssets, spawn_tracer};
 use crate::combat::rules::after_hit;
 use crate::core::{AppState, Damage, DrivenBy, GameRng, GameSet, Health, Player, VehicleHealth};
 use crate::interior::Inside;
+use crate::player::character::{self, CharacterLibrary};
 use crate::police::rules::{AIM_DELAY, FIRE_RANGE, OFFICER_DAMAGE, STANDOFF, hit_chance};
 
 const THUG_HP: f32 = 45.0;
@@ -30,13 +34,34 @@ const CAR_DAMAGE: f32 = 4.0;
 const MISS_SPREAD: f32 = 1.8;
 const SHOT_VOLUME: f32 = 0.6;
 const HEAR_DIST: f32 = 90.0;
+const HIT_REACTION_SECS: f32 = 0.45;
 
 #[derive(Component)]
 pub(super) struct Thug {
     cooldown: f32,
     aim: f32,
+    moving: bool,
+    hit_timer: f32,
+    animation: ThugAnimation,
     /// Temps restant avant de disparaître, une fois à terre.
     down: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThugAnimation {
+    Idle,
+    Talking,
+    Walk,
+    Aim,
+    Shoot,
+    Hit,
+    Death,
+}
+
+#[derive(Component)]
+struct ThugAnimator {
+    owner: Entity,
+    current: Option<ThugAnimation>,
 }
 
 impl Thug {
@@ -48,112 +73,100 @@ impl Thug {
 
 #[derive(Resource)]
 pub(crate) struct ThugAssets {
-    cube: Handle<Mesh>,
-    jacket: Handle<StandardMaterial>,
-    skin: Handle<StandardMaterial>,
-    gun: Handle<StandardMaterial>,
+    characters: CharacterLibrary,
 }
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(AppState::Playing), setup)
         .add_systems(
             Update,
-            (thug_damage, thug_ai)
+            (thug_damage, thug_ai, animate_thugs)
                 .chain()
                 .in_set(GameSet::Ai)
                 .run_if(in_state(AppState::Playing)),
         );
 }
 
-fn setup(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let mut mat = |c: Color| {
-        materials.add(StandardMaterial {
-            base_color: c,
-            perceptual_roughness: 0.8,
-            ..default()
-        })
-    };
+fn setup(mut commands: Commands, characters: Res<CharacterLibrary>) {
     commands.insert_resource(ThugAssets {
-        cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-        jacket: mat(Color::srgb(0.45, 0.1, 0.1)),
-        skin: mat(Color::srgb(0.8, 0.6, 0.48)),
-        gun: mat(Color::srgb(0.08, 0.08, 0.1)),
+        characters: characters.clone(),
     });
 }
 
 /// Un voyou debout à `pos` (pieds au sol).
 pub(crate) fn spawn_thug(commands: &mut Commands, assets: &ThugAssets, pos: Vec3) -> Entity {
-    let part = |mat: &Handle<StandardMaterial>, center: Vec3, size: Vec3| {
-        (
-            Mesh3d(assets.cube.clone()),
-            MeshMaterial3d(mat.clone()),
-            Transform::from_translation(center).with_scale(size),
-        )
-    };
-    commands
+    let female = (pos.x.floor() as i32).unsigned_abs() % 2 == 0;
+    let entity = commands
         .spawn((
             Name::new("Voyou"),
             Thug {
                 cooldown: FIRE_INTERVAL,
                 aim: 0.0,
+                moving: false,
+                hit_timer: 0.0,
+                animation: ThugAnimation::Talking,
                 down: None,
             },
             Health::full(THUG_HP),
             DespawnOnExit(AppState::Playing),
+            WorldAssetRoot(character::load_scene(female, &assets.characters)),
             Transform::from_translation(pos),
             Visibility::default(),
-            children![
-                part(
-                    &assets.jacket,
-                    Vec3::new(0.0, 0.42, 0.0),
-                    Vec3::new(0.4, 0.84, 0.28)
-                ),
-                part(
-                    &assets.jacket,
-                    Vec3::new(0.0, 1.175, 0.0),
-                    Vec3::new(0.5, 0.65, 0.3)
-                ),
-                part(
-                    &assets.skin,
-                    Vec3::new(0.0, 1.62, 0.0),
-                    Vec3::new(0.24, 0.26, 0.24)
-                ),
-                part(
-                    &assets.gun,
-                    Vec3::new(0.0, 1.78, 0.0),
-                    Vec3::new(0.28, 0.08, 0.3)
-                ),
-                part(
-                    &assets.jacket,
-                    Vec3::new(0.2, 1.35, -0.3),
-                    Vec3::new(0.12, 0.12, 0.55)
-                ),
-                part(
-                    &assets.jacket,
-                    Vec3::new(-0.2, 1.35, -0.3),
-                    Vec3::new(0.12, 0.12, 0.55)
-                ),
-                part(
-                    &assets.gun,
-                    Vec3::new(0.0, 1.38, -0.68),
-                    Vec3::new(0.08, 0.12, 0.25)
-                ),
-            ],
         ))
-        .id()
+        .id();
+    commands.entity(entity).observe(start_thug_animation);
+    entity
+}
+
+fn start_thug_animation(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    assets: Res<ThugAssets>,
+    meshes: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(animator) =
+        character::add_animation_targets(ready.entity, &mut commands, &children, &names)
+    else {
+        error!("Impossible de trouver le squelette Armature d’un voyou");
+        return;
+    };
+    for entity in children.iter_descendants(ready.entity) {
+        let Ok(name) = names.get(entity) else {
+            continue;
+        };
+        if !(name.as_str().starts_with("Superhero") || name.as_str().starts_with("SuperHero")) {
+            continue;
+        }
+        let Ok(MeshMaterial3d(original)) = meshes.get(entity) else {
+            continue;
+        };
+        let Some(mut material) = materials.get(original).cloned() else {
+            warn!("Matériau d’un voyou absent après le chargement de la scène");
+            continue;
+        };
+        let alpha = material.base_color.alpha();
+        material.base_color = Color::srgba(0.48, 0.12, 0.1, alpha);
+        commands
+            .entity(entity)
+            .insert(MeshMaterial3d(materials.add(material)));
+    }
+    commands.entity(animator).insert((
+        AnimationGraphHandle(assets.characters.graph.clone()),
+        AnimationTransitions::new(),
+        ThugAnimator {
+            owner: ready.entity,
+            current: None,
+        },
+    ));
 }
 
 /// Un voyou à 0 PV tombe à plat et disparaîtra.
-fn thug_damage(
-    mut hits: MessageReader<Damage>,
-    mut thugs: Query<(&mut Thug, &mut Health, &mut Transform)>,
-) {
+fn thug_damage(mut hits: MessageReader<Damage>, mut thugs: Query<(&mut Thug, &mut Health)>) {
     for hit in hits.read() {
-        let Ok((mut thug, mut health, mut tf)) = thugs.get_mut(hit.target) else {
+        let Ok((mut thug, mut health)) = thugs.get_mut(hit.target) else {
             continue;
         };
         if thug.down.is_some() {
@@ -162,8 +175,11 @@ fn thug_damage(
         health.hp = after_hit(health.hp, hit.amount);
         if health.hp <= 0.0 {
             thug.down = Some(CORPSE_SECS);
-            tf.rotation *= Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-            tf.translation.y = 0.15;
+            thug.moving = false;
+            thug.animation = ThugAnimation::Death;
+        } else {
+            thug.hit_timer = HIT_REACTION_SECS;
+            thug.animation = ThugAnimation::Hit;
         }
     }
 }
@@ -195,17 +211,25 @@ fn thug_ai(
     let master = settings.map_or(0.8, |s| s.master);
     for (e, mut tf, mut thug) in &mut thugs {
         if let Some(left) = thug.down {
+            thug.animation = ThugAnimation::Death;
             thug.down = Some(left - dt);
             if left - dt <= 0.0 {
                 commands.entity(e).despawn();
             }
             continue;
         }
+        thug.hit_timer = (thug.hit_timer - dt).max(0.0);
+        thug.moving = false;
         let pos = Vec2::new(tf.translation.x, tf.translation.z);
         let to = target - pos;
         let dist = to.length();
         if dist > ALERT_DIST || inside.0.is_some() {
             thug.aim = 0.0;
+            thug.animation = if thug.hit_timer > 0.0 {
+                ThugAnimation::Hit
+            } else {
+                ThugAnimation::Talking
+            };
             continue;
         }
         let dir = to.normalize_or(Vec2::NEG_Y);
@@ -224,8 +248,10 @@ fn thug_ai(
             if !blocked {
                 tf.translation.x += dir.x * step;
                 tf.translation.z += dir.y * step;
+                thug.moving = true;
             }
         }
+
         if sees {
             thug.aim += dt;
         } else {
@@ -233,8 +259,18 @@ fn thug_ai(
         }
         thug.cooldown = (thug.cooldown - dt).max(0.0);
         if !sees || thug.aim < AIM_DELAY || thug.cooldown > 0.0 {
+            thug.animation = if thug.hit_timer > 0.0 {
+                ThugAnimation::Hit
+            } else if thug.moving {
+                ThugAnimation::Walk
+            } else if sees {
+                ThugAnimation::Aim
+            } else {
+                ThugAnimation::Idle
+            };
             continue;
         }
+        thug.animation = ThugAnimation::Shoot;
         thug.cooldown = FIRE_INTERVAL;
         let hit = rng.chance(hit_chance(dist, speed, ACCURACY_STARS));
         let muzzle = eye + Vec3::new(dir.x, 0.0, dir.y) * MUZZLE_FWD;
@@ -268,5 +304,43 @@ fn thug_ai(
                 .with_volume(Volume::Linear(volume))
                 .with_speed(0.9 + 0.2 * rng.next_f32()),
         ));
+    }
+}
+
+fn animate_thugs(
+    thugs: Query<&Thug>,
+    assets: Option<Res<ThugAssets>>,
+    mut animators: Query<(
+        &mut AnimationPlayer,
+        &mut AnimationTransitions,
+        &mut ThugAnimator,
+    )>,
+) {
+    let Some(assets) = assets else { return };
+    for (mut player, mut transitions, mut animator) in &mut animators {
+        let Ok(thug) = thugs.get(animator.owner) else {
+            continue;
+        };
+        let desired = thug.animation;
+        if animator.current == Some(desired) {
+            continue;
+        }
+        let node = match desired {
+            ThugAnimation::Idle => assets.characters.idle,
+            ThugAnimation::Talking => assets.characters.talking,
+            ThugAnimation::Walk => assets.characters.jog,
+            ThugAnimation::Aim => assets.characters.pistol_aim,
+            ThugAnimation::Shoot => assets.characters.pistol_shoot,
+            ThugAnimation::Hit => assets.characters.hit_chest,
+            ThugAnimation::Death => assets.characters.death,
+        };
+        let active = transitions.play(&mut player, node, Duration::from_millis(180));
+        if matches!(
+            desired,
+            ThugAnimation::Idle | ThugAnimation::Talking | ThugAnimation::Walk | ThugAnimation::Aim
+        ) {
+            active.repeat();
+        }
+        animator.current = Some(desired);
     }
 }

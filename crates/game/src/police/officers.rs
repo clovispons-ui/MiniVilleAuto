@@ -4,12 +4,12 @@
 //! les touche comme un piéton) ; ils disparaissent quand la recherche s'arrête, quand ils sont
 //! trop loin ou quand ils n'ont plus de ligne de vue depuis longtemps.
 //!
-//! Les agents sont des boîtes (pas de modèle animé) : tête, torse, bras tendus, jambes qui
-//! s'alternent quand ils marchent.
+use std::time::Duration;
 
 use avian3d::prelude::*;
 use bevy::audio::Volume;
 use bevy::prelude::*;
+use bevy::world_serialization::WorldInstanceReady;
 
 use super::rules::{
     AIM_DELAY, FIRE_RANGE, OFFICER_DAMAGE, OFFICERS_PER_CAR, STANDOFF, elite, fire_interval,
@@ -25,6 +25,7 @@ use crate::core::{
     WantedLevel,
 };
 use crate::interior::Inside;
+use crate::player::character::{self, CharacterLibrary};
 
 /// Vitesse de marche (m/s) d'un agent qui s'approche.
 const WALK_SPEED: f32 = 3.4;
@@ -44,37 +45,43 @@ const CAR_DAMAGE: f32 = 4.0;
 const MISS_SPREAD: f32 = 1.8;
 const SHOT_VOLUME: f32 = 0.6;
 const HEAR_DIST: f32 = 90.0;
-/// Balancement des jambes : vitesse (rad/s) et amplitude (rad).
-const LEG_RATE: f32 = 9.0;
-const LEG_SWING: f32 = 0.6;
-
+const HIT_REACTION_SECS: f32 = 0.45;
 #[derive(Component)]
 pub(super) struct Officer {
     cooldown: f32,
     aim: f32,
     lost: f32,
+    elite: bool,
     /// Temps restant avant de disparaître, une fois à terre.
     down: Option<f32>,
     moving: bool,
+    hit_timer: f32,
+    animation: OfficerAnimation,
+}
+
+#[derive(Component)]
+struct OfficerAnimator {
+    owner: Entity,
+    current: Option<OfficerAnimation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfficerAnimation {
+    Idle,
+    Walk,
+    Aim,
+    Shoot,
+    Hit,
+    Death,
 }
 
 /// Posé sur une voiture de police qui a déjà déposé ses agents.
 #[derive(Component)]
 pub(super) struct Unloaded;
 
-/// Pivot de hanche d'une jambe ; `0` : signe du balancement.
-#[derive(Component)]
-struct Leg(f32);
-
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub(crate) struct OfficerAssets {
-    cube: Handle<Mesh>,
-    uniform: Handle<StandardMaterial>,
-    /// Unités d'élite (5 étoiles) : tenue noire.
-    elite: Handle<StandardMaterial>,
-    cap: Handle<StandardMaterial>,
-    skin: Handle<StandardMaterial>,
-    gun: Handle<StandardMaterial>,
+    characters: CharacterLibrary,
 }
 
 pub(super) fn plugin(app: &mut App) {
@@ -88,103 +95,35 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-fn setup(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let mut mat = |c: Color| {
-        materials.add(StandardMaterial {
-            base_color: c,
-            perceptual_roughness: 0.8,
-            ..default()
-        })
-    };
+fn setup(mut commands: Commands, characters: Res<CharacterLibrary>) {
     commands.insert_resource(OfficerAssets {
-        cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-        uniform: mat(Color::srgb(0.1, 0.15, 0.35)),
-        elite: mat(Color::srgb(0.03, 0.03, 0.04)),
-        cap: mat(Color::srgb(0.05, 0.07, 0.18)),
-        skin: mat(Color::srgb(0.85, 0.66, 0.52)),
-        gun: mat(Color::srgb(0.08, 0.08, 0.1)),
+        characters: characters.clone(),
     });
 }
 
-/// Un agent debout à `pos` (pieds au sol), tourné vers `-Z`.
+/// Un agent à `pos` (pieds au sol), tourné vers `-Z`.
 pub(super) fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3, stars: u8) {
-    let uniform = if elite(stars) {
-        &assets.elite
-    } else {
-        &assets.uniform
-    };
-    let part = |mat: &Handle<StandardMaterial>, center: Vec3, size: Vec3| {
-        (
-            Mesh3d(assets.cube.clone()),
-            MeshMaterial3d(mat.clone()),
-            Transform::from_translation(center).with_scale(size),
-        )
-    };
-    let leg = |sign: f32| {
-        (
-            Leg(sign),
-            Transform::from_xyz(sign * 0.14, 0.85, 0.0),
+    let entity = commands
+        .spawn((
+            Name::new("Agent de police"),
+            Officer {
+                cooldown: fire_interval(stars),
+                aim: 0.0,
+                lost: 0.0,
+                elite: elite(stars),
+                down: None,
+                moving: false,
+                hit_timer: 0.0,
+                animation: OfficerAnimation::Idle,
+            },
+            Health::full(officer_hp(stars)),
+            DespawnOnExit(AppState::Playing),
+            WorldAssetRoot(assets.characters.male.clone()),
+            Transform::from_translation(pos),
             Visibility::default(),
-            children![part(
-                uniform,
-                Vec3::new(0.0, -0.425, 0.0),
-                Vec3::new(0.22, 0.85, 0.25)
-            )],
-        )
-    };
-    commands.spawn((
-        Name::new("Agent de police"),
-        Officer {
-            cooldown: fire_interval(stars),
-            aim: 0.0,
-            lost: 0.0,
-            down: None,
-            moving: false,
-        },
-        Health::full(officer_hp(stars)),
-        DespawnOnExit(AppState::Playing),
-        Transform::from_translation(pos),
-        Visibility::default(),
-        children![
-            leg(1.0),
-            leg(-1.0),
-            part(
-                uniform,
-                Vec3::new(0.0, 1.175, 0.0),
-                Vec3::new(0.5, 0.65, 0.28)
-            ),
-            part(
-                &assets.skin,
-                Vec3::new(0.0, 1.62, 0.0),
-                Vec3::new(0.24, 0.26, 0.24)
-            ),
-            part(
-                &assets.cap,
-                Vec3::new(0.0, 1.78, 0.0),
-                Vec3::new(0.28, 0.08, 0.3)
-            ),
-            // Deux bras tendus et le pistolet.
-            part(
-                uniform,
-                Vec3::new(0.2, 1.35, -0.3),
-                Vec3::new(0.12, 0.12, 0.55)
-            ),
-            part(
-                uniform,
-                Vec3::new(-0.2, 1.35, -0.3),
-                Vec3::new(0.12, 0.12, 0.55)
-            ),
-            part(
-                &assets.gun,
-                Vec3::new(0.0, 1.38, -0.68),
-                Vec3::new(0.08, 0.12, 0.25)
-            ),
-        ],
-    ));
+        ))
+        .id();
+    commands.entity(entity).observe(start_officer_animation);
 }
 
 /// Trois agents côte à côte à `at` (mise en scène du banc de mesure).
@@ -197,6 +136,60 @@ pub(crate) fn bench_squad(commands: &mut Commands, assets: &OfficerAssets, at: V
             stars,
         );
     }
+}
+
+fn start_officer_animation(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    officers: Query<&Officer>,
+    assets: Res<OfficerAssets>,
+    meshes: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(animator) =
+        character::add_animation_targets(ready.entity, &mut commands, &children, &names)
+    else {
+        error!("Impossible de trouver le squelette Armature d’un agent");
+        return;
+    };
+    let tint = if officers
+        .get(ready.entity)
+        .is_ok_and(|officer| officer.elite)
+    {
+        [0.07, 0.075, 0.09]
+    } else {
+        [0.12, 0.18, 0.34]
+    };
+    for entity in children.iter_descendants(ready.entity) {
+        let Ok(name) = names.get(entity) else {
+            continue;
+        };
+        if !(name.as_str().starts_with("Superhero") || name.as_str().starts_with("SuperHero")) {
+            continue;
+        }
+        let Ok(MeshMaterial3d(original)) = meshes.get(entity) else {
+            continue;
+        };
+        let Some(mut material) = materials.get(original).cloned() else {
+            warn!("Matériau d’agent absent après le chargement de la scène");
+            continue;
+        };
+        let alpha = material.base_color.alpha();
+        material.base_color = Color::srgba(tint[0], tint[1], tint[2], alpha);
+        commands
+            .entity(entity)
+            .insert(MeshMaterial3d(materials.add(material)));
+    }
+    commands.entity(animator).insert((
+        AnimationGraphHandle(assets.characters.graph.clone()),
+        AnimationTransitions::new(),
+        OfficerAnimator {
+            owner: ready.entity,
+            current: None,
+        },
+    ));
 }
 
 /// Une voiture de police qui arrive près du joueur à 3 étoiles ou plus dépose ses agents.
@@ -235,10 +228,10 @@ fn dismount(
 /// Coups reçus : un agent à 0 PV tombe et disparaîtra.
 fn officer_damage(
     mut hits: MessageReader<Damage>,
-    mut officers: Query<(&mut Officer, &mut Health, &mut Transform)>,
+    mut officers: Query<(&mut Officer, &mut Health)>,
 ) {
     for hit in hits.read() {
-        let Ok((mut officer, mut health, mut tf)) = officers.get_mut(hit.target) else {
+        let Ok((mut officer, mut health)) = officers.get_mut(hit.target) else {
             continue;
         };
         if officer.down.is_some() {
@@ -248,9 +241,10 @@ fn officer_damage(
         if health.hp <= 0.0 {
             officer.down = Some(CORPSE_SECS);
             officer.moving = false;
-            // À plat sur le dos, légèrement surélevé pour ne pas traverser le sol.
-            tf.rotation *= Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-            tf.translation.y = 0.15;
+            officer.animation = OfficerAnimation::Death;
+        } else {
+            officer.hit_timer = HIT_REACTION_SECS;
+            officer.animation = OfficerAnimation::Hit;
         }
     }
 }
@@ -304,12 +298,14 @@ fn officer_ai(
             continue;
         }
         if let Some(left) = officer.down {
+            officer.animation = OfficerAnimation::Death;
             officer.down = Some(left - dt);
             if left - dt <= 0.0 {
                 commands.entity(e).despawn();
             }
             continue;
         }
+        officer.hit_timer = (officer.hit_timer - dt).max(0.0);
         let pos = xz(tf.translation);
         let to = target - pos;
         let dist = to.length();
@@ -340,8 +336,18 @@ fn officer_ai(
             continue;
         }
         if !sees || officer.aim < AIM_DELAY || officer.cooldown > 0.0 {
+            officer.animation = if officer.hit_timer > 0.0 {
+                OfficerAnimation::Hit
+            } else if officer.moving {
+                OfficerAnimation::Walk
+            } else if sees {
+                OfficerAnimation::Aim
+            } else {
+                OfficerAnimation::Idle
+            };
             continue;
         }
+        officer.animation = OfficerAnimation::Shoot;
         officer.cooldown = fire_interval(wanted.stars);
         let hit = rng.chance(hit_chance(dist, speed, wanted.stars));
         let muzzle = eye + Vec3::new(dir.x, 0.0, dir.y) * MUZZLE_FWD;
@@ -378,16 +384,41 @@ fn officer_ai(
     }
 }
 
-/// Les jambes s'alternent quand l'agent marche, et reviennent droites sinon.
+/// Choisit le clip adapté à l'état de l'agent.
 fn animate_officers(
-    time: Res<Time>,
     officers: Query<&Officer>,
-    mut legs: Query<(&Leg, &ChildOf, &mut Transform)>,
+    assets: Option<Res<OfficerAssets>>,
+    mut animators: Query<(
+        &mut AnimationPlayer,
+        &mut AnimationTransitions,
+        &mut OfficerAnimator,
+    )>,
 ) {
-    let swing = (time.elapsed_secs() * LEG_RATE).sin() * LEG_SWING;
-    for (leg, parent, mut tf) in &mut legs {
-        let moving = officers.get(parent.parent()).is_ok_and(|o| o.moving);
-        tf.rotation = Quat::from_rotation_x(if moving { swing * leg.0 } else { 0.0 });
+    let Some(assets) = assets else { return };
+    for (mut player, mut transitions, mut animator) in &mut animators {
+        let Ok(officer) = officers.get(animator.owner) else {
+            continue;
+        };
+        let desired = officer.animation;
+        if animator.current == Some(desired) {
+            continue;
+        }
+        let node = match desired {
+            OfficerAnimation::Idle => assets.characters.idle,
+            OfficerAnimation::Walk => assets.characters.jog,
+            OfficerAnimation::Aim => assets.characters.pistol_aim,
+            OfficerAnimation::Shoot => assets.characters.pistol_shoot,
+            OfficerAnimation::Hit => assets.characters.hit_head,
+            OfficerAnimation::Death => assets.characters.death,
+        };
+        let active = transitions.play(&mut player, node, Duration::from_millis(180));
+        if matches!(
+            desired,
+            OfficerAnimation::Idle | OfficerAnimation::Walk | OfficerAnimation::Aim
+        ) {
+            active.repeat();
+        }
+        animator.current = Some(desired);
     }
 }
 
@@ -402,19 +433,7 @@ mod tests {
             stars: 3,
             ..default()
         });
-        let assets = {
-            let mut meshes = Assets::<Mesh>::default();
-            let mut materials = Assets::<StandardMaterial>::default();
-            OfficerAssets {
-                cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-                uniform: materials.add(StandardMaterial::default()),
-                elite: materials.add(StandardMaterial::default()),
-                cap: materials.add(StandardMaterial::default()),
-                skin: materials.add(StandardMaterial::default()),
-                gun: materials.add(StandardMaterial::default()),
-            }
-        };
-        app.insert_resource(assets);
+        app.insert_resource(OfficerAssets::default());
         app.world_mut().spawn((
             Player,
             Transform::from_xyz(0.0, 0.9, 0.0),

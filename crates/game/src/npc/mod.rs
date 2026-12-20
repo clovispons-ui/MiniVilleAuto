@@ -16,6 +16,7 @@ use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
     Player, RoadGraph,
 };
+use crate::player::character::{self, CharacterLibrary};
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
 use rules::{
     EndIndex, LINK_RADIUS, WALL_MARGIN, flee_dir, gunshot_flee, launch_height, launch_velocity,
@@ -37,11 +38,16 @@ const DESPAWN_DIST: f32 = 110.0;
 const SPAWN_TICK: f32 = 0.25;
 const SPAWN_BURST: usize = 3;
 const SPAWN_TRIES: usize = 10;
-/// Taille d'un piéton (m, tirée dans cette fourchette) et vitesse de marche (m/s).
-const HEIGHT_RANGE: (f32, f32) = (1.55, 1.9);
+/// Échelle aléatoire du personnage et vitesse de marche (m/s).
+const HEIGHT_SCALE_RANGE: (f32, f32) = (0.965, 1.035);
+const WIDTH_SCALE_RANGE: (f32, f32) = (0.95, 1.05);
 const WALK_RANGE: (f32, f32) = (1.1, 1.7);
-/// Le modèle mesure 2,7 unités de haut.
-const MODEL_UNITS: f32 = 2.7;
+/// Modèle complet jusqu'à cette distance ; au-delà, une silhouette partagée remplace le rig.
+const DETAIL_DISTANCE: f32 = 46.0;
+const CONTACT_SHADOW_DISTANCE: f32 = 22.0;
+const MODEL_UNITS: f32 = 1.81;
+const ANIMATION_STEP_1: f32 = 14.0;
+const ANIMATION_STEP_2: f32 = 30.0;
 /// Fuite : vitesse de course (m/s), durée (s), vitesse minimale de la voiture qui fait peur
 /// (m/s) et portée de la peur (m).
 const FLEE_SPEED: f32 = 4.6;
@@ -66,12 +72,6 @@ const KNOCK_BACK: f32 = 0.6;
 /// Vivacité de la rotation du modèle (1/s) et fondu entre animations.
 const TURN_RATE: f32 = 10.0;
 const ANIM_BLEND: Duration = Duration::from_millis(200);
-/// Indices des clips dans `character.glb` (même fichier que le joueur).
-const MODEL_PATH: &str = "models/character/character.glb";
-const CLIP_WALK: usize = 2;
-const CLIP_SPRINT: usize = 3;
-const CLIP_DIE: usize = 6;
-
 // --- Données --------------------------------------------------------------------------------
 
 /// Les trottoirs et chemins piétons, calculés une fois.
@@ -123,9 +123,13 @@ enum Anim {
 #[derive(Component)]
 struct Ped {
     state: State,
-    /// Vitesse de marche (m/s) et échelle du modèle.
+    /// Vitesse de marche (m/s), échelle de hauteur et variante du personnage.
     speed: f32,
     scale: f32,
+    width_scale: f32,
+    female: bool,
+    variant: usize,
+    animation_phase: u8,
     /// Trajet en cours et tronçon d'où il vient.
     path: Vec<Vec2>,
     idx: usize,
@@ -133,6 +137,16 @@ struct Ped {
     yaw: f32,
     anim: Anim,
 }
+
+#[derive(Component)]
+struct PedVisual {
+    model: Entity,
+    shadow: Entity,
+    detailed: bool,
+}
+
+#[derive(Component)]
+struct PedContactShadow;
 
 /// Posé sur l'entité qui porte l'`AnimationPlayer` : pointe vers son piéton.
 #[derive(Component)]
@@ -156,18 +170,35 @@ impl PedAnims {
     }
 }
 
-/// Variantes de teinte du matériau du personnage (une seule texture dans le dépôt) : 4 matériaux
-/// partagés, donc 4 lots de dessin au lieu d'un seul. Créées à la première scène chargée.
+/// Teintes de costume réutilisées par tous les piétons.
 #[derive(Resource, Default)]
-struct PedTints(Vec<Handle<StandardMaterial>>);
+struct PedTints(
+    std::collections::HashMap<(AssetId<StandardMaterial>, usize), Handle<StandardMaterial>>,
+);
 
-/// Teintes multipliées à la texture (la première est le matériau d'origine).
-const TINTS: [Color; 4] = [
-    Color::WHITE,
-    Color::srgb(1.0, 0.78, 0.78),
-    Color::srgb(0.78, 0.88, 1.0),
-    Color::srgb(0.82, 1.0, 0.82),
+/// Palette de costumes : combinée aux deux modèles et aux échelles pour varier la foule.
+const TINTS: [[f32; 3]; 12] = [
+    [0.9, 0.9, 0.9],
+    [0.7, 0.82, 1.0],
+    [0.9, 0.72, 0.68],
+    [0.68, 0.86, 0.72],
+    [0.92, 0.82, 0.55],
+    [0.74, 0.68, 0.9],
+    [0.8, 0.78, 0.68],
+    [0.55, 0.72, 0.8],
+    [0.9, 0.62, 0.45],
+    [0.63, 0.78, 0.62],
+    [0.75, 0.68, 0.58],
+    [0.86, 0.78, 0.9],
 ];
+
+#[derive(Resource)]
+struct CrowdAssets {
+    mesh: Handle<Mesh>,
+    materials: [Handle<StandardMaterial>; 2],
+    shadow_mesh: Handle<Mesh>,
+    shadow_material: Handle<StandardMaterial>,
+}
 
 #[derive(Resource)]
 struct SpawnTimer(Timer);
@@ -209,8 +240,9 @@ fn build_sidewalks(
     mut commands: Commands,
     graph: Res<RoadGraph>,
     map: Res<MapData>,
-    assets: Res<AssetServer>,
-    mut graphs: ResMut<Assets<AnimationGraph>>,
+    characters: Res<CharacterLibrary>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let walls = WallGrid::new(
         map.buildings
@@ -250,14 +282,38 @@ fn build_sidewalks(
     info!("piétons : {} tronçons de trottoir", segs.len());
     commands.insert_resource(Sidewalks::new(segs));
 
-    let clip = |i| assets.load(GltfAssetLabel::Animation(i).from_asset(MODEL_PATH));
-    let (g, nodes) =
-        AnimationGraph::from_clips([clip(CLIP_WALK), clip(CLIP_SPRINT), clip(CLIP_DIE)]);
     commands.insert_resource(PedAnims {
-        graph: graphs.add(g),
-        walk: nodes[0],
-        run: nodes[1],
-        die: nodes[2],
+        graph: characters.graph.clone(),
+        walk: characters.walk,
+        run: characters.sprint,
+        die: characters.death,
+    });
+    let mesh = meshes.add(
+        Sphere::new(0.5)
+            .mesh()
+            .ico(2)
+            .expect("silhouette basse résolution"),
+    );
+    let shadow_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.01, 0.015, 0.02, 0.34),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
+    commands.insert_resource(CrowdAssets {
+        mesh: mesh.clone(),
+        materials: [
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.12, 0.15, 0.18),
+                ..default()
+            }),
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.2, 0.14, 0.13),
+                ..default()
+            }),
+        ],
+        shadow_mesh: mesh,
+        shadow_material,
     });
 }
 
@@ -268,14 +324,65 @@ fn yaw_of(d: Vec2) -> f32 {
     (-d.x).atan2(-d.y)
 }
 
-fn ped_transform(pos: Vec2, y: f32, yaw: f32, scale: f32) -> Transform {
-    Transform::from_xyz(pos.x, y, pos.y)
-        .with_rotation(Quat::from_rotation_y(yaw))
-        .with_scale(Vec3::splat(scale))
+fn ped_transform(pos: Vec2, y: f32, yaw: f32) -> Transform {
+    Transform::from_xyz(pos.x, y, pos.y).with_rotation(Quat::from_rotation_y(yaw))
 }
 
 fn range(rng: &mut GameRng, (lo, hi): (f32, f32)) -> f32 {
     lo + (hi - lo) * rng.0.next_f32()
+}
+
+fn spawn_ped_visual(
+    commands: &mut Commands,
+    owner: Entity,
+    detailed: bool,
+    female: bool,
+    height_scale: f32,
+    width_scale: f32,
+    characters: &CharacterLibrary,
+    crowd: &CrowdAssets,
+) -> Entity {
+    if detailed {
+        let entity = commands
+            .spawn((
+                Name::new("Modèle de piéton"),
+                WorldAssetRoot(character::load_scene(female, characters)),
+                Transform::from_scale(Vec3::new(width_scale, height_scale, width_scale)),
+                ChildOf(owner),
+            ))
+            .id();
+        commands.entity(entity).observe(start_animation);
+        entity
+    } else {
+        commands
+            .spawn((
+                Name::new("Instance de foule lointaine"),
+                Mesh3d(crowd.mesh.clone()),
+                MeshMaterial3d(crowd.materials[usize::from(female)].clone()),
+                Transform::from_xyz(0.0, MODEL_UNITS * height_scale * 0.5, 0.0).with_scale(
+                    Vec3::new(
+                        0.42 * width_scale,
+                        MODEL_UNITS * height_scale,
+                        0.34 * width_scale,
+                    ),
+                ),
+                ChildOf(owner),
+            ))
+            .id()
+    }
+}
+
+fn spawn_contact_shadow(commands: &mut Commands, owner: Entity, crowd: &CrowdAssets) -> Entity {
+    commands
+        .spawn((
+            PedContactShadow,
+            Mesh3d(crowd.shadow_mesh.clone()),
+            MeshMaterial3d(crowd.shadow_material.clone()),
+            Transform::from_xyz(0.0, 0.025, 0.0).with_scale(Vec3::new(0.72, 0.025, 0.42)),
+            Visibility::Hidden,
+            ChildOf(owner),
+        ))
+        .id()
 }
 
 /// Fait apparaître des piétons hors de vue et retire ceux qui s'éloignent ou qui ont fini de
@@ -286,23 +393,51 @@ fn manage_peds(
     time: Res<Time>,
     mut timer: ResMut<SpawnTimer>,
     walks: Option<Res<Sidewalks>>,
-    assets: Res<AssetServer>,
+    characters: Res<CharacterLibrary>,
+    crowd: Res<CrowdAssets>,
     mut rng: ResMut<GameRng>,
     player: Query<&Transform, With<Player>>,
     cam: Query<&Transform, With<Camera3d>>,
-    peds: Query<(Entity, &Transform, &Ped)>,
+    mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
+    mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
 ) {
     let (Some(walks), Ok(me)) = (walks, player.single()) else {
         return;
     };
     let me = Vec2::new(me.translation.x, me.translation.z);
     let mut alive = 0;
-    for (e, tf, ped) in &peds {
-        let far = Vec2::new(tf.translation.x, tf.translation.z).distance(me) > DESPAWN_DIST;
+    for (e, tf, ped, mut visual) in &mut peds {
+        let distance = Vec2::new(tf.translation.x, tf.translation.z).distance(me);
+        let far = distance > DESPAWN_DIST;
         if far || matches!(ped.state, State::Down { left } if left <= 0.0) {
             commands.entity(e).despawn();
         } else if matches!(ped.state, State::Walk | State::Flee { .. }) {
             alive += 1;
+        }
+        if far {
+            continue;
+        }
+        if let Ok(mut shadow) = shadows.get_mut(visual.shadow) {
+            shadow.set_if_neq(if distance > CONTACT_SHADOW_DISTANCE {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+        let detailed = distance <= DETAIL_DISTANCE;
+        if detailed != visual.detailed {
+            commands.entity(visual.model).despawn();
+            visual.model = spawn_ped_visual(
+                &mut commands,
+                e,
+                detailed,
+                ped.female,
+                ped.scale,
+                ped.width_scale,
+                &characters,
+                &crowd,
+            );
+            visual.detailed = detailed;
         }
     }
     if !timer.0.tick(time.delta()).just_finished() {
@@ -339,9 +474,12 @@ fn manage_peds(
         }
         let path = path_from(pts, at, rng.0.next_f32() < 0.5);
         let Some(&second) = path.get(1) else { continue };
-        let scale = range(&mut rng, HEIGHT_RANGE) / MODEL_UNITS;
+        let scale = range(&mut rng, HEIGHT_SCALE_RANGE);
+        let width_scale = range(&mut rng, WIDTH_SCALE_RANGE);
+        let female = rng.0.next_f32() < 0.5;
+        let variant = (rng.0.next_f32() * TINTS.len() as f32) as usize;
         let yaw = yaw_of((second - pos).normalize_or(Vec2::NEG_Y));
-        commands
+        let entity = commands
             .spawn((
                 Name::new("Pedestrian"),
                 Health::full(PED_HP),
@@ -349,69 +487,96 @@ fn manage_peds(
                     state: State::Walk,
                     speed: range(&mut rng, WALK_RANGE),
                     scale,
+                    width_scale,
+                    female,
+                    variant,
+                    animation_phase: (rng.0.next_f32() * 3.0) as u8,
                     path,
                     idx: 1,
                     seg,
                     yaw,
                     anim: Anim::Walk,
                 },
-                WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(MODEL_PATH))),
-                ped_transform(pos, 0.0, yaw, scale),
+                ped_transform(pos, 0.0, yaw),
             ))
-            .observe(start_animation);
+            .id();
+        let detailed = to.length() <= DETAIL_DISTANCE;
+        let model = spawn_ped_visual(
+            &mut commands,
+            entity,
+            detailed,
+            female,
+            scale,
+            width_scale,
+            &characters,
+            &crowd,
+        );
+        let shadow = spawn_contact_shadow(&mut commands, entity, &crowd);
+        commands.entity(entity).insert(PedVisual {
+            model,
+            shadow,
+            detailed,
+        });
         spawned += 1;
     }
 }
 
-/// Scène chargée : branche le graphe d'animation et décale la phase de marche (pas de piétons
-/// synchronisés).
+/// Scène chargée : relie le rig aux clips externes et applique une teinte de costume réutilisable.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn start_animation(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     children: Query<&Children>,
-    mut players: Query<&mut AnimationPlayer>,
+    names: Query<&Name>,
+    parents: Query<&ChildOf>,
+    peds: Query<&Ped>,
     anims: Res<PedAnims>,
-    mut rng: ResMut<GameRng>,
     mut tints: ResMut<PedTints>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     meshes: Query<&MeshMaterial3d<StandardMaterial>>,
 ) {
-    // Une teinte par piéton, pas par morceau.
-    let pick = (rng.0.next_f32() * TINTS.len() as f32) as usize % TINTS.len();
+    let owner = parents
+        .get(ready.entity)
+        .map_or(ready.entity, ChildOf::parent);
+    let pick = peds
+        .get(owner)
+        .map_or(0, |ped| ped.variant.min(TINTS.len() - 1));
     for e in children.iter_descendants(ready.entity) {
-        if let Ok(MeshMaterial3d(original)) = meshes.get(e) {
-            if tints.0.is_empty() {
-                let base = materials.get(original).cloned();
-                tints.0 = TINTS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| match (&base, i) {
-                        (Some(m), 1..) => materials.add(StandardMaterial {
-                            base_color: *c,
-                            ..m.clone()
-                        }),
-                        _ => original.clone(),
-                    })
-                    .collect();
-            }
-            commands
-                .entity(e)
-                .insert(MeshMaterial3d(tints.0[pick].clone()));
+        let Ok(name) = names.get(e) else { continue };
+        if !(name.as_str().starts_with("Superhero") || name.as_str().starts_with("SuperHero")) {
+            continue;
         }
-        if let Ok(mut player) = players.get_mut(e) {
-            let mut transitions = AnimationTransitions::new();
-            transitions
-                .play(&mut player, anims.walk, Duration::ZERO)
-                .repeat()
-                .seek_to(rng.0.next_f32() * 0.667);
-            commands.entity(e).insert((
-                AnimationGraphHandle(anims.graph.clone()),
-                transitions,
-                PedAnimator(ready.entity),
-            ));
-        }
+        let Ok(MeshMaterial3d(original)) = meshes.get(e) else {
+            continue;
+        };
+        let key = (original.id(), pick);
+        let material = if let Some(handle) = tints.0.get(&key) {
+            handle.clone()
+        } else if let Some(base) = materials.get(original).cloned() {
+            let mut variant = base;
+            let alpha = variant.base_color.alpha();
+            let [r, g, b] = TINTS[pick];
+            variant.base_color = Color::srgba(r, g, b, alpha);
+            let handle = materials.add(variant);
+            tints.0.insert(key, handle.clone());
+            handle
+        } else {
+            warn!("Matériau de piéton absent après le chargement de la scène");
+            continue;
+        };
+        commands.entity(e).insert(MeshMaterial3d(material));
     }
+    let Some(animator) =
+        character::add_animation_targets(ready.entity, &mut commands, &children, &names)
+    else {
+        error!("Impossible de trouver le squelette Armature d’un piéton");
+        return;
+    };
+    commands.entity(animator).insert((
+        AnimationGraphHandle(anims.graph.clone()),
+        AnimationTransitions::new(),
+        PedAnimator(owner),
+    ));
 }
 
 /// Véhicules en mouvement : position, avant, vitesse vectorielle, et conduit par le joueur.
@@ -585,13 +750,13 @@ fn move_peds(
                 if dir != Vec2::ZERO {
                     ped.yaw = crate::player::logic::ease_angle(ped.yaw, yaw_of(dir), TURN_RATE, dt);
                 }
-                *tf = ped_transform(new, 0.0, ped.yaw, ped.scale);
+                *tf = ped_transform(new, 0.0, ped.yaw);
             }
             State::Flee { dir, left } => {
                 let new = pos + dir * FLEE_SPEED * dt;
                 ped.yaw =
                     crate::player::logic::ease_angle(ped.yaw, yaw_of(dir), TURN_RATE * 2.0, dt);
-                *tf = ped_transform(new, 0.0, ped.yaw, ped.scale);
+                *tf = ped_transform(new, 0.0, ped.yaw);
                 if left - dt <= 0.0 {
                     // Calmé : on reprend un trottoir à proximité.
                     match next_path(&walks, new, None, &mut rng) {
@@ -615,7 +780,7 @@ fn move_peds(
                 let new = pos + vel * dt;
                 let vel = vel * (1.0 - (LAUNCH_DRAG * dt).min(1.0));
                 let y = launch_height(t, LAUNCH_UP, LAUNCH_GRAVITY);
-                *tf = ped_transform(new, y, ped.yaw, ped.scale);
+                *tf = ped_transform(new, y, ped.yaw);
                 ped.state = if y <= 0.0 && t > 0.1 {
                     State::Down { left: DOWN_TIME }
                 } else {
@@ -632,27 +797,45 @@ fn move_peds(
 /// Allure jouée selon l'état, et cadence de lecture calée sur la vitesse pour ne pas glisser.
 fn animate_peds(
     anims: Option<Res<PedAnims>>,
-    mut peds: Query<&mut Ped>,
+    mut peds: Query<(&Transform, &mut Ped)>,
+    player_transform: Single<&Transform, With<Player>>,
     mut animators: Query<(
         &mut AnimationPlayer,
         &mut AnimationTransitions,
         &PedAnimator,
     )>,
+    mut frame: Local<u32>,
 ) {
     let Some(anims) = anims else { return };
-    for (mut player, mut transitions, link) in &mut animators {
-        let Ok(mut ped) = peds.get_mut(link.0) else {
+    let current_frame = *frame;
+    *frame = current_frame.wrapping_add(1);
+    for (mut anim_player, mut transitions, link) in &mut animators {
+        let Ok((transform, mut ped)) = peds.get_mut(link.0) else {
             continue;
         };
+        let distance = transform.translation.distance(player_transform.translation);
+        let cadence = if distance <= ANIMATION_STEP_1 {
+            1
+        } else if distance <= ANIMATION_STEP_2 {
+            2
+        } else {
+            3
+        };
+        if current_frame.wrapping_add(u32::from(ped.animation_phase)) % cadence != 0 {
+            anim_player.pause_all();
+            continue;
+        }
+        anim_player.resume_all();
         let want = match ped.state {
             State::Walk => Anim::Walk,
             State::Flee { .. } => Anim::Run,
             State::Flying { .. } | State::Down { .. } => Anim::Die,
         };
-        if want != ped.anim {
-            let a = transitions.play(&mut player, anims.node(want), ANIM_BLEND);
+        let node = anims.node(want);
+        if want != ped.anim || anim_player.animation(node).is_none() {
+            let a = transitions.play(&mut anim_player, node, ANIM_BLEND);
             if want != Anim::Die {
-                a.repeat();
+                a.repeat().seek_to(f32::from(ped.animation_phase) * 0.2);
             }
             ped.anim = want;
         }
@@ -662,7 +845,7 @@ fn animate_peds(
             Anim::Run => FLEE_SPEED / (4.0 * ped.scale / 0.5),
             Anim::Die => 1.0,
         };
-        if let Some(active) = player.animation_mut(anims.node(want)) {
+        if let Some(active) = anim_player.animation_mut(anims.node(want)) {
             active.set_speed(rate);
         }
     }
@@ -685,6 +868,10 @@ mod tests {
                     state: State::Walk,
                     speed: 1.4,
                     scale: 0.65,
+                    width_scale: 1.0,
+                    female: false,
+                    variant: 0,
+                    animation_phase: 0,
                     path: Vec::new(),
                     idx: 0,
                     seg: 0,
@@ -766,6 +953,10 @@ mod tests {
                     state: State::Walk,
                     speed: 1.4,
                     scale: 0.65,
+                    width_scale: 1.0,
+                    female: false,
+                    variant: 0,
+                    animation_phase: 0,
                     path: Vec::new(),
                     idx: 0,
                     seg: 0,
@@ -808,6 +999,10 @@ mod tests {
                         state: State::Walk,
                         speed: 1.4,
                         scale: 0.65,
+                        width_scale: 1.0,
+                        female: false,
+                        variant: 0,
+                        animation_phase: 0,
                         path: Vec::new(),
                         idx: 0,
                         seg: 0,
