@@ -9,6 +9,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use super::health::{self, Condition};
+use crate::combat::particles::{ParticleEmitter, ParticleKind};
 use crate::core::{GameRng, VehicleHealth, VehicleInput};
 
 // --- Réglages -------------------------------------------------------------------------------
@@ -287,6 +288,7 @@ pub(super) fn emit_fx(
     cars: Query<(CarData, Option<&VehicleHealth>), Without<CarScene>>,
     mut rigs: Query<&mut Rig, With<CarScene>>,
     live: Query<(), With<Puff>>,
+    mut particle_fx: ParticleEmitter,
 ) {
     let dt = time.delta_secs();
     let mut puffs = live.iter().len();
@@ -338,6 +340,16 @@ pub(super) fn emit_fx(
                         from: 0.25,
                         to: 1.1,
                     },
+                );
+                particle_fx.emit(
+                    ParticleKind::Asphalt,
+                    p + Vec3::Y * 0.07,
+                    drift + Vec3::Y * 0.45,
+                    0.28,
+                    Vec3::splat(0.08),
+                    Vec3::splat(0.28),
+                    0.5,
+                    1.4,
                 );
             }
         }

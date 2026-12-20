@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
+Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 
 ## Prompts
 
@@ -79,7 +79,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P69 | Caméra et visée v2 | mergé (20/12/2026) — tests et rendu à valider par l'humain |
 | P70 | Armes générées par le code | mergé (20/12/2026) — tests, rendu et alignement en main non validés |
 | P71 | Arsenal v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
-| P72 | Particules v2 | à faire |
+| P72 | Particules v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P73 | Conduite v3 | à faire |
 | P74 | Monter en voiture, mis en scène | à faire |
 | P75 | HUD v2 | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 19/12/2026 (phase 3 planifiée : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 71/80 (Avancement — projet : 88,75 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 72/80 (Avancement — projet : 90 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60) et M12 (la nuit, la ville et ses détails, P61 à P66) terminés. M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2245,3 +2245,17 @@ Branche `p71-arsenal-v2`, mergée sur `main` en fast-forward.
 ### Limites et validation
 - À la demande de l'humain, aucun build, cargo check, clippy, test ou lancement du jeu n'a été exécuté. Le formatage seul a été appliqué; les changements restent à valider par l'humain.
 - `mission/bank.rs` et `mission/heist.rs` ne changent que leurs fixtures, rendues incompatibles par l'extension du tableau de munitions.
+
+## P72 — Particules v2
+
+Branche `p72-particules-v2`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Réserve** (`combat/particles.rs`) : 12 familles de 48 particules réutilisables, chacune partageant un maillage et un matériau; les particules actives suivent une trajectoire et s'éteignent sans créer d'entité à chaque émission.
+- **Tirs** (`combat/guns.rs`) : flash en étoile, traceur mobile à 300 m/s, lueur ponctuelle de 70 ms et impacts différenciés (métal, verre, béton, asphalte); le verre reçoit des éclats et des fissures persistantes.
+- **Explosions** (`combat/guns.rs`, `vehicle/explosion.rs`) : boule de feu, étincelles, gravats, fumée, lumière et marque au sol de 90 s; les roquettes laissent une traînée et des traits de vitesse.
+- **Voitures** (`vehicle/visual.rs`) : poussière d'asphalte réutilisant la réserve lors des dérapages.
+- **Test ajouté** : classification des surfaces d'impact.
+
+### Limites et validation
+- À la demande de l'humain, aucun build, cargo check, clippy, test ou lancement du jeu n'a été exécuté. Le formatage seul a été appliqué; les effets et les draw calls restent à valider par l'humain.

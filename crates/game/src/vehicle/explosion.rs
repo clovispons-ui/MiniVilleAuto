@@ -11,8 +11,11 @@ use super::health::{
     BLAST_DAMAGE_CAR, BLAST_DAMAGE_DRIVER, BLAST_DAMAGE_PEOPLE, BLAST_PUSH, blast_falloff,
 };
 use crate::audio::AudioSettings;
-use crate::combat::GunShot;
-use crate::core::{Damage, DrivenBy, Health, Player, VehicleHealth};
+use crate::combat::{
+    GunShot,
+    particles::{self, ParticleEmitter},
+};
+use crate::core::{Damage, DrivenBy, GameRng, Health, Player, VehicleHealth};
 
 /// Durée de la boule de feu (s) et sa taille maximale (rayon, m).
 const FIREBALL_SECS: f32 = 0.6;
@@ -52,6 +55,8 @@ pub(super) fn explode_wrecks(
     mut cache: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
     mut damage: MessageWriter<Damage>,
     mut shots: MessageWriter<GunShot>,
+    mut particle_fx: ParticleEmitter,
+    mut rng: ResMut<GameRng>,
 ) {
     let wrecks: Vec<(Entity, Vec3, Option<Entity>)> = cars
         .iter()
@@ -120,6 +125,7 @@ pub(super) fn explode_wrecks(
             }
         }
         shots.write(GunShot { pos: at });
+        particles::explosion(&mut particle_fx, &mut commands, &mut rng, at);
         commands.spawn((
             Name::new("Boule de feu"),
             Fireball {
@@ -168,12 +174,15 @@ mod tests {
     fn world() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_state::<crate::core::AppState>()
             .init_asset::<bevy::audio::AudioSource>()
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .add_message::<Damage>()
             .add_message::<GunShot>()
-            .add_systems(Update, explode_wrecks);
+            .insert_resource(GameRng(crate::core::XorShift64::new(1)));
+        particles::plugin(&mut app);
+        app.add_systems(Update, explode_wrecks);
         app.world_mut()
             .spawn((Player, Health::full(100.0), Transform::default()));
         app

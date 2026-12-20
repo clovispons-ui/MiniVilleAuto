@@ -19,6 +19,7 @@ use super::model::{
     PartNode, WeaponKind,
     render::{WeaponAnchors, WeaponPartNode, spawn_weapon_model},
 };
+use super::particles::{self, ParticleEmitter, ParticleKind};
 use super::rules::{self, WEAPONS, Weapon, WeaponMode};
 use crate::audio::AudioSettings;
 use crate::core::{
@@ -80,6 +81,7 @@ struct Projectile {
     owner: Entity,
     velocity: Vec3,
     left: f32,
+    trail_t: f32,
     bounces: u8,
 }
 
@@ -88,7 +90,6 @@ pub(crate) struct FxAssets {
     cube: Handle<Mesh>,
     tracer: Handle<StandardMaterial>,
     flash: Handle<StandardMaterial>,
-    dust: Handle<StandardMaterial>,
     blood: Handle<StandardMaterial>,
 }
 
@@ -177,7 +178,6 @@ fn setup(
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         tracer: unlit(Color::srgb(1.0, 0.9, 0.5)),
         flash: unlit(Color::srgb(1.0, 0.75, 0.25)),
-        dust: unlit(Color::srgb(0.7, 0.68, 0.62)),
         blood: unlit(Color::srgb(0.75, 0.1, 0.1)),
     });
     commands.spawn((
@@ -648,6 +648,8 @@ struct Output<'w, 's> {
             &'static GlobalTransform,
         ),
     >,
+    names: Query<'w, 's, &'static Name>,
+    particles: ParticleEmitter<'w, 's>,
     assets: Res<'w, AssetServer>,
     settings: Option<Res<'w, AudioSettings>>,
     damage: MessageWriter<'w, Damage>,
@@ -693,6 +695,8 @@ fn fire_weapon(
         commands,
         fx,
         models: weapon_models,
+        names,
+        particles: particle_fx,
         assets,
         settings,
         damage,
@@ -850,6 +854,7 @@ fn fire_weapon(
                 owner: player.0,
                 velocity: direction * speed,
                 left,
+                trail_t: 0.0,
                 bounces: 0,
             },
             Mesh3d(fx.cube.clone()),
@@ -899,14 +904,15 @@ fn fire_weapon(
             let end_point = muzzle + d * end;
             if tracers < MAX_TRACERS {
                 tracers += 1;
-                spawn_fx(
-                    commands,
-                    fx,
-                    &fx.tracer,
-                    (muzzle + end_point) / 2.0,
-                    d,
-                    Vec3::new(0.03, 0.03, end),
-                    0.07,
+                particle_fx.emit(
+                    ParticleKind::Tracer,
+                    muzzle,
+                    d * 300.0,
+                    (end / 300.0).max(0.015),
+                    Vec3::new(0.025, 0.025, 0.42),
+                    Vec3::new(0.015, 0.015, 0.28),
+                    0.0,
+                    0.0,
                 );
             }
             if let Some((e, _, pos, headshot)) = best {
@@ -929,13 +935,32 @@ fn fire_weapon(
                     0.3,
                 );
             } else if let Some(hit) = wall_hit {
-                if let Ok((_, _, mut car, _, police)) = vehicles.get_mut(hit.entity) {
-                    car.hp = (car.hp - weapon.damage * rules::CAR_BULLET_FACTOR).max(0.0);
-                    if police {
-                        hit_cars.push(end_point);
-                    }
-                }
-                spawn_fx(commands, fx, &fx.dust, end_point, d, Vec3::splat(0.14), 0.3);
+                let vehicle_hit =
+                    if let Ok((_, _, mut car, _, police)) = vehicles.get_mut(hit.entity) {
+                        car.hp = (car.hp - weapon.damage * rules::CAR_BULLET_FACTOR).max(0.0);
+                        if police {
+                            hit_cars.push(end_point);
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                let kind = particles::impact_kind(names.get(hit.entity).ok(), vehicle_hit, false);
+                particles::impact(
+                    particle_fx,
+                    kind,
+                    end_point,
+                    Vec3::from(hit.normal),
+                    &mut rng,
+                );
+            } else if end_point.y <= 0.05 {
+                particles::impact(
+                    particle_fx,
+                    ParticleKind::Asphalt,
+                    end_point,
+                    Vec3::Y,
+                    &mut rng,
+                );
             }
         }
     }
@@ -947,6 +972,31 @@ fn fire_weapon(
         });
     }
     if fired_weapon {
+        let right = base.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(base).normalize_or(Vec3::Y);
+        for i in 0..8 {
+            let angle = i as f32 * std::f32::consts::TAU / 8.0;
+            let direction =
+                (base + right * angle.cos() * 0.32 + up * angle.sin() * 0.32).normalize_or(base);
+            particle_fx.emit(
+                ParticleKind::Muzzle,
+                muzzle,
+                direction * (8.0 + rng.next_f32() * 5.0),
+                0.055 + rng.next_f32() * 0.025,
+                Vec3::new(0.035, 0.035, 0.18),
+                Vec3::splat(0.008),
+                0.0,
+                1.0,
+            );
+        }
+        particles::light(
+            commands,
+            muzzle,
+            Color::srgb(1.0, 0.62, 0.22),
+            2_500.0,
+            5.0,
+            0.07,
+        );
         shots.write(GunShot { pos: muzzle });
     }
     for (_, pos) in hit_ids {
@@ -1023,6 +1073,8 @@ fn tick_projectiles(
     mut crimes: MessageWriter<CrimeCommitted>,
     mut shots: MessageWriter<GunShot>,
     mut explosions: MessageWriter<ExplosionShake>,
+    mut particle_fx: ParticleEmitter,
+    mut rng: ResMut<GameRng>,
 ) {
     let dt = time.delta_secs();
     let boundary_entities: Vec<Entity> = boundaries.iter().collect();
@@ -1037,6 +1089,33 @@ fn tick_projectiles(
             projectile.velocity.y -= rules::PROJECTILE_GRAVITY * dt;
         }
         let start = transform.translation;
+        if projectile.mode == WeaponMode::Rocket {
+            projectile.trail_t -= dt;
+            if projectile.trail_t <= 0.0 {
+                projectile.trail_t = 0.035;
+                let back = -projectile.velocity.normalize_or_zero();
+                particle_fx.emit(
+                    ParticleKind::Smoke,
+                    start,
+                    back * 0.8 + Vec3::Y * 0.25,
+                    0.55,
+                    Vec3::splat(0.13),
+                    Vec3::splat(0.42),
+                    0.0,
+                    0.25,
+                );
+                particle_fx.emit(
+                    ParticleKind::Speed,
+                    start,
+                    back * 5.0,
+                    0.08,
+                    Vec3::new(0.015, 0.015, 0.35),
+                    Vec3::splat(0.008),
+                    0.0,
+                    0.0,
+                );
+            }
+        }
         let delta = projectile.velocity * dt;
         let distance = delta.length();
         let direction = (distance > 1e-4).then(|| delta / distance);
@@ -1125,6 +1204,7 @@ fn tick_projectiles(
     let Some(fx) = fx else { return };
     for (entity, pos) in detonations {
         commands.entity(entity).despawn();
+        particles::explosion(&mut particle_fx, &mut commands, &mut rng, pos);
         spawn_fx(
             &mut commands,
             &fx,
