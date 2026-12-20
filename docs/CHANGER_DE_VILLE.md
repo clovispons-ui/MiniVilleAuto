@@ -22,6 +22,7 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
    - `estates` : les planques (`kind` : `home` ou `garage`). Les `id` sont écrits dans les sauvegardes : ne les change pas dans une ville déjà jouée.
    - `venues` : concession (`dealer`), carrosserie (`paint`), armurerie (`arms`) avec leur point `target` et leur couleur `accent`.
    - `signs.banks` : trois noms de banque inventés, distincts, en majuscules sans accent.
+   - `facade_style` : style des façades (`interior_windows`, parts de volets/balcons/vitrines en retrait/pièces allumées/télés/rideaux, couleurs de volets et de pièces). Facultatif (valeurs neutres par défaut).
    - `attribution` : texte affiché en permanence en jeu (ASCII).
 6. **Réécrire les missions** : les missions (`assets/missions/*.json`, champ `missions_dir`) parlent de lieux et de personnages de la ville. Elles sont aujourd'hui compilées dans le jeu : une autre ville a besoin de nouveaux fichiers et d'une liste adaptée dans `crates/game/src/mission/script.rs`.
 7. **Choisir la source des hauteurs** : `buildings_source` ne connaît que `bdtopo` (France). Hors de France, il faudra coder un autre lecteur (OSM `height` et `building:levels`, ou un jeu de données ouvert du pays) dans `crates/mapgen/src/buildings.rs`, puis l'ajouter à la liste de `validate()`.
@@ -29,7 +30,7 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
 
 ## Champs réservés
 
-`facade_style` (P65), `horizon` et `horizon_bbox` (P66), `title_shots` (P77) existent dans le profil mais sont vides : les prompts suivants les rempliront.
+`horizon` et `horizon_bbox` (P66), `title_shots` (P77) existent dans le profil mais sont vides : les prompts suivants les rempliront.
 
 ## Vérifier
 
