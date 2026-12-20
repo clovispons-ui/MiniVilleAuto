@@ -60,7 +60,7 @@ struct Particle {
 }
 
 #[derive(Component)]
-struct ParticleSlot;
+pub(crate) struct ParticleSlot;
 
 #[derive(Component)]
 struct TimedLight {
@@ -237,7 +237,8 @@ fn update_particles(
             continue;
         }
         particle.velocity.y -= particle.gravity * dt;
-        particle.velocity *= (-particle.drag * dt).exp();
+        let drag_factor = (-particle.drag * dt).exp();
+        particle.velocity *= drag_factor;
         transform.translation += particle.velocity * dt;
         let progress = 1.0 - particle.life / particle.total.max(1e-4);
         let fade = if particle.linger {

@@ -1,4 +1,6 @@
+use bevy::animation::{AnimatedBy, AnimationTargetId};
 use bevy::prelude::*;
+use bevy::world_serialization::WorldAsset;
 
 pub(crate) const MALE_MODEL: &str = "models/characters/male/Superhero_Male_FullBody.gltf";
 pub(crate) const FEMALE_MODEL: &str = "models/characters/female/Superhero_Female_FullBody.gltf";
@@ -6,8 +8,8 @@ const ANIMATION_MODEL: &str = "models/characters/UAL1_Standard.glb";
 
 #[derive(Resource, Clone)]
 pub(crate) struct CharacterLibrary {
-    pub(crate) male: Handle<Scene>,
-    pub(crate) female: Handle<Scene>,
+    pub(crate) male: Handle<WorldAsset>,
+    pub(crate) female: Handle<WorldAsset>,
     pub(crate) graph: Handle<AnimationGraph>,
     pub(crate) idle: AnimationNodeIndex,
     pub(crate) walk: AnimationNodeIndex,
@@ -134,14 +136,14 @@ fn add_target_branch(
         AnimatedBy(animator),
     ));
     if let Ok(branch) = children.get(entity) {
-        for &child in branch.iter() {
+        for child in branch.iter() {
             add_target_branch(child, animator, commands, children, names, path);
         }
     }
     path.pop();
 }
 
-pub(crate) fn load_scene(female: bool, library: &CharacterLibrary) -> Handle<Scene> {
+pub(crate) fn load_scene(female: bool, library: &CharacterLibrary) -> Handle<WorldAsset> {
     if female {
         library.female.clone()
     } else {

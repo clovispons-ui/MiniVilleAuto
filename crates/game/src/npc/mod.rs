@@ -540,7 +540,7 @@ fn manage_peds(
     cam: Query<&Transform, With<Camera3d>>,
     mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
-    mut umbrellas: Query<&mut Visibility, With<PedUmbrella>>,
+    mut umbrellas: Query<&mut Visibility, (With<PedUmbrella>, Without<PedContactShadow>)>,
 ) {
     let (Some(walks), Ok(me)) = (walks, player.single()) else {
         return;

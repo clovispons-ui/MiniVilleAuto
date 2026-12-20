@@ -9,7 +9,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use super::health::{self, Condition};
-use crate::combat::particles::{ParticleEmitter, ParticleKind};
+use crate::combat::particles::{ParticleEmitter, ParticleKind, ParticleSlot};
 use crate::core::{GameRng, VehicleHealth, VehicleInput};
 
 // --- Réglages -------------------------------------------------------------------------------
@@ -285,7 +285,7 @@ pub(super) fn emit_fx(
     mut fx: ResMut<FxAssets>,
     mut rng: ResMut<GameRng>,
     weather: Res<crate::world::Weather>,
-    cars: Query<(CarData, Option<&VehicleHealth>), Without<CarScene>>,
+    cars: Query<(CarData, Option<&VehicleHealth>), (Without<CarScene>, Without<ParticleSlot>)>,
     mut rigs: Query<&mut Rig, With<CarScene>>,
     live: Query<(), With<Puff>>,
     mut particle_fx: ParticleEmitter,

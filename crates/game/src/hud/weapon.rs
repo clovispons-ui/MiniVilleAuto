@@ -7,7 +7,7 @@ use crate::session::estate::Gear;
 #[derive(Component)]
 pub(super) struct WeaponInfo;
 #[derive(Component)]
-struct WeaponText;
+pub(super) struct WeaponText;
 
 pub(super) fn spawn(commands: &mut Commands) {
     commands.spawn((

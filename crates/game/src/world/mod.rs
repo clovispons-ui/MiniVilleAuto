@@ -20,7 +20,7 @@ use crate::core::{Pause, TimeOfDay};
 use crate::map::{
     DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, fog_end, hdr_on,
 };
-pub use look::{LookSettings, vignette};
+pub use look::{LookSettings, ScreenBlur, vignette};
 pub use weather::{Weather, grip_factor};
 
 /// Traits de pluie en Medium (la moitié en Low), rayon et hauteur du volume autour de la caméra (m).

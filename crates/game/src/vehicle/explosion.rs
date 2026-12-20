@@ -13,7 +13,7 @@ use super::health::{
 use crate::audio::AudioSettings;
 use crate::combat::{
     GunShot,
-    particles::{self, ParticleEmitter},
+    particles::{self, ParticleEmitter, ParticleSlot},
 };
 use crate::core::{Damage, DrivenBy, GameRng, Health, Player, VehicleHealth};
 
@@ -45,8 +45,8 @@ type Cars = (
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
 pub(super) fn explode_wrecks(
     mut commands: Commands,
-    mut cars: Query<Cars>,
-    people: Query<(Entity, &Transform), With<Health>>,
+    mut cars: Query<Cars, Without<ParticleSlot>>,
+    people: Query<(Entity, &Transform), (With<Health>, Without<ParticleSlot>)>,
     player: Single<Entity, With<Player>>,
     assets: Res<AssetServer>,
     settings: Option<Res<AudioSettings>>,

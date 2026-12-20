@@ -7,7 +7,7 @@ const RED: Color = Color::srgb(0.72, 0.02, 0.025);
 const BANDS: [(f32, f32); 3] = [(2.0, 0.12), (4.5, 0.2), (7.5, 0.3)];
 
 #[derive(Component)]
-struct DamageEdge(f32);
+pub(super) struct DamageEdge(f32);
 
 pub(super) fn spawn(commands: &mut Commands) {
     for (height, strength) in BANDS {

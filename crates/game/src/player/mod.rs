@@ -33,6 +33,7 @@ use crate::traffic::CarJackRequest;
 use crate::vehicle::doors::DoorIntent;
 use character::CharacterLibrary;
 use entry::{Phase as EntryPhase, Timeline as EntryTimeline};
+use procedural::ProceduralLegs;
 
 // --- Réglages ---
 const RADIUS: f32 = 0.35;
@@ -1007,7 +1008,9 @@ fn advance_vehicle_transition(
         let kind = active.kind;
         let exit_position = active.exit_position;
         match kind {
-            TransitionKind::Enter => enter.write(EnterVehicleRequest { vehicle }),
+            TransitionKind::Enter => {
+                enter.write(EnterVehicleRequest { vehicle });
+            }
             TransitionKind::Exit => {
                 player.1.translation = exit_position;
                 exit.write(ExitVehicleRequest);
@@ -1248,19 +1251,21 @@ fn orbit_camera(
     // chercher une sortie latérale jusqu'à ±0,8 rad sans faire tourner la caméra brutalement.
     let filter = SpatialQueryFilter::from_mask(GameLayer::Building)
         .with_excluded_entities(boundaries.iter());
+    let focus = orbit.focus;
+    let distance = orbit.dist;
     let clear_distance = |yaw: f32| {
         let direction = orbit_position(Vec3::ZERO, yaw, pitch, 1.0);
         spatial
             .cast_shape(
                 &Collider::sphere(CAM_PROBE_RADIUS),
-                orbit.focus,
+                focus,
                 Quat::IDENTITY,
                 Dir3::new(direction).unwrap_or(Dir3::Z),
-                &ShapeCastConfig::from_max_distance(orbit.dist),
+                &ShapeCastConfig::from_max_distance(distance),
                 &filter,
             )
-            .map_or(orbit.dist, |hit| {
-                (hit.distance - CAM_WALL_MARGIN).clamp(CAM_MIN_DIST, orbit.dist)
+            .map_or(distance, |hit| {
+                (hit.distance - CAM_WALL_MARGIN).clamp(CAM_MIN_DIST, distance)
             })
     };
     let (target_offset, _) = CAM_WALL_SWEEP

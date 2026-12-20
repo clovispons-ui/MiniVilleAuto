@@ -19,7 +19,7 @@ use super::model::{
     PartNode, WeaponKind,
     render::{WeaponAnchors, WeaponPartNode, spawn_weapon_model},
 };
-use super::particles::{self, ParticleEmitter, ParticleKind};
+use super::particles::{self, ParticleEmitter, ParticleKind, ParticleSlot};
 use super::rules::{self, WEAPONS, Weapon, WeaponMode};
 use crate::audio::AudioSettings;
 use crate::core::{
@@ -500,10 +500,13 @@ fn update_hud(
     time: Res<Time>,
     mut fire: ResMut<Fire>,
     mut cross: Single<&mut Visibility, With<Crosshair>>,
-    mut text: Single<&mut Text, With<WeaponText>>,
-    mut marker: Single<&mut Visibility, With<HitMarker>>,
-    mut wheel_root: Single<&mut Visibility, With<WheelRoot>>,
-    mut wheel_text: Single<&mut Text, With<WheelText>>,
+    mut text: Single<&mut Text, (With<WeaponText>, Without<WheelText>)>,
+    mut marker: Single<&mut Visibility, (With<HitMarker>, Without<Crosshair>, Without<WheelRoot>)>,
+    mut wheel_root: Single<
+        &mut Visibility,
+        (With<WheelRoot>, Without<Crosshair>, Without<HitMarker>),
+    >,
+    mut wheel_text: Single<&mut Text, (With<WheelText>, Without<WeaponText>)>,
 ) {
     let current = equipped.0.filter(|&i| gear.owns_weapon(i));
     cross.set_if_neq(
@@ -667,10 +670,19 @@ fn fire_weapon(
     mut fire: ResMut<Fire>,
     mut action: ResMut<PlayerAction>,
     mut orbit: ResMut<OrbitCamera>,
-    cam: Single<&Transform, With<Camera3d>>,
-    player: Single<(Entity, &Transform, &LinearVelocity), (With<Player>, Without<Camera3d>)>,
-    cars: Query<(Entity, &DrivenBy, &Transform), (With<Vehicle>, Without<Player>)>,
-    targets: Query<(Entity, &Transform, &Health), (Without<Player>, Without<Camera3d>)>,
+    cam: Single<&Transform, (With<Camera3d>, Without<ParticleSlot>)>,
+    player: Single<
+        (Entity, &Transform, &LinearVelocity),
+        (With<Player>, Without<Camera3d>, Without<ParticleSlot>),
+    >,
+    cars: Query<
+        (Entity, &DrivenBy, &Transform),
+        (With<Vehicle>, Without<Player>, Without<ParticleSlot>),
+    >,
+    targets: Query<
+        (Entity, &Transform, &Health),
+        (Without<Player>, Without<Camera3d>, Without<ParticleSlot>),
+    >,
     boundaries: Query<Entity, With<Boundary>>,
     mut vehicles: Query<
         (
@@ -680,7 +692,7 @@ fn fire_weapon(
             Option<&mut LinearVelocity>,
             Has<Police>,
         ),
-        Without<Player>,
+        (Without<Player>, Without<ParticleSlot>),
     >,
     spatial: SpatialQuery,
     mut rng: ResMut<GameRng>,
@@ -1055,9 +1067,12 @@ fn tick_projectiles(
     time: Res<Time>,
     fx: Option<Res<FxAssets>>,
     boundaries: Query<Entity, With<Boundary>>,
-    mut projectiles: Query<(Entity, &mut Projectile, &mut Transform)>,
+    mut projectiles: Query<
+        (Entity, &mut Projectile, &mut Transform),
+        (With<Projectile>, Without<ParticleSlot>),
+    >,
     mut fire: ResMut<Fire>,
-    people: Query<(Entity, &Transform, &Health)>,
+    people: Query<(Entity, &Transform, &Health), (Without<ParticleSlot>, Without<Projectile>)>,
     mut cars: Query<
         (
             Entity,
@@ -1066,7 +1081,7 @@ fn tick_projectiles(
             Option<&mut LinearVelocity>,
             Has<Police>,
         ),
-        Without<Player>,
+        (Without<Player>, Without<ParticleSlot>, Without<Projectile>),
     >,
     spatial: SpatialQuery,
     mut damage: MessageWriter<Damage>,

@@ -267,11 +267,6 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
         if lvl == 1 {
             lamps = lamps::from_body(&b, &spec);
         }
-        let mut add = |part: Part, data: MeshData| {
-            if !data.is_empty() {
-                parts.push((part, meshes.add(to_mesh(data))));
-            }
-        };
         if lvl == 2 {
             for door in door_data {
                 let parts = door
@@ -288,7 +283,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
                 });
             }
             for (slot, data) in b.into_parts() {
-                add(Part::Slot(slot), data);
+                add_mesh_part(parts, meshes, Part::Slot(slot), data);
             }
             wheel = [w.tyre, w.rim, w.brake]
                 .into_iter()
@@ -300,7 +295,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
             let (apart, rest): (Vec<_>, Vec<_>) =
                 b.into_parts().partition(|(s, _)| stays_apart(*s));
             for (slot, data) in apart {
-                add(Part::Slot(slot), data);
+                add_mesh_part(parts, meshes, Part::Slot(slot), data);
             }
             let mut detail = merge_tinted(rest.into_iter());
             for m in &mounts {
@@ -314,7 +309,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
                     append(&mut detail, d, at, Some(vertex_color(c)));
                 }
             }
-            add(Part::Detail, detail);
+            add_mesh_part(parts, meshes, Part::Detail, detail);
         }
     }
     Kind {
@@ -324,6 +319,17 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
         doors,
         mounts,
         lamps,
+    }
+}
+
+fn add_mesh_part(
+    parts: &mut Vec<(Part, Handle<Mesh>)>,
+    meshes: &mut Assets<Mesh>,
+    part: Part,
+    data: MeshData,
+) {
+    if !data.is_empty() {
+        parts.push((part, meshes.add(to_mesh(data))));
     }
 }
 
