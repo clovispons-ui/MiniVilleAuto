@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Version du format. À incrémenter à chaque changement de structure.
-pub const MAP_VERSION: u32 = 5;
+pub const MAP_VERSION: u32 = 6;
+/// Ancienne carte acceptée tant que les nouveaux profils n'ont pas été régénérés.
+pub const LEGACY_MAP_VERSION: u32 = 5;
 
 /// Contenu complet du fichier de map.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -58,6 +60,9 @@ pub struct MapFile {
     /// simplifiées (P66). Ajouté en fin de structure pour préserver le reste de la carte.
     #[serde(default)]
     pub horizon_buildings: Vec<HorizonBox>,
+    /// Quartiers OSM (`place=neighbourhood` ou `place=quarter`), ajoutés en P75.
+    #[serde(default)]
+    pub neighborhoods: Vec<Neighborhood>,
 }
 
 /// Boîte orientée simplifiée d'un bâtiment lointain (P66).
@@ -159,6 +164,17 @@ pub struct Landmark {
     pub name: Option<String>,
     /// Position `[x, z]` : le nœud, ou le centroïde des nœuds d'un way.
     pub pos: [f32; 2],
+}
+
+/// Quartier nommé dans OSM. `boundary` est renseigné pour les ways fermés.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Neighborhood {
+    pub name: String,
+    /// Position du nœud ou centroïde du way `[x, z]`.
+    pub pos: [f32; 2],
+    /// Contour fermé en mètres, vide pour un quartier marqué par un nœud.
+    #[serde(default)]
+    pub boundary: Vec<[f32; 2]>,
 }
 
 /// Graphe routier : carrefours et bouts de rue, reliés par des morceaux de route.

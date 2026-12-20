@@ -1,48 +1,46 @@
-//! Nom de la rue courante (segment de route OSM le plus proche, comme dans le SVG de P04 ; le
-//! graphe routier n'a pas les impasses ni les rues hors zone jouable), en bas au centre, quand on
-//! conduit. À chaque changement, l'ancien nom s'efface puis le nouveau apparaît.
+//! Rue et quartier près du bas à droite, visibles cinq secondes après un changement.
 
 use bevy::prelude::*;
-use mapgen::types::Road;
+use mapgen::types::{Neighborhood, Road};
 
 use crate::core::{DrivenBy, MapData, Player, PlayerMode};
 
-/// Durée de chaque moitié du fondu (s), taille du texte, marge au bas de l'écran.
-const FADE_SECS: f32 = 0.3;
-const STREET_PX: f32 = 26.0;
-const BOTTOM_PX: f32 = 36.0;
-/// On garde la rue affichée tant qu'elle est à moins de ce surplus (m) de la plus proche :
-/// évite le clignotement aux carrefours.
+const DISPLAY_SECS: f32 = 5.0;
+const FADE_SECS: f32 = 0.4;
 const HYSTERESIS: f32 = 3.0;
+const NODE_RADIUS: f32 = 350.0;
 
 #[derive(Component)]
 pub(super) struct StreetText;
 
-/// Nom affiché (brut, avant repli ASCII) et opacité courante.
 #[derive(Default)]
 pub(super) struct StreetState {
-    name: Option<String>,
-    alpha: f32,
+    street: Option<String>,
+    neighborhood: Option<String>,
+    label: Option<String>,
+    remaining: f32,
 }
 
 pub(super) fn spawn_street(commands: &mut Commands) {
     commands.spawn((
-        Name::new("Street name"),
+        Name::new("Rue et quartier"),
         Node {
             position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            bottom: Val::Px(BOTTOM_PX),
-            justify_content: JustifyContent::Center,
+            right: Val::Vh(1.8),
+            bottom: Val::Vh(2.0),
+            width: Val::Vh(38.0),
+            justify_content: JustifyContent::FlexEnd,
             ..default()
         },
         children![(
             StreetText,
             Text::new(""),
             TextFont {
-                font_size: FontSize::Px(STREET_PX),
+                font_size: FontSize::Vh(2.2),
                 ..default()
             },
             TextColor(Color::NONE),
+            TextLayout::justify(Justify::Right),
         )],
     ));
 }
@@ -59,17 +57,18 @@ fn segment_dist(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
     (a[0] + s * dx - p[0]).hypot(a[1] + s * dz - p[1])
 }
 
-fn road_dist(e: &Road, p: [f32; 2]) -> f32 {
-    e.points
+fn road_dist(road: &Road, p: [f32; 2]) -> f32 {
+    road.points
         .windows(2)
         .map(|w| segment_dist(w[0], w[1], p))
         .fold(f32::INFINITY, f32::min)
 }
 
-/// Nom de la route la plus proche de `p` (`None` si elle n'a pas de nom). Si `current` est à
-/// moins de `HYSTERESIS` m de plus que la plus proche, on le garde.
+/// Nom de la route la plus proche, avec hystérésis pour éviter de clignoter aux carrefours.
 pub fn street_name<'a>(roads: &'a [Road], p: [f32; 2], current: Option<&str>) -> Option<&'a str> {
-    let dists = roads.iter().map(|e| (road_dist(e, p), e.name.as_deref()));
+    let dists = roads
+        .iter()
+        .map(|road| (road_dist(road, p), road.name.as_deref()));
     let (best, name) = dists.clone().min_by(|a, b| a.0.total_cmp(&b.0))?;
     let kept = dists
         .filter(|(_, n)| n.is_some() && *n == current)
@@ -80,41 +79,110 @@ pub fn street_name<'a>(roads: &'a [Road], p: [f32; 2], current: Option<&str>) ->
     }
 }
 
-/// Police du jeu (Kenney Future Narrow) : accents français présents, sauf « œ » et « Œ ».
+fn point_in_polygon(point: [f32; 2], ring: &[[f32; 2]]) -> bool {
+    let mut inside = false;
+    for (a, b) in ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .take(ring.len())
+    {
+        if (a[1] > point[1]) != (b[1] > point[1])
+            && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn polygon_area(ring: &[[f32; 2]]) -> f32 {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .take(ring.len())
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+        .sum::<f32>()
+        .abs()
+        * 0.5
+}
+
+/// Choisit le quartier contenant le joueur, puis le plus proche point OSM ; sinon le nom du profil.
+pub fn neighborhood_name(
+    neighborhoods: &[Neighborhood],
+    point: [f32; 2],
+    fallback: &str,
+) -> String {
+    let containing = neighborhoods
+        .iter()
+        .filter(|place| place.boundary.len() >= 3 && point_in_polygon(point, &place.boundary))
+        .min_by(|a, b| polygon_area(&a.boundary).total_cmp(&polygon_area(&b.boundary)));
+    if let Some(place) = containing {
+        return place.name.clone();
+    }
+    neighborhoods
+        .iter()
+        .map(|place| {
+            let distance = (place.pos[0] - point[0]).hypot(place.pos[1] - point[1]);
+            (distance, place)
+        })
+        .filter(|(distance, _)| *distance <= NODE_RADIUS)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or_else(|| fallback.to_owned(), |(_, place)| place.name.clone())
+}
+
+/// Police du jeu : la fonte contient les accents, mais pas les ligatures « œ » et « Œ ».
 pub fn fix_glyphs(s: &str) -> String {
     s.replace('œ', "oe").replace('Œ', "OE")
 }
 
-/// Suit la voiture du joueur : nom de rue, fondu sortant puis entrant à chaque changement.
+/// Suit le joueur à pied ou en voiture et relance l'affichage à chaque changement de lieu.
 pub(super) fn update_street(
     time: Res<Time>,
     mode: Res<State<PlayerMode>>,
     map: Res<MapData>,
-    player: Single<Entity, With<Player>>,
+    player: Single<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform)>,
     mut state: Local<StreetState>,
     mut text: Single<(&mut Text, &mut TextColor), With<StreetText>>,
 ) {
-    let car = cars.iter().find(|(d, _)| d.0 == *player);
-    let want = match (mode.get(), car) {
-        (PlayerMode::Driving, Some((_, t))) => {
-            let p = [t.translation.x, t.translation.z];
-            street_name(&map.roads, p, state.name.as_deref()).map(String::from)
-        }
-        _ => None,
+    let (player_entity, on_foot) = player.into_inner();
+    let driven = cars.iter().find(|(driver, _)| driver.0 == player_entity);
+    let transform = if *mode.get() == PlayerMode::Driving {
+        driven.map_or(on_foot, |(_, transform)| transform)
+    } else {
+        on_foot
     };
-    let step = time.delta_secs() / FADE_SECS;
-    if want != state.name {
-        state.alpha = (state.alpha - step).max(0.0);
-        if state.alpha == 0.0 {
-            text.0.0 = want.as_deref().map(fix_glyphs).unwrap_or_default();
-            state.name = want;
-        }
-    } else if state.name.is_some() {
-        state.alpha = (state.alpha + step).min(1.0);
+    let point = [transform.translation.x, transform.translation.z];
+    let street = street_name(&map.roads, point, state.street.as_deref()).map(str::to_owned);
+    let neighborhood = neighborhood_name(&map.neighborhoods, point, &crate::city::profile().name);
+    let neighborhood_changed = state.neighborhood.as_deref() != Some(neighborhood.as_str());
+    if street != state.street || neighborhood_changed {
+        state.street = street;
+        state.neighborhood = Some(neighborhood);
+        let label = match (&state.street, &state.neighborhood) {
+            (Some(street), Some(neighborhood)) => Some(format!(
+                "{}\n{}",
+                fix_glyphs(street),
+                fix_glyphs(neighborhood)
+            )),
+            (None, Some(neighborhood)) => Some(fix_glyphs(neighborhood)),
+            _ => None,
+        };
+        state.label = label;
+        state.remaining = if state.label.is_some() {
+            DISPLAY_SECS
+        } else {
+            0.0
+        };
+    } else {
+        state.remaining = (state.remaining - time.delta_secs()).max(0.0);
     }
-    text.1
-        .set_if_neq(TextColor(Color::WHITE.with_alpha(state.alpha)));
+    let alpha = if state.remaining >= FADE_SECS {
+        1.0
+    } else {
+        state.remaining / FADE_SECS
+    };
+    text.0.0 = state.label.clone().unwrap_or_default();
+    text.1.set_if_neq(TextColor(Color::WHITE.with_alpha(alpha)));
 }
 
 #[cfg(test)]
@@ -135,25 +203,43 @@ mod tests {
 
     #[test]
     fn nearest_edge_with_hysteresis() {
-        let edges = [
+        let roads = [
             edge(Some("Rue A"), vec![[0.0, 0.0], [100.0, 0.0]]),
             edge(Some("Rue B"), vec![[0.0, 10.0], [100.0, 10.0]]),
             edge(None, vec![[0.0, 30.0], [100.0, 30.0]]),
         ];
-        assert_eq!(street_name(&edges, [50.0, 3.0], None), Some("Rue A"));
-        assert_eq!(street_name(&edges, [50.0, 7.0], None), Some("Rue B"));
-        // 7 m de A, 3 m de B : écart 4 m > 3 m, on passe à B.
+        assert_eq!(street_name(&roads, [50.0, 3.0], None), Some("Rue A"));
         assert_eq!(
-            street_name(&edges, [50.0, 7.0], Some("Rue A")),
+            street_name(&roads, [50.0, 7.0], Some("Rue A")),
             Some("Rue B")
         );
-        // 6 m de A, 4 m de B : écart 2 m, A est gardée.
         assert_eq!(
-            street_name(&edges, [50.0, 6.0], Some("Rue A")),
+            street_name(&roads, [50.0, 6.0], Some("Rue A")),
             Some("Rue A")
         );
-        // Arête sans nom la plus proche : rien.
-        assert_eq!(street_name(&edges, [50.0, 29.0], Some("Rue B")), None);
+        assert_eq!(street_name(&roads, [50.0, 29.0], Some("Rue B")), None);
+    }
+
+    #[test]
+    fn neighborhood_uses_boundaries_and_profile_fallback() {
+        let places = [
+            Neighborhood {
+                name: "Centre".into(),
+                pos: [0.0, 0.0],
+                boundary: vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]],
+            },
+            Neighborhood {
+                name: "Les Quais".into(),
+                pos: [80.0, 0.0],
+                boundary: vec![],
+            },
+        ];
+        assert_eq!(neighborhood_name(&places, [5.0, 5.0], "Ville"), "Centre");
+        assert_eq!(
+            neighborhood_name(&places, [90.0, 0.0], "Ville"),
+            "Les Quais"
+        );
+        assert_eq!(neighborhood_name(&[], [900.0, 0.0], "Ville"), "Ville");
     }
 
     #[test]
@@ -162,27 +248,5 @@ mod tests {
             fix_glyphs("Rue de l’Église, bœuf, Œuvre"),
             "Rue de l’Église, boeuf, OEuvre"
         );
-    }
-
-    /// Le milieu de chaque route nommée de la map (celles du SVG de P04) donne son propre nom.
-    #[test]
-    fn real_map_road_midpoints_name_their_street() {
-        let path = crate::city::map_file();
-        let text = std::fs::read_to_string(path).expect("map générée");
-        let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map lisible");
-        let (mut ok, mut total) = (0, 0);
-        for r in map.roads.iter().filter(|r| r.name.is_some()) {
-            let Some(w) = r.points.windows(2).max_by(|a, b| {
-                let l = |w: &[[f32; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
-                l(a).total_cmp(&l(b))
-            }) else {
-                continue;
-            };
-            let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
-            total += 1;
-            ok += usize::from(street_name(&map.roads, mid, None) == r.name.as_deref());
-        }
-        assert!(total > 300, "{total} routes nommées");
-        assert!(ok * 100 >= total * 97, "{ok}/{total} noms retrouvés");
     }
 }

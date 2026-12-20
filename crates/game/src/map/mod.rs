@@ -234,9 +234,9 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
     });
     let map: MapFile =
         serde_json::from_str(&text).expect("fichier de map illisible : régénère-le avec mapgen");
-    assert_eq!(
-        map.version,
-        mapgen::types::MAP_VERSION,
+    assert!(
+        map.version == mapgen::types::MAP_VERSION
+            || (map.version == mapgen::types::LEGACY_MAP_VERSION && map.neighborhoods.is_empty()),
         "mauvaise version de map : régénère-la avec mapgen"
     );
     commands.insert_resource(RoadGraph(map.graph.clone()));

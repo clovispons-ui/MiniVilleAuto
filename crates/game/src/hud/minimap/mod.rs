@@ -20,15 +20,15 @@ use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
 
 /// Côté de la minimap (px) et mètres par pixel : rayon visible ≈ 115 m.
-const MINI_PX: usize = 208;
+const MINI_WIDTH_PX: usize = 320;
+const MINI_HEIGHT_PX: usize = 200;
 const MINI_MPP: f32 = 1.1;
 /// Carte entière : côté de l'image (px) et de son affichage (% du plus petit côté de la fenêtre).
 const FULL_PX: usize = 768;
 /// Intervalle (s) entre deux redessins de la carte entière.
 const FULL_MAP_PERIOD: f32 = 0.1;
 const FULL_VMIN: f32 = 86.0;
-const MARGIN: f32 = 10.0;
-const TEXT_PX: f32 = 18.0;
+const MARGIN_VH: f32 = 1.8;
 /// Gyrophares : alternance rouge / bleu (Hz).
 const BLINK_HZ: f32 = 3.0;
 const WAYPOINT_COLOR: Rgba = [255, 205, 0, 255];
@@ -94,11 +94,11 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-fn blank_image(size: usize) -> Image {
+fn blank_image(width: usize, height: usize) -> Image {
     let mut image = Image::new_fill(
         Extent3d {
-            width: size as u32,
-            height: size as u32,
+            width: width as u32,
+            height: height as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -113,8 +113,8 @@ fn blank_image(size: usize) -> Image {
 
 fn setup_images(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(MapImages {
-        mini: images.add(blank_image(MINI_PX)),
-        full: images.add(blank_image(FULL_PX)),
+        mini: images.add(blank_image(MINI_WIDTH_PX, MINI_HEIGHT_PX)),
+        full: images.add(blank_image(FULL_PX, FULL_PX)),
     });
 }
 
@@ -140,19 +140,19 @@ fn spawn_minimap(mut commands: Commands, images: Res<MapImages>) {
         DespawnOnExit(AppState::Playing),
         Node {
             position_type: PositionType::Absolute,
-            right: Val::Px(MARGIN),
-            bottom: Val::Px(MARGIN),
+            left: Val::Vh(MARGIN_VH),
+            bottom: Val::Vh(5.0),
             flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: Val::Px(2.0),
+            align_items: AlignItems::FlexStart,
+            row_gap: Val::Vh(0.35),
             ..default()
         },
         children![
             (
                 ImageNode::new(images.mini.clone()),
                 Node {
-                    width: Val::Px(MINI_PX as f32),
-                    height: Val::Px(MINI_PX as f32),
+                    width: Val::Vh(27.0),
+                    height: Val::Vh(17.0),
                     ..default()
                 },
             ),
@@ -160,7 +160,7 @@ fn spawn_minimap(mut commands: Commands, images: Res<MapImages>) {
                 RouteText,
                 Text::new("M : carte"),
                 TextFont {
-                    font_size: FontSize::Px(TEXT_PX),
+                    font_size: FontSize::Vh(1.4),
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -186,8 +186,10 @@ fn pick_target(
 /// Point du monde sous un clic sur la carte entière : `normalized` va de (-0.5, -0.5) en haut à
 /// gauche à (0.5, 0.5) en bas à droite de l'image.
 fn click_to_world(view: &View, normalized: Vec2) -> [f32; 2] {
-    let s = view.size as f32;
-    view.to_world(((normalized.x + 0.5) * s, (normalized.y + 0.5) * s))
+    view.to_world((
+        (normalized.x + 0.5) * view.width as f32,
+        (normalized.y + 0.5) * view.height as f32,
+    ))
 }
 
 fn full_view(grid: &Grid) -> View {
@@ -199,7 +201,8 @@ fn full_view(grid: &Grid) -> View {
         ],
         up: [0.0, -1.0],
         mpp: (extent[0] - grid.min[0]).max(extent[1] - grid.min[1]) / FULL_PX as f32,
-        size: FULL_PX,
+        width: FULL_PX,
+        height: FULL_PX,
     }
 }
 
@@ -264,7 +267,7 @@ fn toggle_map(
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    row_gap: Val::Px(6.0),
+                    row_gap: Val::Vh(0.5),
                     ..default()
                 },
                 BackgroundColor(Color::BLACK.with_alpha(0.7)),
@@ -283,7 +286,7 @@ fn toggle_map(
                 p.spawn((
                     Text::new("Clic gauche : destination · Clic droit : l'effacer · M : fermer"),
                     TextFont {
-                        font_size: FontSize::Px(TEXT_PX),
+                        font_size: FontSize::Vh(1.7),
                         ..default()
                     },
                     TextColor(Color::WHITE),
@@ -383,7 +386,8 @@ fn draw_minimap(
         center: me.pos,
         up: me.forward,
         mpp: MINI_MPP,
-        size: MINI_PX,
+        width: MINI_WIDTH_PX,
+        height: MINI_HEIGHT_PX,
     };
     let cops: Vec<[f32; 2]> = police
         .iter()
@@ -398,6 +402,7 @@ fn draw_minimap(
         &me,
         3.0,
         time.elapsed_secs(),
+        true,
     );
     let overlay = Overlay {
         search: zone.zone,
@@ -405,7 +410,7 @@ fn draw_minimap(
         ..overlay
     };
     if let Some(mut image) = assets.get_mut(&images.mini) {
-        draw(&grid.0, &mut image, &view, true, &overlay);
+        draw(&grid.0, &mut image, &view, false, &overlay);
     }
 }
 
@@ -454,6 +459,7 @@ fn draw_full_map(
         &me,
         4.0,
         time.elapsed_secs(),
+        false,
     );
     let overlay = Overlay {
         search: zone.zone,
@@ -503,6 +509,7 @@ fn overlay_for<'a>(
     me: &Me,
     line_px: f32,
     t: f32,
+    clamp_markers: bool,
 ) -> Overlay<'a> {
     Overlay {
         route: nav.route.as_ref().map_or(&[], |r| r.points.as_slice()),
@@ -517,6 +524,7 @@ fn overlay_for<'a>(
         forward: me.forward,
         line_px,
         blink: ((t * BLINK_HZ * 2.0) as u32).is_multiple_of(2),
+        clamp_markers,
     }
 }
 
@@ -526,7 +534,7 @@ fn draw(grid: &Grid, image: &mut Image, view: &View, round: bool, overlay: &Over
     };
     raster::render_view(grid, view, round, data);
     let mut canvas = Canvas {
-        w: view.size,
+        w: view.width,
         px: data,
     };
     raster::draw_overlay(&mut canvas, view, round, overlay);

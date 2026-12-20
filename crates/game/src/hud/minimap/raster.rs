@@ -243,7 +243,7 @@ impl Canvas<'_> {
     }
 }
 
-/// Une vue de la grille : centre du monde, direction « vers le haut » de l'écran, échelle.
+/// Une vue de la grille : centre du monde, direction « vers le haut » de l'écran et dimensions.
 #[derive(Clone, Copy, Debug)]
 pub struct View {
     pub center: [f32; 2],
@@ -251,8 +251,9 @@ pub struct View {
     pub up: [f32; 2],
     /// Mètres par pixel de l'image produite.
     pub mpp: f32,
-    /// Côté de l'image carrée (pixels).
-    pub size: usize,
+    /// Dimensions de l'image (pixels).
+    pub width: usize,
+    pub height: usize,
 }
 
 impl View {
@@ -263,17 +264,19 @@ impl View {
     /// Position (en pixels de l'image, origine en haut à gauche) d'un point du monde.
     pub fn to_view(self, p: [f32; 2]) -> (f32, f32) {
         let (rel, right) = ([p[0] - self.center[0], p[1] - self.center[1]], self.right());
-        let half = self.size as f32 / 2.0;
+        let half_x = self.width as f32 / 2.0;
+        let half_y = self.height as f32 / 2.0;
         (
-            half + (rel[0] * right[0] + rel[1] * right[1]) / self.mpp,
-            half - (rel[0] * self.up[0] + rel[1] * self.up[1]) / self.mpp,
+            half_x + (rel[0] * right[0] + rel[1] * right[1]) / self.mpp,
+            half_y - (rel[0] * self.up[0] + rel[1] * self.up[1]) / self.mpp,
         )
     }
 
     /// Point du monde sous un pixel de l'image (inverse de `to_view`).
     pub fn to_world(self, v: (f32, f32)) -> [f32; 2] {
-        let half = self.size as f32 / 2.0;
-        let (dx, dy) = ((v.0 - half) * self.mpp, -(v.1 - half) * self.mpp);
+        let half_x = self.width as f32 / 2.0;
+        let half_y = self.height as f32 / 2.0;
+        let (dx, dy) = ((v.0 - half_x) * self.mpp, -(v.1 - half_y) * self.mpp);
         let right = self.right();
         [
             self.center[0] + right[0] * dx + self.up[0] * dy,
@@ -282,21 +285,25 @@ impl View {
     }
 }
 
-/// Dessine la vue dans `out` (RGBA, `size` × `size`). Ronde : hors du disque, transparent, avec
-/// un liseré sombre. Carrée sinon (carte entière).
+/// Dessine la vue dans `out` (RGBA, `width` × `height`). Ronde : hors du disque, transparent.
 pub fn render_view(grid: &Grid, v: &View, round: bool, out: &mut [u8]) {
-    let s = v.size;
-    assert_eq!(out.len(), s * s * 4, "image de la vue mal dimensionnée");
-    let half = s as f32 / 2.0;
-    for y in 0..s {
-        for x in 0..s {
-            let i = (y * s + x) * 4;
-            let (dx, dy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
+    assert_eq!(
+        out.len(),
+        v.width * v.height * 4,
+        "image de la vue mal dimensionnée"
+    );
+    let half_x = v.width as f32 / 2.0;
+    let half_y = v.height as f32 / 2.0;
+    let radius = half_x.min(half_y);
+    for y in 0..v.height {
+        for x in 0..v.width {
+            let i = (y * v.width + x) * 4;
+            let (dx, dy) = (x as f32 + 0.5 - half_x, y as f32 + 0.5 - half_y);
             let c = if round {
                 let d = dx.hypot(dy);
-                if d > half {
+                if d > radius {
                     [0, 0, 0, 0]
-                } else if d > half - 3.0 {
+                } else if d > radius - 3.0 {
                     DARK
                 } else {
                     grid.sample(v.to_world((x as f32 + 0.5, y as f32 + 0.5)))
@@ -359,6 +366,8 @@ pub struct Overlay<'a> {
     pub line_px: f32,
     /// Alterne le rouge et le bleu des gyrophares.
     pub blink: bool,
+    /// Garde les marqueurs éloignés sur le bord de la minimap.
+    pub clamp_markers: bool,
 }
 
 const ROUTE_CASING: Rgba = [30, 30, 36, 255];
@@ -373,7 +382,6 @@ const ME: Rgba = [255, 255, 255, 255];
 
 /// Dessine l'itinéraire, la destination, les policiers et le joueur dans l'image de la vue.
 pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
-    let half = v.size as f32 / 2.0;
     let pts: Vec<(f32, f32)> = o.route.iter().map(|&p| v.to_view(p)).collect();
     for w in pts.windows(2) {
         c.line(w[0], w[1], o.line_px + 2.0, ROUTE_CASING);
@@ -385,38 +393,24 @@ pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
     for (marker, r) in [(o.beacon, 5.0), (o.marker, 7.0)] {
         let Some((p, color)) = marker else { continue };
         let mut m = v.to_view(p);
-        if round {
-            // Hors de la minimap : le repère reste collé au bord, du côté de la destination.
-            let (dx, dy) = (m.0 - half, m.1 - half);
-            let d = dx.hypot(dy);
-            let limit = half - 9.0;
-            if d > limit {
-                m = (half + dx / d * limit, half + dy / d * limit);
-            }
+        if o.clamp_markers {
+            m = clamp_marker(m, v, round);
         }
         c.disc(m, r, ROUTE_CASING);
         c.disc(m, r - 2.0, color);
     }
     for &p in o.givers {
         let mut m = v.to_view(p);
-        if round {
-            let (dx, dy) = (m.0 - half, m.1 - half);
-            let d = dx.hypot(dy);
-            let limit = half - 9.0;
-            if d > limit {
-                m = (half + dx / d * limit, half + dy / d * limit);
-            }
+        if o.clamp_markers {
+            m = clamp_marker(m, v, round);
         }
         c.disc(m, 6.0, ROUTE_CASING);
         c.disc(m, 4.0, GIVER_COLOR);
     }
     for &(p, color) in o.homes {
         let (m, r) = (v.to_view(p), 5.5);
-        let (dx, dy) = (m.0 - half, m.1 - half);
-        let d = dx.hypot(dy);
-        let limit = half - 9.0;
-        let m = if round && d > limit {
-            (half + dx / d * limit, half + dy / d * limit)
+        let m = if o.clamp_markers {
+            clamp_marker(m, v, round)
         } else {
             m
         };
@@ -458,6 +452,27 @@ pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
     c.triangle(at(8.0, 0.0), at(-4.5, 4.5), at(-4.5, -4.5), ME);
 }
 
+fn clamp_marker(m: (f32, f32), v: &View, round: bool) -> (f32, f32) {
+    let (center_x, center_y) = (v.width as f32 / 2.0, v.height as f32 / 2.0);
+    if round {
+        let (dx, dy) = (m.0 - center_x, m.1 - center_y);
+        let distance = dx.hypot(dy);
+        let radius = v.width.min(v.height) as f32 / 2.0 - 9.0;
+        if distance > radius {
+            return (
+                center_x + dx / distance * radius,
+                center_y + dy / distance * radius,
+            );
+        }
+        m
+    } else {
+        (
+            m.0.clamp(9.0, v.width as f32 - 9.0),
+            m.1.clamp(9.0, v.height as f32 - 9.0),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,7 +510,8 @@ mod tests {
             center: [100.0, 50.0],
             up: [1.0, 0.0],
             mpp: 2.0,
-            size: 100,
+            width: 100,
+            height: 100,
         };
         let (x, y) = v.to_view([120.0, 50.0]);
         assert!(
@@ -519,13 +535,28 @@ mod tests {
     }
 
     #[test]
+    fn rectangular_view_centers_and_inverts_each_axis() {
+        let view = View {
+            center: [10.0, 20.0],
+            up: [0.0, -1.0],
+            mpp: 2.0,
+            width: 80,
+            height: 40,
+        };
+        assert_eq!(view.to_view([10.0, 20.0]), (40.0, 20.0));
+        let world = view.to_world((60.0, 10.0));
+        assert_eq!(world, [50.0, 0.0]);
+    }
+
+    #[test]
     fn round_view_is_transparent_outside_the_disc() {
         let g = Grid::new([0.0, 0.0], [50.0, 50.0], 1.0, WATER);
         let v = View {
             center: [25.0, 25.0],
             up: [0.0, -1.0],
             mpp: 1.0,
-            size: 40,
+            width: 40,
+            height: 40,
         };
         let mut out = vec![0u8; 40 * 40 * 4];
         render_view(&g, &v, true, &mut out);
@@ -545,7 +576,8 @@ mod tests {
             center: [50.0, 50.0],
             up: [0.0, -1.0],
             mpp: 1.0,
-            size: 60,
+            width: 60,
+            height: 60,
         };
         let mut out = vec![0u8; 60 * 60 * 4];
         render_view(&g, &v, true, &mut out);
@@ -566,6 +598,7 @@ mod tests {
             forward: [0.0, -1.0],
             line_px: 3.0,
             blink: true,
+            clamp_markers: true,
         };
         draw_overlay(&mut canvas, &v, true, &o);
         let at = |x: usize, y: usize| out[(y * 60 + x) * 4..(y * 60 + x) * 4 + 3].to_vec();
@@ -601,7 +634,8 @@ mod tests {
             center: [0.0, 0.0],
             up: [0.0, -1.0],
             mpp: 1.0,
-            size: 80,
+            width: 80,
+            height: 80,
         };
         let mut out = vec![255u8; 80 * 80 * 4];
         let mut canvas = Canvas {
@@ -621,6 +655,7 @@ mod tests {
             forward: [0.0, -1.0],
             line_px: 3.0,
             blink: true,
+            clamp_markers: false,
         };
         draw_overlay(&mut canvas, &v, false, &o);
         let orange =

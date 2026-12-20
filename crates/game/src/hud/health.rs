@@ -4,9 +4,9 @@ use bevy::prelude::*;
 
 use crate::core::{Health, Player};
 
-const WIDTH: f32 = 220.0;
-const HEIGHT: f32 = 18.0;
-const BOTTOM: f32 = 46.0;
+const WIDTH_VH: f32 = 27.0;
+const HEIGHT_VH: f32 = 1.3;
+const BOTTOM_VH: f32 = 2.1;
 
 #[derive(Component)]
 pub(super) struct HealthBar;
@@ -15,17 +15,17 @@ pub(super) struct HealthFill;
 #[derive(Component)]
 pub(super) struct HealthText;
 
-pub(super) fn spawn_health(commands: &mut Commands, margin: f32) {
+pub(super) fn spawn_health(commands: &mut Commands, margin_vh: f32) {
     commands
         .spawn((
             Name::new("Barre de vie"),
             HealthBar,
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(margin),
-                bottom: Val::Px(BOTTOM),
-                width: Val::Px(WIDTH),
-                height: Val::Px(HEIGHT),
+                left: Val::Vh(margin_vh),
+                bottom: Val::Vh(BOTTOM_VH),
+                width: Val::Vh(WIDTH_VH),
+                height: Val::Vh(HEIGHT_VH),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
@@ -45,14 +45,14 @@ pub(super) fn spawn_health(commands: &mut Commands, margin: f32) {
                 HealthText,
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(14.0),
+                    font_size: FontSize::Vh(1.2),
                     ..default()
                 },
                 TextColor(Color::WHITE),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(6.0),
-                    top: Val::Px(-1.0),
+                    left: Val::Vh(0.7),
+                    top: Val::Vh(-0.1),
                     ..default()
                 },
             ));

@@ -1,15 +1,14 @@
-//! Étoiles de recherche en haut à droite : 3 losanges, pleins ou vides, qui clignotent quand
-//! le niveau monte. (La police par défaut de Bevy n'a pas de glyphe « ★ ».)
+//! Étoiles de recherche en haut à droite : blanches en vue, grises clignotantes hors de vue.
 
 use bevy::prelude::*;
 
 use crate::core::WantedLevel;
 
-const STAR_PX: f32 = 20.0;
-const STAR_GAP: f32 = 14.0;
-const STAR_BORDER: f32 = 2.0;
-const STAR_COLOR: Color = Color::srgb(1.0, 0.8, 0.15);
-const EMPTY_COLOR: Color = Color::srgba(0.0, 0.0, 0.0, 0.35);
+const STAR_VH: f32 = 2.0;
+const STAR_GAP_VH: f32 = 1.4;
+const STAR_BORDER_VH: f32 = 0.2;
+const STAR_COLOR: Color = Color::WHITE;
+const EMPTY_COLOR: Color = Color::srgba(0.55, 0.58, 0.62, 0.5);
 /// Clignotement après une hausse : durée (s) et nombre d'allumages par seconde.
 const BLINK_SECS: f32 = 2.0;
 const BLINK_HZ: f32 = 4.0;
@@ -18,15 +17,15 @@ const BLINK_HZ: f32 = 4.0;
 #[derive(Component)]
 pub(super) struct Star(u8);
 
-pub(super) fn spawn_stars(commands: &mut Commands, margin: f32) {
+pub(super) fn spawn_stars(commands: &mut Commands, margin_vh: f32) {
     commands
         .spawn((
             Name::new("Wanted stars"),
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(margin + STAR_PX / 2.0),
-                top: Val::Px(margin + STAR_PX / 2.0),
-                column_gap: Val::Px(STAR_GAP),
+                right: Val::Vh(margin_vh + STAR_VH / 2.0),
+                top: Val::Vh(margin_vh + STAR_VH / 2.0),
+                column_gap: Val::Vh(STAR_GAP_VH),
                 ..default()
             },
         ))
@@ -35,9 +34,9 @@ pub(super) fn spawn_stars(commands: &mut Commands, margin: f32) {
                 root.spawn((
                     Star(i),
                     Node {
-                        width: Val::Px(STAR_PX),
-                        height: Val::Px(STAR_PX),
-                        border: UiRect::all(Val::Px(STAR_BORDER)),
+                        width: Val::Vh(STAR_VH),
+                        height: Val::Vh(STAR_VH),
+                        border: UiRect::all(Val::Vh(STAR_BORDER_VH)),
                         ..default()
                     },
                     UiTransform::from_rotation(Rot2::degrees(45.0)),
@@ -52,6 +51,7 @@ pub(super) fn spawn_stars(commands: &mut Commands, margin: f32) {
 pub(super) fn update_stars(
     time: Res<Time>,
     wanted: Res<WantedLevel>,
+    zone: Res<crate::police::SearchZone>,
     mut state: Local<(u8, f32)>,
     mut stars: Query<(&Star, &mut BackgroundColor)>,
 ) {
@@ -61,9 +61,19 @@ pub(super) fn update_stars(
     }
     *prev = wanted.stars;
     *blink = (*blink - time.delta_secs()).max(0.0);
-    let off = *blink > 0.0 && (*blink * BLINK_HZ * 2.0) as u32 % 2 == 1;
+    let off = if zone.zone.is_some() {
+        (time.elapsed_secs() * BLINK_HZ * 2.0) as u32 % 2 == 1
+    } else {
+        *blink > 0.0 && (*blink * BLINK_HZ * 2.0) as u32 % 2 == 1
+    };
     for (star, mut bg) in &mut stars {
-        let lit = star.0 < wanted.stars && !off;
-        bg.set_if_neq(BackgroundColor(if lit { STAR_COLOR } else { EMPTY_COLOR }));
+        let color = if star.0 >= wanted.stars {
+            Color::NONE
+        } else if off {
+            EMPTY_COLOR
+        } else {
+            STAR_COLOR
+        };
+        bg.set_if_neq(BackgroundColor(color));
     }
 }

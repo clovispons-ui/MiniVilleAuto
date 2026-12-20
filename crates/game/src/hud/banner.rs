@@ -9,9 +9,9 @@ use crate::session::DeliveryRefused;
 use crate::session::logic::format_money;
 
 /// Durée d'affichage d'un bandeau (s), retour du noir après la réapparition (s).
-const BANNER_SECS: f32 = 2.0;
+const BANNER_SECS: f32 = 1.6;
 const FADE_IN_SECS: f32 = 0.5;
-const BANNER_PX: f32 = 56.0;
+const BANNER_VH: f32 = 5.2;
 /// Messages du système (téléphone connecté, déconnecté).
 const NOTICE_COLOR: Color = Color::srgb(0.95, 0.7, 0.25);
 const BUSTED_COLOR: Color = Color::srgb(0.95, 0.2, 0.15);
@@ -60,7 +60,7 @@ pub(super) fn spawn_banner(commands: &mut Commands) {
             Banner,
             Text::new(""),
             TextFont {
-                font_size: FontSize::Px(BANNER_PX),
+                font_size: FontSize::Vh(BANNER_VH),
                 ..default()
             },
             TextColor(BUSTED_COLOR),

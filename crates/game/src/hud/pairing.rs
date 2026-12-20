@@ -13,7 +13,7 @@ pub(super) struct PairingPanel;
 #[derive(Component)]
 pub(super) struct PairingText;
 
-const PANEL_PX: f32 = 20.0;
+const PANEL_VH: f32 = 1.8;
 
 pub(super) fn spawn_pairing(commands: &mut Commands) {
     commands.spawn((
@@ -25,9 +25,9 @@ pub(super) fn spawn_pairing(commands: &mut Commands) {
             position_type: PositionType::Absolute,
             left: Val::Percent(50.0),
             top: Val::Percent(30.0),
-            margin: UiRect::left(Val::Px(-300.0)),
-            width: Val::Px(600.0),
-            padding: UiRect::all(Val::Px(18.0)),
+            margin: UiRect::left(Val::Vh(-27.0)),
+            width: Val::Vh(54.0),
+            padding: UiRect::all(Val::Vh(1.6)),
             ..default()
         },
         BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.92)),
@@ -35,7 +35,7 @@ pub(super) fn spawn_pairing(commands: &mut Commands) {
             PairingText,
             Text::new(""),
             TextFont {
-                font_size: FontSize::Px(PANEL_PX),
+                font_size: FontSize::Vh(PANEL_VH),
                 ..default()
             },
             TextColor(Color::srgb(0.95, 0.9, 0.8)),

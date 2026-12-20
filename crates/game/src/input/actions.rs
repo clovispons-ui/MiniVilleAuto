@@ -3,6 +3,8 @@
 
 use bevy::prelude::*;
 
+use super::LastDevice;
+
 /// Ce que le joueur peut demander. Les modules lisent `ButtonInput<Action>`, jamais `KeyCode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -310,6 +312,40 @@ pub const TABLE: &[Binding] = &[
     ),
 ];
 
+/// Affichage concis de la liaison d'une action pour le dernier appareil utilisé.
+pub fn binding_hint(action: Action, device: LastDevice) -> Option<&'static str> {
+    let binding = TABLE.iter().find(|row| row.action == action)?;
+    match device {
+        LastDevice::Keyboard => binding.keys.first().copied().map(key_hint),
+        LastDevice::Gamepad => binding.pad.first().copied().map(pad_hint),
+    }
+}
+
+fn key_hint(key: KeyCode) -> &'static str {
+    match key {
+        KeyCode::KeyE => "E",
+        KeyCode::KeyM => "M",
+        KeyCode::KeyP => "P",
+        KeyCode::Escape => "Échap",
+        KeyCode::Space => "Espace",
+        _ => "…",
+    }
+}
+
+fn pad_hint(button: GamepadButton) -> &'static str {
+    match button {
+        GamepadButton::North => "Y",
+        GamepadButton::East => "B",
+        GamepadButton::South => "A",
+        GamepadButton::West => "X",
+        GamepadButton::Select => "View",
+        GamepadButton::Start => "Menu",
+        GamepadButton::RightTrigger2 => "RT",
+        GamepadButton::LeftThumb => "L3",
+        _ => "Pad",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +416,18 @@ mod tests {
                 .iter()
                 .any(|x| x.action == Action::Rescue && x.keys == [KeyCode::KeyU])
         );
+    }
+
+    #[test]
+    fn help_hints_follow_the_last_input_device() {
+        assert_eq!(
+            binding_hint(Action::Interact, LastDevice::Keyboard),
+            Some("E")
+        );
+        assert_eq!(
+            binding_hint(Action::Interact, LastDevice::Gamepad),
+            Some("Y")
+        );
+        assert_eq!(binding_hint(Action::Map, LastDevice::Gamepad), Some("View"));
     }
 }

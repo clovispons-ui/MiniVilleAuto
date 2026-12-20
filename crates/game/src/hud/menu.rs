@@ -15,9 +15,9 @@ use crate::input::Action as Key;
 use crate::map::Quality;
 use crate::player::MouseSensitivity;
 
-const TITLE_PX: f32 = 40.0;
-const ITEM_PX: f32 = 26.0;
-const SMALL_PX: f32 = 14.0;
+const TITLE_VH: f32 = 3.8;
+const ITEM_VH: f32 = 2.5;
+const SMALL_VH: f32 = 1.4;
 const SELECTED_BG: Color = Color::srgb(1.0, 0.8, 0.15);
 const OSM_LINE: &str = "Donnees cartographiques (c) contributeurs OpenStreetMap, licence ODbL : \
                         https://www.openstreetmap.org/copyright";
@@ -365,8 +365,8 @@ fn rebuild(
     let Some(screen) = top else {
         return;
     };
-    let font = |px: f32| TextFont {
-        font_size: FontSize::Px(px),
+    let font = |vh: f32| TextFont {
+        font_size: FontSize::Vh(vh),
         ..default()
     };
     let mut root = commands.spawn((
@@ -380,7 +380,7 @@ fn rebuild(
             flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            row_gap: Val::Px(10.0),
+            row_gap: Val::Vh(0.9),
             ..default()
         },
         BackgroundColor(Color::BLACK.with_alpha(0.85)),
@@ -388,7 +388,7 @@ fn rebuild(
     root.with_children(|r| {
         r.spawn((
             Text::new(fix_glyphs(title(screen))),
-            font(TITLE_PX),
+            font(TITLE_VH),
             TextColor(SELECTED_BG),
         ));
         if screen == Screen::Credits {
@@ -399,17 +399,17 @@ fn rebuild(
                 .chain(assets)
                 .chain([AUTHORS_LINE.to_string()]);
             for line in lines {
-                r.spawn((Text::new(line), font(SMALL_PX), TextColor(Color::WHITE)));
+                r.spawn((Text::new(line), font(SMALL_VH), TextColor(Color::WHITE)));
             }
         }
         for i in 0..actions(screen).len() {
             r.spawn((
                 MenuItem(i),
                 Text::default(),
-                font(ITEM_PX),
+                font(ITEM_VH),
                 TextColor(Color::WHITE),
                 Node {
-                    padding: UiRect::axes(Val::Px(16.0), Val::Px(4.0)),
+                    padding: UiRect::axes(Val::Vh(1.5), Val::Vh(0.4)),
                     ..default()
                 },
                 BackgroundColor(Color::NONE),
@@ -425,7 +425,7 @@ fn rebuild(
                 }
             });
         }
-        r.spawn((Text::new(HINT), font(SMALL_PX), TextColor(Color::WHITE)));
+        r.spawn((Text::new(HINT), font(SMALL_VH), TextColor(Color::WHITE)));
     });
 }
 

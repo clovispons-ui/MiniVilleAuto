@@ -6,6 +6,7 @@ mod banner;
 mod bench;
 mod fps;
 mod health;
+mod hints;
 mod menu;
 pub(crate) mod minimap;
 mod pairing;
@@ -14,6 +15,8 @@ mod session;
 mod settings;
 mod stars;
 mod street;
+mod vignette;
+mod weapon;
 
 pub use bench::BenchPlugin;
 use fps::FpsWindow;
@@ -28,8 +31,8 @@ use crate::input::Action;
 fn attribution() -> &'static str {
     &crate::city::profile().attribution
 }
-const FONT_SIZE: f32 = 14.0;
-const MARGIN: f32 = 10.0;
+const FPS_FONT_VH: f32 = 1.3;
+const MARGIN_VH: f32 = 1.2;
 
 /// Racine de l'overlay fps (cachée par F3).
 #[derive(Component)]
@@ -101,6 +104,9 @@ impl Plugin for HudPlugin {
                     banner::update_banner,
                     session::update_session_hud,
                     health::update_health,
+                    weapon::update,
+                    hints::update,
+                    vignette::update,
                     street::update_street,
                 )
                     .in_set(crate::core::GameSet::Ui)
@@ -114,14 +120,17 @@ impl Plugin for HudPlugin {
 
 /// Overlay fps en haut à gauche, étoiles en haut à droite, attribution en bas à gauche.
 fn spawn_hud(mut commands: Commands) {
-    stars::spawn_stars(&mut commands, MARGIN);
+    vignette::spawn(&mut commands);
+    stars::spawn_stars(&mut commands, MARGIN_VH);
     banner::spawn_banner(&mut commands);
-    session::spawn_session_hud(&mut commands, MARGIN);
-    health::spawn_health(&mut commands, MARGIN);
+    session::spawn_session_hud(&mut commands, MARGIN_VH);
+    health::spawn_health(&mut commands, 1.8);
     street::spawn_street(&mut commands);
+    hints::spawn(&mut commands);
+    weapon::spawn(&mut commands);
     pairing::spawn_pairing(&mut commands);
     let font = TextFont {
-        font_size: FontSize::Px(FONT_SIZE),
+        font_size: FontSize::Vh(FPS_FONT_VH),
         ..default()
     };
     commands.spawn((
@@ -129,8 +138,8 @@ fn spawn_hud(mut commands: Commands) {
         FpsRoot,
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(MARGIN),
-            top: Val::Px(MARGIN),
+            left: Val::Vh(MARGIN_VH),
+            top: Val::Vh(MARGIN_VH),
             ..default()
         },
         children![(
@@ -145,14 +154,14 @@ fn spawn_hud(mut commands: Commands) {
         Attribution,
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(MARGIN),
-            bottom: Val::Px(MARGIN),
+            left: Val::Vh(MARGIN_VH),
+            top: Val::Vh(MARGIN_VH * 3.0),
             ..default()
         },
         children![(
             Text::new(attribution()),
             TextFont {
-                font_size: FontSize::Px(11.0),
+                font_size: FontSize::Vh(1.0),
                 ..default()
             },
             TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6)),

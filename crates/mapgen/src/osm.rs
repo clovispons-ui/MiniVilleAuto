@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::buildings::{is_ccw_from_above, orient};
 use crate::projection::project;
 use crate::read_pages;
-use crate::types::{Area, Landmark, Poi, Rect, Road};
+use crate::types::{Area, Landmark, Neighborhood, Poi, Rect, Road};
 
 /// Valeurs de `highway` gardées (les chemins, trottoirs, pistes cyclables et escaliers non).
 pub const DRIVABLE: [&str; 12] = [
@@ -213,6 +213,39 @@ pub fn landmarks(elements: &[Element], bbox: &Rect) -> Vec<Landmark> {
         .collect()
 }
 
+/// Quartiers nommés d'OSM dans la zone de données.
+pub fn neighborhoods(elements: &[Element], bbox: &Rect) -> Vec<Neighborhood> {
+    let pos = node_positions(elements);
+    elements
+        .iter()
+        .filter_map(|e| {
+            if !matches!(e.tag("place"), Some("neighbourhood" | "quarter")) {
+                return None;
+            }
+            let name = e.tag("name")?.to_string();
+            let at = element_pos(e, &pos)?;
+            if !bbox.contains(at) {
+                return None;
+            }
+            let boundary =
+                if e.kind == "way" && e.nodes.len() >= 4 && e.nodes.first() == e.nodes.last() {
+                    e.nodes
+                        .iter()
+                        .map(|id| pos.get(id).copied())
+                        .collect::<Option<Vec<_>>>()
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+            Some(Neighborhood {
+                name,
+                pos: at,
+                boundary,
+            })
+        })
+        .collect()
+}
+
 /// Position d'un élément : le nœud, ou le centroïde d'un way (`None` pour une relation).
 fn element_pos(e: &Element, pos: &HashMap<u64, [f32; 2]>) -> Option<[f32; 2]> {
     match e.kind.as_str() {
@@ -375,6 +408,17 @@ mod tests {
         serde_json::from_str::<OsmFile>(&json)
             .expect("JSON de test")
             .elements
+    }
+
+    #[test]
+    fn exports_named_neighborhoods_and_closed_boundaries() {
+        let all = elements(
+            r#"{"type":"way","id":9,"nodes":[1,2,3,1],"tags":{"place":"quarter","name":"Centre"}}"#,
+        );
+        let exported = neighborhoods(&all, &BIG);
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].name, "Centre");
+        assert_eq!(exported[0].boundary.len(), 4);
     }
 
     const BIG: Rect = Rect {

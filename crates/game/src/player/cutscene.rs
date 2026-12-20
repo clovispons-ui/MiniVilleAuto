@@ -10,10 +10,11 @@ use crate::input::Action;
 
 /// Hauteur (m) du point regardé au-dessus du sol : le visage d'un personnage.
 const LOOK_HEIGHT: f32 = 1.5;
-/// Une ligne reste au moins ce temps à l'écran (s), plus ce temps par caractère, au plus `MAX`.
-const LINE_MIN_SECS: f32 = 2.6;
-const LINE_MAX_SECS: f32 = 7.0;
-const SECS_PER_CHAR: f32 = 0.05;
+/// Durée des sous-titres : base, supplément par mot et bornes (s).
+const LINE_BASE_SECS: f32 = 1.2;
+const SECS_PER_WORD: f32 = 0.34;
+const LINE_MIN_SECS: f32 = 2.2;
+const LINE_MAX_SECS: f32 = 8.0;
 /// Le premier instant de la scène ne peut pas être passé (la touche E qui l'a lancée).
 const SKIP_DELAY: f32 = 0.5;
 /// Hauteur (part de l'écran) des bandes noires du plan cinéma.
@@ -57,7 +58,8 @@ pub fn shot_pose(shot: &Shot, s: f32) -> (Vec3, Vec3) {
 
 /// Temps de lecture (s) d'une ligne de sous-titre.
 pub fn line_secs(line: &str) -> f32 {
-    (line.chars().count() as f32 * SECS_PER_CHAR).clamp(LINE_MIN_SECS, LINE_MAX_SECS)
+    (LINE_BASE_SECS + line.split_whitespace().count() as f32 * SECS_PER_WORD)
+        .clamp(LINE_MIN_SECS, LINE_MAX_SECS)
 }
 
 /// Indice de la ligne affichée à l'instant `t`, ou `None` après la dernière.
@@ -170,7 +172,7 @@ fn setup(mut commands: Commands, mut scene: ResMut<Cutscene>) {
         },
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(25.0),
+            font_size: FontSize::Vh(2.3),
             ..default()
         },
         TextColor(Color::WHITE),
@@ -259,15 +261,10 @@ mod tests {
     }
 
     #[test]
-    fn reading_time_grows_with_the_line_and_stays_bounded() {
+    fn reading_time_scales_with_words_and_stays_bounded() {
         assert_eq!(line_secs("Oui."), LINE_MIN_SECS);
-        assert!(line_secs(&"x".repeat(80)) > line_secs(&"x".repeat(60)));
-        assert_eq!(line_secs(&"x".repeat(500)), LINE_MAX_SECS);
-        assert_eq!(
-            line_secs("é".repeat(100).as_str()),
-            5.0,
-            "on compte les lettres, pas les octets"
-        );
+        assert!((line_secs("un deux trois") - 2.22).abs() < 1e-5);
+        assert_eq!(line_secs(&"mot ".repeat(30)), LINE_MAX_SECS);
     }
 
     #[test]

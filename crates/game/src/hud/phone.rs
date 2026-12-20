@@ -109,14 +109,14 @@ fn setup(mut commands: Commands, mut phone: ResMut<Phone>) {
             position_type: PositionType::Absolute,
             right: percent(3),
             top: percent(28),
-            padding: UiRect::all(px(16)),
+            padding: UiRect::all(Val::Vh(1.4)),
             display: Display::None,
             ..default()
         },
         BackgroundColor(PANEL_COLOR),
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(20.0),
+            font_size: FontSize::Vh(1.8),
             ..default()
         },
         TextColor(TEXT_COLOR),

@@ -82,7 +82,7 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P72 | Particules v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P73 | Conduite v3 | mergé (20/12/2026) — aucun test/build/clippy/jeu/banc lancé à la demande de l'humain |
 | P74 | Monter en voiture, mis en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
-| P75 | HUD v2 | à faire |
+| P75 | HUD v2 | en cours |
 | P76 | Mort et arrestation mises en scène | à faire |
 | P77 | Titre, pause et chargement | à faire |
 | P78 | Trafic, piétons et police v2 | à faire |
@@ -2286,3 +2286,17 @@ Branche `p74-entree-voiture`, mergée sur `main` en fast-forward.
 
 ### Limites et validation
 - À la demande de l'humain, aucun cargo check, build, clippy, test ni lancement du jeu n'a été exécuté. Seul `cargo fmt --all` a été lancé; portes, apparition du conducteur et déplacement restent à valider par l'humain.
+
+## P75 — HUD v2
+
+Branche `p75-hud-v2`, en cours.
+
+### Fait
+- **Échelle et disposition** (`hud/`) : éléments d'interface adaptés aux unités `vh`; minimap rectangulaire orientée selon le joueur, barre de vie en dessous, arme et munitions à droite, étoiles blanches qui clignotent en gris quand la police ne voit plus le joueur.
+- **Localisation** (`hud/street.rs`, `map/`, `mapgen/`) : nom de rue et quartier affichés en bas à droite pendant 5 s après un changement. Les quartiers `place=neighbourhood` et `place=quarter` sont exportés de l'OSM; le profil de ville sert de repli.
+- **Aides et effets** (`input/`, `hud/`) : commandes adaptées au dernier appareil utilisé, vignette rouge après dégâts et bandeaux ramenés à 1,6 s.
+- **Sous-titres** (`player/cutscene.rs`) : durée calculée par une fonction pure, 1,2 s + 0,34 s par mot, bornée entre 2,2 et 8 s; tests ajoutés, non exécutés.
+- Le format de map passe en version 6. Le chargement accepte la map version 5 existante si elle ne contient pas de quartiers; sans régénérer `assets/map/libourne.json`, l'affichage utilise donc le nom de ville de repli.
+
+### Limites et validation
+- À la demande de l'humain, aucun cargo check, build, clippy, test, banc ou lancement du jeu n'a été exécuté. `cargo fmt --all` et `git diff --check` ont été lancés; la compilation et le rendu en 1080p/4K restent à valider par l'humain.

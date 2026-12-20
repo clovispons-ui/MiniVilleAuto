@@ -128,6 +128,7 @@ fn main() {
         footways: osm::lines(&elements, &data_bbox, osm::is_footway),
         green: osm::green_areas(&elements, &data_bbox),
         horizon_buildings,
+        neighborhoods: osm::neighborhoods(&elements, &data_bbox),
     };
 
     let json = serde_json::to_vec(&map).expect("sérialisation de la map");

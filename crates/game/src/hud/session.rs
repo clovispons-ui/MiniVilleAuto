@@ -8,11 +8,10 @@ use crate::session::FenceOrder;
 use crate::session::estate::Gear;
 use crate::session::logic::{format_money, model_name};
 
-const INFO_PX: f32 = 22.0;
-const ORDER_PX: f32 = 16.0;
-/// L'argent est sous les étoiles (en px depuis le haut), la commande sous l'argent.
-const MONEY_TOP: f32 = 52.0;
-const ORDER_TOP: f32 = 82.0;
+const INFO_VH: f32 = 2.0;
+const ORDER_VH: f32 = 1.5;
+const MONEY_TOP_VH: f32 = 4.6;
+const ORDER_TOP_VH: f32 = 7.2;
 
 #[derive(Component)]
 pub(super) struct MoneyText;
@@ -20,26 +19,26 @@ pub(super) struct MoneyText;
 #[derive(Component)]
 pub(super) struct OrderText;
 
-fn font(px: f32) -> TextFont {
+fn font(vh: f32) -> TextFont {
     TextFont {
-        font_size: FontSize::Px(px),
+        font_size: FontSize::Vh(vh),
         ..default()
     }
 }
 
-pub(super) fn spawn_session_hud(commands: &mut Commands, margin: f32) {
+pub(super) fn spawn_session_hud(commands: &mut Commands, margin_vh: f32) {
     commands.spawn((
         Name::new("Money"),
         Node {
             position_type: PositionType::Absolute,
-            right: Val::Px(margin),
-            top: Val::Px(MONEY_TOP),
+            right: Val::Vh(margin_vh),
+            top: Val::Vh(MONEY_TOP_VH),
             ..default()
         },
         children![(
             MoneyText,
             Text::new(""),
-            font(INFO_PX),
+            font(INFO_VH),
             TextColor(Color::WHITE)
         )],
     ));
@@ -47,14 +46,14 @@ pub(super) fn spawn_session_hud(commands: &mut Commands, margin: f32) {
         Name::new("Fence order"),
         Node {
             position_type: PositionType::Absolute,
-            right: Val::Px(margin),
-            top: Val::Px(ORDER_TOP),
+            right: Val::Vh(margin_vh),
+            top: Val::Vh(ORDER_TOP_VH),
             ..default()
         },
         children![(
             OrderText,
             Text::new(""),
-            font(ORDER_PX),
+            font(ORDER_VH),
             TextColor(Color::srgb(1.0, 0.8, 0.15))
         )],
     ));
