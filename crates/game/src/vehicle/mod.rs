@@ -26,6 +26,7 @@ use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
     Player, Vehicle, VehicleCrash, VehicleHealth, VehicleInput,
 };
+use crate::hud::LoadingProgress;
 use crate::input::{Action, Axes};
 
 /// Touche U : distance minimale du point d'arrivée aux murs invisibles (demi-longueur de
@@ -36,7 +37,8 @@ pub struct VehiclePlugin;
 impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VehicleTuning>()
-            .add_systems(Startup, (visual::setup_fx, fleet::setup_fleet))
+            .add_systems(Startup, visual::setup_fx)
+            .add_systems(Update, prepare_fleet.run_if(in_state(AppState::Loading)))
             .add_systems(
                 Update,
                 (civilian::apply_repaint, fleet::update_detail, wet_paint)
@@ -89,6 +91,19 @@ impl Plugin for VehiclePlugin {
             )
             .add_systems(FixedUpdate, drive.run_if(in_state(AppState::Playing)));
     }
+}
+
+fn prepare_fleet(
+    commands: Commands,
+    meshes: ResMut<Assets<Mesh>>,
+    materials: ResMut<Assets<StandardMaterial>>,
+    mut loading: ResMut<LoadingProgress>,
+) {
+    if !loading.scene_ready || loading.vehicles_ready {
+        return;
+    }
+    fleet::setup_fleet(commands, meshes, materials);
+    loading.vehicles_ready = true;
 }
 
 /// Direction `[x, z]` de la route la plus proche de `p` (vers -Z si la map n'a pas de route).

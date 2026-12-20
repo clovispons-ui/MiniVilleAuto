@@ -84,12 +84,12 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P74 | Monter en voiture, mis en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P75 | HUD v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P76 | Mort et arrestation mises en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
-| P77 | Titre, pause et chargement | à faire |
+| P77 | Titre, pause et chargement | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P78 | Trafic, piétons et police v2 | à faire |
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 76/80 (Avancement — projet : 95 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) en cours. M15 (ville plus vivante, P78 et P79) suit. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 77/80 (Avancement — projet : 96 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) suit. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2312,3 +2312,17 @@ Branche `p76-mort-arrestation`, mergée sur `main` en fast-forward.
 
 ### Limites et validation
 - À la demande de l'humain, aucun cargo check, build, clippy, test, banc ou lancement du jeu n'a été exécuté. Seuls `cargo fmt --all` et `git diff --check` ont été lancés; la compilation, les effets visuels/sonores et les lieux de réapparition restent à valider par l'humain.
+
+## P77 — Titre, pause et chargement
+
+Branche `p77-titre-pause-loading`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Titre** (`player/mod.rs`, `assets/cities/libourne.json`, `hud/menu.rs`) : trois travelling lents en boucle, chacun durant 10,5 s; les points de départ, d'arrivée et de visée sont configurés dans le profil. Le titre maison affiche « Présenté par Clovis Pons ».
+- **Pause** (`hud/menu.rs`, `hud/minimap/mod.rs`, `hud/fps.rs`) : image assombrie et floutée par la passe de P56, avec restauration du flou initial à la reprise; onglets Carte, Réglages et Commandes. Les commandes sont assemblées depuis la table P51 pour le dernier appareil utilisé. La pause affiche la moyenne FPS et le 1 % bas, qui est calculé à partir des frames les plus lentes de la fenêtre d'une seconde.
+- **Chargement** (`hud/`, `map/mod.rs`, `vehicle/mod.rs`) : barre et étape pour la lecture de la map, la construction du monde, le parc de voitures et une phase de chauffe de 1,5 s avant le menu; la flotte est maintenant générée durant cette phase.
+- **Tests ajoutés, non exécutés** : calcul du 1 % bas et affichage des commandes selon l'appareil utilisé.
+
+### Limites et validation
+- À la demande de l'humain, aucun cargo check, build, clippy, test ni lancement du jeu n'a été exécuté. Seuls `cargo fmt --all` et `git diff --check` ont été lancés; la compilation et le rendu restent à valider par l'humain.
+- La chauffe des shaders dure 1,5 s et ne vérifie pas individuellement l'état de toutes les pipelines; l'absence d'à-coup au premier phare reste à confirmer en jeu.

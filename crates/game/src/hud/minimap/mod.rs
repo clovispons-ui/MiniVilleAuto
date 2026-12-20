@@ -13,7 +13,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
-use crate::core::{AppState, DrivenBy, GameSet, MapData, Player, Police, RoadGraph, Stolen};
+use crate::core::{AppState, DrivenBy, GameSet, MapData, Pause, Player, Police, RoadGraph, Stolen};
 use crate::input::Action;
 use crate::interior::{Mark, PropertyMarks};
 use raster::{Canvas, Grid, Overlay, Rgba, View};
@@ -51,7 +51,7 @@ pub struct Waypoint(pub Option<[f32; 2]>);
 
 /// La carte entière est ouverte.
 #[derive(Resource, Default)]
-struct MapOpen(bool);
+pub(crate) struct MapOpen(pub(crate) bool);
 
 /// Itinéraire courant, recalculé quand le carrefour de départ ou la destination change.
 #[derive(Resource, Default)]
@@ -246,6 +246,7 @@ fn toggle_map(
     images: Res<MapImages>,
     root: Query<Entity, With<FullMapRoot>>,
     mut cursor: Single<&mut CursorOptions>,
+    pause: Res<State<Pause>>,
 ) {
     let want = if keys.just_pressed(Action::Map) {
         !open.0
@@ -296,8 +297,10 @@ fn toggle_map(
         for e in &root {
             commands.entity(e).despawn();
         }
-        cursor.visible = false;
-        cursor.grab_mode = CursorGrabMode::Locked;
+        if *pause.get() == Pause::Running {
+            cursor.visible = false;
+            cursor.grab_mode = CursorGrabMode::Locked;
+        }
     }
     open.0 = want;
     if want {

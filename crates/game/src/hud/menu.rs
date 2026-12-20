@@ -7,13 +7,17 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
+use super::minimap::MapOpen;
 use super::settings::{self, SENSITIVITY_MAX, SENSITIVITY_MIN, SENSITIVITY_STEP, VOLUME_STEP};
 use super::street::fix_glyphs;
+use super::{FpsStats, LoadingProgress};
 use crate::audio::AudioSettings;
 use crate::core::{AppState, Pause, Player, Police, Vehicle};
-use crate::input::Action as Key;
+use crate::input::actions::{Binding, Context, TABLE};
+use crate::input::{Action as Key, LastDevice};
 use crate::map::Quality;
 use crate::player::MouseSensitivity;
+use crate::world::ScreenBlur;
 
 const TITLE_VH: f32 = 3.8;
 const ITEM_VH: f32 = 2.5;
@@ -29,7 +33,9 @@ const HINT: &str = "Flèches : choisir · Entrée : valider · Gauche/Droite : r
 pub enum Screen {
     Main,
     Pause,
+    Map,
     Options,
+    Controls,
     Credits,
 }
 
@@ -39,7 +45,9 @@ pub enum Action {
     Continue,
     NewGame,
     Resume,
+    Map,
     Options,
+    Controls,
     Credits,
     Quit,
     MainMenu,
@@ -59,7 +67,14 @@ pub fn actions(screen: Screen) -> &'static [Action] {
             Action::Credits,
             Action::Quit,
         ],
-        Screen::Pause => &[Action::Resume, Action::Options, Action::MainMenu],
+        Screen::Pause => &[
+            Action::Resume,
+            Action::Map,
+            Action::Options,
+            Action::Controls,
+            Action::MainMenu,
+        ],
+        Screen::Map | Screen::Controls => &[Action::Back],
         Screen::Options => &[
             Action::Quality,
             Action::Volume,
@@ -79,6 +94,7 @@ pub struct Menu {
     clicked: Option<usize>,
     /// Une sauvegarde existe (relevé à l'ouverture du menu principal).
     has_save: bool,
+    pause_blur: Option<f32>,
 }
 
 impl Menu {
@@ -103,7 +119,9 @@ fn label(a: Action, s: &settings::Settings, has_save: bool) -> String {
         Action::Continue => "Continuer (aucune sauvegarde)".into(),
         Action::NewGame => "Nouvelle partie".into(),
         Action::Resume => "Reprendre".into(),
-        Action::Options => "Options".into(),
+        Action::Map => "Carte".into(),
+        Action::Options => "Réglages".into(),
+        Action::Controls => "Commandes".into(),
         Action::Credits => "Crédits".into(),
         Action::Quit => "Quitter".into(),
         Action::MainMenu => "Menu principal".into(),
@@ -118,9 +136,95 @@ fn title(screen: Screen) -> &'static str {
     match screen {
         Screen::Main => "MINIVILLEAUTO",
         Screen::Pause => "PAUSE",
-        Screen::Options => "OPTIONS",
+        Screen::Map => "CARTE",
+        Screen::Options => "RÉGLAGES",
+        Screen::Controls => "COMMANDES",
         Screen::Credits => "CRÉDITS",
     }
+}
+
+fn key_label(key: KeyCode) -> String {
+    match key {
+        KeyCode::Escape => "Échap".into(),
+        KeyCode::Space => "Espace".into(),
+        KeyCode::Enter => "Entrée".into(),
+        KeyCode::NumpadEnter => "Entrée pavé".into(),
+        KeyCode::Backspace => "Retour arrière".into(),
+        KeyCode::ArrowUp => "↑".into(),
+        KeyCode::ArrowDown => "↓".into(),
+        KeyCode::ArrowLeft => "←".into(),
+        KeyCode::ArrowRight => "→".into(),
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => "Maj".into(),
+        _ => {
+            let debug = format!("{key:?}");
+            debug.strip_prefix("Key").unwrap_or(&debug).to_owned()
+        }
+    }
+}
+
+fn pad_label(button: GamepadButton) -> String {
+    match button {
+        GamepadButton::South => "A".into(),
+        GamepadButton::East => "B".into(),
+        GamepadButton::West => "X".into(),
+        GamepadButton::North => "Y".into(),
+        GamepadButton::Start => "Menu".into(),
+        GamepadButton::Select => "View".into(),
+        GamepadButton::LeftThumb => "L3".into(),
+        GamepadButton::RightThumb => "R3".into(),
+        GamepadButton::RightTrigger2 => "RT".into(),
+        GamepadButton::LeftTrigger2 => "LT".into(),
+        GamepadButton::DPadUp => "↑".into(),
+        GamepadButton::DPadDown => "↓".into(),
+        GamepadButton::DPadLeft => "←".into(),
+        GamepadButton::DPadRight => "→".into(),
+        _ => format!("{button:?}"),
+    }
+}
+
+fn binding_line(binding: &Binding, device: LastDevice) -> String {
+    let buttons: Vec<String> = match device {
+        LastDevice::Keyboard => binding
+            .keys
+            .iter()
+            .copied()
+            .map(key_label)
+            .chain(binding.mouse.iter().map(|button| match button {
+                MouseButton::Left => "Souris gauche".into(),
+                MouseButton::Right => "Souris droite".into(),
+                MouseButton::Middle => "Souris milieu".into(),
+                other => format!("Souris {other:?}"),
+            }))
+            .collect(),
+        LastDevice::Gamepad => binding.pad.iter().copied().map(pad_label).collect(),
+    };
+    let binding_text = if buttons.is_empty() {
+        "Non attribué".to_owned()
+    } else {
+        buttons.join(" / ")
+    };
+    let context = match binding_context_label(binding.context) {
+        Some(context) => format!(" · {context}"),
+        None => String::new(),
+    };
+    format!("{} · {}{}", binding.label, binding_text, context)
+}
+
+fn binding_context_label(context: Context) -> Option<&'static str> {
+    match context {
+        Context::Any => None,
+        Context::Foot => Some("à pied"),
+        Context::Vehicle => Some("en voiture"),
+        Context::Menu => Some("menus"),
+    }
+}
+
+fn controls_lines(device: LastDevice) -> Vec<String> {
+    TABLE
+        .iter()
+        .filter(|binding| !binding.label.ends_with("(dev)"))
+        .map(|binding| binding_line(binding, device))
+        .collect()
 }
 
 /// Lignes « asset - auteur - licence - URL » tirées du tableau de `assets/CREDITS.md`.
@@ -145,6 +249,21 @@ struct MenuRoot;
 
 #[derive(Component)]
 struct MenuItem(usize);
+
+#[derive(Component)]
+struct ControlsLine;
+
+#[derive(Component)]
+struct PauseStats;
+
+#[derive(Component)]
+struct LoadingRoot;
+
+#[derive(Component)]
+struct LoadingLabel;
+
+#[derive(Component)]
+struct LoadingFill;
 
 /// Les ressources réglées dans l'écran d'options.
 #[derive(SystemParam)]
@@ -188,6 +307,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnExit(AppState::MainMenu), close)
         .add_systems(OnEnter(Pause::Paused), (open_pause, free_cursor))
         .add_systems(OnExit(Pause::Paused), (close, resume))
+        .add_systems(OnExit(AppState::Loading), remove_loading)
         .add_systems(
             OnTransition {
                 exited: Pause::Paused,
@@ -202,9 +322,12 @@ pub(super) fn plugin(app: &mut App) {
                 navigate,
                 rebuild,
                 refresh,
+                refresh_pause_stats,
+                refresh_loading.run_if(in_state(AppState::Loading)),
             )
                 .chain(),
-        );
+        )
+        .add_systems(Update, finish_loading.run_if(in_state(AppState::Loading)));
 }
 
 /// Menu principal : on vide le monde de la session précédente (le joueur et les voitures sont
@@ -222,20 +345,34 @@ fn open_main(mut commands: Commands, mut menu: ResMut<Menu>) {
 fn open_pause(
     mut menu: ResMut<Menu>,
     mut time: ResMut<Time<Virtual>>,
+    mut blur: Option<ResMut<ScreenBlur>>,
+    mut map_open: Option<ResMut<MapOpen>>,
     sinks: Query<&AudioSink>,
     spatial: Query<&SpatialAudioSink>,
 ) {
     menu.open(Screen::Pause);
+    if let Some(blur) = &mut blur {
+        menu.pause_blur = Some(blur.0);
+        blur.0 = 8.0;
+    }
+    if let Some(map_open) = &mut map_open {
+        map_open.0 = false;
+    }
     time.pause();
     sinks.iter().for_each(AudioSink::pause);
     spatial.iter().for_each(SpatialAudioSink::pause);
 }
 
 fn resume(
+    mut menu: ResMut<Menu>,
     mut time: ResMut<Time<Virtual>>,
+    mut blur: Option<ResMut<ScreenBlur>>,
     sinks: Query<&AudioSink>,
     spatial: Query<&SpatialAudioSink>,
 ) {
+    if let (Some(blur), Some(previous)) = (&mut blur, menu.pause_blur.take()) {
+        blur.0 = previous;
+    }
     time.unpause();
     sinks.iter().for_each(AudioSink::play);
     spatial.iter().for_each(SpatialAudioSink::play);
@@ -270,6 +407,7 @@ fn navigate(
     mut pause_next: ResMut<NextState<Pause>>,
     mut exit: MessageWriter<AppExit>,
     mut start: ResMut<crate::session::StartMode>,
+    mut map_open: Option<ResMut<MapOpen>>,
 ) {
     let Some(&screen) = menu.stack.last() else {
         return;
@@ -315,24 +453,42 @@ fn navigate(
         Action::Quit => {
             exit.write(AppExit::Success);
         }
-        Action::Options | Action::Credits => {
-            let next = if action == Action::Options {
+        Action::Map | Action::Options | Action::Controls | Action::Credits => {
+            let next = if action == Action::Map {
+                Screen::Map
+            } else if action == Action::Options {
                 Screen::Options
+            } else if action == Action::Controls {
+                Screen::Controls
             } else {
                 Screen::Credits
             };
+            if next == Screen::Map
+                && let Some(map_open) = &mut map_open
+            {
+                map_open.0 = true;
+            }
             menu.stack.push(next);
             menu.selected = 0;
         }
         Action::Quality | Action::Volume | Action::Sensitivity => opts.adjust(action, 1, true),
         Action::Back => {
             if menu.stack.len() > 1 {
+                if screen == Screen::Map
+                    && let Some(map_open) = &mut map_open
+                {
+                    map_open.0 = false;
+                }
                 if screen == Screen::Options {
                     settings::save(&opts.current());
                 }
                 menu.stack.pop();
                 let back_to = if screen == Screen::Options {
                     Action::Options
+                } else if screen == Screen::Controls {
+                    Action::Controls
+                } else if screen == Screen::Map {
+                    Action::Map
                 } else {
                     Action::Credits
                 };
@@ -353,18 +509,23 @@ fn navigate(
 fn rebuild(
     mut commands: Commands,
     menu: Res<Menu>,
+    device: Option<Res<LastDevice>>,
+    fps: Option<Res<FpsStats>>,
     roots: Query<Entity, With<MenuRoot>>,
-    mut built: Local<Option<Screen>>,
+    mut built: Local<Option<(Screen, LastDevice)>>,
 ) {
     let top = menu.stack.last().copied();
-    if top == *built {
-        return;
-    }
-    *built = top;
-    roots.iter().for_each(|e| commands.entity(e).despawn());
     let Some(screen) = top else {
+        *built = None;
+        roots.iter().for_each(|e| commands.entity(e).despawn());
         return;
     };
+    let device = device.map_or(LastDevice::Keyboard, |device| *device);
+    if *built == Some((screen, device)) {
+        return;
+    }
+    *built = Some((screen, device));
+    roots.iter().for_each(|e| commands.entity(e).despawn());
     let font = |vh: f32| TextFont {
         font_size: FontSize::Vh(vh),
         ..default()
@@ -383,7 +544,11 @@ fn rebuild(
             row_gap: Val::Vh(0.9),
             ..default()
         },
-        BackgroundColor(Color::BLACK.with_alpha(0.85)),
+        BackgroundColor(match screen {
+            Screen::Pause => Color::BLACK.with_alpha(0.42),
+            Screen::Map => Color::NONE,
+            _ => Color::BLACK.with_alpha(0.85),
+        }),
     ));
     root.with_children(|r| {
         r.spawn((
@@ -391,6 +556,35 @@ fn rebuild(
             font(TITLE_VH),
             TextColor(SELECTED_BG),
         ));
+        if screen == Screen::Main {
+            r.spawn((
+                Text::new("PRÉSENTÉ PAR CLOVIS PONS"),
+                font(SMALL_VH),
+                TextColor(Color::WHITE),
+            ));
+        }
+        if screen == Screen::Pause {
+            let stats = fps.and_then(|fps| fps.latest).map_or_else(
+                || "FPS moyen : -- · 1 % bas : --".to_owned(),
+                |(average, low)| format!("FPS moyen : {average:.0} · 1 % bas : {low:.0}"),
+            );
+            r.spawn((
+                PauseStats,
+                Text::new(stats),
+                font(SMALL_VH),
+                TextColor(Color::WHITE),
+            ));
+        }
+        if screen == Screen::Controls {
+            for line in controls_lines(device) {
+                r.spawn((
+                    ControlsLine,
+                    Text::new(line),
+                    font(SMALL_VH),
+                    TextColor(Color::WHITE),
+                ));
+            }
+        }
         if screen == Screen::Credits {
             let assets = credit_lines(include_str!("../../../../assets/CREDITS.md"));
             let lines = [OSM_LINE, IGN_LINE, "Assets (CC0) :"]
@@ -460,6 +654,105 @@ fn refresh(
     }
 }
 
+fn refresh_pause_stats(fps: Option<Res<FpsStats>>, mut texts: Query<&mut Text, With<PauseStats>>) {
+    let value = fps.and_then(|fps| fps.latest).map_or_else(
+        || "FPS moyen : -- · 1 % bas : --".to_owned(),
+        |(average, low)| format!("FPS moyen : {average:.0} · 1 % bas : {low:.0}"),
+    );
+    for mut text in &mut texts {
+        text.0.clone_from(&value);
+    }
+}
+
+pub(super) fn spawn_loading(mut commands: Commands) {
+    commands
+        .spawn((
+            Name::new("Loading screen"),
+            LoadingRoot,
+            GlobalZIndex(100),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: Val::Vh(1.0),
+                ..default()
+            },
+            BackgroundColor(Color::BLACK),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("MINIVILLEAUTO"),
+                TextFont {
+                    font_size: FontSize::Vh(TITLE_VH),
+                    ..default()
+                },
+                TextColor(SELECTED_BG),
+            ));
+            root.spawn((
+                LoadingLabel,
+                Text::new("Préparation"),
+                TextFont {
+                    font_size: FontSize::Vh(SMALL_VH),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+            root.spawn((
+                Node {
+                    width: Val::Vh(42.0),
+                    height: Val::Vh(1.0),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE.with_alpha(0.22)),
+                children![(
+                    LoadingFill,
+                    Node {
+                        width: Val::Percent(8.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(SELECTED_BG),
+                )],
+            ));
+        });
+}
+
+fn refresh_loading(
+    progress: Res<LoadingProgress>,
+    mut label: Single<&mut Text, With<LoadingLabel>>,
+    mut fill: Single<&mut Node, With<LoadingFill>>,
+) {
+    label.0 = format!(
+        "{} · {:.0} %",
+        progress.label(),
+        progress.fraction() * 100.0
+    );
+    fill.width = Val::Percent(progress.fraction() * 100.0);
+}
+
+fn finish_loading(
+    time: Res<Time<Real>>,
+    mut progress: ResMut<LoadingProgress>,
+    mut next: ResMut<NextState<AppState>>,
+) {
+    if !progress.vehicles_ready {
+        return;
+    }
+    progress.shader_warmup += time.delta_secs();
+    if progress.shader_warmup >= 1.5 {
+        next.set(AppState::MainMenu);
+    }
+}
+
+fn remove_loading(mut commands: Commands, roots: Query<Entity, With<LoadingRoot>>) {
+    roots
+        .iter()
+        .for_each(|root| commands.entity(root).despawn());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,7 +770,9 @@ mod tests {
         for s in [
             Screen::Main,
             Screen::Pause,
+            Screen::Map,
             Screen::Options,
+            Screen::Controls,
             Screen::Credits,
         ] {
             let a = actions(s);
@@ -488,6 +783,14 @@ mod tests {
                 "{s:?}"
             );
         }
+    }
+
+    #[test]
+    fn commands_follow_the_last_used_device() {
+        let keyboard = controls_lines(LastDevice::Keyboard);
+        let gamepad = controls_lines(LastDevice::Gamepad);
+        assert!(keyboard.iter().any(|line| line == "Avancer · W / ↑"));
+        assert!(gamepad.iter().any(|line| line == "Avancer · ↑"));
     }
 
     /// App minimale (sans fenêtre ni rendu) avec le menu branché, ouverte sur le menu principal.

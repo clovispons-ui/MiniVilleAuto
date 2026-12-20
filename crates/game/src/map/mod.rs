@@ -40,6 +40,7 @@ use geometry::{chunk_of, ring_centroid};
 use mapgen::types::MapFile;
 
 use crate::core::{AppState, GameLayer, MapData, RoadGraph, SignalPhase, TrafficLights};
+use crate::hud::LoadingProgress;
 
 /// Marque les murs invisibles des bords : la caméra les ignore (elle ne heurte que les bâtiments).
 #[derive(Component)]
@@ -128,13 +129,14 @@ impl Plugin for MapPlugin {
             .add_plugins(neon::plugin)
             .add_plugins(MaterialPlugin::<RoadMaterial>::default())
             .add_plugins(MaterialPlugin::<FacadeMaterial>::default())
-            // Une seule fois : revenir au menu ou dans `Playing` (nouvelle session) garde la map.
             .add_systems(
-                OnTransition {
-                    exited: AppState::Loading,
-                    entered: AppState::MainMenu,
-                },
-                (spawn_map, landmarks::spawn_landmarks),
+                Update,
+                (spawn_map, landmarks::spawn_landmarks, mark_scene_ready)
+                    .chain()
+                    .run_if(in_state(AppState::Loading))
+                    .run_if(|loading: Res<LoadingProgress>| {
+                        loading.map_ready && !loading.scene_ready
+                    }),
             );
         #[cfg(feature = "dev")]
         app.init_resource::<debug::ShowGraph>().add_systems(
@@ -231,7 +233,7 @@ pub(crate) fn asset_file(rel: &str) -> PathBuf {
 }
 
 /// Lit le fichier de map, l'insère comme ressource, puis passe au menu principal.
-fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
+fn load_map(mut commands: Commands, mut loading: ResMut<LoadingProgress>) {
     let path = crate::city::map_file();
     info!("Map lue dans {}", path.display());
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
@@ -249,7 +251,11 @@ fn load_map(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
     );
     commands.insert_resource(RoadGraph(map.graph.clone()));
     commands.insert_resource(MapData(map));
-    next.set(AppState::MainMenu);
+    loading.map_ready = true;
+}
+
+fn mark_scene_ready(mut loading: ResMut<LoadingProgress>) {
+    loading.scene_ready = true;
 }
 
 /// Convertit un `MeshData` en `Mesh` Bevy.

@@ -19,6 +19,7 @@ use logic::{
     Gait, critically_damped, critically_damped_angle, critically_damped_vec3, ease_angle,
     gait_for_speed, orbit_position, playback_rate, walk_velocity,
 };
+use serde::Deserialize;
 
 use crate::core::{
     AppState, Damage, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet,
@@ -141,6 +142,21 @@ pub(crate) struct OrbitCamera {
     view: CameraView,
 }
 
+#[derive(Deserialize)]
+struct TitleShot {
+    eye_from: [f32; 3],
+    eye_to: [f32; 3],
+    target: [f32; 3],
+}
+
+#[derive(Resource, Default)]
+struct TitleTour {
+    shots: Vec<TitleShot>,
+    elapsed: f32,
+}
+
+const TITLE_SHOT_SECS: f32 = 10.5;
+
 impl OrbitCamera {
     pub(crate) fn apply_weapon_recoil(&mut self, amount: f32) {
         self.pitch = (self.pitch + amount).clamp(PITCH_MIN, PITCH_MAX);
@@ -259,7 +275,15 @@ impl Plugin for PlayerPlugin {
             .register_type::<MouseSensitivity>()
             .register_type::<OrbitCamera>()
             .register_type::<Player>()
-            .add_systems(Startup, (spawn_camera, character::load_character_library))
+            .add_systems(
+                Startup,
+                (
+                    spawn_camera,
+                    setup_title_tour,
+                    character::load_character_library,
+                ),
+            )
+            .add_systems(Update, title_camera)
             .add_systems(
                 OnEnter(AppState::Playing),
                 (spawn_player, capture_cursor).chain(),
@@ -320,6 +344,43 @@ fn spawn_camera(mut commands: Commands) {
         Camera3d::default(),
         Transform::from_xyz(0.0, 50.0, 0.0).looking_to(Vec3::NEG_Z, Vec3::Y),
     ));
+}
+
+fn setup_title_tour(mut commands: Commands) {
+    let shots = crate::city::profile()
+        .title_shots
+        .iter()
+        .cloned()
+        .map(|shot| {
+            serde_json::from_value(shot)
+                .expect("plan de caméra du titre invalide dans le profil de ville")
+        })
+        .collect();
+    commands.insert_resource(TitleTour {
+        shots,
+        elapsed: 0.0,
+    });
+}
+
+fn title_camera(
+    state: Res<State<AppState>>,
+    time: Res<Time<Real>>,
+    mut tour: ResMut<TitleTour>,
+    mut camera: Single<&mut Transform, With<Camera3d>>,
+) {
+    if !matches!(*state.get(), AppState::Loading | AppState::MainMenu) || tour.shots.is_empty() {
+        return;
+    }
+    let cycle = TITLE_SHOT_SECS * tour.shots.len() as f32;
+    tour.elapsed = (tour.elapsed + time.delta_secs()).rem_euclid(cycle);
+    let shot_index = (tour.elapsed / TITLE_SHOT_SECS) as usize;
+    let amount = (tour.elapsed / TITLE_SHOT_SECS).fract();
+    let amount = amount * amount * (3.0 - 2.0 * amount);
+    let shot = &tour.shots[shot_index];
+    let start = Vec3::from_array(shot.eye_from);
+    let end = Vec3::from_array(shot.eye_to);
+    camera.translation = start.lerp(end, amount);
+    camera.look_at(Vec3::from_array(shot.target), Vec3::Y);
 }
 
 /// Le joueur apparaît à pied au point `spawn` de la map, tourné dans le sens de la route.

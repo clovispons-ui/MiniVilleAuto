@@ -44,10 +44,45 @@ struct FpsText;
 #[derive(Component)]
 struct Attribution;
 
-/// Fenêtre de mesure des fps (la moyenne et le minimum sont écrits dans le texte).
+/// Fenêtre de mesure des fps (moyenne et 1 % bas).
 #[derive(Resource, Default)]
-struct FpsStats {
+pub(super) struct FpsStats {
     window: FpsWindow,
+    latest: Option<(f32, f32)>,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct LoadingProgress {
+    pub(crate) map_ready: bool,
+    pub(crate) scene_ready: bool,
+    pub(crate) vehicles_ready: bool,
+    pub(crate) shader_warmup: f32,
+}
+
+impl LoadingProgress {
+    pub(crate) fn label(&self) -> &'static str {
+        if !self.map_ready {
+            "Lecture de la carte"
+        } else if !self.scene_ready {
+            "Construction du monde"
+        } else if !self.vehicles_ready {
+            "Génération des voitures"
+        } else {
+            "Compilation des shaders"
+        }
+    }
+
+    pub(crate) fn fraction(&self) -> f32 {
+        if !self.map_ready {
+            0.08
+        } else if !self.scene_ready {
+            0.36
+        } else if !self.vehicles_ready {
+            0.62
+        } else {
+            0.62 + 0.38 * (self.shader_warmup / 1.5).clamp(0.0, 1.0)
+        }
+    }
 }
 
 /// Inspecteur visible ou non (basculé par F1, utilisé seulement avec la feature `dev`).
@@ -83,11 +118,15 @@ fn set_ui_font(mut fonts: ResMut<Assets<Font>>) {
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         settings::insert(app);
+        app.init_resource::<LoadingProgress>();
         menu::plugin(app);
         minimap::plugin(app);
         phone::plugin(app);
         app.init_resource::<FpsStats>()
-            .add_systems(Startup, (set_ui_font, spawn_hud).chain())
+            .add_systems(
+                Startup,
+                (set_ui_font, spawn_hud, menu::spawn_loading).chain(),
+            )
             .add_systems(Update, pairing::toggle_pairing)
             .add_systems(
                 Update,
@@ -187,9 +226,10 @@ fn update_fps(
     mut stats: ResMut<FpsStats>,
     mut texts: Query<&mut Text, With<FpsText>>,
 ) {
-    if let Some((avg, min)) = stats.window.push(time.delta_secs()) {
+    if let Some((avg, low)) = stats.window.push(time.delta_secs()) {
+        stats.latest = Some((avg, low));
         for mut text in &mut texts {
-            text.0 = format!("fps : moy {avg:.0} · min {min:.0}");
+            text.0 = format!("fps : moy {avg:.0} · 1 % bas {low:.0}");
         }
     }
 }
