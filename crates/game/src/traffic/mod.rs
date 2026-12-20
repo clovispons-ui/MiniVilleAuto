@@ -12,9 +12,8 @@ use bevy::prelude::*;
 use mapgen::types::RoadGraph as Graph;
 
 use crate::core::{
-    AppState, CrimeCommitted, CrimeKind, DrivenBy, EnterVehicleRequest, GameLayer, GameRng,
-    GameSet, MapData, Parked, Player, RoadGraph, Stolen, Traffic, TrafficLights, Vehicle,
-    VehicleInput,
+    AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Parked,
+    Player, RoadGraph, Stolen, Traffic, TrafficLights, Vehicle, VehicleInput,
 };
 use crate::police::ai::{Stuck, aim_point, steer_throttle, unstick};
 use crate::vehicle::civilian;
@@ -91,6 +90,12 @@ struct TrafficAi {
 #[derive(Message, Debug, Clone, Copy)]
 pub struct Honk(pub Vec3);
 
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct CarJackRequest {
+    pub vehicle: Entity,
+    pub attacker: Vec3,
+}
+
 /// Une voiture bloquée derrière une autre klaxonne après ce délai (s), puis toutes les 6 à 12 s.
 const HONK_AFTER: f32 = 3.0;
 const HONK_EVERY: f32 = 6.0;
@@ -103,6 +108,7 @@ pub struct TrafficPlugin;
 impl Plugin for TrafficPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Honk>()
+            .add_message::<CarJackRequest>()
             .insert_resource(SpawnTimer(Timer::from_seconds(
                 SPAWN_TICK,
                 TimerMode::Repeating,
@@ -444,7 +450,7 @@ fn drive_traffic(
 /// `CarJack`. (`player::request_enter` ne propose déjà que les voitures civiles à l'arrêt.)
 fn carjack(
     mut commands: Commands,
-    mut requests: MessageReader<EnterVehicleRequest>,
+    mut requests: MessageReader<CarJackRequest>,
     cars: Query<&Transform, With<Traffic>>,
     mut crimes: MessageWriter<CrimeCommitted>,
 ) {

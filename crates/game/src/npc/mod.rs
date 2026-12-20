@@ -18,6 +18,7 @@ use crate::core::{
 };
 use crate::player::character::{self, CharacterLibrary};
 use crate::player::procedural::{self, ProceduralLegs};
+use crate::traffic::CarJackRequest;
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
 use rules::{
     EndIndex, LINK_RADIUS, WALL_MARGIN, flee_dir, gunshot_flee, launch_height, launch_velocity,
@@ -219,6 +220,7 @@ impl Plugin for NpcPlugin {
         .add_systems(
             Update,
             (
+                spawn_carjack_drivers,
                 manage_peds,
                 react_to_vehicles,
                 ped_damage,
@@ -373,6 +375,67 @@ fn spawn_ped_visual(
                 ChildOf(owner),
             ))
             .id()
+    }
+}
+
+fn spawn_carjack_drivers(
+    mut commands: Commands,
+    mut requests: MessageReader<CarJackRequest>,
+    cars: Query<&Transform>,
+    characters: Res<CharacterLibrary>,
+    crowd: Res<CrowdAssets>,
+) {
+    for request in requests.read() {
+        let Ok(car) = cars.get(request.vehicle) else {
+            continue;
+        };
+        let position = car.translation + *car.left() * (CAR_HALF_WID + 0.25);
+        let position_2d = Vec2::new(position.x, position.z);
+        let attacker = Vec2::new(request.attacker.x, request.attacker.z);
+        let direction = (position_2d - attacker).normalize_or(Vec2::NEG_Y);
+        let yaw = yaw_of(direction);
+        let driver = commands
+            .spawn((
+                Name::new("Conducteur éjecté"),
+                Health::full(PED_HP),
+                Ped {
+                    state: State::Flee {
+                        dir: direction,
+                        left: FLEE_TIME,
+                    },
+                    speed: FLEE_SPEED,
+                    scale: 1.0,
+                    width_scale: 1.0,
+                    female: false,
+                    variant: 0,
+                    animation_phase: 0,
+                    path: Vec::new(),
+                    idx: 0,
+                    seg: 0,
+                    yaw,
+                    lean: 0.0,
+                    fall_pitch: 0.0,
+                    anim: Anim::Walk,
+                },
+                ped_transform(position_2d, 0.0, yaw),
+            ))
+            .id();
+        let model = spawn_ped_visual(
+            &mut commands,
+            driver,
+            true,
+            false,
+            1.0,
+            1.0,
+            &characters,
+            &crowd,
+        );
+        let shadow = spawn_contact_shadow(&mut commands, driver, &crowd);
+        commands.entity(driver).insert(PedVisual {
+            model,
+            shadow,
+            detailed: true,
+        });
     }
 }
 

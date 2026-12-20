@@ -2,6 +2,7 @@
 
 pub(crate) mod character;
 mod cutscene;
+mod entry;
 mod feel;
 pub(crate) mod procedural;
 pub(crate) use cutscene::{Cutscene, Shot};
@@ -27,7 +28,10 @@ use crate::core::{
 use crate::input::{Action, Axes};
 use crate::interior::shop::OUTFITS;
 use crate::session::estate::Gear;
+use crate::traffic::CarJackRequest;
+use crate::vehicle::doors::DoorIntent;
 use character::CharacterLibrary;
+use entry::{Phase as EntryPhase, Timeline as EntryTimeline};
 
 // --- Réglages ---
 const RADIUS: f32 = 0.35;
@@ -44,12 +48,35 @@ const ENTER_RANGE: f32 = 3.0;
 pub(crate) const EXIT_MAX_SPEED: f32 = 3.0;
 /// Écart latéral du joueur au centre du véhicule à la sortie (demi-largeur 0,9 + rayon + marge).
 const EXIT_SIDE: f32 = 1.6;
+const ENTRY_WALK_SPEED: f32 = 3.4;
 // Caméra.
 const CAM_DIST_FOOT: f32 = 4.0;
 const CAM_DIST_CAR: f32 = 7.0;
 /// Écart de distance sous accélération ou freinage (m).
 const CAM_DIST_ACCEL: f32 = 0.3;
 const CAM_DIST_BRAKE: f32 = 0.5;
+
+#[derive(Resource, Default)]
+struct VehicleTransition {
+    active: Option<ActiveTransition>,
+    preserve_enter_pose: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TransitionKind {
+    Enter,
+    Exit,
+}
+
+struct ActiveTransition {
+    vehicle: Entity,
+    kind: TransitionKind,
+    side: f32,
+    approach: Vec3,
+    exit_position: Vec3,
+    timeline: EntryTimeline,
+    skip_armed: bool,
+}
 /// Caméra de visée (P69), décalée par-dessus l'épaule droite (m).
 const CAM_DIST_AIM: f32 = 2.3;
 const FOOT_SHIFT: f32 = 0.55;
@@ -225,6 +252,7 @@ pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OrbitCamera>()
+            .init_resource::<VehicleTransition>()
             .init_resource::<GaitIntent>()
             .init_resource::<feel::CameraShake>()
             .init_resource::<MouseSensitivity>()
@@ -252,6 +280,7 @@ impl Plugin for PlayerPlugin {
             .add_systems(
                 Update,
                 (
+                    advance_vehicle_transition,
                     on_enter_request,
                     on_exit_request,
                     on_busted,
@@ -432,6 +461,7 @@ fn start_animation(
 fn animate_player(
     time: Res<Time>,
     mode: Res<State<PlayerMode>>,
+    transition: Res<VehicleTransition>,
     keys: Res<ButtonInput<Action>>,
     anims: Option<Res<PlayerAnims>>,
     action: Res<PlayerAction>,
@@ -451,6 +481,22 @@ fn animate_player(
     let Some(anims) = anims else { return };
     let (mut tf, mut model) = model.into_inner();
     let dt = time.delta_secs();
+    if transition.preserve_enter_pose
+        || transition.active.as_ref().is_some_and(|active| {
+            matches!(active.kind, TransitionKind::Enter)
+                && matches!(active.timeline.phase(), EntryPhase::Sit | EntryPhase::Close)
+        })
+    {
+        tf.translation = DRIVER_SEAT;
+        for (mut player, mut transitions, _) in &mut animators {
+            if player.animation(anims.driving).is_none() {
+                transitions
+                    .play(&mut player, anims.driving, ANIM_BLEND)
+                    .repeat();
+            }
+        }
+        return;
+    }
     for hit in hits.read().filter(|hit| hit.target == body.0) {
         let local = Quat::from_rotation_y(-model.yaw) * Vec3::new(hit.dir.x, 0.0, hit.dir.y);
         model.recoil = 1.0;
@@ -701,18 +747,55 @@ fn walk(
     );
 }
 
-/// E à pied : demande à monter dans le véhicule le plus proche, à moins de `ENTER_RANGE`.
+/// E à pied : commence la séquence de montée du véhicule le plus proche, à moins de `ENTER_RANGE`.
 fn request_enter(
     keys: Res<ButtonInput<Action>>,
-    player: Single<&Transform, With<Player>>,
+    player: Single<(Entity, &Transform), With<Player>>,
     cars: Query<(Entity, &Transform, &LinearVelocity, Has<Traffic>), With<Vehicle>>,
-    mut out: MessageWriter<EnterVehicleRequest>,
+    mut transition: ResMut<VehicleTransition>,
+    mut carjack: MessageWriter<CarJackRequest>,
+    mut commands: Commands,
 ) {
-    if !keys.just_pressed(Action::Interact) {
+    if transition.active.is_some() || !keys.just_pressed(Action::Interact) {
         return;
     }
-    if let Some(vehicle) = nearest_enterable(player.translation, cars.iter()) {
-        out.write(EnterVehicleRequest { vehicle });
+    let Some(vehicle) = nearest_enterable(player.1.translation, cars.iter()) else {
+        return;
+    };
+    let Ok((_, car_transform, _, is_traffic)) = cars.get(vehicle) else {
+        return;
+    };
+    let from_car = player.1.translation - car_transform.translation;
+    let side = if from_car.dot(*car_transform.left()) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let side_vector = if side > 0.0 {
+        car_transform.left()
+    } else {
+        car_transform.right()
+    };
+    let approach = car_transform.translation + *side_vector * (EXIT_SIDE - 0.3);
+    transition.active = Some(ActiveTransition {
+        vehicle,
+        kind: TransitionKind::Enter,
+        side,
+        approach: approach.with_y(player.1.translation.y),
+        exit_position: Vec3::ZERO,
+        timeline: EntryTimeline::default(),
+        skip_armed: false,
+    });
+    commands.entity(vehicle).insert(DoorIntent {
+        side,
+        open: false,
+        busy: true,
+    });
+    if is_traffic {
+        carjack.write(CarJackRequest {
+            vehicle,
+            attacker: player.1.translation,
+        });
     }
 }
 
@@ -731,17 +814,20 @@ pub(crate) fn nearest_enterable<'a>(
         .map(|(e, _)| e)
 }
 
-/// E en voiture : si elle roule à moins de `EXIT_MAX_SPEED`, descend côté gauche, sinon droit,
-/// si la place est libre (test de recouvrement de la capsule). Sinon refus dans le log.
+/// E en voiture : commence la séquence de sortie sous `EXIT_MAX_SPEED`, du côté libre.
 fn request_exit(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     cars: Query<(Entity, &DrivenBy, &Transform, &LinearVelocity), Without<Player>>,
-    mut player: Single<(Entity, &mut Transform), With<Player>>,
+    player: Single<(Entity, &Transform), With<Player>>,
     spatial: SpatialQuery,
-    mut out: MessageWriter<ExitVehicleRequest>,
+    mut transition: ResMut<VehicleTransition>,
+    mut commands: Commands,
 ) {
-    if *mode.get() != PlayerMode::Driving || !keys.just_pressed(Action::Interact) {
+    if *mode.get() != PlayerMode::Driving
+        || transition.active.is_some()
+        || !keys.just_pressed(Action::Interact)
+    {
         return;
     }
     let Some((car, _, tf, vel)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) else {
@@ -755,18 +841,120 @@ fn request_exit(
     let filter =
         SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle, GameLayer::Police])
             .with_excluded_entities([car]);
-    for side in [tf.left(), tf.right()] {
-        let pos = tf.translation.with_y(HEIGHT / 2.0) + *side * EXIT_SIDE;
+    for (side_vector, side) in [(tf.left(), 1.0), (tf.right(), -1.0)] {
+        let pos = tf.translation.with_y(HEIGHT / 2.0) + *side_vector * EXIT_SIDE;
         if spatial
             .shape_intersections(&capsule, pos, Quat::IDENTITY, &filter)
             .is_empty()
         {
-            player.1.translation = pos;
-            out.write(ExitVehicleRequest);
+            transition.active = Some(ActiveTransition {
+                vehicle: car,
+                kind: TransitionKind::Exit,
+                side,
+                approach: Vec3::ZERO,
+                exit_position: pos,
+                timeline: EntryTimeline::default(),
+                skip_armed: false,
+            });
+            commands.entity(car).insert(DoorIntent {
+                side,
+                open: false,
+                busy: true,
+            });
             return;
         }
     }
     info!("Sortie refusée : pas de place libre à gauche ni à droite");
+}
+
+/// Fait avancer la séquence pure, anime le déplacement et n'émet la demande finale qu'à la fin.
+fn advance_vehicle_transition(
+    mut commands: Commands,
+    time: Res<Time>,
+    keys: Res<ButtonInput<Action>>,
+    mode: Res<State<PlayerMode>>,
+    mut transition: ResMut<VehicleTransition>,
+    mut player: Single<
+        (Entity, &mut Transform, Option<&mut LinearVelocity>),
+        (With<Player>, Without<Vehicle>),
+    >,
+    mut models: Query<(Entity, &PlayerModel, &mut Transform), (Without<Player>, Without<Vehicle>)>,
+    cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
+    mut doors: Query<&mut DoorIntent>,
+    mut enter: MessageWriter<EnterVehicleRequest>,
+    mut exit: MessageWriter<ExitVehicleRequest>,
+) {
+    let Some(active) = transition.active.as_mut() else {
+        if *mode.get() != PlayerMode::OnFoot {
+            transition.preserve_enter_pose = false;
+        }
+        return;
+    };
+    let previous = active.timeline.phase();
+    let shorten = active.skip_armed && keys.just_pressed(Action::Interact);
+    active.skip_armed = true;
+    let finished = active.timeline.advance(time.delta_secs(), shorten);
+    let phase = active.timeline.phase();
+
+    if matches!(active.kind, TransitionKind::Enter) && phase == EntryPhase::Approach {
+        let delta = active.approach - player.1.translation;
+        if let Some(mut velocity) = player.2.as_deref_mut() {
+            velocity.0 = delta.with_y(0.0).normalize_or_zero() * ENTRY_WALK_SPEED;
+        }
+    } else if let Some(mut velocity) = player.2.as_deref_mut() {
+        velocity.0 = Vec3::ZERO;
+    }
+
+    if let Ok(mut door) = doors.get_mut(active.vehicle) {
+        door.open = matches!(phase, EntryPhase::Open | EntryPhase::Sit);
+        door.busy = true;
+    }
+
+    if phase != previous {
+        match (active.kind, phase) {
+            (TransitionKind::Enter, EntryPhase::Sit) => {
+                if let Ok((model, _, _)) = models.single_mut() {
+                    commands.entity(model).insert((
+                        ChildOf(active.vehicle),
+                        Transform::from_translation(DRIVER_SEAT)
+                            .with_scale(Vec3::splat(DRIVER_SCALE)),
+                    ));
+                }
+            }
+            (TransitionKind::Exit, EntryPhase::Sit) => {
+                if let (Ok((_, _, mut model_transform)), Ok(car_transform)) =
+                    (models.single_mut(), cars.get(active.vehicle))
+                {
+                    let local = car_transform.rotation.inverse()
+                        * (active.exit_position - car_transform.translation);
+                    model_transform.translation = local;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if finished {
+        if let Some(mut velocity) = player.2.as_deref_mut() {
+            velocity.0 = Vec3::ZERO;
+        }
+        if let Ok(mut door) = doors.get_mut(active.vehicle) {
+            door.open = false;
+            door.busy = false;
+        }
+        let vehicle = active.vehicle;
+        let kind = active.kind;
+        let exit_position = active.exit_position;
+        match kind {
+            TransitionKind::Enter => enter.write(EnterVehicleRequest { vehicle }),
+            TransitionKind::Exit => {
+                player.1.translation = exit_position;
+                exit.write(ExitVehicleRequest);
+            }
+        }
+        transition.active = None;
+        transition.preserve_enter_pose = matches!(kind, TransitionKind::Enter);
+    }
 }
 
 /// Monter : désactive le corps à pied et attache son modèle à la place conducteur.
@@ -788,7 +976,7 @@ fn on_enter_request(
     next.set(PlayerMode::Driving);
 }
 
-/// Descendre : le joueur réapparaît là où `request_exit` l'a posé (on recopie le Transform
+/// Descendre : le joueur réapparaît là où la séquence de sortie l'a placé (on recopie le Transform
 /// dans la Position avian, car un corps désactivé n'est pas synchronisé).
 fn on_exit_request(
     mut commands: Commands,
@@ -1088,7 +1276,7 @@ mod tests {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
         keys.release(Action::Interact);
         keys.clear();
-        for _ in 0..3 {
+        for _ in 0..(3 * 64) {
             app.update();
         }
     }
@@ -1114,12 +1302,15 @@ mod tests {
         .init_state::<PlayerMode>()
         .add_message::<EnterVehicleRequest>()
         .add_message::<ExitVehicleRequest>()
+        .add_message::<CarJackRequest>()
+        .init_resource::<VehicleTransition>()
         .init_resource::<ButtonInput<Action>>()
         .add_systems(
             Update,
             (
                 request_enter.run_if(in_state(PlayerMode::OnFoot)),
                 request_exit,
+                advance_vehicle_transition,
                 on_enter_request,
                 on_exit_request,
             )
@@ -1131,6 +1322,7 @@ mod tests {
                 Player,
                 Transform::from_xyz(2.0, 0.9, 0.0),
                 Position(Vec3::new(2.0, 0.9, 0.0)),
+                LinearVelocity::ZERO,
                 RigidBody::Dynamic,
                 Collider::capsule(RADIUS, HEIGHT - 2.0 * RADIUS),
             ))

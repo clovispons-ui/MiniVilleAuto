@@ -4,6 +4,7 @@ pub mod body;
 pub(crate) mod catalog;
 pub mod civilian;
 mod control;
+pub(crate) mod doors;
 mod explosion;
 pub mod fleet;
 mod health;
@@ -46,6 +47,7 @@ impl Plugin for VehiclePlugin {
                 (
                     visual::animate_wheels,
                     visual::tilt_hulls,
+                    doors::animate,
                     visual::emit_fx,
                     visual::update_puffs,
                     horn::honk,
@@ -128,9 +130,16 @@ fn car_physics(size: Vec3) -> impl Bundle {
 fn driver_input(
     axes: Res<Axes>,
     keys: Res<ButtonInput<Action>>,
-    mut cars: Query<&mut VehicleInput, With<DrivenBy>>,
+    mut cars: Query<(&mut VehicleInput, Option<&doors::DoorIntent>), With<DrivenBy>>,
 ) {
-    for mut input in &mut cars {
+    for (mut input, door) in &mut cars {
+        if door.is_some_and(|door| door.busy) {
+            *input = VehicleInput {
+                handbrake: true,
+                ..default()
+            };
+            continue;
+        }
         input.throttle = (axes.throttle - axes.brake).clamp(-1.0, 1.0);
         input.steer = axes.steer;
         input.handbrake = keys.pressed(Action::Handbrake);

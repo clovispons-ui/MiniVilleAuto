@@ -13,11 +13,12 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use super::body::details::build_car;
-use super::body::loft::{BodyMesh, Slot};
+use super::body::loft::{BodyMesh, Door, Slot};
 use super::body::mesh::append;
 use super::body::spec::{BodySpec, KINDS};
 use super::body::wheel::{WheelMount, wheel_mounts};
 use super::catalog;
+use super::doors::DoorPivot;
 use super::lamps::{self, LampPoints};
 use super::visual::{CarScene, Rig, Wheel};
 use crate::core::VehicleKind;
@@ -149,8 +150,15 @@ struct Kind {
     body: [Vec<(Part, Handle<Mesh>)>; 3],
     /// Roues du niveau détaillé : (indice du matériau, maillage) du pneu, de la jante, du frein.
     wheel: Vec<(usize, Handle<Mesh>)>,
+    doors: Vec<DoorMeshes>,
     mounts: [WheelMount; 4],
     lamps: LampPoints,
+}
+
+struct DoorMeshes {
+    side: f32,
+    hinge: [f32; 3],
+    parts: Vec<(Slot, Handle<Mesh>)>,
 }
 
 /// Une pièce de la coque. Aux niveaux simple et moyen, tout ce qui n'est ni peinture, ni vitre,
@@ -212,17 +220,25 @@ pub(super) struct SceneInfo {
 }
 
 /// Maillages d'un type à un niveau : coque (portes fondues) et roue.
-fn build_level(spec: &BodySpec, lvl: usize) -> (BodyMesh, super::body::wheel::WheelMesh) {
+fn build_level(
+    spec: &BodySpec,
+    lvl: usize,
+) -> (BodyMesh, super::body::wheel::WheelMesh, Vec<Door>) {
     let car = build_car(spec, lvl);
     let mut body = car.body;
+    let mut doors = Vec::new();
     for door in car.doors {
-        for (slot, data) in door.mesh.into_parts() {
-            if !data.is_empty() {
-                append(&mut body[slot], &data, Mat4::IDENTITY, None);
+        if lvl == 2 {
+            doors.push(door);
+        } else {
+            for (slot, data) in door.mesh.into_parts() {
+                if !data.is_empty() {
+                    append(&mut body[slot], &data, Mat4::IDENTITY, None);
+                }
             }
         }
     }
-    (body, car.wheel)
+    (body, car.wheel, doors)
 }
 
 /// Fond `parts` en un seul maillage ; chaque emplacement est teinté de la couleur de son
@@ -240,13 +256,14 @@ fn merge_tinted(parts: impl Iterator<Item = (Slot, MeshData)>) -> MeshData {
 fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
     let mut body: [Vec<(Part, Handle<Mesh>)>; 3] = Default::default();
     let mut wheel = Vec::new();
+    let mut doors = Vec::new();
     let mut lamps = LampPoints::default();
     let mounts = wheel_mounts(&spec);
     let tyre = Color::srgb(0.03, 0.03, 0.03);
     let rim = Color::srgb(0.7, 0.72, 0.75);
     let brake = Color::srgb(0.25, 0.25, 0.27);
     for (lvl, parts) in body.iter_mut().enumerate() {
-        let (b, w) = build_level(&spec, lvl);
+        let (b, w, door_data) = build_level(&spec, lvl);
         if lvl == 1 {
             lamps = lamps::from_body(&b, &spec);
         }
@@ -256,6 +273,20 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
             }
         };
         if lvl == 2 {
+            for door in door_data {
+                let parts = door
+                    .mesh
+                    .into_parts()
+                    .into_iter()
+                    .filter(|(_, data)| !data.is_empty())
+                    .map(|(slot, data)| (slot, meshes.add(to_mesh(data))))
+                    .collect();
+                doors.push(DoorMeshes {
+                    side: door.side,
+                    hinge: door.hinge,
+                    parts,
+                });
+            }
             for (slot, data) in b.into_parts() {
                 add(Part::Slot(slot), data);
             }
@@ -290,6 +321,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
         spec,
         body,
         wheel,
+        doors,
         mounts,
         lamps,
     }
@@ -516,6 +548,42 @@ impl Fleet {
         commands.entity(root).add_child(set);
         commands.entity(set).with_children(|scene| {
             self.spawn_parts(scene, kind, 2, info);
+            for door in &kind.doors {
+                let hinge = Vec3::from(door.hinge);
+                scene
+                    .spawn((
+                        Name::new("Porte"),
+                        DoorPivot {
+                            car,
+                            side: door.side,
+                        },
+                        Transform::from_translation(hinge),
+                        Visibility::default(),
+                    ))
+                    .with_children(|pivot| {
+                        for (slot, mesh) in &door.parts {
+                            let material = match slot {
+                                Slot::Paint => info.paint.clone(),
+                                Slot::SirenRed => self.siren_red.clone(),
+                                Slot::SirenBlue => self.siren_blue.clone(),
+                                slot => self.slots[*slot as usize].clone(),
+                            };
+                            let mut part = pivot.spawn((
+                                Mesh3d(mesh.clone()),
+                                MeshMaterial3d(material),
+                                Transform::from_translation(-hinge),
+                                range(2),
+                            ));
+                            if *slot == Slot::Paint {
+                                if info.paintable {
+                                    part.insert(PaintPart);
+                                }
+                            } else {
+                                part.insert(NotShadowCaster);
+                            }
+                        }
+                    });
+            }
             for (i, mount) in kind.mounts.iter().enumerate() {
                 let rest = if mount.flip {
                     Quat::from_rotation_y(std::f32::consts::PI)

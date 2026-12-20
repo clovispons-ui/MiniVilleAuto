@@ -81,7 +81,7 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P71 | Arsenal v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P72 | Particules v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P73 | Conduite v3 | mergé (20/12/2026) — aucun test/build/clippy/jeu/banc lancé à la demande de l'humain |
-| P74 | Monter en voiture, mis en scène | à faire |
+| P74 | Monter en voiture, mis en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P75 | HUD v2 | à faire |
 | P76 | Mort et arrestation mises en scène | à faire |
 | P77 | Titre, pause et chargement | à faire |
@@ -89,7 +89,7 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P79 | Audio v2 | à faire |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 73/80 (Avancement — projet : 91 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) en cours. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 74/80 (Avancement — projet : 92,5 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) suit. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 **M1 atteint (15/12/2026)** : tranche verticale jouable (joueur à pied, voiture, rue de la bastide, ≥ 30 fps mesurés : ≈ 60 fps en `--release`). Le parcours complet à la main reste « à valider par l'humain » (voir P07).
 
@@ -2273,3 +2273,16 @@ Branche `p73-conduite-v3`, mergée sur `main` en fast-forward.
 
 ### Limites et validation
 - À la demande de l'humain, aucun cargo check, build, clippy, test, banc ou lancement du jeu n'a été exécuté. Seul `cargo fmt --all` a été lancé; la maniabilité, la poursuite et le son restent à valider par l'humain.
+
+## P74 — Monter en voiture, mis en scène
+
+Branche `p74-entree-voiture`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Machine à états** (`player/entry.rs`, `player/mod.rs`) : approche, ouverture, installation, fermeture en 2,65 s. Un nouvel appui accélère la séquence; la sortie suit les mêmes étapes, après vérification de la place et de la vitesse.
+- **Portes** (`vehicle/doors.rs`, `vehicle/fleet.rs`, `vehicle/mod.rs`) : les pièces de porte du niveau détaillé restent séparées, pivotent sur la charnière de P59, et se referment à la fin de la séquence. La voiture est freinée pendant la sortie.
+- **Car-jacking** (`traffic/mod.rs`, `npc/mod.rs`) : la voiture du trafic est volée au début de la scène, le crime `CarJack` existant est réutilisé et un conducteur animé apparaît côté conducteur avant de fuir.
+- **Tests ajoutés, non exécutés** : transitions normales (2,6–2,9 s) et raccourcissement au nouvel appui; le test de montée/sortie existant suit désormais la durée de la séquence.
+
+### Limites et validation
+- À la demande de l'humain, aucun cargo check, build, clippy, test ni lancement du jeu n'a été exécuté. Seul `cargo fmt --all` a été lancé; portes, apparition du conducteur et déplacement restent à valider par l'humain.
