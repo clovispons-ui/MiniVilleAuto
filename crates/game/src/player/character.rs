@@ -6,6 +6,10 @@ pub(crate) const MALE_MODEL: &str = "models/characters/male/Superhero_Male_FullB
 pub(crate) const FEMALE_MODEL: &str = "models/characters/female/Superhero_Female_FullBody.gltf";
 const ANIMATION_MODEL: &str = "models/characters/UAL1_Standard.glb";
 
+/// Demi-tour autour de Y à appliquer au modèle : les personnages glTF regardent vers +Z,
+/// alors que le jeu (comme Bevy) prend -Z comme avant. Sans lui, ils marchent à reculons.
+pub(crate) const MODEL_FACING: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
+
 #[derive(Resource, Clone)]
 pub(crate) struct CharacterLibrary {
     pub(crate) male: Handle<WorldAsset>,
@@ -148,5 +152,17 @@ pub(crate) fn load_scene(female: bool, library: &CharacterLibrary) -> Handle<Wor
         library.female.clone()
     } else {
         library.male.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_facing_turns_gltf_front_to_game_front() {
+        // L'avant du glTF (+Z) doit devenir l'avant du jeu (-Z), sans toucher au haut.
+        assert!((MODEL_FACING * Vec3::Z).distance(Vec3::NEG_Z) < 1e-6);
+        assert!((MODEL_FACING * Vec3::Y).distance(Vec3::Y) < 1e-6);
     }
 }

@@ -392,7 +392,8 @@ fn spawn_ped_visual(
             .spawn((
                 Name::new("Modèle de piéton"),
                 WorldAssetRoot(character::load_scene(female, characters)),
-                Transform::from_scale(Vec3::new(width_scale, height_scale, width_scale)),
+                Transform::from_scale(Vec3::new(width_scale, height_scale, width_scale))
+                    .with_rotation(character::MODEL_FACING),
                 ChildOf(owner),
             ))
             .id();
@@ -1040,7 +1041,9 @@ fn orient_ped_visuals(peds: Query<(&Ped, &PedVisual)>, mut transforms: Query<&mu
             continue;
         };
         transform.rotation =
-            Quat::from_rotation_z(ped.lean) * Quat::from_rotation_x(ped.fall_pitch);
+            Quat::from_rotation_z(ped.lean)
+                * Quat::from_rotation_x(ped.fall_pitch)
+                * character::MODEL_FACING;
     }
 }
 

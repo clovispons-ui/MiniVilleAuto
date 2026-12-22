@@ -474,7 +474,7 @@ fn spawn_player(
 /// Modèle posé au bas du collider ; son avant tourne avec `yaw` (lacet 0 = -Z, comme la caméra).
 fn model_transform(yaw: f32) -> Transform {
     Transform::from_xyz(0.0, -HEIGHT / 2.0, 0.0)
-        .with_rotation(Quat::from_rotation_y(yaw))
+        .with_rotation(Quat::from_rotation_y(yaw) * character::MODEL_FACING)
         .with_scale(Vec3::splat(MODEL_SCALE))
 }
 
@@ -482,6 +482,7 @@ fn body_rotation(yaw: f32, lean: f32, recoil: f32, recoil_side: f32, fall: Vec2)
     Quat::from_rotation_y(yaw)
         * Quat::from_rotation_z(lean + recoil_side * recoil * 0.12 + fall.x)
         * Quat::from_rotation_x(-recoil * 0.16 + fall.y)
+        * character::MODEL_FACING
 }
 
 /// Scène chargée : le fichier de personnage contient un rig, mais pas de clips intégrés.
@@ -979,6 +980,7 @@ fn advance_vehicle_transition(
                     commands.entity(model).insert((
                         ChildOf(active.vehicle),
                         Transform::from_translation(DRIVER_SEAT)
+                            .with_rotation(character::MODEL_FACING)
                             .with_scale(Vec3::splat(DRIVER_SCALE)),
                     ));
                 }
@@ -1035,7 +1037,9 @@ fn on_enter_request(
     commands.entity(*player).insert(RigidBodyDisabled);
     commands.entity(*model).insert((
         ChildOf(request.vehicle),
-        Transform::from_translation(DRIVER_SEAT).with_scale(Vec3::splat(DRIVER_SCALE)),
+        Transform::from_translation(DRIVER_SEAT)
+            .with_rotation(character::MODEL_FACING)
+            .with_scale(Vec3::splat(DRIVER_SCALE)),
     ));
     next.set(PlayerMode::Driving);
 }

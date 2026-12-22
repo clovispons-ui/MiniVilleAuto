@@ -312,7 +312,8 @@ fn officer_ai(
         let to = target - pos;
         let dist = to.length();
         let dir = to.normalize_or(Vec2::NEG_Y);
-        tf.look_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y);
+        // Le modèle glTF regarde vers +Z : on vise donc avec l'arrière (-Z) opposé à la cible.
+        tf.look_to(Vec3::new(-dir.x, 0.0, -dir.y), Vec3::Y);
         let eye = tf.translation + Vec3::Y * EYE;
         let sees = inside.0.is_none() && dist <= FIRE_RANGE && line_clear(&spatial, eye, target3);
 
