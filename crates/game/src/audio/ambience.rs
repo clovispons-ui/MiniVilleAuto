@@ -18,6 +18,7 @@ const RAIN_VOLUME: f32 = 0.40;
 const INSIDE_CAR: f32 = 0.55;
 /// Rapidité du lissage des volumes (1/s) : un changement d'heure ou de météo ne claque pas.
 const SMOOTHING: f32 = 1.5;
+const DRIFT_AMOUNT: f32 = 0.035;
 
 /// Les trois boucles et leur volume courant.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,12 +97,22 @@ fn set_levels(
             Bed::Night => (night, NIGHT_VOLUME),
             Bed::Rain => (rain, RAIN_VOLUME),
         };
-        let target = if playing { target * inside } else { 0.0 };
+        let target = if playing {
+            target * inside * ambience_drift(time.elapsed_secs())
+        } else {
+            0.0
+        };
         level.0 += (target - level.0) * k;
         sink.set_volume(Volume::Linear(
             base * level.0 * settings.master.clamp(0.0, 1.0) * cinematic.0.audio_gain(),
         ));
     }
+}
+
+fn ambience_drift(seconds: f32) -> f32 {
+    (1.0 + DRIFT_AMOUNT * (seconds * 0.13).sin()
+        + DRIFT_AMOUNT * 0.45 * (seconds * 0.047 + 1.7).sin())
+    .clamp(1.0 - DRIFT_AMOUNT * 1.45, 1.0 + DRIFT_AMOUNT * 1.45)
 }
 
 #[cfg(test)]
@@ -141,5 +152,13 @@ mod tests {
         assert_eq!(r1, 1.0);
         assert!(d1 < d0);
         assert_eq!(mix(12.0, 7.0), mix(12.0, 1.0), "borné");
+    }
+
+    #[test]
+    fn ambience_drift_stays_subtle_and_varies_over_time() {
+        let start = ambience_drift(0.0);
+        assert!((0.94..=1.06).contains(&start));
+        assert!((0.94..=1.06).contains(&ambience_drift(37.0)));
+        assert_ne!(start, ambience_drift(37.0));
     }
 }

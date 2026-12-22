@@ -1,4 +1,5 @@
 //! MiniVilleAuto : point d'entrée du jeu.
+#![allow(clippy::too_many_arguments, clippy::type_complexity)] // usuel avec Bevy : les systèmes ont beaucoup de paramètres.
 
 mod audio;
 mod city;

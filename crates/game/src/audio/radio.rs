@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use super::AudioSettings;
 use crate::combat::LifeCinematic;
-use crate::core::{AppState, GameRng, GameSet, PlayerMode};
+use crate::core::{AppState, GameRng, GameSet, PlayerMode, WantedLevel};
 use crate::input::Action;
 
 const RADIO_VOLUME: f32 = 0.4;
@@ -201,6 +201,7 @@ fn play(
     state: Res<State<AppState>>,
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
+    wanted: Res<WantedLevel>,
     mut rng: ResMut<GameRng>,
     mut radio: ResMut<Radio>,
     mut players: Query<(Entity, &RadioPlayer, Option<&mut AudioSink>)>,
@@ -213,7 +214,8 @@ fn play(
         }
         return;
     };
-    let level = RADIO_VOLUME * settings.master.clamp(0.0, 1.0) * cinematic.0.audio_gain();
+    let duck = if wanted.stars > 0 { 0.32 } else { 1.0 };
+    let level = RADIO_VOLUME * settings.master.clamp(0.0, 1.0) * cinematic.0.audio_gain() * duck;
     if let Ok((_, player, sink)) = players.single_mut() {
         if let Some(mut sink) = sink {
             sink.set_volume(Volume::Linear(level * player.gain));
@@ -318,6 +320,8 @@ mod tests {
             .init_resource::<ButtonInput<Action>>()
             .init_resource::<AudioSettings>()
             .init_resource::<Radio>()
+            .init_resource::<WantedLevel>()
+            .init_resource::<crate::combat::LifeCinematic>()
             .add_systems(Update, (tune, play, banner_fade).chain());
         let count = |app: &mut App| {
             let w = app.world_mut();

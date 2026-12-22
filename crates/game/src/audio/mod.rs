@@ -10,8 +10,12 @@
 //!   recalculent donc leur volume à chaque image avec [`AudioSettings::master`].
 
 mod ambience;
+mod chase;
+mod echo;
 mod foley;
+mod police_radio;
 mod radio;
+mod voices;
 
 use avian3d::prelude::{Collisions, ComputedMass, LinearVelocity};
 use bevy::audio::{AudioSinkPlayback, SpatialAudioSink, SpatialScale, Volume};
@@ -103,8 +107,12 @@ impl Plugin for SoundPlugin {
             .register_type::<AudioSettings>()
             .add_plugins((
                 ambience::AmbiencePlugin,
+                chase::ChasePlugin,
+                echo::EchoPlugin,
                 foley::FoleyPlugin,
+                police_radio::PoliceRadioPlugin,
                 radio::RadioPlugin,
+                voices::VoiceBudgetPlugin,
             ))
             .add_systems(Startup, setup)
             .add_systems(
@@ -178,12 +186,30 @@ fn add_sirens(
 fn siren_volume(
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
-    mut sirens: Query<&mut SpatialAudioSink, With<Siren>>,
+    camera: Single<&Transform, With<Camera3d>>,
+    police: Query<(&Transform, &LinearVelocity), With<Police>>,
+    mut sirens: Query<(&ChildOf, &mut SpatialAudioSink), With<Siren>>,
 ) {
     let n = sirens.iter().count().max(1) as f32;
-    for mut sink in &mut sirens {
+    for (parent, mut sink) in &mut sirens {
         sink.set_volume(settings.volume(SIRENS_TOTAL_VOLUME / n * cinematic.0.audio_gain()));
+        if let Ok((transform, velocity)) = police.get(parent.parent()) {
+            let toward_listener = camera.translation - transform.translation;
+            sink.set_speed(doppler_ratio(
+                velocity.0,
+                toward_listener.normalize_or_zero(),
+            ));
+        }
     }
+}
+
+const SPEED_OF_SOUND: f32 = 343.0;
+const DOPPLER_SPEED_RANGE: (f32, f32) = (0.88, 1.12);
+
+fn doppler_ratio(source_velocity: Vec3, toward_listener: Vec3) -> f32 {
+    let radial_speed = source_velocity.dot(toward_listener);
+    (SPEED_OF_SOUND / (SPEED_OF_SOUND - radial_speed))
+        .clamp(DOPPLER_SPEED_RANGE.0, DOPPLER_SPEED_RANGE.1)
 }
 
 /// Rapport virtuel (1 à 5) à partir de la vitesse maximale du modèle.

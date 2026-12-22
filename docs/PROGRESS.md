@@ -86,10 +86,10 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P76 | Mort et arrestation mises en scène | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P77 | Titre, pause et chargement | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P78 | Trafic, piétons et police v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
-| P79 | Audio v2 | à faire |
+| P79 | Audio v2 | mergé (22/12/2026) — build, clippy sur audio, 18 tests audio OK ; écoute en jeu à valider |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
 
-Prompts mergés sur `main` : 78/80 (Avancement — projet : 98 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) suit. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 79/80 (Avancement — projet : 99 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) terminé. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 ### P78 — Trafic, piétons et police v2
 
@@ -2333,3 +2333,19 @@ Branche `p77-titre-pause-loading`, mergée sur `main` en fast-forward.
 ### Limites et validation
 - À la demande de l'humain, aucun cargo check, build, clippy, test ni lancement du jeu n'a été exécuté. Seuls `cargo fmt --all` et `git diff --check` ont été lancés; la compilation et le rendu restent à valider par l'humain.
 - La chauffe des shaders dure 1,5 s et ne vérifie pas individuellement l'état de toutes les pipelines; l'absence d'à-coup au premier phare reste à confirmer en jeu.
+
+## P79 — Audio v2
+
+Branche `p79-audio-v2`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Échos de tirs** (`audio/echo.rs`) : 8 rayons horizontaux vers les façades; la plus proche donne un retard de 83 à 470 ms et deux copies atténuées du son de tir, spatialisées à la position du tir (pas d'effet natif dans bevy_audio 0.20.1).
+- **Musique de poursuite** (`audio/chase.rs`) : boucle `music/signal.ogg` dont le gain monte avec les étoiles (0,28 / 0,62 / 1,0), fondu entrant/sortant; la radio de voiture baisse à 32 % pendant la recherche.
+- **Ambiance qui dérive** (`audio/ambience.rs`), **klaxons** espacés de 14 à 38 s (`audio/foley.rs`), **radio de police** près des voitures arrêtées (`audio/police_radio.rs`, 55 m, signal `car_alarm.ogg` accéléré).
+- **Sirènes** : effet Doppler borné à 0,88–1,12 (`audio/mod.rs`, `doppler_ratio`).
+- **Limite de 28 voix** (`audio/voices.rs`) : les plus lointaines sont mises en pause (fonction pure `nearest_voice_indices`, testée).
+- Clippy : `too_many_arguments` et `type_complexity` autorisés au niveau du crate (usuel avec Bevy); test radio réparé (ressources manquantes).
+
+### Limites
+- Aucune piste CC0 supplémentaire n'a été téléchargée (règle du prompt) : la « couche » de poursuite est une seule piste modulée par le gain. Stems séparés par niveau d'étoiles : à choisir et télécharger par l'humain, à placer dans `assets/music/chase/`.
+- La réverbération de rue se limite aux échos de tir; le son de la police radio réutilise un son existant. L'écoute reste à valider en jeu.

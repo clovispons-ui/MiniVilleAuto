@@ -17,6 +17,7 @@ const STEP_INTERVAL: (f32, f32) = (0.25, 0.6);
 /// Au plus ce nombre de klaxons en même temps, et portée au-delà de laquelle on ne les joue pas (m).
 const MAX_HONKS: usize = 2;
 const HONK_RANGE: f32 = 130.0;
+const HONK_INTERVAL: (f32, f32) = (14.0, 38.0);
 
 /// Intervalle entre deux pas pour une vitesse donnée : plus on va vite, plus ils se rapprochent.
 pub fn step_interval(speed: f32) -> f32 {
@@ -88,20 +89,25 @@ fn footsteps(
 /// Klaxon d'une voiture du trafic, spatialisé là où elle se trouve.
 fn honks(
     mut commands: Commands,
+    time: Res<Time>,
     mut requests: MessageReader<Honk>,
     settings: Res<AudioSettings>,
     foley: Res<Foley>,
     mut rng: ResMut<GameRng>,
     cam: Query<&Transform, With<Camera3d>>,
     playing: Query<(), With<HonkSound>>,
+    mut next_honk: Local<f32>,
 ) {
+    *next_honk = (*next_honk - time.delta_secs()).max(0.0);
     let me = cam.single().map(|c| c.translation).ok();
     let mut busy = playing.iter().count();
     for Honk(pos) in requests.read() {
-        if busy >= MAX_HONKS || me.is_none_or(|m| m.distance(*pos) > HONK_RANGE) {
+        if *next_honk > 0.0 || busy >= MAX_HONKS || me.is_none_or(|m| m.distance(*pos) > HONK_RANGE)
+        {
             continue;
         }
         busy += 1;
+        *next_honk = HONK_INTERVAL.0 + (HONK_INTERVAL.1 - HONK_INTERVAL.0) * rng.next_f32();
         commands.spawn((
             HonkSound,
             AudioPlayer::new(foley.honk.clone()),
