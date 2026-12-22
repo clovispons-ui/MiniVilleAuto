@@ -74,8 +74,8 @@ pub(super) fn choice(info: &PhoneInfo, digit: u8) -> Option<Choice> {
 }
 
 #[derive(Resource, Default)]
-struct Phone {
-    open: bool,
+pub(crate) struct Phone {
+    pub(crate) open: bool,
 }
 
 #[derive(Component)]
@@ -132,7 +132,7 @@ const DIGITS: [(Action, u8); 5] = [
 ];
 
 /// P ouvre ou ferme ; un chiffre valide fait son effet puis referme.
-fn use_phone(
+pub(crate) fn use_phone(
     keys: Res<ButtonInput<Action>>,
     inside: Res<Inside>,
     cutscene: Res<Cutscene>,

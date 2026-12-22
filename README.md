@@ -77,18 +77,20 @@ Les étapes complètes (zone, banc de mesure, planques, missions à réécrire) 
 | Se replacer sur la route si bloqué | U (R est réservée au rechargement, P71) |
 | Caméra | souris (clic dans la fenêtre pour capturer le curseur) |
 | Frapper (poing) / coup de pied | F ou clic gauche / X |
-| Choisir une arme | 1 à 8 (0 : mains nues), molette ou Q (roue ralentie) |
+| Choisir une arme | 1 à 8 (0 : mains nues), molette, ou roue ralentie : A en AZERTY, Q en QWERTY (touche tenue) |
 | Viser / tirer | clic droit / clic gauche |
 | Recharger | R |
 | Trousse de soins / vivre (à pied) | H / J |
 | Ranger ou sortir une voiture (garage d'une planque) | G |
-| Radio (en voiture) | Q |
+| Radio (en voiture) | A en AZERTY, Q en QWERTY |
 | Téléphone : mission, course, livraison, taxi | P puis 1 à 5 |
 | Carte entière | M |
 | Pause | Échap |
 | Panneau d'appairage de la manette téléphone | K |
 | Compteur d'images par seconde | F3 |
 | Passer une scène de mission | E ou Espace |
+
+Une nouvelle partie commence avec un pistolet chargé (touche 1) et un couteau (touche 4). Les autres armes et les munitions s'achètent à l'armurerie ; une arme pas encore achetée affiche « à acheter à l'armurerie ».
 
 Dans les menus : flèches ou ZQSD pour choisir, Entrée pour valider, gauche/droite pour régler une option, Échap pour revenir. La souris marche aussi (survol et clic).
 

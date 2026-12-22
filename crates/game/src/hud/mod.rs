@@ -10,7 +10,7 @@ mod hints;
 mod menu;
 pub(crate) mod minimap;
 mod pairing;
-mod phone;
+pub(crate) mod phone;
 mod session;
 mod settings;
 mod stars;

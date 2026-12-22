@@ -72,7 +72,22 @@ impl Default for Gear {
     }
 }
 
+/// Armes données au début d'une nouvelle partie (indices dans `WEAPONS`) : pistolet et couteau.
+/// L'argent de départ est nul : sans elles, aucune arme avant le premier achat à l'armurerie.
+const STARTER_WEAPONS: [usize; 2] = [0, 3];
+
 impl Gear {
+    /// Équipement d'une nouvelle partie : pistolet chargé avec ses munitions de départ, couteau.
+    pub fn new_game() -> Gear {
+        let mut gear = Gear::default();
+        for i in STARTER_WEAPONS {
+            gear.arms |= 1 << i;
+            gear.ammo[i] = WEAPONS[i].start_ammo.min(MAX_AMMO);
+            gear.loaded[i] = WEAPONS[i].start_ammo.min(WEAPONS[i].magazine_size);
+        }
+        gear
+    }
+
     /// Remet des valeurs lisibles : bornes, tenue 0 possédée, tenue portée possédée.
     pub fn sanitized(mut self) -> Gear {
         self.medkits = self.medkits.min(MAX_ITEMS);
@@ -224,6 +239,16 @@ mod tests {
         }
         .sanitized();
         assert_eq!(not_owned.outfit, 0, "on ne porte pas ce qu'on n'a pas");
+    }
+
+    #[test]
+    fn a_new_game_starts_with_a_loaded_pistol_and_a_knife() {
+        let g = Gear::new_game();
+        assert_eq!(WEAPONS[0].name, "Pistolet");
+        assert_eq!(WEAPONS[3].name, "Couteau");
+        assert!(g.owns_weapon(0) && g.owns_weapon(3) && !g.owns_weapon(1));
+        assert!(g.loaded[0] > 0 && g.loaded[0] <= g.ammo[0]);
+        assert_eq!(g.sanitized(), g, "déjà dans les bornes");
     }
 
     /// Identifiant et prix de la planque `i` du profil de ville (aucun nom en dur dans les tests).

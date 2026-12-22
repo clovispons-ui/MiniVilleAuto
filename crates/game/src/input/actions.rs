@@ -312,6 +312,11 @@ pub const TABLE: &[Binding] = &[
     ),
 ];
 
+/// Touches lues par leur lettre (selon la disposition du clavier) en plus de leur position
+/// physique : en AZERTY, la touche M n'est pas à la place du M QWERTY. Les lettres de ZQSD/WASD
+/// restent physiques, sinon elles se marcheraient dessus entre les deux dispositions.
+pub const LETTERS: [(Action, &str); 1] = [(Action::Map, "m")];
+
 /// Affichage concis de la liaison d'une action pour le dernier appareil utilisé.
 pub fn binding_hint(action: Action, device: LastDevice) -> Option<&'static str> {
     let binding = TABLE.iter().find(|row| row.action == action)?;

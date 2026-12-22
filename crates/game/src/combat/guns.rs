@@ -128,6 +128,8 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             (select_weapon, start_reload)
                 .chain()
+                // le téléphone ouvert garde les chiffres pour lui (il se referme après)
+                .before(crate::hud::phone::use_phone)
                 .in_set(GameSet::Input)
                 .run_if(in_state(AppState::Playing)),
         )
@@ -284,6 +286,8 @@ fn select_weapon(
     mut equipped: ResMut<Equipped>,
     mut wheel: ResMut<WeaponWheel>,
     mut virtual_time: ResMut<Time<Virtual>>,
+    mut notices: MessageWriter<crate::input::feedback::Notice>,
+    phone: Option<Res<crate::hud::phone::Phone>>,
 ) {
     let can_open = *mode.get() == PlayerMode::OnFoot && inside.0.is_none();
     if !can_open {
@@ -326,7 +330,21 @@ fn select_weapon(
     }
 
     virtual_time.set_relative_speed(1.0);
-    for (slot, action) in slot_actions().into_iter().enumerate() {
+    let phone_open = phone.is_some_and(|p| p.open);
+    for (slot, action) in slot_actions()
+        .into_iter()
+        .enumerate()
+        .filter(|_| !phone_open)
+    {
+        if keys.just_pressed(action)
+            && let Some(i) = weapon_for_slot(slot)
+            && !gear.owns_weapon(i)
+        {
+            notices.write(crate::input::feedback::Notice(format!(
+                "{} : à acheter à l'armurerie",
+                WEAPONS[i].name
+            )));
+        }
         if keys.just_pressed(action) && slot_is_owned(slot, &gear) {
             let selected = weapon_for_slot(slot);
             equipped.0 = if equipped.0 == selected {

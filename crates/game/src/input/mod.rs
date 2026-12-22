@@ -15,7 +15,8 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 
 pub use actions::{Action, Context};
-use actions::{Binding, TABLE};
+use actions::{Binding, LETTERS, TABLE};
+use bevy::input::keyboard::Key;
 use rules::{key_axis, merge_move};
 
 use crate::core::PlayerMode;
@@ -113,6 +114,7 @@ fn binding_down(
 fn read_devices(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    letters: Res<ButtonInput<Key>>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     wheel: Res<AccumulatedMouseScroll>,
@@ -162,6 +164,14 @@ fn read_devices(
         .map(|row| row.action)
         .collect();
     now.extend(phone.buttons.iter().copied());
+    for (action, letter) in LETTERS {
+        if letters
+            .get_pressed()
+            .any(|k| matches!(k, Key::Character(c) if c.eq_ignore_ascii_case(letter)))
+        {
+            now.insert(action);
+        }
+    }
     let [up, down, left, right] = rules::stick_arrows(stick);
     for (on, action) in [
         (up, Action::MoveUp),
@@ -244,6 +254,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, StatesPlugin))
             .init_state::<PlayerMode>()
             .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Key>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AccumulatedMouseMotion>()
             .init_resource::<AccumulatedMouseScroll>()
@@ -289,6 +300,17 @@ mod tests {
             app.world()
                 .resource::<ButtonInput<Action>>()
                 .just_released(Action::Fire)
+        );
+
+        // AZERTY : la lettre M (touche physique « ; » en QWERTY) ouvre aussi la carte.
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .press(Key::Character("m".into()));
+        app.update();
+        assert!(
+            app.world()
+                .resource::<ButtonInput<Action>>()
+                .just_pressed(Action::Map)
         );
     }
 }

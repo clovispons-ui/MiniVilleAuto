@@ -123,7 +123,7 @@ fn start_session(
         StartMode::New => {
             money.0 = 0;
             *estate = Estate::default();
-            *gear = Gear::default();
+            *gear = Gear::new_game();
         }
         StartMode::Continue(save) => {
             money.0 = save.money;
@@ -457,6 +457,6 @@ mod tests {
         assert_eq!(app.world().resource::<Money>().0, 0);
         assert!(app.world().resource::<Tracker>().resume.is_none());
         assert_eq!(*app.world().resource::<Estate>(), Estate::default());
-        assert_eq!(*app.world().resource::<Gear>(), Gear::default());
+        assert_eq!(*app.world().resource::<Gear>(), Gear::new_game());
     }
 }
