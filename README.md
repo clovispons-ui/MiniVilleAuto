@@ -136,7 +136,7 @@ Ensuite, à chaque partie :
 
 | Mode | Ce qu'on a sous les doigts |
 |---|---|
-| À pied | joystick flottant à gauche (très loin de l'anneau : courir), glisser à droite pour regarder, Tir (glisser dessus vise aussi), Viser, Frapper, Monter, Soins, « Arme suivante » |
+| À pied | joystick flottant à gauche (très loin de l'anneau : courir), glisser à droite pour regarder, Tir (glisser dessus vise aussi), Viser, Sauter, Monter, Frapper, Recharger, Soins ; pastille d'arme : un appui passe à la suivante, un appui long ouvre la roue des armes |
 | Voiture | incliner le téléphone comme un volant (zone morte 2,5°, braquage complet à 34, 25 ou 17° selon Calme, Normal, Vif), ou glisser sur le volant dessiné ; Gaz à droite ; Frein (puis marche arrière) et Frein à main à gauche ; Sortir ; Klaxon ; Recentrer |
 | Menu, Titre, Mort | croix, Valider, Retour |
 

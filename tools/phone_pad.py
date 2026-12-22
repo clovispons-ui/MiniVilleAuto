@@ -50,8 +50,8 @@ CONTENT_TYPES = {
 # Noms d'actions acceptés (liste blanche, voir Action::from_name côté jeu).
 BUTTONS = frozenset(
     "move_up move_down move_left move_right sprint interact confirm pause back map phone "
-    "fire aim melee kick medkit snack slot0 slot1 slot2 slot3 slot4 slot5 handbrake horn "
-    "rescue garage radio".split()
+    "fire aim melee kick medkit snack jump reload weapon_wheel slot0 slot1 slot2 slot3 slot4 slot5 "
+    "slot6 slot7 slot8 handbrake horn rescue garage radio".split()
 )
 
 
@@ -86,7 +86,7 @@ def build_packet(data, seq):
 
 
 MODES = frozenset(["title", "menu", "foot", "car", "dead"])
-STATE_INTS = {"hp": 9999, "hpmax": 9999, "stars": 9, "kmh": 999, "ammo": 99999}
+STATE_INTS = {"hp": 9999, "hpmax": 9999, "stars": 9, "kmh": 999, "ammo": 99999, "reserve": 99999}
 STATE_BOOLS = ("exit", "enter")
 STATE_TEXTS = ("weapon", "word")
 

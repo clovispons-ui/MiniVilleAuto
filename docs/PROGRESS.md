@@ -2454,3 +2454,13 @@ P84 coûte donc quelques pour cent ; le bruit de mesure est du même ordre. Le c
 - Une façade à l'ombre est apparue noire une fois au démarrage, avant la correction du chargement. Non reproduit depuis.
 - Les façades sont un style commun : l'Opéra et la Madeleine n'ont pas leur architecture.
 - Les arbres, le mobilier, les voitures et les personnages n'ont pas changé.
+
+## Correctif — manette sur téléphone (22/12/2026)
+
+Branche `fix-manette-telephone`, empilée sur `p84-lumiere-sols-facades`. Demande de l'humain : les boutons se superposaient.
+
+- **Disposition à pied** (`tools/phone/phone.css`) : « Sauter » (P68) recouvrait « Viser » et « Tir ». Les boutons fréquents forment deux rangées en arc autour de Tir : Viser, puis Sauter, Monter et Frapper. Arme, Recharger et Soins sont en haut à droite. Au moins 3 % de la hauteur d'écran entre deux boutons.
+- **Pastille d'arme** : élargie, « Pistolet-mitrailleur » et ses munitions tiennent dedans.
+- **Volant** (`phone.js`) : l'aide n'est plus écrite par-dessus le dessin.
+- **Boutons sans effet** (`tools/phone_pad.py`) : le relais jetait `jump`, `reload`, `weapon_wheel` et `slot6` à `slot8`, absents de sa liste blanche, ainsi que la réserve de munitions. Un test vérifie maintenant que chaque bouton de la page est accepté.
+- **Vérifié** dans Chrome sans écran, sur 9 tailles d'écran de 568×320 à 1024×768, avec encoche simulée et page tournée : aucun chevauchement, aucun texte qui déborde. Pas encore essayé sur un vrai téléphone.

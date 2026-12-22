@@ -245,7 +245,7 @@ lookEl.addEventListener('pointerup', lookEnd); lookEl.addEventListener('pointerc
 // ---- Volant : dessin et glissé de secours ------------------------------------------------------
 const wheel = $('#wheel'), wctx = wheel.getContext('2d');
 function drawWheel() {
-  const w = wheel.width, h = wheel.height, cx = w / 2, cy = h * 0.56, r = h * 0.4;
+  const w = wheel.width, h = wheel.height, cx = w / 2, cy = h * 0.5, r = h * 0.36; // place sous le volant pour l'aide
   const steer = steerNow(), live = S.by === 'tilt' && tilt.live && P.touchSteer === null;
   wctx.clearRect(0, 0, w, h);
   // Horizon : suit l'inclinaison réelle du téléphone.
