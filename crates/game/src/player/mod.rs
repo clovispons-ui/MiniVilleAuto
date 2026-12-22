@@ -826,11 +826,19 @@ fn walk(
     );
 }
 
+/// Point au sol, à `dist` du flanc gauche de la voiture, à hauteur de la portière conducteur.
+fn driver_door_point(car: &Transform, seat: Option<&DriverSeat>, dist: f32) -> Vec3 {
+    let z = seat.unwrap_or(&FALLBACK_SEAT).hip.z;
+    car.translation + car.rotation * Vec3::new(-dist, 0.0, z)
+}
+
 /// E à pied : commence la séquence de montée du véhicule le plus proche, à moins de `ENTER_RANGE`.
+/// On monte toujours par la portière conducteur, à gauche.
 fn request_enter(
     keys: Res<ButtonInput<Action>>,
     player: Single<(Entity, &Transform), With<Player>>,
     cars: Query<(Entity, &Transform, &LinearVelocity, Has<Traffic>), With<Vehicle>>,
+    seats: Query<&DriverSeat>,
     mut transition: ResMut<VehicleTransition>,
     mut carjack: MessageWriter<CarJackRequest>,
     mut commands: Commands,
@@ -844,18 +852,9 @@ fn request_enter(
     let Ok((_, car_transform, _, is_traffic)) = cars.get(vehicle) else {
         return;
     };
-    let from_car = player.1.translation - car_transform.translation;
-    let side = if from_car.dot(*car_transform.left()) >= 0.0 {
-        1.0
-    } else {
-        -1.0
-    };
-    let side_vector = if side > 0.0 {
-        car_transform.left()
-    } else {
-        car_transform.right()
-    };
-    let approach = car_transform.translation + *side_vector * (EXIT_SIDE - 0.3);
+    // côté +1 = gauche, celui du conducteur (voir `vehicle::body::loft::Door`)
+    let side = 1.0;
+    let approach = driver_door_point(car_transform, seats.get(vehicle).ok(), EXIT_SIDE - 0.3);
     transition.active = Some(ActiveTransition {
         vehicle,
         kind: TransitionKind::Enter,
@@ -897,6 +896,7 @@ fn request_exit(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     cars: Query<(Entity, &DrivenBy, &Transform, &LinearVelocity), Without<Player>>,
+    seats: Query<&DriverSeat>,
     player: Single<(Entity, &Transform), With<Player>>,
     spatial: SpatialQuery,
     mut transition: ResMut<VehicleTransition>,
@@ -919,8 +919,10 @@ fn request_exit(
     let filter =
         SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle, GameLayer::Police])
             .with_excluded_entities([car]);
-    for (side_vector, side) in [(tf.left(), 1.0), (tf.right(), -1.0)] {
-        let pos = tf.translation.with_y(HEIGHT / 2.0) + *side_vector * EXIT_SIDE;
+    // portière conducteur (gauche) d'abord ; à droite seulement si un mur bloque la gauche
+    let seat = seats.get(car).ok();
+    for (dist, side) in [(EXIT_SIDE, 1.0), (-EXIT_SIDE, -1.0)] {
+        let pos = driver_door_point(tf, seat, dist).with_y(HEIGHT / 2.0);
         if spatial
             .shape_intersections(&capsule, pos, Quat::IDENTITY, &filter)
             .is_empty()
