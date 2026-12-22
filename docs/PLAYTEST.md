@@ -7,6 +7,7 @@
 | Playtest n°1, fin S6 (M2) | 3 à 5 personnes, dont au moins 1 qui connaît Libourne | 1 session de 12 min chacun (le temps est noté par l'observateur : il n'y a plus de chrono dans le jeu), observation silencieuse, puis 5 questions |
 | Playtest n°2, fin S9 | 3 à 5 **nouvelles** personnes | Même protocole, résultats comparés au n°1, vérification des 3 piliers |
 | S10 | 1 ou 2 personnes | Build finale sur une machine propre : installation, lancement, crash, crédits visibles |
+| Playtest n°4, fin de la phase 3 (P80, v3.0.0) | 4 à 6 personnes, dont au moins 2 qui n'ont jamais vu le jeu, **2 sur Android et 2 sur iPhone** pour la manette téléphone | 20 min de jeu libre (§2 ter) : 10 min au clavier ou à la manette physique, 10 min à la manette téléphone. Mêmes observations (§3, §4 bis) et questions de la §4 ter. Les CSV et les notes alimentent le prompt R4 |
 | Playtest n°3, fin de la phase 2 (P50, v2.0.0) | 3 à 5 personnes, dont au moins 2 qui n'ont jamais vu le jeu | Monde libre : 20 min de jeu libre (§2 bis), mêmes observations et questions complétées (§3 et §4 bis). Les CSV et les notes alimentent le prompt R4 (réglages) |
 
 Mesures tirées des CSV de télémétrie (n°3 : la télémétrie ne relève ni missions ni activités ; elles se notent à la main) : temps avant le premier vol, nombre de poursuites, taux d'évasion, arrestations, livraisons, fps minimum et moyen, blocages (touche U).
@@ -148,3 +149,32 @@ CSV : session_<date>_<heure>.csv
 2. …
 3. …
 ```
+
+## 6. Playtest n°4 (phase 3, v3.0.0)
+
+### Matériel
+- Archive `dist/minivilleauto-3.0.0-linux-x86_64.tar.gz` décompressée sur une machine propre (voir « Préparation »).
+- Un téléphone Android (Chrome) et un iPhone (Safari), sur le même Wi-Fi que le PC. Sur le PC : `sudo apt install qrencode` (facultatif, pour le QR code) et `sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp`, **lancés par l'humain**.
+- Un testeur à la fois ; un deuxième écran ou le téléphone du testeur montrant `K` (panneau d'appairage) n'est pas nécessaire : l'observateur affiche le QR code.
+
+### Déroulé (par testeur, 25 min)
+1. 2 min : l'observateur lance `python3 tools/phone_pad.py` puis le jeu ; le testeur scanne le QR code, accepte le certificat, touche « Commencer », tourne le téléphone en paysage. **Noter le temps jusqu'à « Téléphone connecté »** et les blocages (certificat refusé, iPhone sans inclinaison, page non tournée).
+2. 10 min : jeu libre au clavier ou à la manette physique (consigne §2 ter).
+3. 10 min : jeu libre à la manette téléphone, à pied puis en voiture (inclinaison **et** glissé sur le volant).
+4. 3 min : questions de la §4 ter.
+
+### Consigne lue au testeur (§2 ter)
+> Tu es dans une ville en monde libre, de jour. Fais ce que tu veux : te balader, voler des voitures, entrer dans les boutiques, tirer, fuir la police, suivre l'histoire (les « ! » jaunes). Ensuite tu joueras avec ton téléphone comme manette. Je ne peux plus t'aider une fois que tu as commencé. Pense à voix haute. C'est le jeu qu'on teste, pas toi.
+
+### À observer en plus
+- Manette téléphone : temps d'appairage, retards ressentis, dérive de l'inclinaison (Android et iPhone), vibration (Android seulement), perte de connexion (« Téléphone déconnecté »).
+- Rendu : fps moyen et minimum (colonne `fps` du CSV), moments où la résolution dynamique baisse (ligne de log `Résolution dynamique`), flou visible, scintillement, artefacts.
+- Ville vivante (P78) : le trafic se range-t-il pour la sirène ? la police est-elle équitable ? les parapluies et groupes de piétons sont-ils remarqués ?
+- Son (P79) : l'écho des tirs, la musique de poursuite qui monte avec les étoiles, les sirènes ; rien ne doit couvrir les cris ou la radio.
+- Mise en scène : monter en voiture, mort et arrestation, titre, pause, chargement.
+
+### Questions (§4 ter)
+Notes de 1 à 5 : conduite, tir, manette téléphone, beauté de l'image, ambiance sonore, envie de rejouer. Puis : « Qu'est-ce qui t'a le plus surpris ? », « Qu'est-ce qui t'a le plus agacé ? », « Quel appareil as-tu préféré pour conduire ? ».
+
+### Synthèse et suite
+Remplir le tableau de synthèse du §5 (ajouter les colonnes : appairage (s), plateforme du téléphone, note manette, fps min). Les trois problèmes prioritaires vont au prompt R4 ; l'humain valide les réglages avant que Claude les applique. La version 3.0.0 est déjà publiée sous réserve : les corrections validées partent en 3.0.1.

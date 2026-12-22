@@ -958,13 +958,7 @@ fn fire_weapon(
                         false
                     };
                 let kind = particles::impact_kind(names.get(hit.entity).ok(), vehicle_hit, false);
-                particles::impact(
-                    particle_fx,
-                    kind,
-                    end_point,
-                    Vec3::from(hit.normal),
-                    &mut rng,
-                );
+                particles::impact(particle_fx, kind, end_point, hit.normal, &mut rng);
             } else if end_point.y <= 0.05 {
                 particles::impact(
                     particle_fx,
@@ -1174,7 +1168,7 @@ fn tick_projectiles(
             if projectile.mode == WeaponMode::Rocket {
                 detonations.push((entity, start + dir * hit.distance));
             } else {
-                let normal = Vec3::from(hit.normal).normalize_or_zero();
+                let normal = hit.normal.normalize_or_zero();
                 projectile.velocity = Vec3::from(rules::bounced_velocity(
                     projectile.velocity.to_array(),
                     normal.to_array(),

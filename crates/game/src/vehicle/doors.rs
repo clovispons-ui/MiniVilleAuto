@@ -22,11 +22,10 @@ pub(super) fn animate(
     mut pivots: Query<(&DoorPivot, &mut Transform)>,
 ) {
     for (pivot, mut transform) in &mut pivots {
-        let target = intents
+        let open = intents
             .get(pivot.car)
-            .is_ok_and(|intent| intent.open && intent.side == pivot.side)
-            .then_some(DOOR_ANGLE)
-            .unwrap_or(0.0);
+            .is_ok_and(|intent| intent.open && intent.side == pivot.side);
+        let target = if open { DOOR_ANGLE } else { 0.0 };
         let current = transform.rotation.to_euler(EulerRot::YXZ).0;
         let target = -pivot.side * target;
         let step = DOOR_SPEED * time.delta_secs();

@@ -57,6 +57,7 @@ impl WeaponKind {
         }
     }
 
+    #[cfg(test)]
     pub const fn is_firearm(self) -> bool {
         matches!(
             self,

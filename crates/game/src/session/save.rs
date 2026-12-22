@@ -78,10 +78,7 @@ pub fn parse(text: &str) -> Option<SaveData> {
                 .map_or(0, |n| n.clamp(0.0, 1e9) as u32)
         })
     } else {
-        std::array::from_fn(|i| {
-            let loaded = ammo[i].min(WEAPONS[i].magazine_size);
-            loaded
-        })
+        std::array::from_fn(|i| ammo[i].min(WEAPONS[i].magazine_size))
     };
     let gear = Gear {
         medkits: count("medkits"),

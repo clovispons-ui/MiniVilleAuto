@@ -741,7 +741,7 @@ mod tests {
             for part in model.parts {
                 assert_eq!(part.mesh.positions.len(), part.mesh.normals.len());
                 assert_eq!(part.mesh.positions.len(), part.mesh.colors.len());
-                for indices in part.mesh.indices.chunks_exact(3) {
+                for indices in part.mesh.indices.as_chunks::<3>().0 {
                     let a = part.mesh.positions[indices[0] as usize];
                     let b = part.mesh.positions[indices[1] as usize];
                     let c = part.mesh.positions[indices[2] as usize];

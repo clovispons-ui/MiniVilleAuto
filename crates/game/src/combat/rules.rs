@@ -714,9 +714,12 @@ mod tests {
 
     #[test]
     fn grenade_bounces_away_from_surfaces() {
-        assert_eq!(
-            bounced_velocity([1.0, -2.0, 0.0], [0.0, 1.0, 0.0], GRENADE_RESTITUTION),
-            [1.0, 0.96, 0.0]
+        let bounced = bounced_velocity([1.0, -2.0, 0.0], [0.0, 1.0, 0.0], GRENADE_RESTITUTION);
+        assert!(
+            (bounced[0] - 1.0).abs() < 1e-5
+                && (bounced[1] - 0.96).abs() < 1e-5
+                && bounced[2] == 0.0,
+            "{bounced:?}"
         );
         assert_eq!(
             bounced_velocity([1.0, 2.0, 0.0], [0.0, 1.0, 0.0], GRENADE_RESTITUTION),

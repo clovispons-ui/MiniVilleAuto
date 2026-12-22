@@ -6,6 +6,7 @@ mod bounds;
 #[cfg(feature = "dev")]
 mod debug;
 mod decals;
+mod dynres;
 mod facade;
 mod facade_mat;
 mod geometry;
@@ -126,7 +127,7 @@ impl Plugin for MapPlugin {
                 (horizon::update_lod_cells, horizon::update_relief_visibility)
                     .before(TransformSystems::Propagate),
             )
-            .add_plugins(neon::plugin)
+            .add_plugins((neon::plugin, dynres::DynResPlugin))
             .add_plugins(MaterialPlugin::<RoadMaterial>::default())
             .add_plugins(MaterialPlugin::<FacadeMaterial>::default())
             .add_systems(

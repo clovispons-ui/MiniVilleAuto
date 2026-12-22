@@ -173,14 +173,18 @@ mod tests {
 
     fn world() -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_state::<crate::core::AppState>()
-            .init_asset::<bevy::audio::AudioSource>()
-            .init_asset::<Mesh>()
-            .init_asset::<StandardMaterial>()
-            .add_message::<Damage>()
-            .add_message::<GunShot>()
-            .insert_resource(GameRng(crate::core::XorShift64::new(1)));
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::state::app::StatesPlugin,
+            AssetPlugin::default(),
+        ))
+        .init_state::<crate::core::AppState>()
+        .init_asset::<bevy::audio::AudioSource>()
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .add_message::<Damage>()
+        .add_message::<GunShot>()
+        .insert_resource(GameRng(crate::core::XorShift64::new(1)));
         particles::plugin(&mut app);
         app.add_systems(Update, explode_wrecks);
         app.world_mut()

@@ -440,31 +440,6 @@ pub(crate) fn impact(
             );
         }
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn impacts_are_classified_by_target_surface() {
-            assert!(matches!(
-                impact_kind(Some(&Name::new("vehicle window")), true, false),
-                ParticleKind::Metal
-            ));
-            assert!(matches!(
-                impact_kind(Some(&Name::new("Glass window")), false, false),
-                ParticleKind::Glass
-            ));
-            assert!(matches!(
-                impact_kind(None, false, true),
-                ParticleKind::Asphalt
-            ));
-            assert!(matches!(
-                impact_kind(Some(&Name::new("building chunk")), false, false),
-                ParticleKind::Concrete
-            ));
-        }
-    }
     for _ in 0..count {
         let tangent = random_direction(rng);
         let speed = 1.5 + rng.0.next_f32() * 5.5;
@@ -479,5 +454,30 @@ pub(crate) fn impact(
             gravity,
             drag,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn impacts_are_classified_by_target_surface() {
+        assert!(matches!(
+            impact_kind(Some(&Name::new("vehicle window")), true, false),
+            ParticleKind::Metal
+        ));
+        assert!(matches!(
+            impact_kind(Some(&Name::new("Glass window")), false, false),
+            ParticleKind::Glass
+        ));
+        assert!(matches!(
+            impact_kind(None, false, true),
+            ParticleKind::Asphalt
+        ));
+        assert!(matches!(
+            impact_kind(Some(&Name::new("building chunk")), false, false),
+            ParticleKind::Concrete
+        ));
     }
 }

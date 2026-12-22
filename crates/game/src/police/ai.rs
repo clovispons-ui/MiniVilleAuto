@@ -105,7 +105,9 @@ pub fn aim_point(path: &[Vec2], pos: Vec2, ahead: f32) -> Option<Vec2> {
     for &to in &path[seg + 1..] {
         let len = from.distance(to);
         if len >= left {
-            return Some(from + (to - from) * (left / len));
+            // `len` nul (points doublons du chemin) : 0/0 donnerait NaN et empoisonnerait la voiture.
+            let t = if len > 0.0 { left / len } else { 1.0 };
+            return Some(from + (to - from) * t);
         }
         left -= len;
         from = to;
@@ -287,6 +289,24 @@ mod tests {
         // Avant le début du chemin : on part du premier point.
         let p = aim_point(&l, Vec2::new(-5.0, 0.0), 3.0).expect("chemin non vide");
         assert!(close(p, Vec2::new(3.0, 0.0)), "{p}");
+    }
+
+    #[test]
+    fn aim_point_survives_duplicate_points() {
+        let path = [
+            Vec2::ZERO,
+            Vec2::new(10.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(20.0, 0.0),
+        ];
+        for ahead in [0.0, 10.0, 15.0, 99.0] {
+            for at in [5.0, 10.0] {
+                let p = aim_point(&path, Vec2::new(at, 0.0), ahead).expect("chemin non vide");
+                assert!(p.is_finite(), "ahead={ahead}, pos={at} -> {p}");
+            }
+        }
+        let still = [Vec2::ONE, Vec2::ONE];
+        assert!(aim_point(&still, Vec2::ONE, 0.0).is_some_and(|p| p.is_finite()));
     }
 
     #[test]

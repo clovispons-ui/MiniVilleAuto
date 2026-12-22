@@ -5,7 +5,7 @@ use std::path::Path;
 
 use bevy::math::Vec3;
 
-use super::details::{Car, build_car};
+use super::details::{Car, build_car, driver_seat};
 use super::loft::{BodyMesh, Slot};
 use super::spec::{BodySpec, Equipment, KINDS};
 use crate::map::MeshData;
@@ -292,6 +292,33 @@ fn police_and_taxi_carry_their_equipment_and_the_others_do_not() {
             !car.body[Slot::Paint].colors.is_empty(),
             police,
             "{k}: livrée par couleurs de sommet"
+        );
+    }
+}
+
+#[test]
+fn the_driver_sits_on_the_left_inside_the_cabin() {
+    for (k, s) in all_specs() {
+        let (hip, roof) = driver_seat(&s);
+        eprintln!(
+            "{k}: bassin {hip:?}, toit {roof:.2}, place {:.2}",
+            roof - hip.y
+        );
+        assert!(
+            hip.x > 0.2,
+            "{k}: le conducteur est côté volant (x > 0 dans la fiche)"
+        );
+        assert!(
+            hip.y > s.ground_clearance,
+            "{k}: bassin au-dessus du plancher"
+        );
+        assert!(
+            roof < s.top() && roof - hip.y > 0.47,
+            "{k}: toit {roof} trop bas"
+        );
+        assert!(
+            hip.z > s.b_pillar_z - 0.3 && hip.z < s.cowl_z,
+            "{k}: bassin entre le montant central et le tableau de bord"
         );
     }
 }

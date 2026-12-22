@@ -133,6 +133,40 @@ pub fn playback_rate(speed: f32, clip_speed: f32) -> f32 {
     (speed / clip_speed).clamp(0.5, 2.0)
 }
 
+/// Pose du clip `Driving_Loop` (unités du modèle, pieds à l'origine, avant +Z), mesurée dans
+/// `UAL1_Standard.glb` : bassin, sommet du crâne (articulation de la tête + 0,28) et yeux.
+const DRIVE_PELVIS: Vec3 = Vec3::new(0.0, 0.539, -0.31);
+const DRIVE_HEAD_TOP: f32 = 1.478;
+const DRIVE_EYE: Vec3 = Vec3::new(0.0, 1.29, -0.25);
+/// Jeu laissé entre le crâne et le toit.
+const HEAD_CLEARANCE: f32 = 0.04;
+/// En dessous, le conducteur aurait l'air d'un enfant : on accepte de frôler le toit.
+const MIN_DRIVER_SCALE: f32 = 0.45;
+
+/// Conducteur placé dans la voiture (repère de la voiture, avant -Z).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverFit {
+    /// Origine du modèle (ses pieds), à donner au Transform.
+    pub origin: Vec3,
+    pub scale: f32,
+    /// Yeux, pour la caméra à la première personne.
+    pub eye: Vec3,
+}
+
+/// Pose le bassin du conducteur sur `hip` et réduit sa taille (jusqu'à `max_scale`) pour que sa
+/// tête reste sous `roof`. Le modèle est retourné d'un demi-tour (avant +Z vers -Z).
+pub fn fit_driver(hip: Vec3, roof: f32, max_scale: f32) -> DriverFit {
+    let room = roof - HEAD_CLEARANCE - hip.y;
+    let scale = (room / (DRIVE_HEAD_TOP - DRIVE_PELVIS.y)).clamp(MIN_DRIVER_SCALE, max_scale);
+    let turned = |v: Vec3| Vec3::new(-v.x, v.y, -v.z) * scale;
+    let origin = hip - turned(DRIVE_PELVIS);
+    DriverFit {
+        origin,
+        scale,
+        eye: origin + turned(DRIVE_EYE),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +229,26 @@ mod tests {
         let a = ease_angle(170f32.to_radians(), (-170f32).to_radians(), 5.0, 0.1);
         assert!(a > 170f32.to_radians());
         assert!((ease_angle(1.0, 1.0, 5.0, 0.1) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn driver_head_stays_under_the_roof() {
+        let hip = Vec3::new(-0.37, -0.07, -0.24);
+        for roof in [0.5, 0.63, 1.5] {
+            let fit = fit_driver(hip, roof, 0.72);
+            let pelvis = fit.origin + Vec3::new(0.0, 0.539, 0.31) * fit.scale;
+            assert!(pelvis.distance(hip) < 1e-5, "bassin sur le siège");
+            let head = fit.origin.y + DRIVE_HEAD_TOP * fit.scale;
+            assert!(
+                head <= roof - HEAD_CLEARANCE + 1e-5,
+                "toit {roof} : tête à {head}"
+            );
+            assert!(
+                fit.eye.y < head && fit.eye.z < pelvis.z,
+                "yeux sous le crâne, devant"
+            );
+        }
+        assert_eq!(fit_driver(hip, 9.0, 0.72).scale, 0.72);
     }
 
     #[test]

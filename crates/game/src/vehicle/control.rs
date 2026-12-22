@@ -227,6 +227,7 @@ pub fn assisted_yaw_rate(
 }
 
 /// Nouvelle vitesse latérale : on en retire une fraction à chaque pas.
+#[cfg(test)]
 pub fn step_lateral(vl: f32, handbrake: bool, dt: f32, t: &VehicleTuning) -> f32 {
     let grip = if handbrake { t.grip_handbrake } else { t.grip };
     vl * (1.0 - (grip * dt).min(1.0))
@@ -234,6 +235,7 @@ pub fn step_lateral(vl: f32, handbrake: bool, dt: f32, t: &VehicleTuning) -> f32
 
 /// Vitesse de rotation (rad/s, positive = vers la gauche vu de dessus) pour un braquage `steer`
 /// (positif = droite). Proportionnelle à la vitesse, bornée par `max_yaw_rate` (× frein à main).
+#[cfg(test)]
 pub fn yaw_rate(steer: f32, vf: f32, handbrake: bool, t: &VehicleTuning) -> f32 {
     let speed_factor = (vf / t.steer_ref_speed).clamp(-1.0, 1.0)
         * (1.0 - t.high_speed_steer_loss * (vf.abs() / t.max_speed).min(1.0));

@@ -12,7 +12,7 @@ use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
-use super::body::details::build_car;
+use super::body::details::{build_car, driver_seat};
 use super::body::loft::{BodyMesh, Door, Slot};
 use super::body::mesh::append;
 use super::body::spec::{BodySpec, KINDS};
@@ -153,6 +153,16 @@ struct Kind {
     doors: Vec<DoorMeshes>,
     mounts: [WheelMount; 4],
     lamps: LampPoints,
+    /// Bassin du conducteur et hauteur intérieure du toit (repère de la fiche).
+    driver: (Vec3, f32),
+}
+
+/// Place du conducteur, dans le repère de la voiture (avant -Z, origine au centre du collider) :
+/// bassin posé sur le siège avant gauche, et hauteur intérieure du toit au-dessus.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct DriverSeat {
+    pub hip: Vec3,
+    pub roof: f32,
 }
 
 struct DoorMeshes {
@@ -259,6 +269,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
     let mut doors = Vec::new();
     let mut lamps = LampPoints::default();
     let mounts = wheel_mounts(&spec);
+    let driver = driver_seat(&spec);
     let tyre = Color::srgb(0.03, 0.03, 0.03);
     let rim = Color::srgb(0.7, 0.72, 0.75);
     let brake = Color::srgb(0.25, 0.25, 0.27);
@@ -272,7 +283,6 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
                 let parts = door
                     .mesh
                     .into_parts()
-                    .into_iter()
                     .filter(|(_, data)| !data.is_empty())
                     .map(|(slot, data)| (slot, meshes.add(to_mesh(data))))
                     .collect();
@@ -319,6 +329,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
         doors,
         mounts,
         lamps,
+        driver,
     }
 }
 
@@ -496,6 +507,11 @@ impl Fleet {
             self.spawn_parts(scene, kind, 1, &info);
         });
         commands.entity(root).insert(info);
+        let (hip, roof) = kind.driver;
+        commands.entity(car).insert(DriverSeat {
+            hip: base.transform_point(hip),
+            roof: roof + base.translation.y,
+        });
         root
     }
 

@@ -53,9 +53,7 @@ pub(super) fn update(
     mut pulse: Local<f32>,
     mut edges: Query<(&DamageEdge, &mut BackgroundColor)>,
 ) {
-    let damaged = damage
-        .read()
-        .fold(false, |damaged, hit| damaged || hit.target == *player);
+    let damaged = damage.read().any(|hit| hit.target == *player);
     if damaged {
         *pulse = FADE_SECS;
     }

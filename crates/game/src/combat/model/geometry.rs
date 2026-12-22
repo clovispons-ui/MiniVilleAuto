@@ -396,7 +396,7 @@ mod tests {
         let profile = [[-0.05, -0.1], [0.04, -0.1], [0.05, 0.1], [-0.04, 0.1]];
         let mesh = profile_extruded(&profile, 0.03, 0.003);
         assert!(!mesh.indices.is_empty());
-        for triangle in mesh.indices.chunks_exact(3) {
+        for triangle in mesh.indices.as_chunks::<3>().0 {
             let a = mesh.positions[triangle[0] as usize];
             let b = mesh.positions[triangle[1] as usize];
             let c = mesh.positions[triangle[2] as usize];

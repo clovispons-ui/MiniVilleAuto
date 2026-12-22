@@ -26,6 +26,36 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// Côté du volant et du siège conducteur (x > 0 dans la fiche = gauche une fois la voiture
+/// retournée vers -Z).
+const DRIVER_X: f32 = 0.37;
+
+/// Milieu des sièges avant, le long de la voiture.
+fn front_seat_z(s: &BodySpec) -> f64 {
+    lerp(s.b_pillar_z as f64, s.cowl_z as f64, 0.38)
+}
+
+/// Hauteur du centre de l'assise des sièges avant.
+fn seat_y(s: &BodySpec) -> f32 {
+    s.ground_clearance + 0.12 + 0.2
+}
+
+/// Place du conducteur dans le repère de la fiche (avant +Z) : son bassin, posé sur le siège avant
+/// gauche contre le dossier, et la hauteur intérieure du toit au-dessus de sa tête.
+pub fn driver_seat(spec: &BodySpec) -> (Vec3, f32) {
+    let kit = Kit::build(spec, 0);
+    // bassin : 10 cm au-dessus du coussin (épais de 14 cm), 12 cm devant le milieu du siège
+    let z = front_seat_z(spec) - 0.12;
+    let hip = Vec3::new(DRIVER_X, seat_y(spec) + 0.07 + 0.1, z as f32);
+    // toit le plus bas sur la longueur de la tête, moins l'épaisseur de la tôle et du ciel de toit
+    let roof = [-0.12, 0.0, 0.12]
+        .map(|dz| kit.c.centre(z + dz))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min) as f32
+        - 0.05;
+    (hip, roof)
+}
+
 const FELT: [f32; 3] = [0.2, 0.165, 0.13];
 const DASH: [f32; 3] = [0.075, 0.075, 0.08];
 const FLOOR: [f32; 3] = [0.07, 0.065, 0.06];
@@ -667,11 +697,7 @@ impl<'a> Kit<'a> {
         let c = &self.c;
         let s = c.s;
         let w2 = c.w2 as f32;
-        let (cowl, rw, z_bp) = (
-            s.cowl_z as f64,
-            s.rear_window_base_z as f64,
-            s.b_pillar_z as f64,
-        );
+        let (cowl, rw) = (s.cowl_z as f64, s.rear_window_base_z as f64);
         let floor_y = s.ground_clearance + 0.12;
         let belt = c.belt(cowl) as f32;
         let mut m = MeshData::default();
@@ -699,22 +725,22 @@ impl<'a> Kit<'a> {
         put(
             &mut m,
             &ring,
-            Mat4::from_translation(Vec3::new(0.37, yw, zw)) * Mat4::from_rotation_x(-0.55),
+            Mat4::from_translation(Vec3::new(DRIVER_X, yw, zw)) * Mat4::from_rotation_x(-0.55),
             [0.05, 0.05, 0.055],
         );
         put(
             &mut m,
             &cylinder(0.02, 0.02, 0.3, 8),
-            Mat4::from_translation(Vec3::new(0.37, yw - 0.1, zw + 0.12))
+            Mat4::from_translation(Vec3::new(DRIVER_X, yw - 0.1, zw + 0.12))
                 * Mat4::from_rotation_x(-0.9),
             [0.05, 0.05, 0.055],
         );
         // sièges avant
-        let zs = lerp(z_bp, cowl, 0.38) as f32;
-        let seat_y = floor_y + 0.2;
+        let zs = front_seat_z(s) as f32;
+        let seat_y = seat_y(s);
         let base = cuboid(0.5, 0.14, 0.5);
         let back = cuboid(0.5, 0.56, 0.12);
-        for x in [0.37_f32, -0.37] {
+        for x in [DRIVER_X, -DRIVER_X] {
             put(
                 &mut m,
                 &base,

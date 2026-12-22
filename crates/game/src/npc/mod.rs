@@ -1040,10 +1040,9 @@ fn orient_ped_visuals(peds: Query<(&Ped, &PedVisual)>, mut transforms: Query<&mu
         let Ok(mut transform) = transforms.get_mut(visual.model) else {
             continue;
         };
-        transform.rotation =
-            Quat::from_rotation_z(ped.lean)
-                * Quat::from_rotation_x(ped.fall_pitch)
-                * character::MODEL_FACING;
+        transform.rotation = Quat::from_rotation_z(ped.lean)
+            * Quat::from_rotation_x(ped.fall_pitch)
+            * character::MODEL_FACING;
     }
 }
 
@@ -1132,6 +1131,7 @@ mod tests {
     fn world(car_x: f32, speed: f32, driven: bool) -> (App, Entity) {
         let mut app = App::new();
         app.add_message::<CrimeCommitted>()
+            .insert_resource(GameRng(mapgen::rng::XorShift64::new(7)))
             .add_systems(Update, react_to_vehicles);
         let ped = app
             .world_mut()
@@ -1218,7 +1218,9 @@ mod tests {
     #[test]
     fn punches_scare_then_knock_down() {
         let mut app = App::new();
-        app.add_message::<Damage>().add_systems(Update, ped_damage);
+        app.add_message::<Damage>()
+            .insert_resource(GameRng(mapgen::rng::XorShift64::new(7)))
+            .add_systems(Update, ped_damage);
         let ped = app
             .world_mut()
             .spawn((
@@ -1267,6 +1269,7 @@ mod tests {
     fn gunshots_scare_nearby_pedestrians_only() {
         let mut app = App::new();
         app.add_message::<GunShot>()
+            .insert_resource(GameRng(mapgen::rng::XorShift64::new(7)))
             .add_systems(Update, flee_gunshots);
         let spawn = |app: &mut App, x: f32| {
             app.world_mut()

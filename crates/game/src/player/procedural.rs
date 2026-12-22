@@ -139,7 +139,7 @@ pub(crate) fn apply_ik(
             && let Some(arm) = rig.left_arm
             && let Some(target) = weapons.iter().find_map(|(gun, anchors, transform)| {
                 (gun.index == index && !gun.first_person)
-                    .then(|| anchors.0.left_hand)
+                    .then_some(anchors.0.left_hand)
                     .flatten()
                     .map(|point| {
                         model_from_world
@@ -258,7 +258,6 @@ fn solve_arm(
     );
     let lower_parent_rotation = parent_rotation * upper.rotation;
     let lower_local_direction = lower_parent_rotation.inverse() * lower_direction;
-    drop(upper);
     if let Ok(mut lower) = transforms.get_mut(bones.lower) {
         lower.rotation = Quat::from_rotation_arc(
             hand_local.translation.normalize_or_zero(),
@@ -270,21 +269,6 @@ fn solve_arm(
 fn angle_delta(current: f32, previous: f32) -> f32 {
     (current - previous + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn support_hand_elbow_keeps_both_arm_segments_reachable() {
-        let shoulder = Vec3::new(0.0, 0.0, 0.0);
-        let target = Vec3::new(0.0, 0.0, 1.2);
-        let elbow = elbow_position(shoulder, target, 0.8, 0.8).expect("bras atteignable");
-        assert!((elbow.distance(shoulder) - 0.8).abs() < 1e-4);
-        assert!((elbow.distance(target) - 0.8).abs() < 1e-4);
-        assert!(elbow.y < shoulder.y, "le coude plie vers le bas");
-    }
 }
 
 fn transform_copy(entity: Entity, transforms: &mut Query<&mut Transform>) -> Option<Transform> {
@@ -358,8 +342,22 @@ fn solve_leg(
     thigh.rotation = Quat::from_rotation_arc(calf_local.translation.normalize(), desired_upper);
     let calf_parent_rotation = parent_rotation * thigh.rotation;
     let desired_lower = calf_parent_rotation.inverse() * lower;
-    drop(thigh);
     if let Ok(mut calf) = transforms.get_mut(bones.calf) {
         calf.rotation = Quat::from_rotation_arc(foot_local.translation.normalize(), desired_lower);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn support_hand_elbow_keeps_both_arm_segments_reachable() {
+        let shoulder = Vec3::new(0.0, 0.0, 0.0);
+        let target = Vec3::new(0.0, 0.0, 1.2);
+        let elbow = elbow_position(shoulder, target, 0.8, 0.8).expect("bras atteignable");
+        assert!((elbow.distance(shoulder) - 0.8).abs() < 1e-4);
+        assert!((elbow.distance(target) - 0.8).abs() < 1e-4);
+        assert!(elbow.y < shoulder.y, "le coude plie vers le bas");
     }
 }

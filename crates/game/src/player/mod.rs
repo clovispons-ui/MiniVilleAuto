@@ -17,7 +17,7 @@ use bevy::world_serialization::WorldInstanceReady;
 use bevy::{app::AnimationSystems, transform::TransformSystems};
 use logic::{
     Gait, critically_damped, critically_damped_angle, critically_damped_vec3, ease_angle,
-    gait_for_speed, orbit_position, playback_rate, walk_velocity,
+    fit_driver, gait_for_speed, orbit_position, playback_rate, walk_velocity,
 };
 use serde::Deserialize;
 
@@ -31,6 +31,7 @@ use crate::interior::shop::OUTFITS;
 use crate::session::estate::Gear;
 use crate::traffic::CarJackRequest;
 use crate::vehicle::doors::DoorIntent;
+use crate::vehicle::fleet::DriverSeat;
 use character::CharacterLibrary;
 use entry::{Phase as EntryPhase, Timeline as EntryTimeline};
 use procedural::ProceduralLegs;
@@ -38,8 +39,13 @@ use procedural::ProceduralLegs;
 // --- Réglages ---
 const RADIUS: f32 = 0.35;
 const HEIGHT: f32 = 1.8;
+/// Taille maximale du conducteur ; plus petit si le toit de la voiture est bas (`fit_driver`).
 const DRIVER_SCALE: f32 = 0.72;
-const DRIVER_SEAT: Vec3 = Vec3::new(0.37, 0.12, -0.55);
+/// Place de secours (berline) si la voiture n'a pas de `DriverSeat`.
+const FALLBACK_SEAT: DriverSeat = DriverSeat {
+    hip: Vec3::new(-0.37, -0.07, -0.24),
+    roof: 0.63,
+};
 const WALK_SPEED: f32 = 1.5;
 const TROT_SPEED: f32 = 3.4;
 const SPRINT_SPEED: f32 = 6.4;
@@ -73,7 +79,6 @@ enum TransitionKind {
 struct ActiveTransition {
     vehicle: Entity,
     kind: TransitionKind,
-    side: f32,
     approach: Vec3,
     exit_position: Vec3,
     timeline: EntryTimeline,
@@ -98,8 +103,6 @@ const CAM_WALL_MARGIN: f32 = 0.1;
 const CAM_MIN_DIST: f32 = 0.5;
 const CAM_WALL_SWEEP: [f32; 5] = [-0.8, -0.4, 0.0, 0.4, 0.8];
 const CAM_WALL_ANGLE_COST: f32 = 0.25;
-/// Position des yeux du conducteur, dans le repère local de la voiture.
-const DRIVER_EYE: Vec3 = Vec3::new(0.37, 0.84, -0.6);
 /// Hauteur native des personnages Quaternius, mesurée des pieds au sommet du crâne.
 const MODEL_UNITS: f32 = 1.81;
 const MODEL_SCALE: f32 = HEIGHT / MODEL_UNITS;
@@ -478,6 +481,15 @@ fn model_transform(yaw: f32) -> Transform {
         .with_scale(Vec3::splat(MODEL_SCALE))
 }
 
+/// Conducteur assis à sa place, tête sous le toit (enfant de la voiture).
+fn driver_transform(seat: Option<&DriverSeat>) -> Transform {
+    let seat = seat.unwrap_or(&FALLBACK_SEAT);
+    let fit = fit_driver(seat.hip, seat.roof, DRIVER_SCALE);
+    Transform::from_translation(fit.origin)
+        .with_rotation(character::MODEL_FACING)
+        .with_scale(Vec3::splat(fit.scale))
+}
+
 fn body_rotation(yaw: f32, lean: f32, recoil: f32, recoil_side: f32, fall: Vec2) -> Quat {
     Quat::from_rotation_y(yaw)
         * Quat::from_rotation_z(lean + recoil_side * recoil * 0.12 + fall.x)
@@ -531,7 +543,8 @@ fn animate_player(
     cam: Res<OrbitCamera>,
     mut hits: MessageReader<Damage>,
     body: Single<(Entity, &LinearVelocity), With<Player>>,
-    model: Single<(&mut Transform, &mut PlayerModel)>,
+    model: Single<(&mut Transform, &mut PlayerModel, Option<&ChildOf>)>,
+    seats: Query<&DriverSeat>,
     mut animators: Query<
         (
             &mut AnimationPlayer,
@@ -542,7 +555,7 @@ fn animate_player(
     >,
 ) {
     let Some(anims) = anims else { return };
-    let (mut tf, mut model) = model.into_inner();
+    let (mut tf, mut model, parent) = model.into_inner();
     let dt = time.delta_secs();
     if transition.preserve_enter_pose
         || transition.active.as_ref().is_some_and(|active| {
@@ -550,7 +563,10 @@ fn animate_player(
                 && matches!(active.timeline.phase(), EntryPhase::Sit | EntryPhase::Close)
         })
     {
-        tf.translation = DRIVER_SEAT;
+        // tant que le modèle n'est pas encore rattaché à la voiture, on ne le déplace pas
+        if let Some(seat) = parent.and_then(|p| seats.get(p.parent()).ok()) {
+            *tf = driver_transform(Some(seat));
+        }
         for (mut player, mut transitions, _) in &mut animators {
             if player.animation(anims.driving).is_none() {
                 transitions
@@ -843,7 +859,6 @@ fn request_enter(
     transition.active = Some(ActiveTransition {
         vehicle,
         kind: TransitionKind::Enter,
-        side,
         approach: approach.with_y(player.1.translation.y),
         exit_position: Vec3::ZERO,
         timeline: EntryTimeline::default(),
@@ -913,7 +928,6 @@ fn request_exit(
             transition.active = Some(ActiveTransition {
                 vehicle: car,
                 kind: TransitionKind::Exit,
-                side,
                 approach: Vec3::ZERO,
                 exit_position: pos,
                 timeline: EntryTimeline::default(),
@@ -943,6 +957,7 @@ fn advance_vehicle_transition(
     >,
     mut models: Query<(Entity, &PlayerModel, &mut Transform), (Without<Player>, Without<Vehicle>)>,
     cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
+    seats: Query<&DriverSeat>,
     mut doors: Query<&mut DoorIntent>,
     mut enter: MessageWriter<EnterVehicleRequest>,
     mut exit: MessageWriter<ExitVehicleRequest>,
@@ -961,10 +976,10 @@ fn advance_vehicle_transition(
 
     if matches!(active.kind, TransitionKind::Enter) && phase == EntryPhase::Approach {
         let delta = active.approach - player.1.translation;
-        if let Some(mut velocity) = player.2.as_deref_mut() {
+        if let Some(velocity) = player.2.as_deref_mut() {
             velocity.0 = delta.with_y(0.0).normalize_or_zero() * ENTRY_WALK_SPEED;
         }
-    } else if let Some(mut velocity) = player.2.as_deref_mut() {
+    } else if let Some(velocity) = player.2.as_deref_mut() {
         velocity.0 = Vec3::ZERO;
     }
 
@@ -979,9 +994,7 @@ fn advance_vehicle_transition(
                 if let Ok((model, _, _)) = models.single_mut() {
                     commands.entity(model).insert((
                         ChildOf(active.vehicle),
-                        Transform::from_translation(DRIVER_SEAT)
-                            .with_rotation(character::MODEL_FACING)
-                            .with_scale(Vec3::splat(DRIVER_SCALE)),
+                        driver_transform(seats.get(active.vehicle).ok()),
                     ));
                 }
             }
@@ -999,7 +1012,7 @@ fn advance_vehicle_transition(
     }
 
     if finished {
-        if let Some(mut velocity) = player.2.as_deref_mut() {
+        if let Some(velocity) = player.2.as_deref_mut() {
             velocity.0 = Vec3::ZERO;
         }
         if let Ok(mut door) = doors.get_mut(active.vehicle) {
@@ -1029,6 +1042,7 @@ fn on_enter_request(
     mut requests: MessageReader<EnterVehicleRequest>,
     player: Single<Entity, With<Player>>,
     model: Single<Entity, With<PlayerModel>>,
+    seats: Query<&DriverSeat>,
     mut next: ResMut<NextState<PlayerMode>>,
 ) {
     let Some(request) = requests.read().next() else {
@@ -1037,9 +1051,7 @@ fn on_enter_request(
     commands.entity(*player).insert(RigidBodyDisabled);
     commands.entity(*model).insert((
         ChildOf(request.vehicle),
-        Transform::from_translation(DRIVER_SEAT)
-            .with_rotation(character::MODEL_FACING)
-            .with_scale(Vec3::splat(DRIVER_SCALE)),
+        driver_transform(seats.get(request.vehicle).ok()),
     ));
     next.set(PlayerMode::Driving);
 }
@@ -1134,7 +1146,7 @@ fn orbit_camera(
     action: Res<PlayerAction>,
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
     mut avatar: Single<&mut Visibility, With<PlayerModel>>,
-    car: Query<&Transform, DrivenCar>,
+    car: Query<(&Transform, Option<&DriverSeat>), DrivenCar>,
     mut cam: Single<&mut Transform, With<Camera3d>>,
     spatial: SpatialQuery,
     boundaries: Query<Entity, With<crate::map::Boundary>>,
@@ -1178,7 +1190,7 @@ fn orbit_camera(
     orbit.pitch = (orbit.pitch + delta.y * k).clamp(PITCH_MIN, PITCH_MAX);
     let pitch = (orbit.pitch + recoil.kick).clamp(PITCH_MIN, PITCH_MAX);
 
-    let driving = car.single().ok();
+    let (driving, seat) = car.single().ok().unzip();
     let recenter_rear = orbit.view == CameraView::Rear && delta == Vec2::ZERO;
     if let Some(car_tf) = driving
         && (recenter_rear || orbit.look_idle >= CAM_RECENTER_DELAY)
@@ -1243,7 +1255,8 @@ fn orbit_camera(
 
     if is_first_person {
         let camera_pos = driving.map_or(player.translation + Vec3::Y * 0.68, |car_tf| {
-            car_tf.transform_point(DRIVER_EYE)
+            let seat = seat.flatten().unwrap_or(&FALLBACK_SEAT);
+            car_tf.transform_point(fit_driver(seat.hip, seat.roof, DRIVER_SCALE).eye)
         });
         cam.translation = camera_pos;
         cam.rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-pitch);

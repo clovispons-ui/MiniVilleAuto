@@ -87,9 +87,9 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P77 | Titre, pause et chargement | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P78 | Trafic, piétons et police v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P79 | Audio v2 | mergé (22/12/2026) — build, clippy sur audio, 18 tests audio OK ; écoute en jeu à valider |
-| P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | à faire |
+| P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | mergé (22/12/2026) — playtest n°4 et R4 restent à faire par l'humain |
 
-Prompts mergés sur `main` : 79/80 (Avancement — projet : 99 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) terminé. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 80/80 (Avancement — projet : 100 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 ### P78 — Trafic, piétons et police v2
 
@@ -2349,3 +2349,32 @@ Branche `p79-audio-v2`, mergée sur `main` en fast-forward.
 ### Limites
 - Aucune piste CC0 supplémentaire n'a été téléchargée (règle du prompt) : la « couche » de poursuite est une seule piste modulée par le gain. Stems séparés par niveau d'étoiles : à choisir et télécharger par l'humain, à placer dans `assets/music/chase/`.
 - La réverbération de rue se limite aux échos de tir; le son de la police radio réutilise un son existant. L'écoute reste à valider en jeu.
+
+## P80 — Perf, résolution dynamique, v3.0.0
+
+Branche `p80-livraison`, mergée sur `main` en fast-forward.
+
+### Fait
+- **Résolution dynamique** (`map/dynres.rs`) : `MainPassResolutionOverride` est inutilisable ici (lu dans la source : seules les passes principales le respectent, pas SSAO, SMAA, bloom ni tonemapping). Repli appliqué : la caméra 3D dessine dans une image à 1,0 / 0,75 / 0,5 de la fenêtre, qu'une caméra 2D étire (sprite) et qui porte l'interface, donc nette. À 1,0, rendu direct sans coût. −0,25 après 2 s sous 28,5 fps, +0,25 après 8 s au-dessus de 45 fps (attente de 30 s après une baisse). Actif en Haute et Ultra ; `--no-dynres` le coupe ; le banc le coupe sauf `--dynres` ; `--dynres-scale=X` impose une échelle (essais). Contrôleur pur testé (5 tests). Rendu vérifié par capture : monde étiré, interface nette.
+- **Bug trouvé par le banc** : plantage (`clamp` avec NaN, dans `vehicle::drive`) en Basse et Moyenne à « Fusillade ». Cause : `police::ai::aim_point` divisait 0 par 0 sur des points de chemin doublons (anticipation nulle). Corrigé, test ajouté.
+- **Dette de P67 à P78 (rien n'avait été lancé)** : clippy `-D warnings` propre (`too_many_arguments` et `type_complexity` autorisés au niveau du crate), 7 tests réparés (ressources manquantes dans les tests PNJ/explosion/radio, flottant, profil de ville avec `title_shots`), un module de tests mal placé dans `combat/particles.rs` sorti de sa fonction (ses tests ne tournaient pas).
+- **Livraison** : version 3.0.0 ; `tools/package.sh` lit le nom de la ville et l'attribution dans le profil, ajoute le relais manette (`tools/phone_pad.py`, `tools/phone/`) ; README (résolution dynamique, changer de ville, `qrencode` à installer par l'humain) ; `docs/PLAYTEST.md` §6 (protocole n°4, Android et iPhone).
+- **Archive** `dist/minivilleauto-3.0.0-linux-x86_64.tar.gz` (101 Mo) décompressée dans un dossier vierge : lancement sans panique, carte lue.
+
+### Banc (`--release -- --bench --no-vsync`, fenêtre 1280×720, Iris Xe, 15 vues)
+| Qualité | fps moyen | pire vue (moyen) | pire minimum | draw calls moy. |
+|---|---|---|---|---|
+| Basse | 39,2 | 34,8 | 16,1 | 131 |
+| Moyenne | 39,7 | 33,5 | 14,8 | 139 |
+| Haute (fixe) | 33,3 | 27,5 | 13,5 | 183 |
+| Haute + résolution dynamique | 36,4 | 32,2 | 15,0 | 159 |
+| Ultra | 26,4 | 22,2 | 10,0 | 154 |
+Un premier passage Basse/Moyenne avait été faussé (compilation de l'éditeur en parallèle) et a été refait. Haute + dynamique garde plus de 30 fps de moyenne sur 14 vues sur 15 ; les minimums sous 30 viennent de pics d'une image, pas de la charge moyenne. Mesures prises à 720p : à valider en 1080p.
+
+### Bilan par rapport à PLAN3.md
+P51 à P80 livrés : manette (physique et téléphone), rendu HDR et qualités Haute/Ultra, voitures et armes générées par le code, ville interchangeable par profil, mise en scène, ville vivante, audio v2, résolution dynamique. Écarts : musique de poursuite à une seule piste (stems CC0 à choisir par l'humain) ; plusieurs prompts de P67 à P78 ont été livrés sans build, rattrapés ici.
+
+### Reste à faire par l'humain
+1. Playtest n°4 (`docs/PLAYTEST.md` §6), puis prompt R4 : il valide les réglages, qui partent en 3.0.1.
+2. `sudo apt install qrencode` (facultatif, QR code de la manette).
+3. Valider en jeu : portes, audio (échos, Doppler, poursuite), rendu à 1080p.

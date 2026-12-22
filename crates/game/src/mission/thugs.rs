@@ -95,7 +95,7 @@ fn setup(mut commands: Commands, characters: Res<CharacterLibrary>) {
 
 /// Un voyou debout à `pos` (pieds au sol).
 pub(crate) fn spawn_thug(commands: &mut Commands, assets: &ThugAssets, pos: Vec3) -> Entity {
-    let female = (pos.x.floor() as i32).unsigned_abs() % 2 == 0;
+    let female = (pos.x.floor() as i32).unsigned_abs().is_multiple_of(2);
     let entity = commands
         .spawn((
             Name::new("Voyou"),

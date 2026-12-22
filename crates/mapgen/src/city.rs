@@ -467,7 +467,11 @@ mod tests {
         assert!(p.race_circuit.len() >= 3);
         assert_eq!(p.map_path(), format!("assets/map/{}.json", p.id));
         assert!(p.horizon.is_some() && p.horizon_bbox.is_some());
-        assert!(p.title_shots.is_empty(), "champ réservé vide");
+        assert_eq!(
+            p.title_shots.len(),
+            3,
+            "trois travellings pour le titre (P77)"
+        );
         assert_eq!(p.facade_style.recess_depth, 0.3);
     }
 

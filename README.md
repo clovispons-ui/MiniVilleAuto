@@ -35,12 +35,12 @@ Il faut un GPU compatible Vulkan (Intel, AMD ou NVIDIA avec son pilote).
 3. Décompresse l'archive et lance le jeu depuis son dossier :
 
    ```
-   tar xzf minivilleauto-2.0.0-linux-x86_64.tar.gz
-   cd minivilleauto-2.0.0-linux-x86_64
+   tar xzf minivilleauto-3.0.0-linux-x86_64.tar.gz
+   cd minivilleauto-3.0.0-linux-x86_64
    ./minivilleauto
    ```
 
-   Ordinateur peu puissant : `./minivilleauto --low` (qualité basse ; réglable aussi dans Options : Basse, Moyenne, Haute par défaut, Ultra). Au lancement : `--quality=low|medium|high|ultra`. Ultra ajoute le brouillard volumétrique (rayons de soleil). `--env` active la carte d'environnement (reflets du ciel) : instable sur l'Iris Xe en Haute et Ultra, voir `docs/PROGRESS.md` (P57).
+   Ordinateur peu puissant : `./minivilleauto --low` (qualité basse ; réglable aussi dans Options : Basse, Moyenne, Haute par défaut, Ultra). Au lancement : `--quality=low|medium|high|ultra`. Ultra ajoute le brouillard volumétrique (rayons de soleil). En Haute et Ultra, la **résolution dynamique** baisse la définition de 0,25 sous 28,5 images par seconde et la remonte au-dessus de 45 (`--no-dynres` la coupe ; la pause affiche la moyenne et le 1 % bas). `--env` active la carte d'environnement (reflets du ciel) : instable sur l'Iris Xe en Haute et Ultra, voir `docs/PROGRESS.md` (P57).
 
 ## Installation (depuis les sources)
 
@@ -50,7 +50,20 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust 1.97.1 o
 cargo run -p game --release
 ```
 
-Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`).
+Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`). Le texte `README.txt` de l'archive (nom de la ville, attribution) est lu dans le profil de la ville par défaut.
+
+## Changer de ville
+
+Tout ce qui est propre à une ville est dans un profil `assets/cities/<id>.json`. Le jeu et le générateur de carte prennent `--city=<id>` :
+
+```
+cp assets/cities/libourne.json assets/cities/ma_ville.json   # puis remplir la zone, les lieux, l'attribution
+tools/fetch_data.sh ma_ville
+cargo run -p mapgen --release -- --city=ma_ville
+cargo run -p game --release -- --city=ma_ville
+```
+
+Les étapes complètes (zone, banc de mesure, planques, missions à réécrire) sont dans [docs/CHANGER_DE_VILLE.md](docs/CHANGER_DE_VILLE.md).
 
 ## Contrôles
 
@@ -102,7 +115,7 @@ Pas encore sur la manette : téléphone (touche P), choix des armes, radio, gara
 
 ## Manette sur téléphone
 
-Rien à installer sur le téléphone : son navigateur (Chrome ou Safari) suffit, sur le même Wi-Fi que le PC. Linux, Python 3 et `openssl` sont nécessaires sur le PC (le QR code dans le terminal demande en plus `sudo apt install qrencode`, facultatif).
+Rien à installer sur le téléphone : son navigateur (Chrome ou Safari) suffit, sur le même Wi-Fi que le PC. Linux, Python 3 et `openssl` sont nécessaires sur le PC. Pour afficher le QR code dans le terminal, installe `qrencode` (facultatif) : `sudo apt install qrencode`. Sans lui, tape l'adresse affichée dans le navigateur du téléphone. L'archive contient `tools/phone_pad.py` et `tools/phone/`. Le protocole de test sur Android et iPhone est dans [docs/PLAYTEST.md](docs/PLAYTEST.md) (§6).
 
 Une seule fois, ouvre le port du pare-feu :
 
@@ -154,7 +167,7 @@ Sécurité : le relais est le seul programme exposé au Wi-Fi, en HTTPS et derri
 ## Crédits
 
 - Personnage : Kenney (Blocky Characters), CC0. Les voitures sont générées par le code.
-- Sons : seth-m, Mxsmanic, erkanozan et squareal sur freesound.org, CC0.
+- Musique de la radio et de la poursuite, sons : seth-m, Mxsmanic, erkanozan et squareal sur freesound.org, CC0.
 - Carte : contributeurs OpenStreetMap, IGN (BD TOPO®).
 - Moteur : Bevy ; physique : avian3d.
 - Développement : Clovis Pons, avec Claude Code.

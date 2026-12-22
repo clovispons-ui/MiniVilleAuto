@@ -433,7 +433,7 @@ fn update_warning_lights(
         }
     }
 
-    let blink_on = (time.elapsed_secs() * 4.0).floor() as u32 % 2 == 0;
+    let blink_on = ((time.elapsed_secs() * 4.0).floor() as u32).is_multiple_of(2);
     for (lamp_entity, lamp) in &lamps {
         let active = cars
             .get_mut(lamp.0)

@@ -19,7 +19,7 @@ mod vignette;
 mod weapon;
 
 pub use bench::BenchPlugin;
-use fps::FpsWindow;
+pub(crate) use fps::FpsWindow;
 
 use bevy::prelude::*;
 

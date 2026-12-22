@@ -95,10 +95,6 @@ impl Gear {
         i < WEAPONS.len() && self.arms & (1 << i) != 0
     }
 
-    pub fn has_ammo(&self, i: usize) -> bool {
-        i < WEAPONS.len() && (!WEAPONS[i].uses_ammo || self.ammo[i] > 0)
-    }
-
     pub fn owns_outfit(&self, i: usize) -> bool {
         i < OUTFITS.len() && self.wardrobe & (1 << i) != 0
     }
