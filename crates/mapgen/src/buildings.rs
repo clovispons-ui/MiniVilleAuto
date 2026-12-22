@@ -50,6 +50,8 @@ pub(crate) struct MultiPolygon {
 #[derive(Deserialize)]
 pub(crate) struct Props {
     cleabs: String,
+    #[serde(default)]
+    nature: String,
     hauteur: Option<f64>,
     altitude_minimale_sol: Option<f64>,
     altitude_maximale_toit: Option<f64>,
@@ -76,6 +78,11 @@ pub fn load_dir(dir: &Path) -> (Vec<Building>, Stats) {
         for feature in collection.features {
             let p = feature.properties;
             stats.features += 1;
+            // Statue, bassin ou fontaine : la hauteur par défaut en ferait une maison.
+            if p.nature == "Monument" && p.hauteur.is_none() {
+                stats.dropped += 1;
+                continue;
+            }
             stats.missing_wall_h += usize::from(p.hauteur.is_none());
             stats.missing_roof_h += usize::from(
                 [p.hauteur, p.altitude_minimale_sol, p.altitude_maximale_toit].contains(&None),

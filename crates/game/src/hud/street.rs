@@ -66,8 +66,10 @@ fn road_dist(road: &Road, p: [f32; 2]) -> f32 {
 
 /// Nom de la route la plus proche, avec hystérésis pour éviter de clignoter aux carrefours.
 pub fn street_name<'a>(roads: &'a [Road], p: [f32; 2], current: Option<&str>) -> Option<&'a str> {
+    // Une allée de service porte souvent un nom d'usage (« Accès parking… »), pas une rue.
     let dists = roads
         .iter()
+        .filter(|road| road.class != "service")
         .map(|road| (road_dist(road, p), road.name.as_deref()));
     let (best, name) = dists.clone().min_by(|a, b| a.0.total_cmp(&b.0))?;
     let kept = dists

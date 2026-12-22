@@ -182,7 +182,7 @@ fn main() {
         stats.features
     );
     println!(
-        "Polygones supprimés (< 4 m² ou dégénérés) : {}",
+        "Polygones supprimés (< 4 m², dégénérés, monuments sans hauteur) : {}",
         stats.dropped
     );
     println!(

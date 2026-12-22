@@ -22,7 +22,7 @@
         495.3
       ],
       "radius": 30.0,
-      "limit_secs": 240.0
+      "limit_secs": 350.0
     },
     {
       "kind": "eliminate",
@@ -45,7 +45,7 @@
       "text": "Retrouve Mireille, place Vendôme",
       "at": "spawn",
       "radius": 15.0,
-      "limit_secs": 240.0
+      "limit_secs": 350.0
     }
   ]
 }

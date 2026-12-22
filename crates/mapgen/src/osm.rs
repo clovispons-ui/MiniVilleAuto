@@ -114,7 +114,9 @@ impl Element {
 
     /// Vrai si une voie passe dans un bâtiment : le jeu extrude les bâtiments sans porche.
     fn is_inside_building(&self) -> bool {
-        self.has("tunnel", "building_passage") || self.has("indoor", "yes")
+        self.has("tunnel", "building_passage")
+            || self.has("covered", "building_passage")
+            || self.has("indoor", "yes")
     }
 }
 

@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
+Dernière mise à jour : 22/12/2026 (Paris : P81 à P83).
 
 ## Prompts
 
@@ -88,8 +88,11 @@ Dernière mise à jour : 20/12/2026 (phase 3 : P51 à P80).
 | P78 | Trafic, piétons et police v2 | mergé (20/12/2026) — aucun test/build/clippy/jeu lancé à la demande de l'humain |
 | P79 | Audio v2 | mergé (22/12/2026) — build, clippy sur audio, 18 tests audio OK ; écoute en jeu à valider |
 | P80 | Perf, résolution dynamique, playtest n°4, v3.0.0 | mergé (22/12/2026) — playtest n°4 et R4 restent à faire par l'humain |
+| P81 | Données et carte de Paris | mergé (22/12/2026) |
+| P82 | Paris devient la ville par défaut | mergé (22/12/2026) — missions non jouées à la main |
+| P83 | Paris reconnaissable | mergé (22/12/2026) — rendu à valider par l'humain |
 
-Prompts mergés sur `main` : 80/80 (Avancement — projet : 100 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 83/83 (Avancement — projet : 100 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 ### P78 — Trafic, piétons et police v2
 
@@ -2378,3 +2381,37 @@ P51 à P80 livrés : manette (physique et téléphone), rendu HDR et qualités H
 1. Playtest n°4 (`docs/PLAYTEST.md` §6), puis prompt R4 : il valide les réglages, qui partent en 3.0.1.
 2. `sudo apt install qrencode` (facultatif, QR code de la manette).
 3. Valider en jeu : portes, audio (échos, Doppler, poursuite), rendu à 1080p.
+
+## P81 à P83 — Paris
+
+Branche `p81-paris`, mergée sur `main` en fast-forward. Les trois prompts sont dans un même commit de code, suivi d'un commit de finition : leurs changements touchent les mêmes fichiers. L'humain a demandé de choisir sans poser de question.
+
+### Choix
+- **Zone** : Concorde, Madeleine, Opéra, place Vendôme, Tuileries, 1,2 × 1,2 km, avec la Seine au sud (ponts fermés, comme avant). Choisie pour ses rues droites, ses grandes places et un commissariat OSM dans la zone.
+- **Paris par défaut**, Libourne gardée avec `--city=libourne`. Sa carte commitée n'a pas changé.
+- **Une sauvegarde par ville** : `save.json` et `records.json` restent à Libourne (`legacy_save`), Paris a `save_paris.json` et `records_paris.json`.
+
+### Fait
+- `tools/fetch_data.sh` écrit dans le `raw_dir` du profil (avant : toujours `data/raw/`, en effaçant la ville précédente) et télécharge en parallèle. La requête Overpass demandait seulement routes et repères : elle demande maintenant commerces, arbres, bancs, feux, arrêts et espaces verts.
+- `mapgen` ignore ce qui est sous la rue (tunnels, parkings, couloirs de métro), les passages dans les immeubles, les commerces en étage et les monuments sans hauteur (statues, bassins).
+- Carte : 2 460 bâtiments, 345 nœuds, 438 arêtes, 25 km de rues, 95,7 % des nœuds reliés. `mapgen` relancé donne le même fichier.
+- Missions lues au lancement dans `missions_dir`. Six missions réécrites. Chronos : longueur / 4 m/s + 60 s à pied, longueur / 7 m/s + 60 s en voiture, jamais moins qu'à Libourne.
+- Profil : `spawn`, `church_spire`, `monuments`, `round_trees`, `facade_style.roof_colors`. Obélisque, colonne Vendôme et tour Eiffel (silhouette à 2,5 km) sont des données, pas du code. L'église de Libourne était encore nommée dans le code : elle est passée dans son profil.
+- Le nom de rue affiché ignore les allées de service (« Accès parking Vendôme »).
+- **Écran noir en Haute et Ultra, corrigé** (`map/dynres.rs`). Il touchait aussi Libourne et l'archive 3.0.0, une fois sur deux ou plus. La caméra d'affichage n'effaçait jamais son image : en HDR, cette image n'est pas partagée avec la caméra 3D, et les restes du menu masquaient la ville. Vérifié en Haute, en Ultra et avec `--dynres-scale=0.75`.
+
+### Banc (`--release -- --bench --no-vsync`, fenêtre 1280×720, Iris Xe, 15 vues)
+| Qualité | fps moyen | pire vue (moyen) | pire minimum | draw calls moy. |
+|---|---|---|---|---|
+| Haute (fixe) | 57,6 | 50,9 | 25,7 | 84 |
+| Moyenne | 67,1 | 56,2 | 29,6 | 188 |
+Mesures prises à 720p, dans des conditions différentes de celles de P80 : ne pas en déduire que Paris est plus rapide que Libourne. À valider en 1080p.
+
+### Limites
+- Aucune mission jouée à la main : seuls les points, les distances et les chronos sont vérifiés.
+- Hauteur des toits absente de la BD TOPO sur toute la zone : 2 m partout, donc pas de combles à la Mansart.
+- 215 bâtiments sans hauteur : 7 m par défaut.
+- Façades communes aux deux villes (même texture). L'Opéra et la Madeleine ont leur emprise et leur hauteur, pas leur architecture.
+- Les quartiers de Paris sont des relations OSM, non lues : le HUD affiche « Paris ».
+- Trois allées de service traversent un immeuble (Impasse Sandrié, passage Commun, une allée sans nom), hors des trajets de mission.
+- L'archive de `dist/` est toujours la 3.0.0 de Libourne : relancer `tools/package.sh` pour Paris.
