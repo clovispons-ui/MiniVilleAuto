@@ -161,7 +161,7 @@ struct Bench {
     frames: u32,
     min_fps: f32,
     window: FpsWindow,
-    /// Faux au premier passage : le `delta` de la première frame inclut le démarrage.
+    /// Faux tant que l'écran de chargement est affiché : le chrono n'a pas commencé.
     started: bool,
 }
 
@@ -179,6 +179,7 @@ fn next_spot(spot: usize, only: &[usize]) -> usize {
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn run_bench(
     mut bench: ResMut<Bench>,
+    state: Res<State<crate::core::AppState>>,
     time: Res<Time>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
     scene: Res<crate::player::Cutscene>,
@@ -200,7 +201,7 @@ fn run_bench(
         }
     }
     if !bench.started {
-        bench.started = true;
+        bench.started = *state.get() == crate::core::AppState::Playing;
         return;
     }
     let dt = time.delta_secs();

@@ -10,6 +10,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
+    pbr_ambient::ambient_light,
 };
 
 struct Road {
@@ -89,7 +90,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Pluie : sol plus sombre et plus lisse ; flaque : presque un miroir.
     let wet = road.wet.x;
-    colour *= (1.0 - 0.42 * wet) * (1.0 - 0.45 * p);
+    colour *= (1.0 - 0.55 * wet) * (1.0 - 0.45 * p);
     var rough = mix(relief.b, 1.0, 0.25) * mix(1.0, 0.42, wet);
     rough = mix(rough, 0.04, p);
     pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
@@ -101,6 +102,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Reflet du ciel et des façades sur le sol mouillé (pas de carte d'environnement ici).
     let shine = max(p, 0.35 * wet);
     if shine > 0.01 {
+        // L'ambiante de Bevy a déjà son reflet, uniforme : le sol mouillé pâlirait. On le retire (la
+        // différence avec un spéculaire nul), le ciel et la rue le remplacent. Les lampes restent.
+        let v = pbr_input.V;
+        let n_v = max(dot(pbr_input.N, v), 0.0001);
+        let f0 = 0.16 * pbr_input.material.reflectance * pbr_input.material.reflectance;
+        let uniform_shine = ambient_light(in.world_position, pbr_input.N, v, n_v, vec3<f32>(0.0), f0, rough, pbr_input.diffuse_occlusion)
+            - ambient_light(in.world_position, pbr_input.N, v, n_v, vec3<f32>(0.0), vec3<f32>(0.0), rough, pbr_input.diffuse_occlusion);
+        out.color = vec4<f32>(max(out.color.rgb - uniform_shine * view.exposure * smoothstep(0.01, 0.3, shine), vec3<f32>(0.0)), out.color.a);
         let r = reflect(dir, pbr_input.N);
         let sky = mix(road.sky_low.rgb, road.sky_high.rgb, 1.0 - exp(-3.2 * max(r.y, 0.0)));
         let street = road.sky_low.rgb * vec3<f32>(0.42, 0.38, 0.32);

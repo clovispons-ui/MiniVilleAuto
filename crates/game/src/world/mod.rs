@@ -20,7 +20,7 @@ use bevy::prelude::*;
 
 use crate::core::{Pause, TimeOfDay};
 use crate::map::{
-    DistantLights, FOG_START, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, fog_end,
+    DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, fog_end, fog_start,
     hdr_on,
 };
 pub use look::{LookSettings, ScreenBlur, vignette};
@@ -148,7 +148,7 @@ fn apply_sky(
     for mut fog in &mut fogs {
         fog.color = rgb(s.sky);
         fog.falloff = FogFalloff::Linear {
-            start: end * FOG_START,
+            start: end * fog_start(*quality),
             end,
         };
     }

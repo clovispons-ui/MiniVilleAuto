@@ -22,7 +22,7 @@ mod roof;
 pub(crate) mod shops;
 
 pub use horizon::{DistantLights, HorizonVisuals, update_lod_cells};
-pub use quality::{FOG_START, Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, fog_end, hdr_on};
+pub use quality::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, fog_end, fog_start, hdr_on};
 use quality::{apply_quality, follow_camera, spawn_lights, sync_life_grading};
 
 use std::collections::HashMap;
@@ -661,7 +661,7 @@ fn spawn_map(
     // Teinte, décalage des travées et nuance de tuile tirés du hash de l'id.
     let linear = |c: Color| c.to_linear().to_f32_array();
     let light = linear(Color::WHITE);
-    let mut buildings: HashMap<(i32, i32), [MeshData; 3]> = HashMap::new();
+    let mut buildings: HashMap<(i32, i32), [MeshData; 4]> = HashMap::new();
     let (mut gabled, mut mansards) = (0, 0);
     // Murs mitoyens : ni corniche ni balcon ni pente de toit de ce côté (P84).
     let party = mansard::party_walls(&map.buildings);
@@ -715,7 +715,7 @@ fn spawn_map(
         .collect();
     let mut balconies: HashMap<(i32, i32), MeshData> = HashMap::new();
     for (bi, b) in map.buildings.iter().enumerate() {
-        let [walls, plain, roofs] = buildings
+        let [walls, plain, roofs, details] = buildings
             .entry(chunk_of(ring_centroid(&b.outer)))
             .or_default();
         let h = facade::building_hash(&b.id);
@@ -793,6 +793,7 @@ fn spawn_map(
             && mansard::add_mansard(
                 walls,
                 roofs,
+                details,
                 b,
                 bi,
                 &party[bi],
@@ -831,7 +832,7 @@ fn spawn_map(
             Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Detail)),
         );
     }
-    for ((cx, cz), [walls, plain, roofs]) in buildings {
+    for ((cx, cz), [walls, plain, roofs, details]) in buildings {
         if let Some(c) = wall_collider(&plain) {
             wall_colliders.push((format!("Wall collider {cx},{cz}"), c));
         }
@@ -847,6 +848,13 @@ fn spawn_map(
             roofs,
             &roof,
             true,
+            Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Buildings)),
+        );
+        spawn_lod(
+            &format!("Roof details {cx},{cz}"),
+            details,
+            &roof,
+            false,
             Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Buildings)),
         );
     }

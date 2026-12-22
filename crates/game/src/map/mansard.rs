@@ -372,10 +372,12 @@ pub fn add_long_balconies(
 
 /// Combles à la Mansart de hauteur `height` : brisis raide avec lucarnes, terrasson presque plat,
 /// murs mitoyens droits avec leurs cheminées. `false` si le bâtiment est trop étroit : rien n'est
-/// ajouté, et l'appelant pose un toit plat.
+/// ajouté, et l'appelant pose un toit plat. Lucarnes et mitres vont dans `details`, un mesh sans ombre
+/// portée : elles pèsent plus de triangles que tous les toits.
 pub fn add_mansard(
     walls: &mut MeshData,
     roofs: &mut MeshData,
+    details: &mut MeshData,
     b: &Building,
     index: usize,
     party: &[Vec<Option<usize>>],
@@ -405,7 +407,7 @@ pub fn add_mansard(
                 walls.push_quad(quad, PLAIN_UV, e.normal(1.0, 0.0), c.stone);
                 // Une seule souche par mur partagé : celle du premier des deux bâtiments.
                 if index < other && e.len >= STACK_MIN_WALL {
-                    add_stack(walls, roofs, &e, y0, y1 + STACK.2, c);
+                    add_stack(walls, details, &e, y0, y1 + STACK.2, c);
                 }
                 continue;
             }
@@ -417,7 +419,7 @@ pub fn add_mansard(
                 c.zinc,
             );
             if r == 0 && height > DORMER_H + 0.5 {
-                add_dormers(walls, roofs, &e, y0, d / height, seed + i as u32, c);
+                add_dormers(walls, details, &e, y0, d / height, seed + i as u32, c);
             }
         }
     }
@@ -689,19 +691,37 @@ mod tests {
         let b = block(0.0);
         let party = vec![vec![None; 4]];
         let (mut walls, mut roofs) = (MeshData::default(), MeshData::default());
+        let mut details = MeshData::default();
         assert!(add_mansard(
-            &mut walls, &mut roofs, &b, 0, &party, 3.4, 1, C
+            &mut walls,
+            &mut roofs,
+            &mut details,
+            &b,
+            0,
+            &party,
+            3.4,
+            1,
+            C
         ));
         assert_eq!(roofs.uvs.len(), roofs.positions.len());
         assert_eq!(roofs.colors.len(), roofs.positions.len());
         let top = roofs.positions.iter().map(|p| p[1]).fold(0.0, f32::max);
         assert!((top - (18.0 + 3.4 + TOP_RISE)).abs() < 1e-3);
-        assert!(!walls.is_empty(), "lucarnes");
+        assert!(!walls.is_empty() && !details.is_empty(), "lucarnes");
+        assert_eq!(details.colors.len(), details.positions.len());
         let mut thin = b;
         thin.outer = vec![[0.0, 0.0], [20.0, 0.0], [20.0, -0.9], [0.0, -0.9]];
         let (mut walls, mut roofs) = (MeshData::default(), MeshData::default());
         assert!(!add_mansard(
-            &mut walls, &mut roofs, &thin, 0, &party, 3.4, 1, C
+            &mut walls,
+            &mut roofs,
+            &mut details,
+            &thin,
+            0,
+            &party,
+            3.4,
+            1,
+            C
         ));
         assert!(walls.is_empty() && roofs.is_empty());
     }
@@ -713,7 +733,15 @@ mod tests {
         let highest = |i: usize| {
             let (mut w, mut r) = (MeshData::default(), MeshData::default());
             assert!(add_mansard(
-                &mut w, &mut r, &pair[i], i, &party[i], 3.4, 0, C
+                &mut w,
+                &mut r,
+                &mut MeshData::default(),
+                &pair[i],
+                i,
+                &party[i],
+                3.4,
+                0,
+                C
             ));
             w.positions.iter().map(|p| p[1]).fold(0.0, f32::max)
         };

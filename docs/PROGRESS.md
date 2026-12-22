@@ -2434,29 +2434,23 @@ Branche `p84-lumiere-sols-facades`. Premier lot de la refonte graphique demandé
 - **Textures** : `tools/pack_textures.py` range le relief, la rugosité et la variation de teinte dans une seule image par matière. `assets/textures/` pèse 22 Mo.
 - **Banc** : `--bench-fast`, `--bench-only=i,j` (indices à partir de 0), `--size=LxH` et `--dry` (jamais de pluie).
 
-### Mesures (Haute, 15 h, sans pluie, 1280×720, `--bench-fast`, **sur batterie**)
-La batterie bride le GPU : seule la comparaison avant/après compte, pas les valeurs.
+- **Chargement** (`hud/menu.rs`) : l'écran de chargement attend que tous les shaders soient compilés (au moins 1,5 s, au plus 30 s). Avant, il s'ouvrait après un délai fixe : la ville pouvait manquer plusieurs secondes. Le banc ne lance son chrono qu'une fois la partie ouverte.
+- **Pluie** : le soleil est coupé à 90 % (plus d'ombres nettes), le sol mouillé est sombre avec des flaques claires, et le voile des lampadaires ne noie plus la rue.
+- **Brume** : en Basse et Moyenne, elle commence à la moitié de la distance d'affichage au lieu de 20 %.
 
-| Vue | Avant | Après |
-|---|---|---|
-| Place Vendôme | 38,9 | 43,0 |
-| Concorde | 35,3 | 35,7 |
-| Rue des Pyramides | 32,5 | 29,9 |
-| Opéra | 29,6 | 31,2 |
-| Vitrines | 27,4 | 30,4 |
-| Voitures de luxe | 28,2 | 29,8 |
-| Camionnette | 26,5 | 28,9 |
-| Voiture en feu | 26,3 | 26,7 |
-| Piétons | 27,2 | 29,3 |
-| Porte de commerce | 25,2 | 27,0 |
-| Intérieur de banque | 27,7 | 30,8 |
-| Fusillade | 22,8 | 22,1 |
+### Mesures (Haute, 15 h, 1280×720, **sur batterie**)
+La batterie bride le GPU : seule la comparaison compte, pas les valeurs. L'ancienne version (48b9c45) et la nouvelle ont été lancées en alternance, deux fois chacune, sur trois vues.
 
-Carte entière (24,8 puis 62,6), scène de mission (69,9 puis 23,7) et course (49,0 puis 28,0) : non concluants, le GPU accélère par à-coups sur batterie. Fenêtre demandée en 1920×1080 (1854×1133 obtenus) : Vendôme 40,0, Concorde 32,3, Vitrines 23,9.
+| Vue | Avant | Après | Écart |
+|---|---|---|---|
+| Vitrines | 34,7 / 34,9 | 29,6 / 33,7 | −9 % |
+| Voitures de luxe | 31,7 / 33,2 | 28,6 / 33,6 | −4 % |
+| Camionnette | 30,4 / 34,0 | 30,0 / 30,4 | −6 % |
+
+P84 coûte donc quelques pour cent ; le bruit de mesure est du même ordre. Le coût vient de la géométrie (1,2 million de triangles pour murs, toits et balcons), pas des shaders : les simplifier un par un ne change rien de mesurable. Les lucarnes, plus lourdes que tous les toits, ne projettent plus d'ombre ; la perte était de 7 à 17 % avant cela.
 
 ### Limites
 - L'objectif de 45 fps en Haute n'est pas vérifié : refaire le banc sur secteur, en 1080p.
-- Pendant les premières secondes d'une partie, les shaders compilent : on peut voir le ciel sans la ville (observé avec le processeur chargé) ou des façades à l'ombre noires (vu une fois). C'est passager.
-- Sous la pluie, le soleil projette encore des ombres nettes.
+- Une façade à l'ombre est apparue noire une fois au démarrage, avant la correction du chargement. Non reproduit depuis.
 - Les façades sont un style commun : l'Opéra et la Madeleine n'ont pas leur architecture.
 - Les arbres, le mobilier, les voitures et les personnages n'ont pas changé.

@@ -156,8 +156,8 @@ pub fn sky_at(hours: f32, rain: f32) -> Sky {
     let grey = (sky[0] + sky[1] + sky[2]) / 3.0 * 0.75;
     sky = lerp3(sky, [grey; 3], 0.75 * rain);
     let zenith = lerp3(lerp3(a.zenith, b.zenith, t), [grey * 0.8; 3], 0.85 * rain);
-    lux *= 1.0 - 0.6 * rain;
-    ambient *= 1.0 + 0.2 * rain;
+    lux *= 1.0 - 0.9 * rain;
+    ambient *= 1.0 + 0.35 * rain;
 
     let dir = if y > MOON_BELOW { sun } else { sun.map(|c| -c) };
     let mut d = [dir[0], dir[1].max(MIN_LIGHT_Y), dir[2]];

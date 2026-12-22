@@ -37,8 +37,11 @@ const SHADOW_DISTANCE_HIGH: f32 = 230.0;
 /// brouillard se fonde dans le ciel.
 pub const SUN_GLOW: Color = Color::srgba(1.0, 0.88, 0.70, 0.05);
 pub const SUN_GLOW_EXPONENT: f32 = 12.0;
-/// Début du brouillard, en part de sa fin : une brume légère dès le bout de la rue.
-pub const FOG_START: f32 = 0.2;
+/// Début du brouillard, en part de sa fin. Vue longue : une brume légère dès le bout de la rue. Vue
+/// courte : plus tard, sinon les façades proches pâlissent.
+pub fn fog_start(q: Quality) -> f32 {
+    if fog_end(q) > 300.0 { 0.2 } else { 0.5 }
+}
 /// Marge entre la fin du brouillard et le plan lointain de la caméra.
 const FAR_MARGIN: f32 = 10.0;
 
@@ -257,7 +260,7 @@ pub fn apply_quality(
             directional_light_color: if hdr_on(q) { SUN_GLOW } else { Color::NONE },
             directional_light_exponent: SUN_GLOW_EXPONENT,
             falloff: FogFalloff::Linear {
-                start: fog_end(q) * FOG_START,
+                start: fog_end(q) * fog_start(q),
                 end: fog_end(q),
             },
         });

@@ -70,7 +70,7 @@ const STREAK_FADE: f32 = 90.0;
 /// Éclat des traînées (HDR : dépasse 1 pour le bloom).
 const STREAK_GAIN: f32 = 2.4;
 /// Le voile des lampadaires grossit avec la pluie (brouillard de gouttes).
-const VEIL_RAIN_GROWTH: f32 = 2.0;
+const VEIL_RAIN_GROWTH: f32 = 0.4;
 /// Les feux stop, de recul et clignotants restent visibles de jour, en plus discrets.
 const DAY_GLOW: f32 = 0.35;
 

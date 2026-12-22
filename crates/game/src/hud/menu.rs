@@ -2,9 +2,14 @@
 //! pour tous les écrans : flèches (ou ZQSD) pour choisir, Entrée pour valider, gauche/droite pour
 //! régler une option, Échap pour revenir ; la souris survole et clique les mêmes lignes.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use bevy::audio::AudioSinkPlayback;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::minimap::MapOpen;
@@ -18,6 +23,12 @@ use crate::input::{Action as Key, LastDevice};
 use crate::map::Quality;
 use crate::player::MouseSensitivity;
 use crate::world::ScreenBlur;
+
+/// Compilation des shaders au chargement (s) : attente minimale, calme exigé sans shader en
+/// attente, et attente maximale.
+const WARMUP_MIN: f32 = 1.5;
+const WARMUP_QUIET: f32 = 0.5;
+const WARMUP_MAX: f32 = 30.0;
 
 const TITLE_VH: f32 = 3.8;
 const ITEM_VH: f32 = 2.5;
@@ -302,6 +313,13 @@ impl Options<'_> {
 }
 
 pub(super) fn plugin(app: &mut App) {
+    let pending = PendingShaders::default();
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render
+            .insert_resource(pending.clone())
+            .add_systems(Render, count_pending.in_set(RenderSystems::Cleanup));
+    }
+    app.insert_resource(pending);
     app.init_resource::<Menu>()
         .add_systems(OnEnter(AppState::MainMenu), (open_main, free_cursor))
         .add_systems(OnExit(AppState::MainMenu), close)
@@ -733,8 +751,26 @@ fn refresh_loading(
     fill.width = Val::Percent(progress.fraction() * 100.0);
 }
 
+/// Shaders en cours de compilation, comptés par le monde de rendu à chaque image.
+#[derive(Resource, Clone, Default)]
+struct PendingShaders(Arc<AtomicUsize>);
+
+fn count_pending(cache: Res<PipelineCache>, pending: Res<PendingShaders>) {
+    pending
+        .0
+        .store(cache.waiting_pipelines().count(), Ordering::Relaxed);
+}
+
+/// Fin du chargement : `elapsed` secondes depuis que la scène est prête, dont `quiet` sans aucun
+/// shader en attente. Au-delà de `WARMUP_MAX`, le jeu s'ouvre quand même.
+fn warmup_done(elapsed: f32, quiet: f32) -> bool {
+    (elapsed >= WARMUP_MIN && quiet >= WARMUP_QUIET) || elapsed >= WARMUP_MAX
+}
+
 fn finish_loading(
     time: Res<Time<Real>>,
+    pending: Res<PendingShaders>,
+    mut quiet: Local<f32>,
     mut progress: ResMut<LoadingProgress>,
     mut next: ResMut<NextState<AppState>>,
 ) {
@@ -742,7 +778,12 @@ fn finish_loading(
         return;
     }
     progress.shader_warmup += time.delta_secs();
-    if progress.shader_warmup >= 1.5 {
+    *quiet = if pending.0.load(Ordering::Relaxed) == 0 {
+        *quiet + time.delta_secs()
+    } else {
+        0.0
+    };
+    if warmup_done(progress.shader_warmup, *quiet) {
         next.set(AppState::MainMenu);
     }
 }
@@ -756,6 +797,14 @@ fn remove_loading(mut commands: Commands, roots: Query<Entity, With<LoadingRoot>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_waits_for_shaders_but_not_forever() {
+        assert!(!warmup_done(0.5, 0.5), "trop tôt");
+        assert!(!warmup_done(10.0, 0.0), "un shader compile encore");
+        assert!(warmup_done(2.0, 1.0));
+        assert!(warmup_done(WARMUP_MAX, 0.0), "jamais bloqué");
+    }
 
     #[test]
     fn selection_wraps_both_ways() {
