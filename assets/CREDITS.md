@@ -28,9 +28,11 @@ Tous les assets tiers sont sous licence CC0. Chaque asset ajouté au dépôt est
 | « Drive » (Radio Néon) | zane-little-music (OpenGameArt) | https://opengameart.org/content/drive-0 | CC0 1.0 | `music/drive.ogg` |
 | « Signal Pursuit » (Radio Néon) | vitalezzz (OpenGameArt) | https://opengameart.org/content/signal-pursuit | CC0 1.0 | `music/signal.ogg` |
 | « Night Prowler » (Radio Néon) | section31 (OpenGameArt) | https://opengameart.org/content/night-prowler | CC0 1.0 | `music/prowler.ogg` |
-| Asphalt 031 (chaussée), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Asphalt031 | CC0 1.0 | `textures/asphalt.png` |
-| Paving Stones 037 (trottoirs), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones037 | CC0 1.0 | `textures/sidewalk.png` |
-| Paving Stones 126 A (sol, places), carte de couleur 1K convertie en PNG | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=PavingStones126A | CC0 1.0 | `textures/ground.png` |
+| Asphalt 031 (chaussée), couleur, relief et rugosité | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Asphalt031 | CC0 1.0 | `textures/asphalt.png`, `textures/asphalt_nrm.png` |
+| Concrete Pavement (trottoirs), couleur, relief et rugosité | Poly Haven | https://polyhaven.com/a/concrete_pavement | CC0 1.0 | `textures/sidewalk.png`, `textures/sidewalk_nrm.png` |
+| Floor Pattern 02 (places pavées), couleur, relief et rugosité | Poly Haven | https://polyhaven.com/a/floor_pattern_02 | CC0 1.0 | `textures/ground.png`, `textures/ground_nrm.png` |
+| Grass 004 (pelouses), couleur, relief et rugosité | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Grass004 | CC0 1.0 | `textures/grass.png`, `textures/grass_nrm.png` |
+| Plaster 003 (grain de la pierre des façades), relief et rugosité | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Plaster003 | CC0 1.0 | `textures/stone_nrm.png` |
 | Kloofendal 48d Partly Cloudy (Pure Sky), ciel HDRI 1K (carte d'environnement, option `--env`) | Poly Haven (Greg Zaal, retouches Jarod Guest) | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky | CC0 1.0 | `hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr` |
 | Kenney Fonts (police du HUD : Kenney Future Narrow, accents français et « € ») | Kenney | https://kenney.nl/assets/kenney-fonts | CC0 1.0 | `fonts/kenney_future_narrow.ttf`, `fonts/License.txt` |
 

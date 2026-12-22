@@ -21,7 +21,7 @@ mod world;
 use avian3d::prelude::PhysicsPlugins;
 use bevy::diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin};
 use bevy::prelude::*;
-use bevy::window::{PresentMode, WindowPlugin};
+use bevy::window::{PresentMode, WindowPlugin, WindowResolution};
 
 /// Dossier `assets/` : à côté du binaire (archive de playtest), sinon celui du dépôt (`cargo run`,
 /// où Bevy chercherait par défaut dans `crates/game/assets`).
@@ -34,8 +34,20 @@ fn asset_root() -> String {
         .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into())
 }
 
+/// Taille de la fenêtre en pixels : `--size=1920x1080`, sinon 1280 × 720. L'échelle de l'écran est
+/// forcée à 1 avec l'option, pour que les mesures portent sur les pixels demandés.
+fn window_size(args: &[String]) -> WindowResolution {
+    args.iter()
+        .find_map(|a| a.strip_prefix("--size=")?.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .map_or_else(WindowResolution::default, |(w, h)| {
+            WindowResolution::new(w, h).with_scale_factor_override(1.0)
+        })
+}
+
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits),
-/// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--city=<id>` (profil de ville),
+/// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--dry` (temps sec),
+/// `--size=1920x1080` (fenêtre), `--city=<id>` (profil de ville),
 /// `--quality=low|medium|high|ultra` (qualité graphique), `--blur=<px>` (flou de l'écran, essais),
 /// `--showroom` (les voitures générées côte à côte, voir `vehicle::body::showroom`).
 fn main() {
@@ -60,6 +72,7 @@ fn main() {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     present_mode,
+                    resolution: window_size(&args),
                     ..default()
                 }),
                 ..default()

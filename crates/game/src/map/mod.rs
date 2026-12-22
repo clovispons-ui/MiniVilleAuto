@@ -12,6 +12,7 @@ mod facade_mat;
 mod geometry;
 mod horizon;
 mod landmarks;
+mod mansard;
 mod neon;
 mod props;
 mod puddles;
@@ -21,7 +22,7 @@ mod roof;
 pub(crate) mod shops;
 
 pub use horizon::{DistantLights, HorizonVisuals, update_lod_cells};
-pub use quality::{Quality, Sun, fog_end, hdr_on};
+pub use quality::{FOG_START, Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, fog_end, hdr_on};
 use quality::{apply_quality, follow_camera, spawn_lights, sync_life_grading};
 
 use std::collections::HashMap;
@@ -60,17 +61,18 @@ const BARRIER_THICK: f32 = 0.3;
 const BARRIER_H: f32 = 1.1;
 
 /// Sol (dalles de pierre, teinte multipliée à la texture), côté d'une répétition (m).
-const GROUND_TINT: Color = Color::srgb(0.80, 0.78, 0.74);
-const GROUND_TILE: f32 = 4.0;
-/// Espaces verts OSM : herbe unie, juste au-dessus du sol (sous l'asphalte).
-const GRASS_COLOR: Color = Color::srgb(0.30, 0.45, 0.20);
+const GROUND_TINT: Color = Color::srgb(0.92, 0.91, 0.90);
+const GROUND_TILE: f32 = 1.9;
+/// Espaces verts OSM : herbe, juste au-dessus du sol (sous l'asphalte).
+const GRASS_TINT: Color = Color::srgb(0.95, 0.97, 0.90);
+const GRASS_TILE: f32 = 2.6;
 const GRASS_Y: f32 = 0.01;
 /// Teintes multipliées aux textures : asphalte un peu assombri, dalles de trottoir.
 /// Côté (m) d'une répétition du masque des marquages usés.
 const WORN_TILE: f32 = 3.0;
-pub const ASPHALT_TINT: Color = Color::srgb(0.55, 0.55, 0.57);
-const SIDEWALK_TINT: Color = Color::srgb(0.85, 0.83, 0.80);
-const CURB_COLOR: Color = Color::srgb(0.72, 0.71, 0.68);
+const ASPHALT_TINT: Color = Color::srgb(0.70, 0.70, 0.70);
+const SIDEWALK_TINT: Color = Color::srgb(0.93, 0.92, 0.90);
+const CURB_TINT: Color = Color::srgb(1.0, 0.99, 0.97);
 const MARKING_COLOR: Color = Color::srgb(0.92, 0.92, 0.90);
 const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
 /// Teintes des façades (une par bâtiment, choisie par hash de l'id) : crème, ocres, gris clair.
@@ -178,16 +180,15 @@ impl Paint for Handle<RoadMaterial> {
 pub struct LampPosts(pub Vec<Vec3>);
 
 /// Matériaux que `world/` fait varier : émissifs de nuit (fenêtres, enseignes, lampadaires) et
-/// matériaux du sol qui se mouillent sous la pluie (avec leur couleur sèche).
+/// matériaux du sol qui se mouillent sous la pluie.
 #[derive(Resource)]
 pub struct NightLit {
     /// Les murs : matériau étendu (fenêtres en profondeur), allumé par `world/` la nuit.
     pub walls: Handle<FacadeMaterial>,
     pub shops: Handle<StandardMaterial>,
     pub lamps: Handle<StandardMaterial>,
-    pub wet: Vec<(Handle<StandardMaterial>, Color)>,
-    /// La chaussée : matériau étendu, mouillé comme `wet` plus l'humidité envoyée au shader.
-    pub road: Handle<RoadMaterial>,
+    /// Tous les sols (chaussée, trottoirs, places, herbe, bordures) : la pluie les mouille.
+    pub grounds: Vec<Handle<RoadMaterial>>,
 }
 
 /// Lentille d'un feu tricolore : sa couleur suit `TrafficLights` (nœud et groupe d'approches).
@@ -315,7 +316,9 @@ fn facade_image() -> Image {
 
 /// Texture PNG répétée (sol), lue au démarrage avec ses mipmaps calculées sur CPU :
 /// l'`AssetServer` n'en génère pas, et un asphalte sans mipmaps scintille au loin.
-fn tiled_texture(rel: &str) -> Image {
+///
+/// `srgb` : vrai pour une couleur, faux pour des données (relief, rugosité).
+fn tiled_texture(rel: &str, srgb: bool) -> Image {
     let path = asset_file(rel);
     let bytes = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("texture introuvable ({}) : {e}", path.display()));
@@ -323,13 +326,22 @@ fn tiled_texture(rel: &str) -> Image {
         &bytes,
         ImageType::Extension("png"),
         CompressedImageFormats::NONE,
-        true,
+        srgb,
         ImageSampler::Default,
         RenderAssetUsages::RENDER_WORLD,
     )
-    .expect("texture PNG illisible")
-    .convert(TextureFormat::Rgba8UnormSrgb)
-    .expect("texture PNG non convertible en RGBA 8 bits");
+    .expect("texture PNG illisible");
+    let format = if srgb {
+        TextureFormat::Rgba8UnormSrgb
+    } else {
+        TextureFormat::Rgba8Unorm
+    };
+    // `convert` refuse le format linéaire, que le PNG à quatre canaux donne déjà.
+    if image.texture_descriptor.format != format {
+        image = image
+            .convert(format)
+            .expect("texture PNG non convertible en RGBA 8 bits");
+    }
     let size = image.width();
     assert!(
         size.is_power_of_two() && image.height() == size,
@@ -495,12 +507,16 @@ fn spawn_map(
             perceptual_roughness: 0.95,
             ..default()
         },
-        extension: facade_mat::FacadeExt::from_style(style),
+        extension: facade_mat::FacadeExt::from_style(
+            style,
+            Some(images.add(tiled_texture("textures/stone_nrm.png", false))),
+        ),
     });
     // Balcons : fer forgé, barreaux découpés par la transparence de la texture.
     let balcony_material = materials.add(StandardMaterial {
-        base_color_texture: Some(images.add(atlas_image(balcony::atlas()))),
-        alpha_mode: AlphaMode::Mask(0.5),
+        base_color_texture: Some(images.add(repeat_mask_image(balcony::atlas(), 128))),
+        // Seuil bas : au loin, les mipmaps moyennent les barreaux et le vide.
+        alpha_mode: AlphaMode::Mask(0.35),
         double_sided: true,
         cull_mode: None,
         perceptual_roughness: 0.55,
@@ -514,24 +530,51 @@ fn spawn_map(
             ..default()
         })
     };
-    let (grass, water, roof) = (
-        mat(GRASS_COLOR),
-        mat(WATER_COLOR),
-        mat(Color::WHITE), // toits : couleur de sommet (tuile)
-    );
+    let water = mat(WATER_COLOR);
     let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
-    let curb = mat(CURB_COLOR);
     let decor = mat(Color::WHITE); // décor : couleurs de sommet
-    let mut textured = |rel: &str, tint| {
-        materials.add(StandardMaterial {
-            base_color: tint,
-            base_color_texture: Some(images.add(tiled_texture(rel))),
-            perceptual_roughness: 0.95,
-            ..default()
+    // Toits : feuilles de zinc à joints debout, colorées par sommet.
+    let roof = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(repeat_mask_image(
+            mansard::zinc_texture(),
+            mansard::ZINC_SIZE as u32,
+        ))),
+        perceptual_roughness: 0.55,
+        ..default()
+    });
+    // Sols (P84) : un seul shader, une texture de couleur et une de relief par matière.
+    let mut ground_material = |name: &str, tint, tile: f32, puddles, relief, stains| {
+        let mut texture = |suffix: &str, srgb| {
+            images.add(tiled_texture(&format!("textures/{name}{suffix}.png"), srgb))
+        };
+        road_materials.add(RoadMaterial {
+            base: StandardMaterial {
+                base_color: tint,
+                ..default()
+            },
+            extension: puddles::RoadExt {
+                params: puddles::RoadParams {
+                    wet: Vec4::new(0.0, puddles, relief, stains),
+                    sky_low: Vec4::new(0.0, 0.0, 0.0, tile),
+                    sky_high: Vec4::ZERO,
+                },
+                colour: Some(texture("", true)),
+                relief: Some(texture("_nrm", false)),
+            },
         })
     };
-    let sidewalk = textured("textures/sidewalk.png", SIDEWALK_TINT);
-    let ground = textured("textures/ground.png", GROUND_TINT);
+    let asphalt = ground_material("asphalt", ASPHALT_TINT, roads::ASPHALT_TILE, 1.0, 0.8, 0.45);
+    let sidewalk = ground_material(
+        "sidewalk",
+        SIDEWALK_TINT,
+        roads::SIDEWALK_TILE,
+        0.0,
+        0.9,
+        0.30,
+    );
+    let ground = ground_material("ground", GROUND_TINT, GROUND_TILE, 0.0, 1.0, 0.35);
+    let grass = ground_material("grass", GRASS_TINT, GRASS_TILE, 0.0, 1.0, 0.60);
+    let curb = ground_material("sidewalk", CURB_TINT, roads::SIDEWALK_TILE, 0.0, 0.6, 0.30);
     // Marquages usés (P64) : la peinture blanche est trouée par un masque répété tous les 3 m.
     let marking = images.add(repeat_mask_image(decals::worn_mask(), 128));
     let marking = materials.add(StandardMaterial {
@@ -541,17 +584,6 @@ fn spawn_map(
         perceptual_roughness: 0.85,
         ..default()
     });
-    // La chaussée est un matériau étendu (flaques, P63) : même texture, même teinte.
-    let asphalt = road_materials.add(RoadMaterial {
-        base: StandardMaterial {
-            base_color: ASPHALT_TINT,
-            base_color_texture: Some(images.add(tiled_texture("textures/asphalt.png"))),
-            perceptual_roughness: 0.95,
-            ..default()
-        },
-        extension: puddles::RoadExt::default(),
-    });
-
     // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
     let mut spawn_lod = |name: &str,
                          data: MeshData,
@@ -589,8 +621,7 @@ fn spawn_map(
         }
         d
     };
-    let mut floor = areas(&map.ground, 0.0);
-    roads::planar_uvs(&mut floor, GROUND_TILE);
+    let floor = areas(&map.ground, 0.0);
     spawn("Ground", floor, &ground, false);
     spawn("Green", areas(&map.green, GRASS_Y), &grass, false);
     spawn("Water", areas(&map.water, WATER_Y), &water, false);
@@ -631,7 +662,9 @@ fn spawn_map(
     let linear = |c: Color| c.to_linear().to_f32_array();
     let light = linear(Color::WHITE);
     let mut buildings: HashMap<(i32, i32), [MeshData; 3]> = HashMap::new();
-    let mut gabled = 0;
+    let (mut gabled, mut mansards) = (0, 0);
+    // Murs mitoyens : ni corniche ni balcon ni pente de toit de ce côté (P84).
+    let party = mansard::party_walls(&map.buildings);
     // Commerces (P29) : enseignes et vitrines ; les bâtiments de banque changent de teinte.
     let mut placed = shops::place(&map);
     let stone: Vec<&str> = landmarks::stone_buildings(&map)
@@ -691,8 +724,11 @@ fn spawn_map(
             landmarks::STONE
         } else if banks.contains(&b.id.as_str()) {
             BANK_TINT
-        } else {
+        } else if style.wall_colors.is_empty() {
             FACADE_TINTS[(h % FACADE_TINTS.len() as u64) as usize]
+        } else {
+            let [r, g, b] = style.wall_colors[(h % style.wall_colors.len() as u64) as usize];
+            Color::srgb(r, g, b)
         });
         let cornice = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * CORNICE_LIGHTEN);
         let offset = ((h >> 8) % facade::ATLAS_COLS as u64) as f32;
@@ -705,14 +741,18 @@ fn spawn_map(
             walls.add_facade(
                 ring,
                 b.wall_h,
-                offset,
+                geometry::WallLayout {
+                    offset,
+                    grand: style.haussmann,
+                    seed: (h >> 24) as u32 % 16 + k as u32,
+                },
                 wall_tint,
                 cornice,
                 if k == 0 { holes } else { &[] },
             );
             plain.add_walls(ring, b.wall_h);
         }
-        if option.balcony && b.wall_h >= balcony::MIN_WALL_H {
+        if !style.haussmann && option.balcony && b.wall_h >= balcony::MIN_WALL_H {
             add_balconies(&mut balconies, b, bi, offset, &placed);
         }
         let pick = |n: usize| ((h >> 16) % n as u64) as usize;
@@ -731,9 +771,56 @@ fn spawn_map(
             tile,
             flat: linear(city_roof.unwrap_or(FLAT_ROOF_COLOR)),
         };
+        let tall = b.wall_h >= mansard::MIN_WALL_H;
+        let relief = mansard::Colors {
+            stone: cornice,
+            window: wall_tint,
+            zinc: tile,
+        };
+        if style.haussmann && tall {
+            mansard::add_cornice(walls, roofs, b, &party[bi], relief);
+            if option.balcony {
+                let rails = balconies
+                    .entry(chunk_of(ring_centroid(&b.outer)))
+                    .or_default();
+                mansard::add_long_balconies(walls, rails, b, &party[bi][0], relief);
+            }
+        }
+        // Combles à la Mansart ; un bâtiment trop bas ou trop étroit garde l'ancien toit.
+        let height = style.mansard_height;
+        if height > 0.0
+            && tall
+            && mansard::add_mansard(
+                walls,
+                roofs,
+                b,
+                bi,
+                &party[bi],
+                height,
+                (h >> 24) as u32 % 16,
+                relief,
+            )
+        {
+            mansards += 1;
+            continue;
+        }
         gabled += usize::from(roof::add_roof(walls, roofs, b, colors));
     }
-    info!("toits : {gabled} à deux pans sur {}", map.buildings.len());
+    // Vitrines des commerces placés : une fenêtre sur boutique, dessinée par le shader des murs.
+    if style.interior_windows {
+        for (i, p) in placed.iter().enumerate() {
+            let Some(g) = p.glass else { continue };
+            let chunk = chunk_of(ring_centroid(&map.buildings[p.edge.0].outer));
+            let [walls, ..] = buildings.entry(chunk).or_default();
+            let mut color = light;
+            color[3] = facade::style_alpha(None);
+            walls.push_quad(g, facade::shop_window_uv(i), p.normal, color);
+        }
+    }
+    info!(
+        "toits : {gabled} à deux pans, {mansards} combles à la Mansart sur {}",
+        map.buildings.len()
+    );
     let mut wall_colliders = Vec::new();
     for ((cx, cz), d) in balconies {
         spawn_lod(
@@ -770,9 +857,7 @@ fn spawn_map(
     for ((cx, cz), (road, side)) in roads::areas_by_chunk(&map.roads, &map.footways, &map.water) {
         let (mut flat, mut top, mut curbs) = Default::default();
         roads::add_area(&mut flat, &road, roads::ROAD_Y);
-        roads::planar_uvs(&mut flat, roads::ASPHALT_TILE);
         roads::add_area(&mut top, &side, roads::CURB_H);
-        roads::planar_uvs(&mut top, roads::SIDEWALK_TILE);
         roads::add_curbs(&mut curbs, &side, roads::CURB_H);
         road_tris += (flat.indices.len() + top.indices.len() + curbs.indices.len()) / 3;
         spawn_lod(
@@ -859,7 +944,7 @@ fn spawn_map(
         ..default()
     });
     let signs = placed.len();
-    for ((cx, cz), d) in shops::meshes(&placed) {
+    for ((cx, cz), d) in shops::meshes(&placed, style.interior_windows) {
         spawn_lod(
             &format!("Shopfronts {cx},{cz}"),
             d,
@@ -991,12 +1076,7 @@ fn spawn_map(
         walls: wall.clone(),
         shops: shop_material.clone(),
         lamps: lamp_material.clone(),
-        wet: vec![
-            (sidewalk.clone(), SIDEWALK_TINT),
-            (ground.clone(), GROUND_TINT),
-            (curb.clone(), CURB_COLOR),
-        ],
-        road: asphalt.clone(),
+        grounds: vec![asphalt, sidewalk, ground, grass, curb],
     });
     // Horizon (P66) : bâtiments lointains en instances, relief en silhouette, nuage de lumières.
     let horizon_vis = horizon::spawn_horizon(

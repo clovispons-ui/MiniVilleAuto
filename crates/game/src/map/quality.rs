@@ -33,8 +33,12 @@ const SHADOW_DISTANCE_MEDIUM: f32 = 80.0;
 const SHADOW_DISTANCE_HIGH: f32 = 230.0;
 /// Haute et Ultra : le brouillard s'éclaire de la couleur du soleil quand on le regarde en face
 /// (halo chaud), concentré par l'exposant.
-const SUN_GLOW: Color = Color::srgb(1.0, 0.85, 0.6);
-const SUN_GLOW_EXPONENT: f32 = 24.0;
+/// L'alpha dose le halo : le dôme du ciel (`world/dome.rs`) applique la même formule, pour que le
+/// brouillard se fonde dans le ciel.
+pub const SUN_GLOW: Color = Color::srgba(1.0, 0.88, 0.70, 0.05);
+pub const SUN_GLOW_EXPONENT: f32 = 12.0;
+/// Début du brouillard, en part de sa fin : une brume légère dès le bout de la rue.
+pub const FOG_START: f32 = 0.2;
 /// Marge entre la fin du brouillard et le plan lointain de la caméra.
 const FAR_MARGIN: f32 = 10.0;
 
@@ -253,7 +257,7 @@ pub fn apply_quality(
             directional_light_color: if hdr_on(q) { SUN_GLOW } else { Color::NONE },
             directional_light_exponent: SUN_GLOW_EXPONENT,
             falloff: FogFalloff::Linear {
-                start: fog_end(q) * 0.5,
+                start: fog_end(q) * FOG_START,
                 end: fog_end(q),
             },
         });

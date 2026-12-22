@@ -26,7 +26,7 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
    - `estates` : les planques (`kind` : `home` ou `garage`). Les `id` sont écrits dans les sauvegardes : ne les change pas dans une ville déjà jouée.
    - `venues` : concession (`dealer`), carrosserie (`paint`), armurerie (`arms`) avec leur point `target` et leur couleur `accent`.
    - `signs.banks` : trois noms de banque inventés, distincts, en majuscules sans accent.
-   - `facade_style` : style des façades (`interior_windows`, parts de volets/balcons/vitrines en retrait/pièces allumées/télés/rideaux, couleurs de volets et de pièces, `roof_colors` : couleurs des toits, tuiles si vide). Facultatif (valeurs neutres par défaut).
+   - `facade_style` : style des façades (`interior_windows`, parts de volets/balcons/vitrines en retrait/pièces allumées/télés/rideaux, couleurs de volets et de pièces, `roof_colors` : couleurs des toits, tuiles si vide, `wall_colors` : couleurs des murs, `haussmann` : façades haussmanniennes, `mansard_height` : hauteur des combles à la Mansart en mètres, de 0 à 6). Facultatif (valeurs neutres par défaut).
    - `horizon_bbox` et `horizon` : zone élargie (≈ +1 km autour de `data_bbox`) pour les bâtiments lointains et relief en silhouette (`distance`, `base_height`, `color`, `ridges` avec azimut, largeur et hauteur). Facultatifs.
    - `attribution` : texte affiché en permanence en jeu (ASCII).
 6. **Réécrire les missions** : les missions (`assets/missions/*.json`, champ `missions_dir`) parlent de lieux et de personnages de la ville. Donne à la ville son dossier (`assets/missions/<id>`) : le jeu lit tous ses `*.json` au lancement, dans l'ordre des noms. Un test vérifie que chaque ville en a six.

@@ -1131,3 +1131,42 @@ Prompt P83 — l'allure de Paris. Périmètre : src/map/, assets/cities/, docs/.
 3. Banc complet, captures relues, documentation à jour.
 Acceptation : on reconnaît Paris sur les captures ; mesures notées dans PROGRESS.md.
 ```
+
+---
+
+# Refonte graphique (P84 à P87)
+
+Demande de l'humain du 22/12/2026 : revoir tout le graphisme pour le plus grand réalisme possible. Décisions : textures et modèles CC0 de Poly Haven et ambientCG autorisés, 45 fps visés en qualité Haute, un lot testé et mergé avant le suivant.
+
+## M18 — Réalisme
+
+### P84 — Lumière, sols et façades
+
+```text
+Prompt P84. Périmètre : src/world/, src/map/, assets/shaders/, assets/textures/, mapgen/src/city.rs, assets/cities/, src/hud/bench.rs.
+1. Ciel dessiné (soleil, nuages, étoiles), couleurs et exposition revues.
+2. Sols avec relief, rugosité, taches et reflets du ciel.
+3. Façades haussmanniennes : pierre, moulures, garde-corps, corniches, combles à la Mansart, lucarnes, cheminées.
+Acceptation : jour, nuit et pluie relus sur captures ; Libourne garde son style ; pas de perte de fps.
+```
+
+### P85 — Arbres et mobilier urbain
+
+```text
+Prompt P85. Arbres à vrai feuillage, bancs, lampadaires, feux, potelets, kiosques et terrasses. Colonne Vendôme et monuments détaillés, police des enseignes.
+Acceptation : captures relues de près et de loin ; mesures notées.
+```
+
+### P86 — Voitures
+
+```text
+Prompt P86. Peinture, vitres, phares, jantes, habitacle, salissures et reflets.
+Acceptation : captures relues de jour, de nuit et sous la pluie ; mesures notées.
+```
+
+### P87 — Personnages
+
+```text
+Prompt P87. Joueur et piétons habillés et variés ; plus aucun personnage en cubes dans les missions et les magasins.
+Acceptation : captures relues ; mesures notées.
+```

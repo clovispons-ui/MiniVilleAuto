@@ -16,8 +16,10 @@ pub struct Sky {
     pub lux: f32,
     pub ambient_color: [f32; 3],
     pub ambient: f32,
-    /// Couleur du ciel, reprise par le brouillard.
+    /// Couleur du ciel à l'horizon, reprise par le brouillard.
     pub sky: [f32; 3],
+    /// Couleur du ciel au zénith (dôme de `dome.rs`).
+    pub zenith: [f32; 3],
     /// 0 en plein jour, 1 en pleine nuit : pilote les fenêtres, enseignes et phares.
     pub night: f32,
     /// Multiplicateur de la distance du brouillard (la pluie raccourcit la vue).
@@ -28,6 +30,7 @@ struct Stop {
     /// Hauteur du soleil (sinus de l'élévation).
     y: f32,
     sky: [f32; 3],
+    zenith: [f32; 3],
     light: [f32; 3],
     lux: f32,
     amb: [f32; 3],
@@ -44,74 +47,82 @@ const MIN_LIGHT_Y: f32 = 0.05;
 const STOPS: [Stop; 8] = [
     Stop {
         y: -0.30,
-        sky: [0.015, 0.025, 0.06],
+        sky: [0.030, 0.040, 0.075],
+        zenith: [0.008, 0.014, 0.040],
         light: MOON,
         lux: 450.0,
-        amb: [0.35, 0.45, 0.9],
-        amb_b: 90.0,
+        amb: [0.48, 0.56, 0.90],
+        amb_b: 120.0,
         night: 1.0,
     },
     Stop {
         y: -0.10,
-        sky: [0.06, 0.07, 0.17],
+        sky: [0.085, 0.085, 0.160],
+        zenith: [0.020, 0.032, 0.095],
         light: MOON,
         lux: 450.0,
-        amb: [0.40, 0.45, 0.85],
-        amb_b: 100.0,
+        amb: [0.52, 0.56, 0.86],
+        amb_b: 140.0,
         night: 0.95,
     },
     Stop {
         y: -0.05,
-        sky: [0.30, 0.18, 0.25],
+        sky: [0.36, 0.24, 0.27],
+        zenith: [0.07, 0.09, 0.22],
         light: [1.0, 0.45, 0.25],
         lux: 900.0,
-        amb: [0.6, 0.45, 0.75],
-        amb_b: 120.0,
+        amb: [0.66, 0.58, 0.80],
+        amb_b: 190.0,
         night: 0.7,
     },
     Stop {
         y: 0.0,
-        sky: [0.80, 0.42, 0.28],
+        sky: [0.86, 0.54, 0.38],
+        zenith: [0.17, 0.23, 0.42],
         light: [1.0, 0.55, 0.25],
         lux: 2500.0,
-        amb: [0.75, 0.55, 0.75],
-        amb_b: 150.0,
+        amb: [0.80, 0.70, 0.82],
+        amb_b: 290.0,
         night: 0.35,
     },
     Stop {
         y: 0.12,
-        sky: [0.72, 0.60, 0.52],
+        sky: [0.84, 0.74, 0.64],
+        zenith: [0.25, 0.40, 0.64],
         light: [1.0, 0.76, 0.52],
         lux: 6000.0,
-        amb: [0.6, 0.65, 0.9],
-        amb_b: 210.0,
+        amb: [0.80, 0.81, 0.92],
+        amb_b: 480.0,
         night: 0.05,
     },
     Stop {
         y: 0.45,
-        sky: [0.52, 0.70, 0.95],
-        light: [1.0, 0.96, 0.88],
+        sky: [0.70, 0.79, 0.88],
+        zenith: [0.19, 0.39, 0.70],
+        light: [1.0, 0.94, 0.83],
         lux: 10000.0,
-        amb: [0.6, 0.7, 1.0],
-        amb_b: 300.0,
+        amb: [0.91, 0.94, 1.0],
+        amb_b: 640.0,
         night: 0.0,
     },
     Stop {
         y: 0.8,
-        sky: [0.52, 0.70, 0.95],
-        light: [1.0, 0.96, 0.88],
+        sky: [0.70, 0.79, 0.88],
+        zenith: [0.19, 0.39, 0.70],
+        light: [1.0, 0.94, 0.83],
         lux: 10000.0,
-        amb: [0.6, 0.7, 1.0],
-        amb_b: 300.0,
+        amb: [0.91, 0.94, 1.0],
+        amb_b: 640.0,
         night: 0.0,
     },
     Stop {
         y: 1.0,
-        sky: [0.52, 0.70, 0.95],
-        light: [1.0, 0.96, 0.88],
+        sky: [0.70, 0.79, 0.88],
+        zenith: [0.19, 0.39, 0.70],
+        light: [1.0, 0.94, 0.83],
         lux: 10000.0,
-        amb: [0.6, 0.7, 1.0],
-        amb_b: 300.0,
+        amb: [0.91, 0.94, 1.0],
+        amb_b: 640.0,
         night: 0.0,
     },
 ];
@@ -143,7 +154,8 @@ pub fn sky_at(hours: f32, rain: f32) -> Sky {
     let night = a.night + (b.night - a.night) * t;
     // Pluie : ciel gris et plus sombre, soleil voilé, ambiante un peu relevée (lumière diffuse).
     let grey = (sky[0] + sky[1] + sky[2]) / 3.0 * 0.75;
-    sky = lerp3(sky, [grey; 3], 0.55 * rain);
+    sky = lerp3(sky, [grey; 3], 0.75 * rain);
+    let zenith = lerp3(lerp3(a.zenith, b.zenith, t), [grey * 0.8; 3], 0.85 * rain);
     lux *= 1.0 - 0.6 * rain;
     ambient *= 1.0 + 0.2 * rain;
 
@@ -158,6 +170,7 @@ pub fn sky_at(hours: f32, rain: f32) -> Sky {
         ambient_color: lerp3(a.amb, b.amb, t),
         ambient,
         sky,
+        zenith,
         night,
         fog_scale: 1.0 - 0.4 * rain,
     }

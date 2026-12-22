@@ -2,7 +2,7 @@
 //!
 //! Repère : Y vers le haut, X vers l'est, Z vers le sud. Les points 2D sont `[x, z]`.
 
-use super::facade::{CORNICE_V, facade_bands, facade_u};
+use super::facade::{CORNICE_V, facade_bands, facade_u, grand_bands, grand_u};
 
 /// Taille d'un chunk (m) : les bâtiments d'un même carré de 100 m sont fusionnés.
 pub const CHUNK_SIZE: f32 = 100.0;
@@ -103,18 +103,24 @@ impl MeshData {
 
     /// Murs texturés d'un bâtiment : un quad par arête et par bande d'étage (`facade_bands`).
     /// u suit la distance cumulée le long du contour (pas d'étirement, pas de saut aux coins),
-    /// décalé de `offset` travées. Couleur `tint`, ou `cornice` pour le bandeau du haut.
+    /// décalé de `layout.offset` travées. Façade haussmannienne : u repart à chaque mur, qui porte
+    /// un nombre entier de travées (`grand_u`). Couleur `tint`, ou `cornice` pour le bandeau du haut.
     /// `recesses` : vitrines en retrait (P65), le mur est alors percé et garni d'embrasures.
     pub fn add_facade(
         &mut self,
         ring: &[[f32; 2]],
         height: f32,
-        offset: f32,
+        layout: WallLayout,
         tint: [f32; 4],
         cornice: [f32; 4],
         recesses: &[Recess],
     ) {
-        let bands = facade_bands(height);
+        let offset = layout.offset;
+        let bands = if layout.grand {
+            grand_bands(height)
+        } else {
+            facade_bands(height)
+        };
         let mut along = 0.0;
         for (i, a) in ring.iter().enumerate() {
             let b = ring[(i + 1) % ring.len()];
@@ -124,8 +130,12 @@ impl MeshData {
                 continue;
             }
             let (dir, n) = ([dx / len, dz / len], [-dz / len, 0.0, dx / len]);
-            let (ua, ub) = (facade_u(along, offset), facade_u(along + len, offset));
-            for band in &bands {
+            for (storey, band) in bands.iter().enumerate() {
+                let (ua, ub) = if layout.grand {
+                    grand_u(len, storey, (layout.seed + i as u32) % 16, offset)
+                } else {
+                    (facade_u(along, offset), facade_u(along + len, offset))
+                };
                 let color = if band.cornice { cornice } else { tint };
                 let hole = recesses
                     .iter()
@@ -154,7 +164,7 @@ impl MeshData {
                         a[1] + dir[1] * s + n[2] * off,
                     ]
                 };
-                let u_at = |s: f32| facade_u(along + s, offset);
+                let u_at = |s: f32| ua + (ub - ua) * s / len;
                 for (s0, s1, y0, y1) in [
                     (0.0, r.s0, band.y0, band.y1),
                     (r.s1, len, band.y0, band.y1),
@@ -250,6 +260,15 @@ impl MeshData {
             self.push_triangle([p(t[0]), p(t[1]), p(t[2])], [0.0, 1.0, 0.0]);
         }
     }
+}
+
+/// Disposition des travées d'un mur : décalage dans l'atlas, façade haussmannienne ou non, et
+/// graine du bâtiment (pièces derrière les vitres).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WallLayout {
+    pub offset: f32,
+    pub grand: bool,
+    pub seed: u32,
 }
 
 /// Ouverture percée dans un mur (P65) : une vitrine en retrait. Coordonnées le long de l'arête
@@ -351,7 +370,7 @@ mod tests {
         // Triangle en biais avec un côté court : u / mètre identique sur chaque mur.
         let ring = [[0.0, 0.0], [7.0, -3.0], [1.0, -1.5]];
         let mut m = MeshData::default();
-        m.add_facade(&ring, 7.0, 0.0, [1.0; 4], [1.0; 4], &[]);
+        m.add_facade(&ring, 7.0, WallLayout::default(), [1.0; 4], [1.0; 4], &[]);
         assert_eq!(m.uvs.len(), m.positions.len());
         assert_eq!(m.colors.len(), m.positions.len());
         for q in 0..m.positions.len() / 4 {
@@ -399,8 +418,8 @@ mod tests {
             depth: 0.3,
         };
         let (white, mut plain, mut pierced) = ([1.0; 4], MeshData::default(), MeshData::default());
-        plain.add_facade(&ring, 7.0, 0.0, white, white, &[]);
-        pierced.add_facade(&ring, 7.0, 0.0, white, white, &[hole]);
+        plain.add_facade(&ring, 7.0, WallLayout::default(), white, white, &[]);
+        pierced.add_facade(&ring, 7.0, WallLayout::default(), white, white, &[hole]);
         // Le bas du mur passe de 1 quad à 4 morceaux, plus 4 embrasures : 7 quads de plus.
         assert_eq!(pierced.positions.len(), plain.positions.len() + 7 * 4);
         // Aucun morceau de mur ne recouvre l'ouverture sur le plan du mur (z = 0, y entre les bords).

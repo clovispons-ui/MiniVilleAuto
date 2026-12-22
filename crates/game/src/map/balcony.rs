@@ -28,7 +28,7 @@ const TOP_RAIL: std::ops::Range<usize> = 0..6;
 const BOTTOM_RAIL: std::ops::Range<usize> = 96..102;
 const SOLID_V: f32 = 0.94;
 /// v de la lisse basse : le garde-corps s'arrête là.
-const RAIL_V: f32 = 102.0 / SIZE as f32;
+pub const RAIL_V: f32 = 102.0 / SIZE as f32;
 /// Part de la texture que couvre un côté (0,65 m sur 2 m de façade, barreaux de même pas).
 const SIDE_U: f32 = DEPTH / WIDTH;
 

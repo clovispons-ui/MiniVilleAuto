@@ -635,7 +635,8 @@ pub fn doors(map: &MapFile, placed: &[Placed]) -> Vec<Door> {
 }
 
 /// Meshes des enseignes et vitrines, un par chunk de route (UV dans l'atlas, couleur blanche).
-pub fn meshes(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
+/// `deep_glass` : sans les vitrines, que `spawn_map` ajoute alors aux murs.
+pub fn meshes(placed: &[Placed], deep_glass: bool) -> HashMap<(i32, i32), MeshData> {
     let mut out: HashMap<(i32, i32), MeshData> = HashMap::new();
     let white = [1.0; 4];
     for p in placed {
@@ -646,7 +647,10 @@ pub fn meshes(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
         let d = out.entry(road_chunk_of(c)).or_default();
         let uv = |r: [f32; 4]| [[r[0], r[3]], [r[2], r[3]], [r[2], r[1]], [r[0], r[1]]];
         d.push_quad(p.sign, uv(sign_uv(p.slot)), p.normal, white);
-        if let Some(g) = p.glass {
+        // Avec les fenêtres en profondeur, la vitrine est dessinée par le shader des murs.
+        if let Some(g) = p.glass
+            && !deep_glass
+        {
             d.push_quad(g, uv(glass_uv(p.bank)), p.normal, white);
         }
     }
@@ -799,7 +803,7 @@ mod tests {
             vec![building("B1", &SQUARE)],
             vec![poi("shop", "pharmacy", [4.0, 1.5])],
         );
-        let ms = meshes(&place(&m));
+        let ms = meshes(&place(&m), false);
         let d = ms.values().next().expect("un chunk");
         assert_eq!(d.uvs.len(), d.positions.len());
         assert_eq!(d.colors.len(), d.positions.len());

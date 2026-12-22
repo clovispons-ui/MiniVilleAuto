@@ -10,18 +10,35 @@
 
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
-/// Le matériau de la chaussée.
+/// Le matériau de la chaussée et des autres sols.
 pub type RoadMaterial = ExtendedMaterial<StandardMaterial, RoadExt>;
 
-/// Extension du matériau standard : l'humidité du sol (`x`, de 0 à 1) pour le shader.
+/// Réglages envoyés au shader : même disposition que `struct Road` de `road.wesl`.
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct RoadParams {
+    /// x : humidité du sol (0 à 1) ; y : flaques (0 ou 1) ; z : force du relief ; w : force des
+    /// taches à grande échelle.
+    pub wet: Vec4,
+    /// rgb : ciel à l'horizon (reflets du sol mouillé) ; w : côté d'une répétition (m).
+    pub sky_low: Vec4,
+    /// rgb : ciel au zénith.
+    pub sky_high: Vec4,
+}
+
+/// Extension du matériau standard, pour tous les sols (P84).
 /// Les emplacements 0 à 99 sont réservés au matériau de base : on part de 100.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 pub struct RoadExt {
     #[uniform(100)]
-    pub wet: Vec4,
+    pub params: RoadParams,
+    #[texture(101)]
+    #[sampler(102)]
+    pub colour: Option<Handle<Image>>,
+    #[texture(103)]
+    pub relief: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for RoadExt {

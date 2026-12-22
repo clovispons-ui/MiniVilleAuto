@@ -28,6 +28,8 @@ use super::fps::FpsWindow;
 const WARMUP: f32 = 4.0;
 /// Temps de mesure à chaque endroit (s).
 const MEASURE: f32 = 8.0;
+/// Attente et mesure avec `--bench-fast` (s) : un tour de captures en une minute environ.
+const FAST: (f32, f32) = (1.5, 2.0);
 /// Attente avant de quitter, le temps d'écrire la dernière capture (s).
 const EXIT_DELAY: f32 = 1.0;
 /// Dossier des captures d'écran du banc.
@@ -72,8 +74,23 @@ impl Plugin for BenchPlugin {
         let from = std::env::args()
             .find_map(|a| a.strip_prefix("--bench-from=").and_then(|v| v.parse().ok()))
             .unwrap_or(0);
+        // `--bench-only=1,3,9` : seulement ces endroits (0 = le premier).
+        let only: Vec<usize> = std::env::args()
+            .find_map(|a| {
+                let list = a.strip_prefix("--bench-only=")?;
+                Some(list.split(',').filter_map(|v| v.parse().ok()).collect())
+            })
+            .unwrap_or_default();
+        let (warmup, measure) = if std::env::args().any(|a| a == "--bench-fast") {
+            FAST
+        } else {
+            (WARMUP, MEASURE)
+        };
         app.insert_resource(Bench {
-            spot: from,
+            spot: only.first().copied().unwrap_or(from),
+            only,
+            warmup,
+            measure,
             min_fps: f32::INFINITY,
             ..default()
         })
@@ -135,6 +152,10 @@ fn count_draws(
 #[derive(Resource, Default)]
 struct Bench {
     spot: usize,
+    /// Endroits demandés par `--bench-only` (vide : tous).
+    only: Vec<usize>,
+    warmup: f32,
+    measure: f32,
     /// Temps écoulé à l'endroit courant (warm-up inclus).
     t: f32,
     frames: u32,
@@ -142,6 +163,16 @@ struct Bench {
     window: FpsWindow,
     /// Faux au premier passage : le `delta` de la première frame inclut le démarrage.
     started: bool,
+}
+
+/// Endroit suivant : le prochain de la liste `only`, ou `spot + 1` si elle est vide. Après le
+/// dernier, un indice hors du profil, qui arrête le banc.
+fn next_spot(spot: usize, only: &[usize]) -> usize {
+    if only.is_empty() {
+        return spot + 1;
+    }
+    let after = only.iter().position(|&s| s == spot).map_or(0, |i| i + 1);
+    only.get(after).copied().unwrap_or(usize::MAX)
 }
 
 /// Déplace la caméra (après la logique de la caméra en `Update`) et relève les fps.
@@ -178,15 +209,15 @@ fn run_bench(
         return;
     }
     bench.t += dt;
-    if bench.t < WARMUP {
+    if bench.t < bench.warmup {
         return;
     }
     bench.frames += 1;
     if let Some((_, min)) = bench.window.push(dt) {
         bench.min_fps = bench.min_fps.min(min);
     }
-    let measured = bench.t - WARMUP;
-    if measured < MEASURE {
+    let measured = bench.t - bench.warmup;
+    if measured < bench.measure {
         return;
     }
     let avg = bench.frames as f32 / measured;
@@ -212,7 +243,7 @@ fn run_bench(
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(file));
     }
-    bench.spot += 1;
+    bench.spot = next_spot(bench.spot, &bench.only);
     bench.t = 0.0;
     bench.frames = 0;
     bench.min_fps = f32::INFINITY;
@@ -328,5 +359,17 @@ fn demo_cars(
             crate::core::VehicleInput::default(),
             crate::core::VehicleHealth { hp: 12.0 },
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_spot;
+
+    #[test]
+    fn bench_visits_every_spot_or_only_the_listed_ones() {
+        assert_eq!(next_spot(3, &[]), 4);
+        assert_eq!(next_spot(1, &[1, 9, 4]), 9);
+        assert_eq!(next_spot(4, &[1, 9, 4]), usize::MAX);
     }
 }

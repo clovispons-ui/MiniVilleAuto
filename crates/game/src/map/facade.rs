@@ -13,9 +13,93 @@ pub const CORNICE_H: f32 = 0.35;
 /// Colonnes de l'atlas (travées différentes).
 pub const ATLAS_COLS: u32 = 4;
 /// Côté de l'atlas (pixels).
-pub const ATLAS_SIZE: u32 = 512;
+pub const ATLAS_SIZE: u32 = 2048;
 /// v constant du bandeau de corniche : bandeau d'étage uni, au bas de l'atlas (v bloqué au bord).
 pub const CORNICE_V: f32 = 0.99;
+
+/// Largeur visée d'une travée d'étage haussmannienne (m) : elle s'ajuste pour que chaque mur porte
+/// un nombre entier de fenêtres.
+pub const UPPER_BAY_W: f32 = 2.7;
+/// Mur trop court pour une fenêtre (m) : pierre nue.
+const MIN_WINDOW_WALL: f32 = 1.9;
+/// Mur trop court pour une porte ou une vitrine au rez-de-chaussée (m).
+const MIN_DOOR_WALL: f32 = 2.6;
+
+/// Nombre de fenêtres d'un étage haussmannien sur un mur de `len` m (0 : pierre nue).
+pub fn upper_bays(len: f32) -> usize {
+    if len < MIN_WINDOW_WALL {
+        0
+    } else {
+        (len / UPPER_BAY_W).round().max(1.0) as usize
+    }
+}
+
+/// u de début et de fin d'un mur haussmannien, à l'étage `storey` (0 : rez-de-chaussée). `seed`
+/// distingue les murs (0 à 15). À l'étage, `u` = travée + 64 × étage + 1024 × `seed` ; le shader
+/// des façades relit ces trois nombres. Au rez-de-chaussée, `u` compte les cellules de l'atlas.
+pub fn grand_u(len: f32, storey: usize, seed: u32, offset: f32) -> (f32, f32) {
+    if storey == 0 {
+        let start = (offset + 1024.0 * seed as f32) / ATLAS_COLS as f32;
+        if len < MIN_DOOR_WALL {
+            // Bord gauche de la cellule « porte cochère » : de la pierre.
+            let stone = (2.02 + 1024.0 * seed as f32) / ATLAS_COLS as f32;
+            return (stone, stone);
+        }
+        let cells = (len / BAY_W).round().max(1.0);
+        return (start, start + cells / ATLAS_COLS as f32);
+    }
+    let start = (64 * storey.min(15) as u32 + 1024 * seed) as f32;
+    match upper_bays(len) {
+        0 => (start + 0.01, start + 0.01),
+        n => (start, start + n as f32),
+    }
+}
+
+/// UV d'une vitrine posée devant un mur : la vitrine de la cellule 1 de l'atlas, sans son cadre.
+/// `index` distingue les boutiques. Ordre des coins : bas gauche, bas droite, haut droite, haut gauche.
+pub fn shop_window_uv(index: usize) -> [[f32; 2]; 4] {
+    let cell = (4 * (index % 256) + 1) as f32;
+    let u = |x: f32| (cell + x / BAY_W) / ATLAS_COLS as f32;
+    let v = |y: f32| 0.5 * (1.0 - y / STOREY_H);
+    let (u0, u1, v0, v1) = (u(0.40), u(3.60), v(0.30), v(2.40));
+    [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+}
+
+/// Étages d'un mur haussmannien de hauteur `h` : rez-de-chaussée de 3 m, puis des étages entiers
+/// de hauteur égale (proche de 3 m), puis la corniche. Pas de fenêtre coupée sous le toit.
+pub fn grand_bands(h: f32) -> Vec<Band> {
+    let top = h - CORNICE_H;
+    let storeys = ((top - STOREY_H) / STOREY_H).round();
+    if storeys < 1.0 {
+        return facade_bands(h);
+    }
+    let sh = (top - STOREY_H) / storeys;
+    let mut bands = vec![Band {
+        y0: 0.0,
+        y1: STOREY_H,
+        v0: 0.5,
+        v1: 0.0,
+        cornice: false,
+    }];
+    for k in 0..storeys as usize {
+        bands.push(Band {
+            y0: STOREY_H + k as f32 * sh,
+            y1: STOREY_H + (k + 1) as f32 * sh,
+            // Juste sous 1 : la limite 0,985 sépare les étages du bandeau de corniche.
+            v0: 0.98,
+            v1: 0.5,
+            cornice: false,
+        });
+    }
+    bands.push(Band {
+        y0: top,
+        y1: h,
+        v0: CORNICE_V,
+        v1: CORNICE_V,
+        cornice: true,
+    });
+    bands
+}
 
 /// Morceau horizontal d'un mur, de `y0` à `y1`, avec le v de la texture à ces deux hauteurs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -159,7 +243,7 @@ pub fn facade_atlas() -> (Vec<u8>, u32) {
 }
 
 /// Atlas émissif (nuit) : seules les vitres de `facade_atlas` brillent, d'une lumière chaude.
-/// Par blocs de 40 × 48 px (à peu près un carreau), une vitre sur deux est allumée.
+/// Par blocs de 160 × 192 px (à peu près un carreau), une vitre sur deux est allumée.
 pub fn emissive_atlas() -> (Vec<u8>, u32) {
     let (data, _) = facade_atlas();
     let s = ATLAS_SIZE as usize;
@@ -170,7 +254,7 @@ pub fn emissive_atlas() -> (Vec<u8>, u32) {
             let (r, g, b) = (data[i], data[i + 1], data[i + 2]);
             // Les vitres sont le seul gris-bleu sombre de l'atlas (b > g > r, b < 90).
             let glass = b > g && g > r && b >= r + 8 && b < 90;
-            let lit = noise((px / 40) as u32 + 1000, (py / 48) as u32) > 0.5;
+            let lit = noise((px / 160) as u32 + 1000, (py / 192) as u32) > 0.5;
             if glass && lit {
                 out[i..i + 3].copy_from_slice(&[255, 196, 110]);
             }
@@ -399,12 +483,12 @@ mod tests {
     #[test]
     fn emissive_atlas_lights_some_windows_only() {
         let (data, levels) = emissive_atlas();
-        assert_eq!(levels, 10);
+        assert_eq!(levels, 12);
         let s = ATLAS_SIZE as usize;
         let lit = data[..s * s * 4].chunks(4).filter(|p| p[0] > 200).count();
-        assert!(lit > 1500 && lit < s * s / 4, "{lit} px allumés");
+        assert!(lit > 24_000 && lit < s * s / 4, "{lit} px allumés");
         // Pierre claire de la façade : jamais émissive.
-        let stone = (64, 256 + 5);
+        let stone = (256, 1024 + 20);
         assert_eq!(data[(stone.1 * s + stone.0) * 4], 0);
     }
 
@@ -421,7 +505,7 @@ mod tests {
     #[test]
     fn atlas_has_full_mip_chain() {
         let (data, levels) = facade_atlas();
-        assert_eq!(levels, 10); // 512 → 1
+        assert_eq!(levels, ATLAS_SIZE.ilog2() + 1); // jusqu'à 1 × 1
         let expected: usize = (0..levels)
             .map(|l| ((ATLAS_SIZE >> l) as usize).pow(2) * 4)
             .sum();
@@ -429,11 +513,11 @@ mod tests {
         // Fenêtre d'étage sombre, pierre claire au-dessus.
         let px = |x: usize, y: usize| data[(y * ATLAS_SIZE as usize + x) * 4];
         assert!(
-            px(50, 256 + 160) < 80,
+            px(200, 1024 + 640) < 80,
             "vitre attendue au centre d'une cellule d'étage"
         );
         assert!(
-            px(64, 256 + 5) > 200,
+            px(256, 1024 + 20) > 200,
             "pierre attendue en haut d'une cellule d'étage"
         );
     }

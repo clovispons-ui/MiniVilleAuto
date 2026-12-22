@@ -115,6 +115,13 @@ pub struct FacadeStyle {
     pub curtain_share: f32,
     /// Couleurs des toits, en pente comme plats. Vide : tuiles.
     pub roof_colors: Vec<[f32; 3]>,
+    /// Teintes des murs (une par bâtiment). Vide : les teintes par défaut du jeu.
+    pub wall_colors: Vec<[f32; 3]>,
+    /// Façades haussmanniennes (P84) : hautes fenêtres serrées, garde-corps en fonte, corniche
+    /// saillante, balcons filants.
+    pub haussmann: bool,
+    /// Hauteur des combles à la Mansart (m), avec lucarnes et cheminées. 0 : toits plats.
+    pub mansard_height: f32,
 }
 
 impl Default for FacadeStyle {
@@ -131,6 +138,9 @@ impl Default for FacadeStyle {
             tv_share: 0.12,
             curtain_share: 0.4,
             roof_colors: Vec::new(),
+            wall_colors: Vec::new(),
+            haussmann: false,
+            mansard_height: 0.0,
         }
     }
 }
@@ -164,13 +174,17 @@ impl FacadeStyle {
                 ));
             }
         }
+        if !(0.0..=6.0).contains(&self.mansard_height) {
+            return Err("facade_style.mansard_height : entre 0 et 6 m".into());
+        }
         if self
             .roof_colors
             .iter()
+            .chain(&self.wall_colors)
             .flatten()
             .any(|c| !(0.0..=1.0).contains(c))
         {
-            return Err("facade_style.roof_colors : composantes de 0 à 1".into());
+            return Err("facade_style.roof_colors et wall_colors : composantes de 0 à 1".into());
         }
         if self.shutter_share > 0.0 && self.shutter_colors.is_empty() {
             return Err("facade_style.shutter_colors : au moins une couleur de volet".into());

@@ -139,6 +139,11 @@ impl MeshData {
         self.colors.resize(n, color);
         if plain {
             self.uvs.resize(n, [0.0, CORNICE_V]);
+        } else {
+            // Vu de dessus, en mètres : la texture de zinc garde la même échelle partout.
+            let new = self.uvs.len()..n;
+            self.uvs
+                .extend(self.positions[new].iter().map(|p| [p[0], p[2]]));
         }
     }
 }

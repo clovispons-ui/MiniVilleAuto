@@ -1,7 +1,7 @@
 # CLAUDE.md — MiniVilleAuto
 
 Jeu solo en monde ouvert, inspiré de GTA et simplifié, sur la carte réelle du centre de Paris (ville par défaut depuis P82). La première ville, la bastide de Libourne (Gironde), reste jouable avec `--city=libourne`.
-Rust + Bevy, Linux x86_64 (Vulkan). Le plan de la phase 1 (P01 à P25, livrée en v1.0.0) est dans `docs/PLAN.md`, celui de la phase 2 (P26 à P50, monde libre, livrée en v2.0.0) dans `docs/PLAN2.md`, celui de la phase 3 (P51 à P80 : manette, rendu, voitures et armes générées par le code, ville interchangeable) dans `docs/PLAN3.md`. Le passage à Paris (P81 à P83) est dans `docs/PROMPTS.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
+Rust + Bevy, Linux x86_64 (Vulkan). Le plan de la phase 1 (P01 à P25, livrée en v1.0.0) est dans `docs/PLAN.md`, celui de la phase 2 (P26 à P50, monde libre, livrée en v2.0.0) dans `docs/PLAN2.md`, celui de la phase 3 (P51 à P80 : manette, rendu, voitures et armes générées par le code, ville interchangeable) dans `docs/PLAN3.md`. Le passage à Paris (P81 à P83) et la refonte graphique (P84 à P87) sont dans `docs/PROMPTS.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
 
 Le développeur humain débute en Rust. Il relit et teste tout. Tu écris le code. Explique toujours tes changements simplement, en français.
 
@@ -117,6 +117,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
 - Le banc `cargo run -p game --release -- --bench --no-vsync` reste lancé à chaque prompt. Il mesure et note les fps et les draw calls, sans seuil bloquant.
 - Qualités : Basse et Moyenne (par défaut) aujourd'hui. P56 ajoute Haute et Ultra, et Haute devient la qualité par défaut.
 - Solari et le ray tracing restent exclus : l'Iris Xe n'a pas de ray tracing matériel.
+- Refonte graphique (P84 à P87), décision de l'humain du 22/12/2026 : viser 45 fps en qualité Haute.
 - Les bâtiments restent fusionnés par chunk de 100 m. Brouillard et distance d'affichage d'environ 250 m, portés à environ 600 m en P66.
 
 ## 9. Données et licences
@@ -140,7 +141,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
 - Modifier un module hors du périmètre du prompt sans le signaler.
 - Accès réseau au runtime du jeu. Seule exception, décidée le 19/12/2026 : la manette. Le jeu n'écoute qu'en UDP sur `127.0.0.1`. Seul le relais `tools/phone_pad.py` est exposé au Wi-Fi local, en HTTPS avec un code d'appairage. Rien ne sort vers Internet.
 - `git push --force`, réécrire l'historique de `main`.
-- Lancer `sudo`, télécharger des assets sans demander : indique l'URL et laisse l'humain le faire.
+- Lancer `sudo`, télécharger des assets sans demander : indique l'URL et laisse l'humain le faire. Exception accordée le 22/12/2026 pour P84 à P87 : textures et modèles CC0 de Poly Haven et ambientCG, listés dans `assets/CREDITS.md`.
 - Modifier `data/raw/` à la main.
 
 ## 11. Protocole de chaque session (à suivre pour chaque prompt)
@@ -160,7 +161,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
 9. Merge la branche sur `main` en fast-forward dès que tout passe (accord permanent de l'humain, 19/12/2026 : plus de « OK merge » à attendre). Pas de `git push` sans demande (décision du 18/12/2026, toujours valable). Annonce le merge dans le message final, puis enchaîne sur le prompt suivant en disant clairement que tu changes de prompt.
 
 **Avancement, toujours affiché.** Chaque message à l'humain (points d'étape comme message final) commence par une ligne :
-`Avancement — prompt PNN : X % · projet : Y % (N/83 prompts mergés)`.
+`Avancement — prompt PNN : X % · projet : Y % (N/87 prompts mergés)`.
 - X % : part faite du prompt en cours, estimée sur ses tâches et sur les étapes 1 à 10 ci-dessus.
-- Y % : prompts mergés sur `main` divisés par 83 (P01 à P83 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
+- Y % : prompts mergés sur `main` divisés par 87 (P01 à P87 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
 - Sans prompt en cours, écris `prompt : aucun`.

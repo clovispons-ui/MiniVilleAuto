@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 22/12/2026 (Paris : P81 à P83).
+Dernière mise à jour : 22/12/2026 (refonte graphique : P84).
 
 ## Prompts
 
@@ -91,6 +91,10 @@ Dernière mise à jour : 22/12/2026 (Paris : P81 à P83).
 | P81 | Données et carte de Paris | mergé (22/12/2026) |
 | P82 | Paris devient la ville par défaut | mergé (22/12/2026) — missions non jouées à la main |
 | P83 | Paris reconnaissable | mergé (22/12/2026) — rendu à valider par l'humain |
+| P84 | Lumière, sols et façades | mergé (22/12/2026) — 45 fps à mesurer sur secteur |
+| P85 | Arbres et mobilier urbain | à faire |
+| P86 | Voitures | à faire |
+| P87 | Personnages | à faire |
 
 Prompts mergés sur `main` : 83/83 (Avancement — projet : 100 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
@@ -2415,3 +2419,44 @@ Mesures prises à 720p, dans des conditions différentes de celles de P80 : ne p
 - Les quartiers de Paris sont des relations OSM, non lues : le HUD affiche « Paris ».
 - Trois allées de service traversent un immeuble (Impasse Sandrié, passage Commun, une allée sans nom), hors des trajets de mission.
 - L'archive de `dist/` est toujours la 3.0.0 de Libourne : relancer `tools/package.sh` pour Paris.
+
+## P84 — Lumière, sols et façades
+
+Branche `p84-lumiere-sols-facades`. Premier lot de la refonte graphique demandée par l'humain (P84 à P87, `docs/PROMPTS.md`).
+
+### Fait
+- **Ciel** (`world/dome.rs`, `assets/shaders/sky.wesl`) : dégradé, soleil et lune, nuages qui dérivent, étoiles. L'horizon a la couleur du brouillard : pas de cassure au loin.
+- **Lumière** (`world/sky.rs`, `world/look.rs`) : couleurs du jour plus neutres, contraste 1,12, exposition −0,35 le jour et +0,25 au crépuscule, grain et vignettage réduits.
+- **Sols** (`assets/shaders/road.wesl`, `map/puddles.rs`) : chaussée, trottoirs, places et pelouses ont une couleur, un relief et une rugosité, de grandes taches qui cassent la répétition, et reflètent le ciel une fois mouillés.
+- **Façades** (`assets/shaders/facade.wesl`, `map/facade.rs`) : étages dessinés par le shader (pierre de taille, encadrements, frontons, garde-corps en fonte, volets), embrasures de 24 cm, coulures, vitres qui reflètent le ciel, rayons des vitrines.
+- **Combles** (`map/mansard.rs`) : 1 991 toits à la Mansart sur 2 460 bâtiments, avec corniches, lucarnes, souches de cheminée et balcons filants. Rien n'est posé sur les murs mitoyens.
+- **Profil** : `wall_colors`, `haussmann` et `mansard_height` dans `facade_style`. Paris les remplit, Libourne non : elle garde ses toits de tuile et ses volets.
+- **Textures** : `tools/pack_textures.py` range le relief, la rugosité et la variation de teinte dans une seule image par matière. `assets/textures/` pèse 22 Mo.
+- **Banc** : `--bench-fast`, `--bench-only=i,j` (indices à partir de 0), `--size=LxH` et `--dry` (jamais de pluie).
+
+### Mesures (Haute, 15 h, sans pluie, 1280×720, `--bench-fast`, **sur batterie**)
+La batterie bride le GPU : seule la comparaison avant/après compte, pas les valeurs.
+
+| Vue | Avant | Après |
+|---|---|---|
+| Place Vendôme | 38,9 | 43,0 |
+| Concorde | 35,3 | 35,7 |
+| Rue des Pyramides | 32,5 | 29,9 |
+| Opéra | 29,6 | 31,2 |
+| Vitrines | 27,4 | 30,4 |
+| Voitures de luxe | 28,2 | 29,8 |
+| Camionnette | 26,5 | 28,9 |
+| Voiture en feu | 26,3 | 26,7 |
+| Piétons | 27,2 | 29,3 |
+| Porte de commerce | 25,2 | 27,0 |
+| Intérieur de banque | 27,7 | 30,8 |
+| Fusillade | 22,8 | 22,1 |
+
+Carte entière (24,8 puis 62,6), scène de mission (69,9 puis 23,7) et course (49,0 puis 28,0) : non concluants, le GPU accélère par à-coups sur batterie. Fenêtre demandée en 1920×1080 (1854×1133 obtenus) : Vendôme 40,0, Concorde 32,3, Vitrines 23,9.
+
+### Limites
+- L'objectif de 45 fps en Haute n'est pas vérifié : refaire le banc sur secteur, en 1080p.
+- Pendant les premières secondes d'une partie, les shaders compilent : on peut voir le ciel sans la ville (observé avec le processeur chargé) ou des façades à l'ombre noires (vu une fois). C'est passager.
+- Sous la pluie, le soleil projette encore des ombres nettes.
+- Les façades sont un style commun : l'Opéra et la Madeleine n'ont pas leur architecture.
+- Les arbres, le mobilier, les voitures et les personnages n'ont pas changé.

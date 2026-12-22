@@ -1,4 +1,6 @@
-// Chaussée mouillée (P63) : le matériau standard de Bevy, plus des flaques.
+// Sols (P84) : chaussée, trottoirs, places, herbe et bordures. Le matériau standard de Bevy, plus une
+// texture projetée en mètres du monde (couleur, relief, rugosité), des taches à grande échelle qui
+// cassent la répétition, et l'eau de pluie avec ses flaques (P63).
 // Le masque de flaques est le même que `puddle_amount` dans `crates/game/src/map/puddles.rs` :
 // toute modification ici doit être refaite là-bas (un test Rust vérifie les valeurs de référence).
 // Base : exemple `extended_material` de Bevy 0.20.1 (MIT / Apache-2.0).
@@ -7,14 +9,24 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    mesh_view_bindings::view,
 };
 
 struct Road {
-    // x = humidité du sol (0 sec, 1 détrempé). Les trois autres valeurs complètent les 16 octets.
+    // x = humidité du sol (0 sec, 1 détrempé), y = flaques (0 ou 1), z = force du relief,
+    // w = force des taches à grande échelle.
     wet: vec4<f32>,
+    // rgb = ciel à l'horizon (reflets du sol mouillé), w = côté d'une répétition de texture (m).
+    sky_low: vec4<f32>,
+    // rgb = ciel au zénith.
+    sky_high: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> road: Road;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var colour_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var colour_sampler: sampler;
+// R, V = relief (normale OpenGL), B = rugosité, A = couleur en gris.
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var relief_texture: texture_2d<f32>;
 
 // Bruit blanc pseudo-aléatoire entre 0 et 1 (hash de Dave Hoskins).
 fn hash12(p: vec2<f32>) -> f32 {
@@ -50,14 +62,51 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.base_color,
     );
 
-    // Flaque : plus sombre, presque un miroir (rugosité très basse, réflectance forte).
-    let p = puddle_amount(in.world_position.xz, road.wet.x);
-    pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * (1.0 - 0.45 * p), pbr_input.material.base_color.a);
-    pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.04, p);
+    let world = in.world_position.xyz;
+    let flat_ground = in.world_normal.y > 0.5;
+    // Bordures (faces verticales) : la texture court le long du mur.
+    let at = select(vec2<f32>(world.x + world.z, world.y), world.xz, flat_ground);
+    let uv = at / road.sky_low.w;
+    let texel = textureSample(colour_texture, colour_sampler, uv);
+    let relief = textureSample(relief_texture, colour_sampler, uv);
+    let to_eye = world - view.world_position.xyz;
+    let dist = length(to_eye);
+    let dir = to_eye / dist;
+
+    // Taches larges (usure, rapiéçages, poussière) : la répétition de la texture ne se voit plus.
+    let large = value_noise(at / 11.0) * 0.6 + value_noise(at / 3.3 + vec2<f32>(7.7, 3.1)) * 0.4;
+    let stain = 1.0 + (large - 0.5) * road.wet.w;
+    var colour = pbr_input.material.base_color.rgb * texel.rgb * stain;
+
+    // Relief : la texture est à plat, x vers l'est et le haut de l'image vers le nord. Il s'efface
+    // au loin, où il ne ferait que scintiller.
+    let p = puddle_amount(world.xz, road.wet.x) * road.wet.y;
+    if flat_ground {
+        let strength = road.wet.z * (1.0 - smoothstep(14.0, 55.0, dist)) * (1.0 - p);
+        let t = (relief.rg * 2.0 - 1.0) * strength;
+        pbr_input.N = normalize(vec3<f32>(t.x, 1.0, -t.y));
+    }
+
+    // Pluie : sol plus sombre et plus lisse ; flaque : presque un miroir.
+    let wet = road.wet.x;
+    colour *= (1.0 - 0.42 * wet) * (1.0 - 0.45 * p);
+    var rough = mix(relief.b, 1.0, 0.25) * mix(1.0, 0.42, wet);
+    rough = mix(rough, 0.04, p);
+    pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
+    pbr_input.material.perceptual_roughness = rough;
     pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(1.0), p);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
+    // Reflet du ciel et des façades sur le sol mouillé (pas de carte d'environnement ici).
+    let shine = max(p, 0.35 * wet);
+    if shine > 0.01 {
+        let r = reflect(dir, pbr_input.N);
+        let sky = mix(road.sky_low.rgb, road.sky_high.rgb, 1.0 - exp(-3.2 * max(r.y, 0.0)));
+        let street = road.sky_low.rgb * vec3<f32>(0.42, 0.38, 0.32);
+        let f = 0.03 + 0.97 * pow(1.0 - clamp(dot(-dir, pbr_input.N), 0.0, 1.0), 5.0);
+        out.color = vec4<f32>(mix(out.color.rgb, mix(street, sky, smoothstep(0.12, 0.5, r.y)), f * shine), out.color.a);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

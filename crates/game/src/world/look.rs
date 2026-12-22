@@ -43,7 +43,7 @@ const NIGHT: (f32, Grade) = (
     Grade {
         exposure: 1.06,
         saturation: 1.16,
-        contrast: 1.10,
+        contrast: 1.12,
         bloom: 0.32,
         ev_bias: 0.6,
     },
@@ -53,9 +53,9 @@ const DUSK: (f32, Grade) = (
     Grade {
         exposure: 1.13,
         saturation: 1.12,
-        contrast: 1.10,
+        contrast: 1.12,
         bloom: 0.28,
-        ev_bias: 0.1,
+        ev_bias: 0.25,
     },
 );
 const DAY: (f32, Grade) = (
@@ -63,14 +63,14 @@ const DAY: (f32, Grade) = (
     Grade {
         exposure: 1.30,
         saturation: 1.10,
-        contrast: 1.10,
+        contrast: 1.12,
         bloom: 0.15,
-        ev_bias: -0.55,
+        ev_bias: -0.35,
     },
 );
 
 fn mix(a: Grade, b: Grade, t: f32) -> Grade {
-    let l = |x: f32, y: f32| x + (y - x) * t;
+    let l = |x: f32, y: f32| x * (1.0 - t) + y * t;
     Grade {
         exposure: l(a.exposure, b.exposure),
         saturation: l(a.saturation, b.saturation),
@@ -97,14 +97,14 @@ const SATURATION_BOOST: f32 = 1.15;
 
 // --- Réglages de la vignette et de la passe « look » -------------------------------------------
 
-const VIGNETTE_INTENSITY: f32 = 0.45;
+const VIGNETTE_INTENSITY: f32 = 0.25;
 const VIGNETTE_RADIUS: f32 = 1.1;
 const VIGNETTE_SMOOTHNESS: f32 = 2.5;
 /// Ombres : facteur de couleur bleuté et force ; hautes lumières : chaud.
-const SHADOW_TINT: [f32; 4] = [0.86, 0.94, 1.14, 0.9];
-const HIGHLIGHT_TINT: [f32; 4] = [1.08, 1.02, 0.90, 0.7];
+const SHADOW_TINT: [f32; 4] = [0.96, 0.99, 1.04, 0.6];
+const HIGHLIGHT_TINT: [f32; 4] = [1.03, 1.01, 0.97, 0.6];
 /// Amplitude du grain.
-const GRAIN: f32 = 0.018;
+const GRAIN: f32 = 0.010;
 /// Le compteur d'images revient à zéro après ce nombre (précision des flottants du shader).
 const FRAME_WRAP: u32 = 4096;
 

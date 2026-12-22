@@ -366,7 +366,17 @@
     0.66
    ]
   ],
-  "balcony_share": 0.55,
+  "balcony_share": 0.8,
+  "haussmann": true,
+  "mansard_height": 3.4,
+  "wall_colors": [
+   [0.86, 0.81, 0.71],
+   [0.83, 0.77, 0.66],
+   [0.88, 0.84, 0.76],
+   [0.80, 0.76, 0.68],
+   [0.85, 0.79, 0.68],
+   [0.78, 0.74, 0.67]
+  ],
   "recessed_shop_share": 0.5,
   "recess_depth": 0.3,
   "room_colors": [

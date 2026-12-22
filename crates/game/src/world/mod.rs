@@ -2,8 +2,10 @@
 //! lampadaires qui s'allument), lumières de la nuit (`lights`), pluie aléatoire (traits autour de la caméra, sol mouillé).
 //!
 //! Le soleil reste la seule lumière à ombre ; la nuit il joue le rôle de la lune.
-//! Lancement : `--hour=22` fige l'heure, `--rain` force une pluie forte (mesures et captures).
+//! Lancement : `--hour=22` fige l'heure, `--rain` force une pluie forte, `--dry` un temps sec
+//! (mesures et captures).
 
+mod dome;
 mod env;
 mod lights;
 pub use lights::lights_on;
@@ -18,7 +20,8 @@ use bevy::prelude::*;
 
 use crate::core::{Pause, TimeOfDay};
 use crate::map::{
-    DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, fog_end, hdr_on,
+    DistantLights, FOG_START, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, fog_end,
+    hdr_on,
 };
 pub use look::{LookSettings, ScreenBlur, vignette};
 pub use weather::{Weather, grip_factor};
@@ -28,10 +31,6 @@ const RAIN_DROPS: usize = 500;
 const RAIN_RADIUS: f32 = 18.0;
 const RAIN_HEIGHT: f32 = 20.0;
 const RAIN_SPEED: (f32, f32) = (11.0, 15.0);
-/// Humidité maximale du sol : assombrissement de la couleur et rugosité mouillée.
-const WET_DARKEN: f32 = 0.4;
-const DRY_ROUGHNESS: f32 = 0.95;
-const WET_ROUGHNESS: f32 = 0.3;
 /// Les lumières s'allument quand la nuit dépasse `LIGHTS_ON_FROM` et sont pleines à `+ LIGHTS_RAMP`.
 const LIGHTS_ON_FROM: f32 = 0.3;
 const LIGHTS_RAMP: f32 = 0.5;
@@ -75,6 +74,12 @@ impl Plugin for WorldPlugin {
                 timer: f32::MAX,
                 wet: 1.0,
             }
+        } else if args.iter().any(|a| a == "--dry") {
+            // Temps sec et stable (mesures et captures comparables).
+            Weather {
+                timer: f32::MAX,
+                ..Weather::default()
+            }
         } else {
             Weather::default()
         };
@@ -82,6 +87,7 @@ impl Plugin for WorldPlugin {
         lights::plugin(app);
         ripples::plugin(app);
         env::plugin(app);
+        dome::plugin(app);
         app.insert_resource(weather)
             .register_type::<Weather>()
             .init_resource::<Ambience>()
@@ -142,7 +148,7 @@ fn apply_sky(
     for mut fog in &mut fogs {
         fog.color = rgb(s.sky);
         fog.falloff = FogFalloff::Linear {
-            start: end * 0.5,
+            start: end * FOG_START,
             end,
         };
     }
@@ -206,37 +212,38 @@ fn apply_night(
     }
 }
 
-/// Sol mouillé : couleur plus sombre et rugosité plus basse selon l'humidité du sol (`Weather::wet`,
-/// en retard sur la pluie : 25 s pour mouiller, 60 s pour sécher). La chaussée reçoit en plus
-/// l'humidité pour ses flaques (shader `road.wesl`).
+/// Sol mouillé (`Weather::wet`, en retard sur la pluie : 25 s pour mouiller, 60 s pour sécher) et
+/// ciel reflété par les sols et les vitres. Le shader des sols fait le reste (`road.wesl`). Rien n'est
+/// envoyé tant que le changement ne se voit pas.
 fn apply_wet(
+    tod: Res<TimeOfDay>,
     weather: Res<Weather>,
     lit: Option<Res<NightLit>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut roads: ResMut<Assets<crate::map::RoadMaterial>>,
-    mut last: Local<f32>,
+    mut grounds: ResMut<Assets<crate::map::RoadMaterial>>,
+    mut walls: ResMut<Assets<FacadeMaterial>>,
+    mut last: Local<Option<[Vec4; 3]>>,
 ) {
     let Some(lit) = lit else { return };
-    if (weather.wet - *last).abs() < 0.005 {
+    let s = sky::sky_at(tod.hours, weather.rain);
+    let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
+    let (low, high) = (linear(s.sky), linear(s.zenith));
+    let sun = Vec3::from(s.light_dir);
+    let now = [sun.extend(weather.wet), low.extend(0.0), high.extend(0.0)];
+    if last.is_some_and(|l| (0..3).all(|i| (l[i] - now[i]).abs().max_element() < 0.005)) {
         return;
     }
-    *last = weather.wet;
-    let k = 1.0 - WET_DARKEN * weather.wet;
-    let rough = DRY_ROUGHNESS + (WET_ROUGHNESS - DRY_ROUGHNESS) * weather.wet;
-    let tint = |dry: &Color| {
-        let c = dry.to_srgba();
-        Color::srgb(c.red * k, c.green * k, c.blue * k)
-    };
-    for (handle, dry) in &lit.wet {
-        if let Some(mut m) = materials.get_mut(handle) {
-            m.base_color = tint(dry);
-            m.perceptual_roughness = rough;
+    *last = Some(now);
+    for handle in &lit.grounds {
+        if let Some(mut m) = grounds.get_mut(handle) {
+            let p = &mut m.extension.params;
+            p.wet.x = weather.wet;
+            p.sky_low = low.extend(p.sky_low.w);
+            p.sky_high = now[2];
         }
     }
-    if let Some(mut m) = roads.get_mut(&lit.road) {
-        m.base.base_color = tint(&crate::map::ASPHALT_TINT);
-        m.base.perceptual_roughness = rough;
-        m.extension.wet = Vec4::new(weather.wet, 0.0, 0.0, 0.0);
+    if let Some(mut m) = walls.get_mut(&lit.walls) {
+        let p = &mut m.extension.params;
+        (p.sun, p.sky_low, p.sky_high) = (sun.extend(0.0), now[1], now[2]);
     }
 }
 
