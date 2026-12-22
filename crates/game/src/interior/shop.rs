@@ -20,38 +20,32 @@ use crate::session::logic::format_money;
 use crate::vehicle::catalog::{BRANDS, SPECS, Spec, palette};
 use crate::vehicle::civilian::Repaint;
 
-/// Une tenue : nom, prix et teinte appliquée au personnage (multiplie sa texture).
+/// Une tenue : nom et prix. Les vêtements eux-mêmes sont dans `rig::look::Look::player`.
 pub struct Outfit {
     pub name: &'static str,
     pub price: u32,
-    pub tint: [f32; 3],
 }
 
 pub const OUTFITS: [Outfit; 5] = [
     Outfit {
         name: "Tenue d'origine",
         price: 0,
-        tint: [1.0, 1.0, 1.0],
     },
     Outfit {
         name: "Bleu marine",
         price: 100,
-        tint: [0.55, 0.65, 1.0],
     },
     Outfit {
         name: "Veste rouge",
         price: 120,
-        tint: [1.0, 0.45, 0.42],
     },
     Outfit {
         name: "Tout noir",
         price: 150,
-        tint: [0.32, 0.32, 0.38],
     },
     Outfit {
         name: "Costume doré",
         price: 400,
-        tint: [1.0, 0.85, 0.40],
     },
 ];
 

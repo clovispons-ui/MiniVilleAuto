@@ -43,8 +43,6 @@ const CHEST_UP: f32 = 0.4;
 const ROOF_UP: f32 = 1.2;
 /// Durée de la pose de tir (s).
 const SHOOT_POSE: f32 = 0.18;
-/// Vitesse sous laquelle le joueur est « immobile » et brandit l'arme à l'animation (m/s).
-const STILL_BELOW: f32 = 0.5;
 const SHOT_VOLUME: f32 = 0.7;
 /// On ne dessine que les trois premières traces d'une salve (le fusil tire six plombs).
 const MAX_TRACERS: usize = 3;
@@ -427,7 +425,7 @@ fn start_reload(
 /// Les armes se fixent à la main droite ; le modèle de première personne est enfant de la caméra.
 fn attach_guns(
     mut commands: Commands,
-    mut done: Local<bool>,
+    guns: Query<&GunModel>,
     arms: Query<(Entity, &Name)>,
     parents: Query<&ChildOf>,
     player: Query<Entity, With<Player>>,
@@ -435,9 +433,11 @@ fn attach_guns(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    if *done {
+    // Une nouvelle partie recrée le joueur (et ses mains), pas la caméra.
+    if guns.iter().any(|g| !g.first_person) {
         return;
     }
+    let on_camera = guns.iter().any(|g| g.first_person);
     let Ok(me) = player.single() else { return };
     let Some(hand) = arms.iter().find_map(|(e, n)| {
         (n.as_str() == "hand_r" && parents.iter_ancestors(e).any(|a| a == me)).then_some(e)
@@ -447,7 +447,6 @@ fn attach_guns(
     let Ok(camera) = cameras.single() else {
         return;
     };
-    *done = true;
     let hand_rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let mut hand_models = Vec::with_capacity(WeaponKind::PLAYER_WEAPONS.len());
     let mut first_person_models = Vec::with_capacity(WeaponKind::PLAYER_WEAPONS.len());
@@ -465,6 +464,9 @@ fn attach_guns(
             first_person: false,
         });
         hand_models.push(entity);
+        if on_camera {
+            continue;
+        }
 
         let entity = spawn_weapon_model(
             &mut commands,
@@ -495,7 +497,7 @@ fn show_guns(
     orbit: Res<OrbitCamera>,
     mut guns: Query<(&GunModel, &mut Visibility)>,
 ) {
-    let shown = (*mode.get() == PlayerMode::OnFoot && action.pose != Pose::Down)
+    let shown = (*mode.get() == PlayerMode::OnFoot && !action.pose.incapacitated())
         .then_some(equipped.0)
         .flatten();
     for (gun, mut vis) in &mut guns {
@@ -635,11 +637,11 @@ fn muzzle_point(foot: Vec3, car: Option<Vec3>) -> Vec3 {
     car.map_or(foot + Vec3::Y * CHEST_UP, |c| c + Vec3::Y * ROOF_UP)
 }
 
-/// Pose du joueur selon l'arme : tir récent, visée immobile, ou libre (la marche reprend).
-fn pose_for(shooting: bool, aiming: bool, speed: f32) -> Pose {
+/// Pose du joueur selon l'arme : tir récent, visée (on peut viser en marchant), ou libre.
+fn pose_for(shooting: bool, aiming: bool) -> Pose {
     if shooting {
         Pose::Shoot
-    } else if aiming && speed < STILL_BELOW {
+    } else if aiming {
         Pose::Aim
     } else {
         Pose::Free
@@ -751,7 +753,7 @@ fn fire_weapon(
     let driving = *mode.get() == PlayerMode::Driving;
     // On peut viser dans un intérieur (braquage, P45) mais pas y tirer.
     let on_foot = *mode.get() == PlayerMode::OnFoot
-        && action.pose != Pose::Down
+        && !action.pose.incapacitated()
         && !matches!(action.pose, Pose::PunchRight | Pose::PunchLeft | Pose::Kick);
     let (Some(w), Some(fx)) = (weapon_index, fx) else {
         action.aiming = false;
@@ -766,7 +768,7 @@ fn fire_weapon(
     action.aiming =
         on_foot && weapon.mode != WeaponMode::Melee && locked && mouse.pressed(Action::Aim);
     if on_foot {
-        action.pose = pose_for(fire.shoot_t > 0.0, action.aiming, player.2.0.xz().length());
+        action.pose = pose_for(fire.shoot_t > 0.0, action.aiming);
     } else if matches!(action.pose, Pose::Aim | Pose::Shoot) {
         action.pose = Pose::Free;
     }
@@ -1022,6 +1024,11 @@ fn fire_weapon(
             0.07,
         );
         shots.write(GunShot { pos: muzzle });
+        crimes.write(CrimeCommitted {
+            kind: CrimeKind::Shooting,
+            pos: player.1.translation,
+            alarm: false,
+        });
     }
     for (_, pos) in hit_ids {
         crimes.write(CrimeCommitted {
@@ -1345,15 +1352,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pose_follows_shooting_then_aiming_when_still() {
-        assert_eq!(pose_for(true, true, 3.0), Pose::Shoot);
-        assert_eq!(pose_for(false, true, 0.0), Pose::Aim);
-        assert_eq!(
-            pose_for(false, true, 2.0),
-            Pose::Free,
-            "on marche : jambes libres"
-        );
-        assert_eq!(pose_for(false, false, 0.0), Pose::Free);
+    fn pose_follows_shooting_then_aiming() {
+        assert_eq!(pose_for(true, true), Pose::Shoot);
+        assert_eq!(pose_for(true, false), Pose::Shoot);
+        assert_eq!(pose_for(false, true), Pose::Aim);
+        assert_eq!(pose_for(false, false), Pose::Free);
     }
 
     #[test]

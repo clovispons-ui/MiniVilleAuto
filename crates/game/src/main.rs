@@ -49,7 +49,9 @@ fn window_size(args: &[String]) -> WindowResolution {
 /// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--dry` (temps sec),
 /// `--size=1920x1080` (fenêtre), `--city=<id>` (profil de ville),
 /// `--quality=low|medium|high|ultra` (qualité graphique), `--blur=<px>` (flou de l'écran, essais),
-/// `--showroom` (les voitures générées côte à côte, voir `vehicle::body::showroom`).
+/// `--scenario=<nom>:<nombre>` (situations de mise au point, voir `hud::scenario`),
+/// `--showroom` (les voitures générées côte à côte, voir `vehicle::body::showroom`),
+/// `--characters` (les personnages générés, voir `player::rig::showroom`).
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -58,6 +60,10 @@ fn main() {
     }
     if has("--showroom") {
         vehicle::body::showroom::run(&args, asset_root());
+        return;
+    }
+    if has("--characters") {
+        player::rig::showroom::run(&args, asset_root());
         return;
     }
     let present_mode = if has("--no-vsync") {
@@ -114,6 +120,9 @@ fn main() {
     }
     if has("--bench") {
         app.add_plugins(hud::BenchPlugin);
+    }
+    if let Some((name, stars)) = hud::requested(&args) {
+        app.add_plugins(hud::ScenarioPlugin(name, stars));
     }
 
     // Inspecteur de debug, seulement avec `--features dev` (F1 le cache ou l'affiche).

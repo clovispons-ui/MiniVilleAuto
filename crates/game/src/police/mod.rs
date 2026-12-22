@@ -1,28 +1,34 @@
 //! Police : niveau de recherche (`rules`), ligne de vue, collision avec la police,
-//! apparition et poursuite (`ai`), arrestation et déblocage de l'IA. Avec la feature `dev`, F4 pose une voiture de police immobile
+//! apparition et poursuite (`ai`), agents à pied (`officers`), arrestation (`custody`), tirs
+//! (`fire`), barrages, hélicoptère et déblocage de l'IA. Avec la feature `dev`, F4 pose une voiture de police immobile
 //! devant le joueur et F2 dessine le chemin de chaque police.
 
 pub mod ai;
 mod air;
-mod officers;
+mod custody;
+pub(crate) mod fire;
+pub(crate) mod officers;
 mod roadblock;
 pub mod rules;
 
-pub(crate) use officers::{OfficerAssets, bench_squad};
+pub(crate) use officers::bench_squad;
 
 use avian3d::prelude::*;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use mapgen::parking::{ParkingSpot, overlaps_building};
 
-use crate::combat::{LifeCinematic, rules::LifeOutcome};
+use crate::combat::LifeCinematic;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Player,
-    PlayerBusted, Police, RoadGraph, VehicleHealth, VehicleInput, WantedLevel,
+    Police, RoadGraph, VehicleHealth, VehicleInput, WantedLevel,
 };
 #[cfg(feature = "dev")]
 use crate::input::Action;
+use crate::interior::Inside;
 use crate::vehicle::VehicleTuning;
 use crate::vehicle::fleet::{self, Fleet};
+use fire::{Gunfire, Shot, Target};
 
 /// Portée de la vue d'une police (m) : témoin d'un vol et « en vue » pour la recherche.
 const SIGHT_RANGE: f32 = 60.0;
@@ -30,15 +36,16 @@ const SIGHT_RANGE: f32 = 60.0;
 const EYE_HEIGHT: f32 = 1.0;
 /// Délai minimal entre deux collisions comptées avec la même police (s) : un choc qui rebondit
 /// ne doit compter qu'une fois.
-const RAM_COOLDOWN: f32 = 2.0;
-/// Le joueur n'est fautif d'un choc que s'il fonce vers la police à plus de cette vitesse (m/s).
-const RAM_MIN_SPEED: f32 = 2.0;
+const RAM_COOLDOWN: f32 = 4.0;
+/// Le joueur n'est fautif d'un choc que s'il fonce vers la police à plus de cette vitesse (m/s) :
+/// se frotter à elle dans une rue étroite n'est pas une attaque.
+const RAM_MIN_SPEED: f32 = 6.0;
 
 /// Apparition : distance au joueur (m), angle minimal avec la vue de la caméra, délai entre deux
-/// apparitions (s), écart minimal avec une autre police (m), distance aux bords de la map (m).
-const SPAWN_RANGE: (f32, f32) = (120.0, 220.0);
-const SPAWN_MIN_ANGLE_DEG: f32 = 100.0;
-const SPAWN_INTERVAL: f32 = 1.0;
+/// apparitions (dans `rules::Response`), écart minimal avec une autre police (m), distance aux
+/// bords de la map (m).
+const SPAWN_RANGE: (f32, f32) = (95.0, 190.0);
+const SPAWN_MIN_ANGLE_DEG: f32 = 90.0;
 const SPAWN_CLEARANCE: f32 = 10.0;
 const SPAWN_EDGE_MARGIN: f32 = 3.0;
 /// Disparition quand le niveau vaut 0 : plus loin que cette distance (m) et hors de vue.
@@ -53,6 +60,17 @@ const AIM_AHEAD: f32 = 8.0;
 const BRAKE_LOOKAHEAD: f32 = 10.0;
 const DIRECT_RANGE: f32 = 40.0;
 const LEAD_SECS: f32 = 0.5;
+/// À moins de cette distance (m) d'un joueur à pied ou arrêté, une voiture s'arrête pour que ses
+/// agents descendent.
+const PULL_UP_DIST: f32 = 11.0;
+/// Tir depuis une voiture : portée (m), précision par rapport à un agent à pied, délai par rapport
+/// à lui, et nombre de voitures qui tirent en même temps.
+const DRIVE_BY_RANGE: f32 = 26.0;
+const DRIVE_BY_ACCURACY: f32 = 0.55;
+const DRIVE_BY_DELAY: f32 = 1.7;
+const DRIVE_BY_CARS: usize = 3;
+/// Une voiture abandonnée ou détruite disparaît au-delà de cette distance (m), hors de vue.
+const WRECK_DIST: f32 = 70.0;
 
 /// Une police bloquée depuis plus de `TELEPORT_AFTER` (s) et hors de vue saute plus loin sur
 /// son chemin.
@@ -65,17 +83,24 @@ const TELEPORT_MIN_DIST: f32 = 12.0;
 const POLICE_SIZE: Vec3 = Vec3::new(1.85, 1.46, 4.8);
 const LIGHT_BLINK_HZ: f32 = 2.0;
 
+/// Systèmes du niveau de recherche et des voitures ; les agents à pied passent après.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PursuitSet;
+
 pub struct PolicePlugin;
 
 impl Plugin for PolicePlugin {
     fn build(&self, app: &mut App) {
         officers::plugin(app);
+        officers::chain(app);
         air::plugin(app);
         roadblock::plugin(app);
         app.register_type::<Police>()
             .init_resource::<Arrest>()
+            .init_resource::<custody::Custody>()
             .init_resource::<SearchZone>()
             .init_resource::<WantedDecay>()
+            .add_systems(OnEnter(AppState::Playing), start_fresh)
             .add_systems(
                 Update,
                 ram_police
@@ -90,10 +115,11 @@ impl Plugin for PolicePlugin {
                     spawn_police,
                     despawn_police,
                     chase,
-                    arrest,
+                    drive_by,
                     blink_lights,
                 )
                     .chain()
+                    .in_set(PursuitSet)
                     .in_set(GameSet::Ai)
                     .run_if(in_state(AppState::Playing)),
             );
@@ -113,8 +139,9 @@ impl Plugin for PolicePlugin {
     }
 }
 
-/// Police conduite par l'IA (les polices F4 n'en ont pas) : chemin suivi et prochain recalcul.
-#[derive(Component, Debug, Default)]
+/// Police conduite par l'IA (les polices F4 n'en ont pas) : chemin suivi, prochain recalcul et
+/// équipage. Une voiture dont les agents sont descendus reste sur place jusqu'à leur retour.
+#[derive(Component, Debug)]
 pub struct PoliceAi {
     /// Polyligne `(x, z)` du chemin A*, terminée par la position du joueur.
     path: Vec<Vec2>,
@@ -122,6 +149,31 @@ pub struct PoliceAi {
     repath_in: f32,
     /// Déblocage : marche arrière, temps bloquée.
     stuck: ai::Stuck,
+    /// Agents à bord, et agents descendus encore en état de revenir.
+    aboard: u8,
+    out: u8,
+    /// Temps avant que le passager puisse tirer (s).
+    shot_in: f32,
+}
+
+impl Default for PoliceAi {
+    fn default() -> Self {
+        Self {
+            path: Vec::new(),
+            repath_in: 0.0,
+            stuck: ai::Stuck::default(),
+            aboard: rules::OFFICERS_PER_CAR as u8,
+            out: 0,
+            shot_in: 1.0,
+        }
+    }
+}
+
+impl PoliceAi {
+    /// Plus personne pour la conduire, ni maintenant ni plus tard.
+    fn abandoned(&self) -> bool {
+        self.aboard == 0 && self.out == 0
+    }
 }
 
 #[derive(Resource, Debug, Default)]
@@ -160,6 +212,59 @@ fn target_state(
         .map_or((player.1.translation, player.2.0), |(_, t, v)| {
             (t.translation, v.0)
         })
+}
+
+/// Ce que la police sait du joueur : regroupé pour les systèmes des agents.
+#[derive(SystemParam)]
+struct Situation<'w, 's> {
+    wanted: Res<'w, WantedLevel>,
+    inside: Res<'w, Inside>,
+    cinematic: Res<'w, LifeCinematic>,
+    player: Single<'w, 's, (Entity, &'static Transform, &'static LinearVelocity), With<Player>>,
+    driven: Query<'w, 's, DrivenCar>,
+}
+
+impl Situation<'_, '_> {
+    fn car(&self) -> Option<(&DrivenBy, &Transform, &LinearVelocity)> {
+        self.driven.iter().find(|(d, ..)| d.0 == self.player.0)
+    }
+
+    fn target(&self) -> Target {
+        let car = self.car();
+        let (pos, velocity) = car.map_or(
+            (self.player.1.translation, self.player.2.0),
+            |(_, tf, v)| (tf.translation, v.0),
+        );
+        Target {
+            entity: self.player.0,
+            pos,
+            velocity,
+            in_car: car.is_some(),
+        }
+    }
+
+    /// Avant de la voiture conduite (plan XZ).
+    fn car_forward(&self) -> Vec2 {
+        self.car()
+            .map_or(Vec2::NEG_Y, |(_, tf, _)| xz(*tf.forward()))
+            .normalize_or(Vec2::NEG_Y)
+    }
+
+    /// Le joueur est mort ou menotté : la scène se termine.
+    fn over(&self) -> bool {
+        self.cinematic.0.outcome().is_some()
+    }
+}
+
+/// Une nouvelle partie commence sans traces de la précédente.
+fn start_fresh(
+    mut arrest: ResMut<Arrest>,
+    mut custody: ResMut<custody::Custody>,
+    mut zone: ResMut<SearchZone>,
+) {
+    *arrest = Arrest::default();
+    *custody = custody::Custody::default();
+    *zone = SearchZone::default();
 }
 
 fn xz(v: Vec3) -> Vec2 {
@@ -248,23 +353,35 @@ fn ram_police(
 }
 
 /// Applique les crimes de l'image au niveau de recherche. Témoin : une police qui voit le lieu.
+/// Une rafale de crimes du même type ne compte qu'une fois (`rules::crime_cooldown`).
 fn on_crimes(
+    time: Res<Time>,
     mut crimes: MessageReader<CrimeCommitted>,
-    cops: Query<&Transform, With<Police>>,
+    cops: Query<&Transform, Or<(With<Police>, With<officers::Officer>)>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
     mut decay: ResMut<WantedDecay>,
+    mut recent: Local<Vec<(CrimeKind, f32)>>,
 ) {
+    let now = time.elapsed_secs();
+    recent.retain(|(kind, t)| (0.0..rules::crime_cooldown(*kind)).contains(&(now - t)));
     for c in crimes.read() {
-        let police_saw = cops.iter().any(|t| sees(&spatial, t.translation, c.pos));
-        let before = wanted.stars;
+        if recent.iter().any(|(kind, _)| *kind == c.kind) {
+            continue;
+        }
+        recent.push((c.kind, now));
+        let police_saw = matches!(
+            c.kind,
+            CrimeKind::PoliceCollision | CrimeKind::OfficerHit | CrimeKind::OfficerDown
+        ) || cops.iter().any(|t| sees(&spatial, t.translation, c.pos));
+        let before = *wanted;
         *wanted = rules::apply_crime(*wanted, c.kind, c.alarm, police_saw);
-        if wanted.stars > before {
+        if wanted.stars > before.stars {
             decay.0 = rules::DecayPhase::default();
         }
         info!(
-            "{:?} (alarme {}, vu par la police {police_saw}) : recherche {before} → {}",
-            c.kind, c.alarm, wanted.stars
+            "{:?} (alarme {}, vu par la police {police_saw}) : recherche {} → {}, {:.0} points",
+            c.kind, c.alarm, before.stars, wanted.stars, wanted.heat
         );
     }
 }
@@ -275,7 +392,7 @@ fn update_wanted(
     time: Res<Time>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
-    cops: Query<&Transform, With<Police>>,
+    cops: Query<&Transform, Or<(With<Police>, With<officers::Officer>)>>,
     helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
@@ -283,7 +400,9 @@ fn update_wanted(
     mut zone: ResMut<SearchZone>,
 ) {
     if wanted.stars == 0 {
-        decay.0 = rules::DecayPhase::default();
+        // Sans étoile, seuls les points des petits délits s'effacent peu à peu.
+        let calmer = rules::tick(*wanted, time.delta_secs(), false, &mut decay.0);
+        wanted.set_if_neq(calmer);
         *zone = SearchZone::default();
         return;
     }
@@ -335,8 +454,8 @@ fn police_physics() -> impl Bundle {
     )
 }
 
-/// Autant de polices IA que d'étoiles : une nouvelle au plus chaque `SPAWN_INTERVAL`, sur un nœud
-/// du graphe entre 120 et 220 m, derrière la caméra, relié au nœud du joueur.
+/// Envoie des voitures jusqu'au nombre voulu à ce niveau (`rules::response`), une à la fois, sur
+/// un nœud du graphe hors de vue et relié à celui du joueur.
 #[allow(clippy::too_many_arguments)]
 fn spawn_police(
     mut commands: Commands,
@@ -349,16 +468,20 @@ fn spawn_police(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     cam: Single<&Transform, With<Camera3d>>,
-    cops: Query<(&Transform, &VehicleHealth), With<PoliceAi>>,
+    cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
     mut wait: Local<f32>,
 ) {
     *wait -= time.delta_secs();
-    // Une voiture détruite ne compte plus : la police en envoie une autre.
-    let active = cops.iter().filter(|(_, hp)| hp.hp > 0.0).count();
-    if active >= wanted.stars as usize || *wait > 0.0 {
+    // Une voiture détruite ou sans équipage ne compte plus : la police en envoie une autre.
+    let active = cops
+        .iter()
+        .filter(|(_, hp, ai)| hp.hp > 0.0 && !ai.abandoned())
+        .count();
+    let plan = rules::response(wanted.stars);
+    if active >= plan.cars || *wait > 0.0 {
         return;
     }
-    *wait = SPAWN_INTERVAL;
+    *wait = plan.car_every;
     let target = xz(target_state(*player, &cars).0);
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let nodes: Vec<Vec2> = graph.nodes.iter().map(|&p| Vec2::from(p)).collect();
@@ -367,7 +490,7 @@ fn spawn_police(
         crate::map::is_playable(&map, n.into(), SPAWN_EDGE_MARGIN)
             && cops
                 .iter()
-                .all(|(t, _)| xz(t.translation).distance(n) > SPAWN_CLEARANCE)
+                .all(|(t, ..)| xz(t.translation).distance(n) > SPAWN_CLEARANCE)
     };
     let behind = SPAWN_MIN_ANGLE_DEG.to_radians();
     let mut candidates: Vec<usize> =
@@ -430,7 +553,8 @@ fn spawn_police(
 }
 
 /// Niveau 0 : les polices IA s'arrêtent, puis disparaissent loin (> 150 m) et hors de vue
-/// (hors du champ de la caméra ou derrière un bâtiment).
+/// (hors du champ de la caméra ou derrière un bâtiment). Pendant la recherche, seules les
+/// épaves et les voitures abandonnées s'effacent ainsi.
 fn despawn_police(
     mut commands: Commands,
     wanted: Res<WantedLevel>,
@@ -438,19 +562,30 @@ fn despawn_police(
     cars: Query<DrivenCar>,
     cam: Single<&Transform, With<Camera3d>>,
     spatial: SpatialQuery,
-    mut cops: Query<(Entity, &Transform, &mut VehicleInput), With<PoliceAi>>,
+    mut cops: Query<(
+        Entity,
+        &Transform,
+        &VehicleHealth,
+        &PoliceAi,
+        &mut VehicleInput,
+    )>,
 ) {
-    if wanted.stars > 0 {
-        return;
-    }
     let target = target_state(*player, &cars).0;
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
-    for (cop, tf, mut input) in &mut cops {
-        *input = VehicleInput::default();
+    for (cop, tf, hp, brain, mut input) in &mut cops {
+        let useless = hp.hp <= 0.0 || brain.abandoned();
+        if wanted.stars > 0 && !useless {
+            continue;
+        }
+        *input = VehicleInput {
+            handbrake: true,
+            ..default()
+        };
         let p = tf.translation;
         let off_screen =
             view.angle_to(xz(p - cam.translation)).abs() > VIEW_HALF_ANGLE_DEG.to_radians();
-        let far = xz(p).distance(xz(target)) > DESPAWN_DIST;
+        let limit = if useless { WRECK_DIST } else { DESPAWN_DIST };
+        let far = xz(p).distance(xz(target)) > limit;
         if far && (off_screen || !line_clear(&spatial, target, p)) {
             commands.entity(cop).despawn();
             info!("police : disparition ({:.0}, {:.0})", p.x, p.z);
@@ -459,7 +594,8 @@ fn despawn_police(
 }
 
 /// Poursuite : chemin A* recalculé toutes les 1,5 s et suivi en visant 8 m devant ; de près et
-/// en vue, droit sur la position prédite du joueur. L'IA ne remplit que `VehicleInput`.
+/// en vue, chaque voiture vise sa place autour du joueur (`rules::pursuit_slot`). Une voiture dont
+/// l'équipage est descendu ne bouge plus. L'IA ne remplit que `VehicleInput`.
 #[allow(clippy::too_many_arguments)]
 fn chase(
     time: Res<Time>,
@@ -474,9 +610,11 @@ fn chase(
         Entity,
         &Transform,
         &LinearVelocity,
+        &VehicleHealth,
         &mut VehicleInput,
         &mut PoliceAi,
     )>,
+    cinematic: Res<LifeCinematic>,
     mut commands: Commands,
 ) {
     if wanted.stars == 0 {
@@ -484,11 +622,28 @@ fn chase(
     }
     let (target3, vel) = target_state(*player, &cars);
     let target = xz(target3);
+    let driving = cars.iter().any(|(d, ..)| d.0 == player.0);
+    // À pied ou arrêté au volant : on vient à lui sans l'écraser. Arrêté ou mort : on se fige.
+    let stopped = !driving || xz(vel).length() < rules::CAR_STOPPED;
+    let over = cinematic.0.outcome().is_some();
+    let heading = xz(vel).normalize_or_zero();
+    let mut slot = 0;
     let goal = graph.nearest_node(target.into());
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let dt = time.delta_secs();
-    for (cop, tf, lin, mut input, mut brain) in &mut cops {
+    for (cop, tf, lin, hp, mut input, mut brain) in &mut cops {
+        if hp.hp <= 0.0 || brain.abandoned() {
+            continue; // `despawn_police` s'en occupe
+        }
         let pos = xz(tf.translation);
+        if brain.out > 0 || brain.aboard == 0 || over {
+            brain.stuck = ai::Stuck::default();
+            *input = VehicleInput {
+                handbrake: true,
+                ..default()
+            };
+            continue;
+        }
         brain.repath_in -= time.delta_secs();
         if brain.repath_in <= 0.0 {
             brain.repath_in = REPATH_SECS;
@@ -516,7 +671,9 @@ fn chase(
         let direct = pos.distance(target) < DIRECT_RANGE && sees(&spatial, tf.translation, target3);
         let (near, far) = if direct || brain.path.is_empty() {
             let lead_secs = if wanted.stars >= 3 { LEAD_SECS } else { 0.1 };
-            let lead = target + xz(vel) * lead_secs;
+            let (ahead, side) = rules::pursuit_slot(wanted.stars, slot);
+            slot += 1;
+            let lead = target + xz(vel) * lead_secs + heading * ahead + heading.perp() * side;
             (lead, lead)
         } else {
             let ahead = BRAKE_LOOKAHEAD + speed.max(0.0);
@@ -527,7 +684,21 @@ fn chase(
         };
         let speed_cap =
             rules::chase_speed_cap(wanted.stars, pos.distance(target), tuning.max_speed);
+        let speed_cap = if stopped && direct {
+            speed_cap.min(rules::approach_cap(pos.distance(target)))
+        } else {
+            speed_cap
+        };
         let (steer, throttle) = ai::steer_throttle(fwd, pos, speed, speed_cap, near, far);
+        if direct && stopped && pos.distance(target) < PULL_UP_DIST {
+            brain.stuck = ai::Stuck::default();
+            *input = VehicleInput {
+                steer,
+                throttle: if speed > 1.0 { -1.0 } else { 0.0 },
+                handbrake: true,
+            };
+            continue;
+        }
         brain.stuck = ai::unstick(brain.stuck, dt, speed, throttle);
         *input = if brain.stuck.reverse > 0.0 {
             // Marche arrière, volant inversé : le nez s'écarte de l'obstacle.
@@ -593,54 +764,58 @@ fn chase(
     }
 }
 
-/// Arrestation (règles : `rules::arrest_step`) : lance la séquence cinématique, puis supprime les
-/// polices, remet les étoiles à 0 et envoie `PlayerBusted`.
-#[allow(clippy::too_many_arguments)]
-fn arrest(
-    mut commands: Commands,
-    time: Res<Time<Real>>,
-    mut state: ResMut<Arrest>,
-    mut cinematic: ResMut<LifeCinematic>,
-    mut wanted: ResMut<WantedLevel>,
-    player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
-    cars: Query<DrivenCar>,
-    cops: Query<(Entity, &Transform), With<Police>>,
-    mut timer: Local<f32>,
-    mut busted: MessageWriter<PlayerBusted>,
+/// À 3 étoiles et plus (ou contre un joueur armé), le passager d'une voiture proche tire.
+#[allow(clippy::type_complexity)] // requête filtrée de Bevy
+fn drive_by(
+    time: Res<Time>,
+    here: Situation,
+    custody: Res<custody::Custody>,
+    spatial: SpatialQuery,
+    mut cops: Query<(&Transform, &VehicleHealth, &mut PoliceAi), Without<DrivenBy>>,
+    mut gun: Gunfire,
 ) {
-    let dt = time.delta_secs();
-    if let Some(left) = state.0 {
-        state.0 = Some(left - dt).filter(|l| *l > 0.0);
-        if state.0.is_none() {
-            *wanted = WantedLevel::default();
-            for (cop, _) in &cops {
-                commands.entity(cop).despawn();
-            }
-            busted.write(PlayerBusted);
-            info!("arrestation : retour au commissariat");
+    let stars = here.wanted.stars;
+    let armed = custody.threat > 0.0;
+    if stars == 0
+        || here.over()
+        || here.inside.0.is_some()
+        || custody.helpless()
+        || rules::force(stars, armed) != rules::Force::Gun
+    {
+        return;
+    }
+    let plan = rules::response(stars);
+    let target = here.target();
+    let speed = xz(target.velocity).length();
+    let mut firing = 0;
+    for (tf, hp, mut brain) in &mut cops {
+        brain.shot_in = (brain.shot_in - time.delta_secs()).max(0.0);
+        let dist = xz(tf.translation).distance(xz(target.pos));
+        if hp.hp <= 0.0
+            || brain.aboard == 0
+            || dist > DRIVE_BY_RANGE
+            || firing >= DRIVE_BY_CARS
+            || !line_clear(&spatial, tf.translation, target.pos)
+        {
+            continue;
         }
-        return;
-    }
-    if wanted.stars == 0 {
-        *timer = 0.0;
-        return;
-    }
-    let car_speed = cars
-        .iter()
-        .find(|(d, ..)| d.0 == player.0)
-        .map(|(.., v)| xz(v.0).length());
-    let target = xz(target_state(*player, &cars).0);
-    let cop_dist = cops
-        .iter()
-        .map(|(_, t)| xz(t.translation).distance(target))
-        .fold(f32::INFINITY, f32::min);
-    let (t, caught) = rules::arrest_step(*timer, dt, car_speed, cop_dist);
-    *timer = t;
-    if caught {
-        *timer = 0.0;
-        state.0 = Some(crate::combat::rules::LIFE_SEQUENCE_SECS);
-        cinematic.0.start(LifeOutcome::Arrest);
-        info!("arrestation ({:.1} m de la police)", cop_dist);
+        firing += 1;
+        if brain.shot_in > 0.0 {
+            continue;
+        }
+        brain.shot_in = plan.fire_every * DRIVE_BY_DELAY * (0.7 + 0.6 * gun.rng.next_f32());
+        // Par la fenêtre du côté du joueur.
+        let right = *tf.right();
+        let side = right.dot(target.pos - tf.translation).signum();
+        gun.shoot(
+            Shot {
+                muzzle: tf.translation + right * side * 1.0 + Vec3::Y * 0.55,
+                chance: rules::hit_chance(dist, speed, plan.accuracy * DRIVE_BY_ACCURACY),
+                damage: plan.damage,
+                pitch: 1.0,
+            },
+            &target,
+        );
     }
 }
 
@@ -852,47 +1027,6 @@ mod tests {
                 .count();
         }
         crimes
-    }
-
-    /// À pied près d'une police : la séquence de 12,5 s précède `PlayerBusted` et le retour au
-    /// commissariat.
-    #[test]
-    fn busted_on_foot_after_fade() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                std::time::Duration::from_secs_f64(0.1),
-            ))
-            .insert_resource(WantedLevel {
-                stars: 1,
-                ..default()
-            })
-            .init_resource::<Arrest>()
-            .init_resource::<LifeCinematic>()
-            .add_message::<PlayerBusted>()
-            .add_systems(Update, arrest);
-        let world = app.world_mut();
-        world.spawn((Player, Transform::default(), LinearVelocity::ZERO));
-        let cop = world
-            .spawn((Police, Transform::from_xyz(3.0, 0.0, 0.0)))
-            .id();
-        let busted = |app: &mut App| {
-            app.world_mut()
-                .resource_mut::<Messages<PlayerBusted>>()
-                .drain()
-                .count()
-        };
-        app.update(); // première image : temps nul
-        app.update();
-        assert!(app.world().resource::<Arrest>().0.is_some(), "fondu lancé");
-        let mut total = 0;
-        for _ in 0..130 {
-            app.update();
-            total += busted(&mut app);
-        }
-        assert_eq!(total, 1);
-        assert_eq!(app.world().resource::<WantedLevel>().stars, 0);
-        assert!(app.world().get_entity(cop).is_err(), "police supprimée");
     }
 
     /// Le joueur fonce sur une police statique : un seul crime, même si le choc rebondit.

@@ -17,12 +17,14 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use crate::core::{
-    AppState, GameLayer, GameSet, MapData, Money, Player, PlayerMode, TimeOfDay, Vehicle,
-    WantedLevel,
+    AppState, GameLayer, GameSet, MapData, Money, Player, PlayerAction, PlayerMode, TimeOfDay,
+    Vehicle, WantedLevel,
 };
 use crate::input::Action;
 use crate::map::shops::{self, SIGNS};
 use crate::player::OrbitCamera;
+use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
+use crate::police::officers::facing;
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
 use layout::{BED, COUNTER, COUNTER_RANGE, EXIT_RANGE, Kind, Room, SLEEP_RANGE, VAULT, room};
@@ -42,6 +44,16 @@ const OUT_OF_DOOR: f32 = 1.3;
 const LIGHT_INTENSITY: f32 = 220_000.0;
 /// Durée d'un message bref (s).
 const FLASH_SECS: f32 = 3.0;
+/// Les personnes d'un intérieur gardent les mains en l'air ce temps (s) après la menace.
+const SCARED_SECS: f32 = 6.0;
+/// Place (locale) de la personne à la caisse, et places et caps des personnes de la banque.
+const CASHIER: [f32; 2] = [0.0, -2.3];
+const HOSTAGES: [([f32; 2], f32); 4] = [
+    ([-3.5, 1.0], 2.4),
+    ([3.2, 0.6], 0.6),
+    ([-1.2, -0.9], 3.1),
+    ([2.0, 2.6], 2.9),
+];
 /// Heure du réveil (h).
 const WAKE_HOUR: f32 = 8.0;
 
@@ -148,6 +160,7 @@ impl Plugin for InteriorPlugin {
             .init_resource::<ShopMenu>()
             .init_resource::<PropertyMarks>()
             .add_message::<ForceExit>()
+            .add_message::<VisitRequest>()
             .add_systems(OnEnter(AppState::Playing), (build_doors, spawn_ui))
             .add_systems(OnExit(AppState::Playing), leave_all)
             .add_systems(
@@ -155,6 +168,7 @@ impl Plugin for InteriorPlugin {
                 (
                     shop::menu_keys,
                     interact,
+                    visit,
                     force_exit,
                     garage::garage_keys,
                     shop::bodyshop_open,
@@ -168,6 +182,7 @@ impl Plugin for InteriorPlugin {
                 Update,
                 (
                     refresh_marks,
+                    react_to_the_gun,
                     run_transition,
                     shop::render_menu,
                     show_prompt,
@@ -336,11 +351,10 @@ fn leave_all(
 }
 
 /// Pour `--bench` : bâtit une banque comme si on y était entré (mesure et capture).
-pub fn bench_room(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
+pub fn bench_room(commands: &mut Commands, people: &mut RigFactory) {
+    let RigFactory {
+        meshes, materials, ..
+    } = people;
     build_room(
         commands,
         meshes,
@@ -348,7 +362,37 @@ pub fn bench_room(
         &room(Kind::Bank),
         accent_of(SIGNS[shops::BANK_FIRST].label),
     );
-    spawn_hostages(commands, meshes, materials);
+    spawn_hostages(commands, people);
+}
+
+/// Entre directement dans un lieu, par son nom court (scénarios de mise au point).
+#[derive(Message, Debug, Clone)]
+pub struct VisitRequest(pub String);
+
+fn visit(
+    mut requests: MessageReader<VisitRequest>,
+    doors: Res<Doors>,
+    mut transition: ResMut<Transition>,
+) {
+    let Some(VisitRequest(name)) = requests.read().last() else {
+        return;
+    };
+    let wanted = |s: &Site| match name.as_str() {
+        "shop" => s.kind == Kind::Shop && s.venue.is_none(),
+        "bank" => s.kind == Kind::Bank,
+        "house" => s.kind == Kind::Home,
+        "garage" => s.kind == Kind::Garage,
+        "dealer" => s.stock == Some(Stock::Dealer),
+        "bodyshop" => s.stock == Some(Stock::Paint),
+        "armory" => s.stock == Some(Stock::Arms),
+        label => s.label.eq_ignore_ascii_case(label),
+    };
+    if let Some(i) = doors.0.iter().position(wanted) {
+        *transition = Transition {
+            goal: Some(Goal::Enter(i)),
+            ..default()
+        };
+    }
 }
 
 /// Fait sortir le joueur de force d'un intérieur (les forces d'intervention entrent, P46).
@@ -377,72 +421,48 @@ pub fn vault_world() -> Vec2 {
 #[derive(Component)]
 pub struct Hostage;
 
-/// Les personnes de la banque : deux clients, un employé, un vigile.
-fn spawn_hostages(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
-    let mut mat = |c: [f32; 3]| {
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(c[0], c[1], c[2]),
-            perceptual_roughness: 0.9,
-            ..default()
-        })
-    };
-    let skin = mat([0.85, 0.66, 0.52]);
-    let body = mesh_cube(meshes);
-    // (place, couleur de la tenue) : deux clients dans la salle d'attente, un employé devant le
-    // comptoir, un vigile près de la porte.
-    for (at, color) in [
-        ([-3.5_f32, 1.0_f32], [0.55, 0.30, 0.25]),
-        ([3.2, 0.6], [0.30, 0.35, 0.55]),
-        ([-1.2, -0.9], [0.65, 0.65, 0.60]),
-        ([2.0, 2.6], [0.12, 0.12, 0.16]),
-    ] {
-        let shirt = mat(color);
-        let part = |center: Vec3, size: Vec3, m: &Handle<StandardMaterial>| {
-            (
-                Mesh3d(body.clone()),
-                MeshMaterial3d(m.clone()),
-                Transform::from_translation(center).with_scale(size),
-            )
+/// Les personnes de la banque : deux clients dans la salle, une personne au guichet, un vigile.
+fn spawn_hostages(commands: &mut Commands, people: &mut RigFactory) {
+    for (k, (at, yaw)) in HOSTAGES.into_iter().enumerate() {
+        let look = match k {
+            3 => Look::officer(false, 2),
+            k => Look::civilian(17 + 5 * k as u64),
         };
-        commands.spawn((
-            Name::new("Otage"),
-            InteriorPart,
-            Hostage,
-            Transform::from_translation(ORIGIN + Vec3::new(at[0], 0.0, at[1])),
-            Visibility::default(),
-            children![
-                part(
-                    Vec3::new(0.0, 0.45, 0.0),
-                    Vec3::new(0.34, 0.9, 0.22),
-                    &shirt
-                ),
-                part(Vec3::new(0.0, 1.25, 0.0), Vec3::new(0.5, 0.7, 0.28), &shirt),
-                part(
-                    Vec3::new(0.0, 1.78, 0.0),
-                    Vec3::new(0.24, 0.26, 0.24),
-                    &skin
-                ),
-                part(
-                    Vec3::new(-0.33, 1.35, 0.0),
-                    Vec3::new(0.12, 0.55, 0.12),
-                    &shirt
-                ),
-                part(
-                    Vec3::new(0.33, 1.35, 0.0),
-                    Vec3::new(0.12, 0.55, 0.12),
-                    &shirt
-                ),
-            ],
-        ));
+        let person = people.spawn(
+            commands,
+            look,
+            0.23 * k as f32,
+            Transform::from_translation(world_of(at)).with_rotation(facing(yaw)),
+        );
+        commands
+            .entity(person)
+            .insert((Name::new("Otage"), InteriorPart, Hostage));
     }
 }
 
-fn mesh_cube(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
-    meshes.add(Cuboid::new(1.0, 1.0, 1.0))
+/// Gestes des personnes d'un intérieur : elles lèvent les mains quand le joueur pointe une arme,
+/// puis restent sur le qui-vive un moment.
+fn react_to_the_gun(
+    time: Res<Time>,
+    action: Res<PlayerAction>,
+    mut people: Query<(&mut Humanoid, Has<Cashier>), With<InteriorPart>>,
+    mut scared: Local<f32>,
+) {
+    *scared = if action.aiming {
+        SCARED_SECS
+    } else {
+        (*scared - time.delta_secs()).max(0.0)
+    };
+    for (mut person, cashier) in &mut people {
+        if matches!(person.act, Act::Down { .. }) {
+            continue; // otage couché
+        }
+        person.act = match (*scared > 0.0, cashier) {
+            (true, _) => Act::HandsUp,
+            (false, true) => Act::Talk,
+            (false, false) => Act::Free,
+        };
+    }
 }
 
 /// Où se tient le client au comptoir (plan XZ monde) : le braquage s'y déclenche (P45).
@@ -660,8 +680,7 @@ fn run_transition(
     doors: Res<Doors>,
     mut transition: ResMut<Transition>,
     mut inside: ResMut<Inside>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut people: RigFactory,
     mut cam: ResMut<OrbitCamera>,
     mut tod: ResMut<TimeOfDay>,
     mut flash: ResMut<Flash>,
@@ -680,17 +699,20 @@ fn run_transition(
             Goal::Enter(i) => {
                 let site = doors.0[i];
                 let r = room(site.kind);
+                let RigFactory {
+                    meshes, materials, ..
+                } = &mut people;
                 build_room(
                     &mut commands,
-                    &mut meshes,
-                    &mut materials,
+                    meshes,
+                    materials,
                     &r,
                     site.venue
                         .map_or_else(|| accent_of(site.label), |v| VENUES[v].accent),
                 );
                 match site.kind {
-                    Kind::Shop => spawn_cashier(&mut commands, &mut meshes, &mut materials),
-                    Kind::Bank => spawn_hostages(&mut commands, &mut meshes, &mut materials),
+                    Kind::Shop => spawn_cashier(&mut commands, &mut people, site.label),
+                    Kind::Bank => spawn_hostages(&mut commands, &mut people),
                     _ => {}
                 }
                 inside.0 = Some(Presence {
@@ -735,66 +757,26 @@ fn run_transition(
     }
 }
 
-/// Le caissier (P45), des boîtes comme les agents de police : debout derrière le comptoir, face
-/// à la porte. Effacé avec le reste de la pièce (`InteriorPart`).
-fn spawn_cashier(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
-    let mut mat = |c: [f32; 3]| {
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(c[0], c[1], c[2]),
-            perceptual_roughness: 0.9,
-            ..default()
-        })
-    };
-    let (shirt, skin, apron) = (
-        mat([0.25, 0.45, 0.30]),
-        mat([0.85, 0.66, 0.52]),
-        mat([0.92, 0.92, 0.88]),
+/// La personne derrière le comptoir.
+#[derive(Component)]
+struct Cashier;
+
+/// La personne qui tient la caisse (P45) : debout derrière le comptoir, face à la porte. Effacée
+/// avec le reste de la pièce (`InteriorPart`).
+fn spawn_cashier(commands: &mut Commands, people: &mut RigFactory, label: &str) {
+    // La même personne à chaque visite du même commerce.
+    let seed = label
+        .bytes()
+        .fold(7_u64, |h, b| h * 31 % 9973 + u64::from(b));
+    let person = people.spawn(
+        commands,
+        Look::shopkeeper(seed, [0.85, 0.84, 0.80]),
+        0.4,
+        Transform::from_translation(world_of(CASHIER)).with_rotation(facing(std::f32::consts::PI)),
     );
-    let base = ORIGIN + Vec3::new(0.0, 0.0, -2.3);
-    let mut part = |center: Vec3, size: Vec3, material: &Handle<StandardMaterial>| {
-        commands.spawn((
-            Name::new("Caissier"),
-            InteriorPart,
-            Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(base + center),
-        ));
-    };
-    part(
-        Vec3::new(-0.14, 0.45, 0.0),
-        Vec3::new(0.2, 0.9, 0.22),
-        &shirt,
-    );
-    part(
-        Vec3::new(0.14, 0.45, 0.0),
-        Vec3::new(0.2, 0.9, 0.22),
-        &shirt,
-    );
-    part(Vec3::new(0.0, 1.25, 0.0), Vec3::new(0.5, 0.7, 0.28), &shirt);
-    part(
-        Vec3::new(0.0, 1.2, 0.15),
-        Vec3::new(0.42, 0.55, 0.04),
-        &apron,
-    );
-    part(
-        Vec3::new(0.0, 1.78, 0.0),
-        Vec3::new(0.24, 0.26, 0.24),
-        &skin,
-    );
-    part(
-        Vec3::new(-0.33, 1.35, 0.1),
-        Vec3::new(0.12, 0.55, 0.12),
-        &shirt,
-    );
-    part(
-        Vec3::new(0.33, 1.35, 0.1),
-        Vec3::new(0.12, 0.55, 0.12),
-        &shirt,
-    );
+    commands
+        .entity(person)
+        .insert((Name::new("Caisse"), InteriorPart, Cashier));
 }
 
 /// Couleur d'accent de la pièce : celle de l'enseigne du commerce.
@@ -942,8 +924,11 @@ fn build_room(
 
 #[cfg(test)]
 mod tests {
+    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+
     use super::*;
     use crate::core::{DrivenBy, Model};
+    use crate::player::rig::RigCache;
 
     #[test]
     fn fade_goes_up_then_down_and_ends_at_zero() {
@@ -1016,6 +1001,8 @@ mod tests {
             .init_resource::<ButtonInput<Action>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .init_resource::<RigCache>()
             .init_resource::<OrbitCamera>()
             .init_resource::<Inside>()
             .init_resource::<Transition>()
@@ -1159,6 +1146,8 @@ mod tests {
             .init_resource::<ButtonInput<Action>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .init_resource::<RigCache>()
             .init_resource::<OrbitCamera>()
             .init_resource::<Inside>()
             .init_resource::<Transition>()

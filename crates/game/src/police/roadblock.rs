@@ -1,18 +1,19 @@
 //! Barrages (P44). À 3 étoiles ou plus, la police coupe la route devant le joueur : deux voitures
 //! en travers d'une rue qui mène à lui (un nœud du graphe devant sa direction, relié au sien par
-//! un chemin A*) et un agent derrière. Un barrage est retiré quand il est trop loin ou quand la
+//! un chemin A*) et deux agents derrière. Un barrage est retiré quand il est trop loin ou quand la
 //! recherche s'arrête ; un autre est posé plus loin devant le joueur.
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use mapgen::parking::{ParkingSpot, overlaps_building};
 
-use super::officers::{OfficerAssets, spawn_officer};
-use super::rules::roadblocks_wanted;
+use super::officers::{spawn_officer, yaw_to};
+use super::rules::response;
 use super::{DrivenCar, POLICE_SIZE, ai, target_state, xz};
 use crate::core::{
     GameLayer, GameRng, GameSet, MapData, Player, Police, RoadGraph, VehicleHealth, WantedLevel,
 };
+use crate::player::rig::RigFactory;
 use crate::vehicle::fleet::{self, Fleet};
 
 /// Distance (m) devant le joueur où l'on cherche un nœud, et demi-angle du cône (degrés).
@@ -28,7 +29,7 @@ const CAR_OFFSET: f32 = 2.4;
 /// Distance minimale (m) entre deux barrages, et marge au bord de la map.
 const SPACING: f32 = 60.0;
 const EDGE_MARGIN: f32 = 3.0;
-/// L'agent se tient derrière le barrage, à cette distance (m) du centre.
+/// Les agents se tiennent derrière le barrage, à cette distance (m) du centre.
 const OFFICER_BEHIND: f32 = 3.5;
 /// Vitesse (m/s) au-dessus de laquelle on se fie à la direction de déplacement plutôt qu'à la caméra.
 const HEADING_MIN_SPEED: f32 = 3.0;
@@ -53,7 +54,7 @@ fn manage_roadblocks(
     graph: Res<RoadGraph>,
     map: Res<MapData>,
     fleet: Option<Res<Fleet>>,
-    officers: Option<Res<OfficerAssets>>,
+    mut people: RigFactory,
     mut rng: ResMut<GameRng>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     driven: Query<DrivenCar>,
@@ -63,7 +64,7 @@ fn manage_roadblocks(
 ) {
     let (target3, velocity) = target_state(*player, &driven);
     let target = xz(target3);
-    let wanted_cars = roadblocks_wanted(wanted.stars) * 2;
+    let wanted_cars = response(wanted.stars).roadblocks * 2;
     let mut count = 0;
     for (e, tf) in &blocks {
         if wanted_cars == 0 || xz(tf.translation).distance(target) > KEEP_DIST {
@@ -73,7 +74,7 @@ fn manage_roadblocks(
         }
     }
     *wait -= time.delta_secs();
-    let (Some(fleet), Some(officer_assets)) = (fleet, officers) else {
+    let Some(fleet) = fleet else {
         return;
     };
     if count >= wanted_cars || *wait > 0.0 {
@@ -137,13 +138,17 @@ fn manage_roadblocks(
         for spot in &spots {
             spawn_car(&mut commands, &fleet, Vec2::from(spot.pos), across);
         }
-        let behind = at - along * OFFICER_BEHIND;
-        spawn_officer(
-            &mut commands,
-            &officer_assets,
-            Vec3::new(behind.x, 0.0, behind.y),
-            wanted.stars,
-        );
+        for side in [-1.0_f32, 1.0] {
+            spawn_officer(
+                &mut commands,
+                &mut people,
+                at - along * OFFICER_BEHIND + across * side * CAR_OFFSET,
+                yaw_to(along),
+                wanted.stars,
+                None,
+                rng.next_u64(),
+            );
+        }
         info!(
             "barrage posé au nœud {node} ({:.0}, {:.0}), à {:.0} m",
             at.x,

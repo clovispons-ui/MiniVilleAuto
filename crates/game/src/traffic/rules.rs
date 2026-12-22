@@ -276,7 +276,8 @@ fn trim_end(path: &[Vec2], distance: f32) -> Vec<Vec2> {
     reversed
 }
 
-fn closest(a: Vec2, b: Vec2, p: Vec2) -> Vec2 {
+/// Point du segment `a`-`b` le plus proche de `p`.
+pub fn closest(a: Vec2, b: Vec2, p: Vec2) -> Vec2 {
     let ab = b - a;
     let len2 = ab.length_squared();
     if len2 < 1e-6 {
@@ -337,14 +338,10 @@ impl WallGrid {
 
     /// Distance de `p` au mur le plus proche, cherchée jusqu'à `max` mètres (`max` si aucun).
     pub fn clearance(&self, p: Vec2, max: f32) -> f32 {
-        let r = (max / self.cell).ceil() as i32;
-        let (cx, cz) = (
-            (p.x / self.cell).floor() as i32,
-            (p.y / self.cell).floor() as i32,
-        );
+        let cell = |v: f32| (v / self.cell).floor() as i32;
         let mut best = max;
-        for x in cx - r..=cx + r {
-            for z in cz - r..=cz + r {
+        for x in cell(p.x - max)..=cell(p.x + max) {
+            for z in cell(p.y - max)..=cell(p.y + max) {
                 for &(a, b) in self.cells.get(&(x, z)).into_iter().flatten() {
                     best = best.min(closest(a, b, p).distance(p));
                 }

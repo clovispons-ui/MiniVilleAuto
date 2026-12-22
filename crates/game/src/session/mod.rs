@@ -311,7 +311,7 @@ fn autosave(
     mut left: Local<f32>,
 ) {
     let asked = now.read().count() > 0;
-    if tracker.resume.is_some() || std::env::args().any(|a| a == "--bench") {
+    if tracker.resume.is_some() || crate::hud::staged() {
         return;
     }
     *left -= time.delta_secs();
@@ -337,7 +337,7 @@ fn save_on_leave(
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
     inside: Res<Inside>,
 ) {
-    if tracker.resume.is_some() || std::env::args().any(|a| a == "--bench") {
+    if tracker.resume.is_some() || crate::hud::staged() {
         return;
     }
     if let Some(pos) = current_pos(&player, &cars, &inside) {
@@ -362,7 +362,7 @@ fn save_on_exit(
     if exit.read().count() == 0
         || *state.get() != AppState::Playing
         || tracker.resume.is_some()
-        || std::env::args().any(|a| a == "--bench")
+        || crate::hud::staged()
     {
         return;
     }

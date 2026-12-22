@@ -12,7 +12,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::script::{self, Clock, Goal, MissionDef, Place};
-use super::thugs::{Thug, ThugAssets, spawn_thug};
+use super::thugs::{Thug, spawn_thug};
 use crate::core::{
     AppState, DrivenBy, GameRng, GameSet, Health, MapData, Model, Money, Parked, Player,
     PlayerMode, VehicleHealth, WantedLevel,
@@ -20,6 +20,7 @@ use crate::core::{
 use crate::hud::minimap::{MissionMarks, Waypoint};
 use crate::input::Action;
 use crate::interior::Inside;
+use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::player::{Cutscene, Shot};
 use crate::session::SaveNow;
 use crate::vehicle::catalog::{self, SPECS};
@@ -164,8 +165,7 @@ fn setup(
     mut current: ResMut<Current>,
     mut pending: ResMut<Pending>,
     mut screen: ResMut<Screen>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut people: RigFactory,
 ) {
     defs.0 = script::load_all();
     *done = Done::default();
@@ -178,60 +178,44 @@ fn setup(
         spawn: Vec2::from(map.spawn),
     };
 
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let mut mat = |c: Color| {
-        materials.add(StandardMaterial {
-            base_color: c,
-            perceptual_roughness: 0.8,
-            ..default()
-        })
-    };
-    let coat = mat(Color::srgb(0.2, 0.28, 0.42));
-    let skin = mat(Color::srgb(0.85, 0.66, 0.52));
-    let gold = materials.add(StandardMaterial {
+    let cube = people.meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let gold = people.materials.add(StandardMaterial {
         base_color: Color::srgb(1.0, 0.85, 0.15),
         emissive: LinearRgba::rgb(3.0, 2.2, 0.2),
         ..default()
     });
     for (i, def) in defs.0.iter().enumerate() {
         let at = points.resolve(&def.giver.at);
-        let part = |m: &Handle<StandardMaterial>, c: Vec3, size: Vec3| {
+        let part = |c: Vec3, size: Vec3| {
             (
                 Mesh3d(cube.clone()),
-                MeshMaterial3d(m.clone()),
+                MeshMaterial3d(gold.clone()),
                 Transform::from_translation(c).with_scale(size),
             )
         };
-        commands.spawn((
+        let giver = people.spawn(
+            &mut commands,
+            Look::civilian(101 + 13 * i as u64),
+            0.37 * i as f32,
+            Transform::from_xyz(at.x, 0.0, at.y),
+        );
+        commands.entity(giver).insert((
             Name::new(format!("Donneur : {}", def.giver.name)),
             Giver {
                 def: i,
                 active: false,
             },
             DespawnOnExit(AppState::Playing),
-            Transform::from_xyz(at.x, 0.0, at.y),
             Visibility::Hidden,
+        ));
+        commands.spawn((
+            GiverMark,
+            Transform::from_xyz(0.0, MARK_HEIGHT, 0.0),
+            Visibility::default(),
+            ChildOf(giver),
             children![
-                part(&coat, Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.4, 1.0, 0.28)),
-                part(&coat, Vec3::new(0.0, 1.3, 0.0), Vec3::new(0.52, 0.65, 0.3)),
-                part(
-                    &skin,
-                    Vec3::new(0.0, 1.76, 0.0),
-                    Vec3::new(0.25, 0.27, 0.25)
-                ),
-                (
-                    GiverMark,
-                    Transform::from_xyz(0.0, MARK_HEIGHT, 0.0),
-                    Visibility::default(),
-                    children![
-                        part(&gold, Vec3::new(0.0, 0.2, 0.0), Vec3::new(0.16, 0.5, 0.16)),
-                        part(
-                            &gold,
-                            Vec3::new(0.0, -0.18, 0.0),
-                            Vec3::new(0.16, 0.16, 0.16)
-                        ),
-                    ],
-                ),
+                part(Vec3::new(0.0, 0.2, 0.0), Vec3::new(0.16, 0.5, 0.16)),
+                part(Vec3::new(0.0, -0.18, 0.0), Vec3::new(0.16, 0.16, 0.16)),
             ],
         ));
     }
@@ -309,14 +293,16 @@ fn refresh_givers(
 /// Un donneur proche se tourne vers le joueur (à pied ou en voiture : sa position gelée suffit).
 fn face_player(
     player: Single<&Transform, With<Player>>,
-    mut givers: Query<(&Giver, &mut Transform), Without<Player>>,
+    mut givers: Query<(&Giver, &mut Transform, &mut Humanoid), Without<Player>>,
 ) {
-    for (giver, mut tf) in &mut givers {
+    for (giver, mut tf, mut person) in &mut givers {
         let to = player.translation - tf.translation;
         let flat = Vec3::new(to.x, 0.0, to.z);
-        if giver.active && flat.length() < FACE_RANGE && flat.length() > 0.1 {
-            tf.look_to(flat, Vec3::Y);
+        let near = giver.active && flat.length() < FACE_RANGE;
+        if near && flat.length() > 0.1 {
+            tf.look_to(-flat, Vec3::Y); // le modèle regarde vers +Z
         }
+        person.act = if near { Act::Talk } else { Act::Free };
     }
 }
 
@@ -404,7 +390,7 @@ fn enter_step(
     parked: Query<(Entity, &Transform, &Model), With<Parked>>,
     old_cars: Query<Entity, With<MissionCar>>,
     fleet: Res<crate::vehicle::fleet::Fleet>,
-    thug_assets: Option<Res<ThugAssets>>,
+    mut people: RigFactory,
     spatial: SpatialQuery,
     mut rng: ResMut<GameRng>,
     mut wanted: ResMut<WantedLevel>,
@@ -470,9 +456,6 @@ fn enter_step(
             }
         }
         Goal::Eliminate { count, at, radius } => {
-            let Some(thug_assets) = thug_assets else {
-                return;
-            };
             let center = points.resolve(at);
             let filter = SpatialQueryFilter::from_mask(crate::core::GameLayer::Building);
             run.thugs.clear();
@@ -493,7 +476,7 @@ fn enter_step(
                     reach = (hit.distance - 1.5).max(0.0);
                 }
                 let p = center + dir * reach;
-                let e = spawn_thug(&mut commands, &thug_assets, Vec3::new(p.x, 0.0, p.y));
+                let e = spawn_thug(&mut commands, &mut people, Vec3::new(p.x, 0.0, p.y));
                 run.thugs.push(e);
             }
         }

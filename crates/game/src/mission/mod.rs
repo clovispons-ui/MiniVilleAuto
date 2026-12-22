@@ -12,7 +12,7 @@ pub mod script;
 mod thugs;
 
 pub(crate) use activity::{ActivityRequest, Kind, PhoneInfo};
-pub(crate) use thugs::{ThugAssets, spawn_thug};
+pub(crate) use thugs::spawn_thug;
 
 use bevy::prelude::*;
 

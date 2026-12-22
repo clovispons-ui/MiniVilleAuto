@@ -62,6 +62,7 @@ impl Plugin for CorePlugin {
             .add_message::<ExitVehicleRequest>()
             .add_message::<CrimeCommitted>()
             .add_message::<PlayerBusted>()
+            .add_message::<PulledOut>()
             .add_message::<CarDelivered>()
             .add_message::<VehicleCrash>()
             .add_message::<Damage>()
@@ -307,12 +308,25 @@ pub enum Pose {
     PunchRight,
     PunchLeft,
     Kick,
-    /// Arme brandie, joueur immobile (P42).
+    /// Arme brandie, à l'arrêt ou en marchant (P42).
     Aim,
     /// Un tir vient de partir.
     Shoot,
     /// Hors service : le joueur est à terre jusqu'à la réapparition.
     Down,
+    /// Mis à terre par la police (pistolet électrique, plaquage) : il se relève ensuite.
+    Stunned,
+    /// Mains en l'air : il se rend, désarmé et immobile. Bouger annule.
+    HandsUp,
+    /// Menotté.
+    Cuffed,
+}
+
+impl Pose {
+    /// Le joueur ne peut plus ni marcher, ni frapper, ni tirer.
+    pub fn incapacitated(self) -> bool {
+        matches!(self, Self::Down | Self::Stunned | Self::Cuffed)
+    }
 }
 
 #[derive(Resource, Debug, Default, Clone, Copy)]
@@ -322,6 +336,8 @@ pub struct PlayerAction {
     pub aiming: bool,
     /// L'arme tenue se porte à deux mains (pistolet-mitrailleur, fusil à pompe).
     pub two_handed: bool,
+    /// Un agent le tient : part de sa vitesse qu'il perd, de 0 à 1.
+    pub held: f32,
 }
 
 /// Modèle et peinture d'une voiture du catalogue : indices dans `SPECS` et dans la palette.
@@ -346,8 +362,15 @@ pub enum CrimeKind {
     CarJack,
     /// Piéton renversé (P35).
     RunOver,
-    /// Coup porté à un piéton (P41).
+    /// Coup porté à quelqu'un, ou explosion (P41).
     Assault,
+    /// Coup de feu tiré en pleine rue.
+    Shooting,
+    /// Passant tué d'un coup ou d'une balle.
+    Murder,
+    /// Agent blessé, puis agent tué.
+    OfficerHit,
+    OfficerDown,
 }
 
 /// Un crime vient d'être commis à `pos` ; `alarm` : une alarme s'est déclenchée.
@@ -362,6 +385,10 @@ pub struct CrimeCommitted {
 /// (police supprimée, étoiles à 0, joueur à pied devant le commissariat, voiture volée supprimée).
 #[derive(Message, Debug, Clone, Copy)]
 pub struct PlayerBusted;
+
+/// La police sort le joueur de la voiture qu'il conduit (`player` joue la descente).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct PulledOut;
 
 /// Hasard du jeu (alarmes…), graine tirée de l'horloge au lancement.
 #[derive(Resource, Debug, Deref, DerefMut)]
@@ -390,12 +417,15 @@ pub struct Police;
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Resource)]
 pub struct WantedLevel {
-    /// 0 à 3 étoiles.
+    /// 0 à 5 étoiles.
     pub stars: u8,
     /// Temps passé hors de vue de toute police (s) : fait baisser le niveau.
     pub seen_timer: f32,
-    /// Temps cumulé en vue d'une police pendant la recherche (s) : fait monter le niveau.
-    pub escalate_timer: f32,
+    /// Gravité accumulée depuis la dernière étoile (points, voir `police::rules`) : les crimes et
+    /// le temps passé en vue la font monter, une étoile de plus la remet à zéro.
+    pub heat: f32,
+    /// Temps depuis la dernière étoile gagnée (s) : deux étoiles ne s'enchaînent jamais.
+    pub since_star: f32,
 }
 
 /// Argent du joueur (€). Persistant : sauvegardé avec la partie (P37).

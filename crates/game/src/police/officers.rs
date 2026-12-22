@@ -1,436 +1,832 @@
-//! Agents à pied (P43). À 3 étoiles ou plus, une voiture de police qui arrive près du joueur
-//! dépose deux agents. Ils s'approchent jusqu'à `STANDOFF` mètres, visent puis tirent (précision,
-//! cadence et dégâts dans `rules`). On peut les abattre (ils ont des points de vie et le joueur
-//! les touche comme un piéton) ; ils disparaissent quand la recherche s'arrête, quand ils sont
-//! trop loin ou quand ils n'ont plus de ligne de vue depuis longtemps.
+//! Agents à pied. Une voiture de police qui s'arrête près du joueur dépose son équipage. Selon le
+//! niveau (`rules::force`), les agents courent après lui pour le menotter, sortent le pistolet
+//! électrique et le plaquent au sol, ou tirent depuis une distance de combat. S'il est au volant
+//! d'une voiture arrêtée, ils l'en sortent. S'il repart, ils remontent dans la leur.
 //!
-use std::time::Duration;
+//! Un agent qui perd le joueur de vue suit ses traces (`Trail`) : il contourne donc les
+//! immeubles par où le joueur est passé, sans jamais traverser un mur.
 
 use avian3d::prelude::*;
-use bevy::audio::Volume;
 use bevy::prelude::*;
-use bevy::world_serialization::WorldInstanceReady;
 
+use super::custody::Custody;
+use super::fire::{Gunfire, Shot};
 use super::rules::{
-    AIM_DELAY, FIRE_RANGE, OFFICER_DAMAGE, OFFICERS_PER_CAR, STANDOFF, elite, fire_interval,
-    hit_chance, officer_hp, should_dismount,
+    self, AIM_DELAY, BATON_DAMAGE, BATON_EVERY, FIRE_RANGE, Force, GRAB_CAR_DIST, GRAB_DIST,
+    STANDOFF, TACKLE_DIST, TACKLE_SPEED, TACKLE_STUN, TASER_CHANCE, TASER_EVERY, TASER_RANGE,
+    TASER_STUN, force, hit_chance, officer_hp, response, should_dismount,
 };
-use super::{DrivenCar, PoliceAi, line_clear, target_state, xz};
-use crate::audio::AudioSettings;
-use crate::combat::GunShot;
-use crate::combat::guns::{FxAssets, spawn_tracer};
+use super::{PoliceAi, Situation, line_clear, xz};
+use crate::combat::model::{WeaponKind, render::spawn_weapon_model};
 use crate::combat::rules::after_hit;
 use crate::core::{
-    AppState, Damage, DrivenBy, GameLayer, GameRng, GameSet, Health, Player, VehicleHealth,
-    WantedLevel,
+    AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameSet, Health, Player,
+    VehicleHealth,
 };
-use crate::interior::Inside;
-use crate::player::character::{self, CharacterLibrary};
+use crate::npc::rules::{impact_damage, struck};
+use crate::npc::walk::WalkMap;
+use crate::player::logic::ease_angle;
+use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 
-/// Vitesse de marche (m/s) d'un agent qui s'approche.
-const WALK_SPEED: f32 = 3.4;
-/// Sans ligne de vue pendant ce temps (s) ou au-delà de cette distance (m), l'agent disparaît.
-const LOST_SECS: f32 = 15.0;
-const DESPAWN_DIST: f32 = 170.0;
-/// Un agent à terre disparaît au bout de ce temps (s).
-const CORPSE_SECS: f32 = 8.0;
-/// Hauteurs (m) de l'œil et de l'arme d'un agent.
-const EYE: f32 = 1.4;
-const MUZZLE_FWD: f32 = 0.7;
-/// Une balle qui touche une voiture conduite : le joueur protégé par la carrosserie ne prend que
-/// cette part des dégâts, la voiture prend `CAR_DAMAGE` points.
-const DRIVER_SHARE: f32 = 0.4;
-const CAR_DAMAGE: f32 = 4.0;
-/// Dispersion (m) d'une balle qui rate, autour de la cible.
-const MISS_SPREAD: f32 = 1.8;
-/// Anticipation (s) du déplacement du joueur pour le tir des agents.
-const SHOT_LEAD_SECS: f32 = 0.35;
-const SHOT_VOLUME: f32 = 0.6;
-const HEAR_DIST: f32 = 90.0;
-const HIT_REACTION_SECS: f32 = 0.45;
+/// Course pour rattraper le joueur (m/s) : un peu moins vite que son sprint (6,4).
+const RUN_SPEED: f32 = 5.9;
+/// Pas de côté pendant un échange de tirs, et retour tranquille à la voiture (m/s).
+const STRAFE_SPEED: f32 = 1.1;
+const STROLL_SPEED: f32 = 1.6;
+/// Un agent repart vers sa voiture quand le joueur roule à plus de cette distance (m), et la
+/// rejoint si elle n'est pas plus loin que `HOME_REACH` (m).
+const LEFT_BEHIND: f32 = 30.0;
+const HOME_REACH: f32 = 90.0;
+/// Sans ligne de vue pendant ce temps (s), ou au-delà de cette distance (m), il abandonne.
+const LOST_SECS: f32 = 25.0;
+const DESPAWN_DIST: f32 = 150.0;
+/// Un agent à terre disparaît au bout de ce temps (s), une fois hors de vue.
+const CORPSE_SECS: f32 = 15.0;
+const CORPSE_MAX_SECS: f32 = 60.0;
+/// Un agent de barrage tient sa position tant que le joueur est plus loin (m).
+const GUARD_DIST: f32 = 45.0;
+/// Distance (m) minimale entre un agent et le joueur : ils ne se superposent jamais.
+const BODY_GAP: f32 = 0.62;
+/// Temps (s) pendant lequel un coup reçu l'arrête, et temps au sol quand une voiture le renverse.
+const STAGGER_SECS: f32 = 0.7;
+const KNOCKED_SECS: f32 = 2.6;
+const DIVE_SECS: f32 = 0.9;
+/// Bouche de l'arme : hauteur et avancée (m).
+const MUZZLE_UP: f32 = 1.42;
+const MUZZLE_FWD: f32 = 0.65;
+/// Écart (m) gardé entre deux agents, et recalcul de l'itinéraire (s).
+const PERSONAL_SPACE: f32 = 1.0;
+const GOAL_EVERY: f32 = 0.25;
+const TURN_RATE: f32 = 10.0;
+/// Demi-dimensions (m) d'une voiture, pour la contourner ou se tenir à sa portière.
+pub(super) const CAR_HALF: [f32; 2] = [0.95, 2.3];
+/// Longueur (m) testée devant l'agent pour contourner une voiture.
+const CAR_PROBE: f32 = 0.9;
+
 #[derive(Component)]
 pub(super) struct Officer {
+    /// Sa voiture (`None` : agent d'un barrage).
+    home: Option<Entity>,
+    elite: bool,
     cooldown: f32,
     aim: f32,
     lost: f32,
-    elite: bool,
-    /// Temps restant avant de disparaître, une fois à terre.
+    sees: bool,
+    taser_in: f32,
+    baton_in: f32,
+    /// Geste de matraque en cours (s).
+    strike: f32,
+    stagger: f32,
+    /// Temps restant au sol (renversé ou plaquage), et glissade (m/s).
+    knocked: f32,
+    slide: Vec2,
+    face_down: bool,
+    /// Temps écoulé depuis sa mort.
     down: Option<f32>,
-    moving: bool,
-    hit_timer: f32,
-    animation: OfficerAnimation,
+    yaw: f32,
+    /// Vitesse relative et côté préféré : les agents ne bougent pas tous pareil.
+    pace: f32,
+    side: f32,
+    goal: Vec2,
+    goal_in: f32,
 }
 
-#[derive(Component)]
-struct OfficerAnimator {
-    owner: Entity,
-    current: Option<OfficerAnimation>,
+impl Officer {
+    pub fn active(&self) -> bool {
+        self.down.is_none() && self.knocked <= 0.0
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OfficerAnimation {
-    Idle,
-    Walk,
-    Aim,
-    Shoot,
-    Hit,
-    Death,
-}
+/// Les traces du joueur : ses positions tous les `STEP` mètres, la plus récente à la fin.
+#[derive(Resource, Debug, Default)]
+pub(super) struct Trail(Vec<Vec2>);
 
-/// Posé sur une voiture de police qui a déjà déposé ses agents.
-#[derive(Component)]
-pub(super) struct Unloaded;
+impl Trail {
+    const STEP: f32 = 1.5;
+    const MAX: usize = 90;
 
-#[derive(Resource, Default)]
-pub(crate) struct OfficerAssets {
-    characters: CharacterLibrary,
+    fn push(&mut self, p: Vec2) {
+        match self.0.last() {
+            Some(last) if last.distance(p) < Self::STEP => return,
+            // Téléporté (hôpital, intérieur) : les anciennes traces ne mènent plus à lui.
+            Some(last) if last.distance(p) > 25.0 => self.0.clear(),
+            _ => {}
+        }
+        if self.0.len() >= Self::MAX {
+            self.0.remove(0);
+        }
+        self.0.push(p);
+    }
+
+    /// Trace la plus récente qu'on peut rejoindre en ligne droite.
+    fn reachable(&self, clear: impl Fn(Vec2) -> bool) -> Option<Vec2> {
+        self.0.iter().rev().copied().find(|p| clear(*p))
+    }
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Playing), setup)
-        .add_systems(
-            Update,
-            (dismount, officer_damage, officer_ai, animate_officers)
-                .chain()
-                .in_set(GameSet::Ai)
-                .run_if(in_state(AppState::Playing)),
+    app.init_resource::<Trail>();
+}
+
+/// Un agent à `pos` (pieds au sol). `home` : la voiture d'où il descend.
+pub(super) fn spawn_officer(
+    commands: &mut Commands,
+    people: &mut RigFactory,
+    pos: Vec2,
+    yaw: f32,
+    stars: u8,
+    home: Option<Entity>,
+    seed: u64,
+) {
+    let elite = response(stars).elite;
+    let roll = (seed % 1000) as f32 / 1000.0;
+    let entity = people.spawn(
+        commands,
+        Look::officer(elite, seed % 6),
+        roll,
+        Transform::from_xyz(pos.x, 0.0, pos.y).with_rotation(facing(yaw)),
+    );
+    commands.entity(entity).insert((
+        Name::new("Agent de police"),
+        Officer {
+            home,
+            elite,
+            cooldown: 0.4 + roll * 0.8,
+            aim: 0.0,
+            lost: 0.0,
+            sees: false,
+            taser_in: 0.6 + roll,
+            baton_in: 0.5,
+            strike: 0.0,
+            stagger: 0.0,
+            knocked: 0.0,
+            slide: Vec2::ZERO,
+            face_down: false,
+            down: None,
+            yaw,
+            pace: 0.94 + 0.12 * roll,
+            side: if seed.is_multiple_of(2) { 1.0 } else { -1.0 },
+            goal: pos,
+            goal_in: 0.0,
+        },
+        Health::full(officer_hp(stars)),
+        DespawnOnExit(AppState::Playing),
+    ));
+    let kind = if elite {
+        WeaponKind::AssaultRifle
+    } else {
+        WeaponKind::Pistol
+    };
+    // Bénéficie du personnage tout juste créé : l'arme se fixe à sa main à l'image suivante.
+    commands.entity(entity).insert(NeedsWeapon(kind));
+}
+
+/// Personnage qui vient d'apparaître et attend son arme.
+#[derive(Component)]
+pub(crate) struct NeedsWeapon(pub WeaponKind);
+
+/// Fixe l'arme demandée dans la main droite (la main n'existe qu'une fois les commandes passées).
+pub(super) fn hand_out_weapons(
+    mut commands: Commands,
+    waiting: Query<(Entity, &NeedsWeapon, &Humanoid)>,
+    mut people: RigFactory,
+) {
+    for (e, need, person) in &waiting {
+        let RigFactory {
+            meshes, materials, ..
+        } = &mut people;
+        let gun = spawn_weapon_model(
+            &mut commands,
+            meshes,
+            materials,
+            need.0,
+            Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+            Visibility::Inherited,
         );
+        commands.entity(gun).insert(ChildOf(person.hand()));
+        commands.entity(e).remove::<NeedsWeapon>();
+    }
 }
 
-fn setup(mut commands: Commands, characters: Res<CharacterLibrary>) {
-    commands.insert_resource(OfficerAssets {
-        characters: characters.clone(),
-    });
+/// Rotation d'un personnage de cap `yaw` (0 : vers -Z) ; le modèle regarde vers +Z.
+pub(crate) fn facing(yaw: f32) -> Quat {
+    Quat::from_rotation_y(yaw) * crate::player::character::MODEL_FACING
 }
 
-/// Un agent à `pos` (pieds au sol), tourné vers `-Z`.
-pub(super) fn spawn_officer(commands: &mut Commands, assets: &OfficerAssets, pos: Vec3, stars: u8) {
-    let entity = commands
-        .spawn((
-            Name::new("Agent de police"),
-            Officer {
-                cooldown: fire_interval(stars),
-                aim: 0.0,
-                lost: 0.0,
-                elite: elite(stars),
-                down: None,
-                moving: false,
-                hit_timer: 0.0,
-                animation: OfficerAnimation::Idle,
-            },
-            Health::full(officer_hp(stars)),
-            DespawnOnExit(AppState::Playing),
-            WorldAssetRoot(assets.characters.male.clone()),
-            Transform::from_translation(pos),
-            Visibility::default(),
-        ))
-        .id();
-    commands.entity(entity).observe(start_officer_animation);
+/// Cap pour regarder dans la direction `d` (plan XZ).
+pub(crate) fn yaw_to(d: Vec2) -> f32 {
+    (-d.x).atan2(-d.y)
 }
 
 /// Trois agents côte à côte à `at` (mise en scène du banc de mesure).
-pub(crate) fn bench_squad(commands: &mut Commands, assets: &OfficerAssets, at: Vec3, stars: u8) {
-    for k in 0..3 {
+pub(crate) fn bench_squad(commands: &mut Commands, people: &mut RigFactory, at: Vec3, stars: u8) {
+    for k in 0..3_u8 {
+        let k_m = f32::from(k);
         spawn_officer(
             commands,
-            assets,
-            at + Vec3::new(k as f32 * 2.0, 0.0, -(k as f32)),
+            people,
+            xz(at) + Vec2::new(k_m * 2.0, -k_m),
+            0.0,
             stars,
+            None,
+            u64::from(k),
         );
     }
 }
 
-fn start_officer_animation(
-    ready: On<WorldInstanceReady>,
-    mut commands: Commands,
-    children: Query<&Children>,
-    names: Query<&Name>,
-    officers: Query<&Officer>,
-    assets: Res<OfficerAssets>,
-    meshes: Query<&MeshMaterial3d<StandardMaterial>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let Some(animator) =
-        character::add_animation_targets(ready.entity, &mut commands, &children, &names)
-    else {
-        error!("Impossible de trouver le squelette Armature d’un agent");
-        return;
-    };
-    let tint = if officers
-        .get(ready.entity)
-        .is_ok_and(|officer| officer.elite)
-    {
-        [0.07, 0.075, 0.09]
-    } else {
-        [0.12, 0.18, 0.34]
-    };
-    for entity in children.iter_descendants(ready.entity) {
-        let Ok(name) = names.get(entity) else {
-            continue;
-        };
-        if !(name.as_str().starts_with("Superhero") || name.as_str().starts_with("SuperHero")) {
-            continue;
-        }
-        let Ok(MeshMaterial3d(original)) = meshes.get(entity) else {
-            continue;
-        };
-        let Some(mut material) = materials.get(original).cloned() else {
-            warn!("Matériau d’agent absent après le chargement de la scène");
-            continue;
-        };
-        let alpha = material.base_color.alpha();
-        material.base_color = Color::srgba(tint[0], tint[1], tint[2], alpha);
-        commands
-            .entity(entity)
-            .insert(MeshMaterial3d(materials.add(material)));
+/// Note les traces du joueur tant qu'il est à pied.
+pub(super) fn follow_tracks(here: Situation, mut trail: ResMut<Trail>) {
+    let target = here.target();
+    if here.inside.0.is_none() {
+        trail.push(xz(target.pos));
     }
-    commands.entity(animator).insert((
-        AnimationGraphHandle(assets.characters.graph.clone()),
-        AnimationTransitions::new(),
-        OfficerAnimator {
-            owner: ready.entity,
-            current: None,
-        },
-    ));
 }
 
-/// Une voiture de police qui arrive près du joueur à 3 étoiles ou plus dépose ses agents.
+/// Une voiture de police arrêtée près du joueur dépose son équipage, un agent par portière.
 #[allow(clippy::type_complexity)] // requête filtrée de Bevy
-fn dismount(
+pub(super) fn dismount(
     mut commands: Commands,
-    wanted: Res<WantedLevel>,
-    assets: Option<Res<OfficerAssets>>,
-    player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
-    driven: Query<DrivenCar>,
-    cars: Query<(Entity, &Transform, &VehicleHealth), (With<PoliceAi>, Without<Unloaded>)>,
-    officers: Query<(), With<Officer>>,
+    here: Situation,
+    walks: Option<Res<WalkMap>>,
+    mut people: RigFactory,
+    mut cars: Query<
+        (
+            Entity,
+            &Transform,
+            &LinearVelocity,
+            &VehicleHealth,
+            &mut PoliceAi,
+        ),
+        (Without<Player>, Without<DrivenBy>),
+    >,
+    officers: Query<&Officer>,
 ) {
-    let Some(assets) = assets else { return };
-    if wanted.stars == 0 {
+    let stars = here.wanted.stars;
+    if stars == 0 || here.over() || here.inside.0.is_some() {
         return;
     }
-    let target = xz(target_state(*player, &driven).0);
-    let mut count = officers.iter().count();
-    for (car, tf, hp) in &cars {
-        let dist = xz(tf.translation).distance(target);
-        if hp.hp <= 0.0 || !should_dismount(wanted.stars, dist, count) {
+    let target = here.target();
+    let stopped = !target.in_car || target.velocity.length() < rules::CAR_STOPPED;
+    let mut count = officers.iter().filter(|o| o.down.is_none()).count();
+    for (car, tf, vel, hp, mut brain) in &mut cars {
+        let center = xz(tf.translation);
+        let dist = center.distance(xz(target.pos));
+        if hp.hp <= 0.0
+            || brain.aboard == 0
+            || !should_dismount(stars, dist, vel.length(), stopped, count)
+        {
             continue;
         }
-        commands.entity(car).insert(Unloaded);
-        let right = tf.right().with_y(0.0).normalize_or(Vec3::X);
-        for k in 0..OFFICERS_PER_CAR {
-            let side = if k % 2 == 0 { 1.0 } else { -1.0 };
-            let at = (tf.translation + right * side * 1.8).with_y(0.0);
-            spawn_officer(&mut commands, &assets, at, wanted.stars);
+        let right = xz(*tf.right());
+        let back = -xz(*tf.forward());
+        for k in 0..brain.aboard {
+            let side = if k % 2 == 0 { -1.0 } else { 1.0 };
+            // À la portière ; sinon de l'autre côté ou derrière la voiture, si un mur gêne.
+            let door = |s: f32| center + right * s * (CAR_HALF[0] + 0.65) - back * 0.3;
+            let spots = [
+                door(side),
+                door(-side) + back * 1.2,
+                center + back * (CAR_HALF[1] + 0.7),
+            ];
+            let at = spots
+                .into_iter()
+                .find(|p| walks.as_ref().is_none_or(|w| w.clear(center, *p)))
+                .unwrap_or(spots[2]);
+            let yaw = yaw_to((xz(target.pos) - at).normalize_or(Vec2::NEG_Y));
+            let seed = car.index_u32().wrapping_mul(7).wrapping_add(u32::from(k));
+            spawn_officer(
+                &mut commands,
+                &mut people,
+                at,
+                yaw,
+                stars,
+                Some(car),
+                u64::from(seed),
+            );
             count += 1;
         }
+        brain.out += brain.aboard;
+        brain.aboard = 0;
     }
 }
 
-/// Coups reçus : un agent à 0 PV tombe et disparaîtra.
-fn officer_damage(
+/// Coups et balles reçus, voitures du joueur qui le renversent. Blesser ou tuer un agent est un
+/// crime grave.
+#[allow(clippy::type_complexity)] // requête filtrée de Bevy
+pub(super) fn officer_damage(
     mut hits: MessageReader<Damage>,
-    mut officers: Query<(&mut Officer, &mut Health)>,
+    mut officers: Query<(Entity, &Transform, &mut Officer, &mut Health, &mut Humanoid)>,
+    cars: Query<(&Transform, &LinearVelocity), (With<DrivenBy>, Without<Officer>)>,
+    mut homes: Query<&mut PoliceAi>,
+    mut crimes: MessageWriter<CrimeCommitted>,
 ) {
-    for hit in hits.read() {
-        let Ok((mut officer, mut health)) = officers.get_mut(hit.target) else {
+    // (agent, dégâts, poussée unitaire, vitesse de projection)
+    let mut blows: Vec<(Entity, f32, Vec2, Vec2)> = hits
+        .read()
+        .filter(|h| officers.contains(h.target))
+        .map(|h| (h.target, h.amount, h.dir.normalize_or(Vec2::Y), Vec2::ZERO))
+        .collect();
+    for (car, vel) in &cars {
+        let v = xz(vel.0);
+        if v.length() < 3.0 {
+            continue;
+        }
+        let fwd = xz(*car.forward()).normalize_or(Vec2::X);
+        for (e, tf, officer, ..) in &officers {
+            if officer.active()
+                && struck(
+                    xz(car.translation),
+                    fwd,
+                    CAR_HALF[1],
+                    CAR_HALF[0],
+                    xz(tf.translation),
+                    0.3,
+                )
+            {
+                blows.push((e, impact_damage(v.length()), v.normalize(), v * 0.8));
+            }
+        }
+    }
+    for (e, amount, push, thrown) in blows {
+        let Ok((_, tf, mut officer, mut health, mut person)) = officers.get_mut(e) else {
             continue;
         };
         if officer.down.is_some() {
             continue;
         }
-        health.hp = after_hit(health.hp, hit.amount);
-        if health.hp <= 0.0 {
-            officer.down = Some(CORPSE_SECS);
-            officer.moving = false;
-            officer.animation = OfficerAnimation::Death;
-        } else {
-            officer.hit_timer = HIT_REACTION_SECS;
-            officer.animation = OfficerAnimation::Hit;
+        health.hp = after_hit(health.hp, amount);
+        person.hit(push);
+        officer.stagger = STAGGER_SECS;
+        let front = Vec2::new(-officer.yaw.sin(), -officer.yaw.cos());
+        if thrown != Vec2::ZERO {
+            officer.slide = thrown;
+            officer.knocked = KNOCKED_SECS;
+            officer.face_down = front.dot(push) > 0.0;
         }
+        let dead = health.hp <= 0.0;
+        if dead {
+            officer.down = Some(0.0);
+            officer.face_down = front.dot(push) > 0.0;
+            if let Some(mut home) = officer.home.and_then(|h| homes.get_mut(h).ok()) {
+                home.out = home.out.saturating_sub(1);
+            }
+        }
+        crimes.write(CrimeCommitted {
+            kind: if dead {
+                CrimeKind::OfficerDown
+            } else {
+                CrimeKind::OfficerHit
+            },
+            pos: tf.translation,
+            alarm: false,
+        });
     }
 }
 
-/// Pas vers `dir` (plan XZ, unitaire) : essaie le cap, puis des écarts de plus en plus grands si
-/// un mur gêne. `None` : bloqué de tous côtés.
-fn free_heading(spatial: &SpatialQuery, from: Vec3, dir: Vec2, reach: f32) -> Option<Vec2> {
-    let filter = SpatialQueryFilter::from_mask(GameLayer::Building);
-    [0.0_f32, 50.0, -50.0, 90.0, -90.0]
+/// Un pas de `step` mètres depuis `pos` vers `dir`, en contournant murs et voitures par le côté
+/// préféré `side`. Renvoie la nouvelle position et la direction prise ; `None` : bloqué.
+pub(crate) fn steer(
+    walks: Option<&WalkMap>,
+    spatial: &SpatialQuery,
+    pos: Vec2,
+    dir: Vec2,
+    step: f32,
+    side: f32,
+) -> Option<(Vec2, Vec2)> {
+    let cars = SpatialQueryFilter::from_mask([GameLayer::Vehicle, GameLayer::Police]);
+    let walls = SpatialQueryFilter::from_mask(GameLayer::Building);
+    [0.0_f32, 35.0, -35.0, 70.0, -70.0, 105.0, -105.0]
         .into_iter()
         .find_map(|deg| {
-            let d = Vec2::from_angle(deg.to_radians()).rotate(dir);
+            let d = Vec2::from_angle(deg.to_radians() * side).rotate(dir);
+            let next = pos + d * step;
             let ray = Dir3::new(Vec3::new(d.x, 0.0, d.y)).ok()?;
-            spatial
-                .cast_ray(from.with_y(0.9), ray, reach, true, &filter)
-                .is_none()
-                .then_some(d)
+            let from = Vec3::new(pos.x, 0.7, pos.y);
+            let free = match walks {
+                Some(w) => w.clear_step(pos, next),
+                None => spatial
+                    .cast_ray(from, ray, step + 0.4, true, &walls)
+                    .is_none(),
+            };
+            (free
+                && spatial
+                    .cast_ray(from, ray, CAR_PROBE, false, &cars)
+                    .is_none())
+            .then_some((next, d))
         })
 }
 
+/// Peut-on faire disparaître ce qui est en `at` sans que le joueur le voie ?
+fn unseen(cam: &Transform, spatial: &SpatialQuery, at: Vec3) -> bool {
+    let to = xz(at - cam.translation);
+    let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
+    view.angle_to(to).abs() > 1.05 || !line_clear(spatial, cam.translation, at)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
-fn officer_ai(
+pub(super) fn officer_ai(
     mut commands: Commands,
     time: Res<Time>,
-    wanted: Res<WantedLevel>,
-    inside: Res<Inside>,
+    here: Situation,
+    walks: Option<Res<WalkMap>>,
+    trail: Res<Trail>,
     mut officers: Query<
-        (Entity, &mut Transform, &mut Officer),
-        (Without<Player>, Without<DrivenBy>),
+        (Entity, &mut Transform, &mut Officer, &mut Humanoid),
+        (Without<Player>, Without<DrivenBy>, Without<PoliceAi>),
     >,
-    player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
-    driven: Query<DrivenCar>,
-    mut car_hp: Query<&mut VehicleHealth, With<DrivenBy>>,
+    mut homes: Query<
+        (&Transform, &VehicleHealth, &mut PoliceAi),
+        (Without<Officer>, Without<Player>, Without<DrivenBy>),
+    >,
+    cam: Single<&Transform, (With<Camera3d>, Without<Officer>)>,
     spatial: SpatialQuery,
-    mut rng: ResMut<GameRng>,
-    fx: Option<Res<FxAssets>>,
-    assets: Res<AssetServer>,
-    settings: Option<Res<AudioSettings>>,
-    mut damage: MessageWriter<Damage>,
-    mut shots: MessageWriter<GunShot>,
+    mut custody: ResMut<Custody>,
+    mut gun: Gunfire,
 ) {
     let dt = time.delta_secs();
-    let (target3, velocity) = target_state(*player, &driven);
-    let target = xz(target3);
-    let speed = xz(velocity).length();
-    let in_car = driven.iter().any(|(d, ..)| d.0 == player.0);
-    let master = settings.map_or(0.8, |s| s.master);
-    for (e, mut tf, mut officer) in &mut officers {
-        if wanted.stars == 0 {
-            commands.entity(e).despawn();
-            continue;
+    let stars = here.wanted.stars;
+    let plan = response(stars);
+    let target = here.target();
+    let at = xz(target.pos);
+    let speed = xz(target.velocity).length();
+    let hidden = here.inside.0.is_some();
+    let over = here.over();
+    let stance = force(stars, custody.threat > 0.0);
+    let car_stopped = target.in_car && speed < rules::CAR_STOPPED;
+    let helpless = custody.helpless() && !target.in_car;
+    let car_fwd = here.car_forward();
+    let walks = walks.as_deref();
+    // Rang de chaque agent, du plus proche au plus loin, et positions pour s'écarter.
+    let mut ranks: Vec<(Entity, Vec2, f32, bool)> = officers
+        .iter()
+        .filter(|(_, _, o, _)| o.active())
+        .map(|(e, tf, o, _)| {
+            let p = xz(tf.translation);
+            (e, p, p.distance(at), o.sees)
+        })
+        .collect();
+    ranks.sort_by(|a, b| a.2.total_cmp(&b.2));
+    custody.hands = 0;
+    custody.nearest = ranks.first().map_or(f32::INFINITY, |r| r.2);
+
+    for (e, mut tf, mut officer, mut person) in &mut officers {
+        let officer = &mut *officer;
+        let pos = xz(tf.translation);
+        if officer.slide != Vec2::ZERO {
+            // Projeté par une voiture : il glisse, arrêté par les murs.
+            let next = pos + officer.slide * dt;
+            if walks.is_none_or(|w| w.clear_step(pos, next)) {
+                tf.translation.x = next.x;
+                tf.translation.z = next.y;
+            }
+            officer.slide *= (1.0 - 3.0 * dt).max(0.0);
+            if officer.slide.length() < 0.2 {
+                officer.slide = Vec2::ZERO;
+            }
         }
-        if let Some(left) = officer.down {
-            officer.animation = OfficerAnimation::Death;
-            officer.down = Some(left - dt);
-            if left - dt <= 0.0 {
+        if let Some(t) = officer.down {
+            officer.down = Some(t + dt);
+            person.act = Act::Down {
+                face_down: officer.face_down,
+            };
+            if t > CORPSE_MAX_SECS || (t > CORPSE_SECS && unseen(&cam, &spatial, tf.translation)) {
                 commands.entity(e).despawn();
             }
             continue;
         }
-        officer.hit_timer = (officer.hit_timer - dt).max(0.0);
-        let pos = xz(tf.translation);
-        let to = target - pos;
-        let dist = to.length();
-        let dir = to.normalize_or(Vec2::NEG_Y);
-        // Le modèle glTF regarde vers +Z : on vise donc avec l'arrière (-Z) opposé à la cible.
-        tf.look_to(Vec3::new(-dir.x, 0.0, -dir.y), Vec3::Y);
-        let eye = tf.translation + Vec3::Y * EYE;
-        let sees = inside.0.is_none() && dist <= FIRE_RANGE && line_clear(&spatial, eye, target3);
-
-        officer.moving = false;
-        if dist > STANDOFF || !sees {
-            let step = WALK_SPEED * dt;
-            if let Some(d) = free_heading(&spatial, tf.translation, dir, step + 0.6) {
-                tf.translation.x += d.x * step;
-                tf.translation.z += d.y * step;
-                officer.moving = true;
-            }
-        }
-        if sees {
-            officer.aim += dt;
-            officer.lost = 0.0;
-        } else {
-            officer.aim = 0.0;
-            officer.lost += dt;
-        }
-        officer.cooldown = (officer.cooldown - dt).max(0.0);
-        if officer.lost > LOST_SECS || dist > DESPAWN_DIST {
-            commands.entity(e).despawn();
-            continue;
-        }
-        if !sees || officer.aim < AIM_DELAY || officer.cooldown > 0.0 {
-            officer.animation = if officer.hit_timer > 0.0 {
-                OfficerAnimation::Hit
-            } else if officer.moving {
-                OfficerAnimation::Walk
-            } else if sees {
-                OfficerAnimation::Aim
-            } else {
-                OfficerAnimation::Idle
+        if officer.knocked > 0.0 {
+            officer.knocked -= dt;
+            person.act = Act::Down {
+                face_down: officer.face_down,
             };
             continue;
         }
-        officer.animation = OfficerAnimation::Shoot;
-        officer.cooldown = fire_interval(wanted.stars);
-        let hit = rng.chance(hit_chance(dist, speed, wanted.stars));
-        let target_xz = xz(target3);
-        let velocity_xz = xz(velocity);
-        let lead = super::rules::lead_target(
-            [target_xz.x, target_xz.y],
-            [velocity_xz.x, velocity_xz.y],
-            SHOT_LEAD_SECS,
-        );
-        let aimed = Vec3::new(lead[0], target3.y, lead[1]) + Vec3::Y * 0.9;
-        let shot_dir = (aimed - eye).normalize_or_zero();
-        let muzzle = eye + shot_dir * MUZZLE_FWD;
-        let end = if hit {
-            aimed
-        } else {
-            let side = Vec3::new(-dir.y, 0.0, dir.x);
-            aimed + side * (rng.next_f32() * 2.0 - 1.0) * MISS_SPREAD
-        };
-        if let Some(fx) = &fx {
-            spawn_tracer(&mut commands, fx, muzzle, end);
+        for t in [
+            &mut officer.cooldown,
+            &mut officer.taser_in,
+            &mut officer.baton_in,
+            &mut officer.strike,
+            &mut officer.stagger,
+        ] {
+            *t = (*t - dt).max(0.0);
         }
-        if hit {
-            damage.write(Damage {
-                target: player.0,
-                amount: OFFICER_DAMAGE * if in_car { DRIVER_SHARE } else { 1.0 },
-                dir,
+        let rank = ranks.iter().position(|r| r.0 == e).unwrap_or(usize::MAX);
+        let dist = pos.distance(at);
+        let to = (at - pos).normalize_or(Vec2::NEG_Y);
+        let chest = tf.translation + Vec3::Y * 1.0;
+        officer.sees = !hidden && dist < 70.0 && line_clear(&spatial, chest, target.pos);
+        officer.lost = if officer.sees { 0.0 } else { officer.lost + dt };
+
+        // Le joueur est arrêté ou mort : tout le monde se fige, les plus proches le tiennent.
+        if over {
+            officer.yaw = ease_angle(officer.yaw, yaw_to(to), TURN_RATE, dt);
+            tf.rotation = facing(officer.yaw);
+            person.act = match dist {
+                d if d < 2.2 => Act::Grab,
+                d if d < 14.0 && stance == Force::Gun => Act::Aim {
+                    long: officer.elite,
+                },
+                _ => Act::Free,
+            };
+            continue;
+        }
+
+        // Retour à la voiture : recherche finie, ou joueur reparti au volant.
+        let away = target.in_car && !car_stopped && dist > LEFT_BEHIND;
+        if stars == 0 || away || dist > DESPAWN_DIST || officer.lost > LOST_SECS {
+            let home = officer.home.and_then(|h| {
+                let (home_tf, hp, brain) = homes.get_mut(h).ok()?;
+                let p = xz(home_tf.translation);
+                (hp.hp > 0.0 && p.distance(pos) < HOME_REACH).then(|| {
+                    let fwd = xz(*home_tf.forward());
+                    (p, fwd, brain)
+                })
             });
-            if in_car {
-                for mut hp in &mut car_hp {
-                    hp.hp = (hp.hp - CAR_DAMAGE).max(0.0);
+            if let Some((car, fwd, mut brain)) = home {
+                if rules::gap_to_car(pos.into(), car.into(), fwd.into(), CAR_HALF) < 1.2 {
+                    brain.out = brain.out.saturating_sub(1);
+                    brain.aboard += 1;
+                    commands.entity(e).despawn();
+                    continue;
                 }
+                let pace = if stars == 0 { STROLL_SPEED } else { RUN_SPEED };
+                let dir = (car - pos).normalize_or(Vec2::NEG_Y);
+                advance(&mut tf, officer, walks, &spatial, dir, pace * dt, pace);
+            } else if unseen(&cam, &spatial, tf.translation) {
+                if let Some((_, _, mut brain)) = officer.home.and_then(|h| homes.get_mut(h).ok()) {
+                    brain.out = brain.out.saturating_sub(1);
+                }
+                commands.entity(e).despawn();
+                continue;
+            } else if stars == 0 {
+                advance(
+                    &mut tf,
+                    officer,
+                    walks,
+                    &spatial,
+                    -to,
+                    STROLL_SPEED * dt,
+                    STROLL_SPEED,
+                );
+            }
+            person.act = if officer.elite { Act::Carry } else { Act::Free };
+            continue;
+        }
+
+        // Au contact : à pied, du joueur ; au volant, de la carrosserie d'une voiture arrêtée.
+        let contact = if target.in_car {
+            car_stopped
+                && rules::gap_to_car(pos.into(), at.into(), car_fwd.into(), CAR_HALF)
+                    < GRAB_CAR_DIST
+        } else {
+            dist < GRAB_DIST
+        } && officer.sees;
+        // Qui va au corps à corps ? Tout le monde pour une interpellation ; seulement les deux
+        // plus proches quand les autres tiennent le joueur en joue.
+        let close_in = match stance {
+            Force::Gun => (car_stopped || helpless) && rank < 2,
+            _ => !helpless || rank < 2,
+        };
+        if contact && close_in && officer.stagger <= 0.0 {
+            custody.hands += 1;
+        }
+
+        officer.goal_in -= dt;
+        if officer.goal_in <= 0.0 {
+            officer.goal_in = GOAL_EVERY;
+            let aim = if target.in_car {
+                // La portière la plus proche de lui.
+                let side = car_fwd.perp() * (CAR_HALF[0] + 0.5);
+                let near = if (pos - at).dot(side) >= 0.0 {
+                    side
+                } else {
+                    -side
+                };
+                at + near
+            } else {
+                at
+            };
+            officer.goal = match walks {
+                Some(w) if !w.clear(pos, aim) => {
+                    trail.reachable(|p| w.clear(pos, p)).unwrap_or(aim)
+                }
+                _ => aim,
+            };
+        }
+        let route = (officer.goal - pos).normalize_or(to);
+
+        let mut wish = Vec2::ZERO;
+        let mut pace = 0.0;
+        // Reste à parcourir avant de s'arrêter : on ne le dépasse pas, même à peu d'images par
+        // seconde.
+        let mut reach = f32::INFINITY;
+        let guard = officer.home.is_none() && dist > GUARD_DIST;
+        let hold = if officer.elite {
+            STANDOFF + 4.0
+        } else {
+            STANDOFF
+        };
+        if officer.stagger > 0.0 {
+            // Sonné par un coup : il lâche prise.
+        } else if guard {
+            // Il garde le barrage.
+        } else if close_in {
+            let stop = if target.in_car { 0.35 } else { 0.85 };
+            reach = officer.goal.distance(pos) - stop;
+            if reach > 0.0 {
+                wish = route;
+                pace = RUN_SPEED * officer.pace;
+            }
+        } else if !officer.sees || dist > hold + 3.0 {
+            wish = route;
+            pace = RUN_SPEED * 0.85 * officer.pace;
+        } else if stance == Force::Gun || helpless {
+            // En joue : il tourne autour du joueur et recule s'il est trop près.
+            let around = to.perp() * officer.side;
+            wish = if dist < hold * 0.5 {
+                around - to
+            } else {
+                around
+            };
+            wish = wish.normalize_or(around);
+            pace = STRAFE_SPEED;
+        }
+        // On ne se marche pas dessus.
+        let mut push = Vec2::ZERO;
+        for &(other, p, ..) in &ranks {
+            let gap = pos - p;
+            if other != e && gap.length() < PERSONAL_SPACE {
+                push +=
+                    gap.normalize_or(to.perp() * officer.side) * (PERSONAL_SPACE - gap.length());
             }
         }
-        shots.write(GunShot { pos: muzzle });
-        let volume = SHOT_VOLUME * master * (1.0 - dist / HEAR_DIST).clamp(0.0, 1.0);
-        commands.spawn((
-            AudioPlayer::new(assets.load("sounds/shot_pistol.ogg")),
-            PlaybackSettings::DESPAWN
-                .with_volume(Volume::Linear(volume))
-                .with_speed(0.9 + 0.2 * rng.next_f32()),
-        ));
+        if push != Vec2::ZERO && !contact {
+            wish = (wish + push * 1.5).normalize_or(wish);
+            pace = pace.max(STRAFE_SPEED);
+        }
+        let running = pace > 2.5;
+        let old_side = officer.side;
+        if pace > 0.0 {
+            let step = (pace * dt).min(reach.max(0.02));
+            let moved = advance(&mut tf, officer, walks, &spatial, wish, step, pace);
+            if !moved {
+                officer.side = -old_side; // coincé : on essaiera l'autre côté
+            }
+        }
+        // Deux corps ne se traversent pas.
+        let gap = xz(tf.translation) - at;
+        if !target.in_car && gap.length() < BODY_GAP {
+            let next = at + gap.normalize_or(-to) * BODY_GAP;
+            if walks.is_none_or(|w| w.clear_step(xz(tf.translation), next)) {
+                tf.translation.x = next.x;
+                tf.translation.z = next.y;
+            }
+        }
+        if !running {
+            officer.yaw = ease_angle(officer.yaw, yaw_to(to), TURN_RATE, dt);
+            tf.rotation = facing(officer.yaw);
+        }
+
+        // Violences : plaquage, pistolet électrique, matraque, tir.
+        let chest_of = target.pos + Vec3::Y * 0.3;
+        let muzzle = tf.translation + Vec3::Y * MUZZLE_UP + Vec3::new(to.x, 0.0, to.y) * MUZZLE_FWD;
+        let fleeing = !target.in_car && speed > TACKLE_SPEED;
+        if stance != Force::Cuff
+            && fleeing
+            && dist < TACKLE_DIST
+            && officer.stagger <= 0.0
+            && custody.knock_down(TACKLE_STUN)
+        {
+            officer.knocked = DIVE_SECS;
+            officer.face_down = true;
+            gun.damage.write(Damage {
+                target: target.entity,
+                amount: 5.0,
+                dir: to,
+            });
+            continue;
+        }
+        if stance == Force::Taser
+            && !target.in_car
+            && speed > 1.0
+            && officer.sees
+            && dist < TASER_RANGE
+            && officer.taser_in <= 0.0
+            && officer.stagger <= 0.0
+            && custody.immune <= 0.0
+        {
+            officer.taser_in = TASER_EVERY;
+            person.kick(0.5);
+            let hit = gun.rng.chance(TASER_CHANCE);
+            let miss = Vec3::new(to.y, 0.0, -to.x) * 0.9 * officer.side;
+            gun.taser(muzzle, if hit { chest_of } else { chest_of + miss });
+            if hit && custody.knock_down(TASER_STUN) {
+                gun.damage.write(Damage {
+                    target: target.entity,
+                    amount: 3.0,
+                    dir: to,
+                });
+            }
+        }
+        if contact
+            && stars >= 2
+            && !target.in_car
+            && !helpless
+            && officer.baton_in <= 0.0
+            && officer.stagger <= 0.0
+        {
+            officer.baton_in = BATON_EVERY;
+            officer.strike = 0.35;
+            gun.damage.write(Damage {
+                target: target.entity,
+                amount: BATON_DAMAGE,
+                dir: to,
+            });
+        }
+        let gun_up = stance == Force::Gun && officer.sees && dist <= FIRE_RANGE && !running;
+        officer.aim = if gun_up { officer.aim + dt } else { 0.0 };
+        if gun_up
+            && !close_in
+            && !helpless
+            && officer.aim >= AIM_DELAY
+            && officer.cooldown <= 0.0
+            && officer.stagger <= 0.0
+            // Seuls les plus proches qui le voient tirent en même temps.
+            && ranks.iter().filter(|r| r.3).position(|r| r.0 == e)
+                .is_some_and(|k| k < plan.shooters)
+        {
+            officer.cooldown = plan.fire_every * (0.75 + 0.5 * gun.rng.next_f32());
+            person.kick(0.8);
+            gun.shoot(
+                Shot {
+                    muzzle,
+                    chance: hit_chance(dist, speed, plan.accuracy),
+                    damage: plan.damage,
+                    pitch: if officer.elite { 0.8 } else { 1.0 },
+                },
+                &target,
+            );
+        }
+
+        let taser_up = stance == Force::Taser && dist < 10.0 && officer.sees;
+        person.aim_pitch = 0.0;
+        person.act = if officer.strike > 0.0 {
+            Act::PunchRight
+        } else if contact && close_in {
+            Act::Grab
+        } else if gun_up || (taser_up && !contact) {
+            Act::Aim {
+                long: officer.elite,
+            }
+        } else if officer.elite {
+            Act::Carry
+        } else {
+            Act::Free
+        };
     }
 }
 
-/// Choisit le clip adapté à l'état de l'agent.
-fn animate_officers(
-    officers: Query<&Officer>,
-    assets: Option<Res<OfficerAssets>>,
-    mut animators: Query<(
-        &mut AnimationPlayer,
-        &mut AnimationTransitions,
-        &mut OfficerAnimator,
-    )>,
-) {
-    let Some(assets) = assets else { return };
-    for (mut player, mut transitions, mut animator) in &mut animators {
-        let Ok(officer) = officers.get(animator.owner) else {
-            continue;
-        };
-        let desired = officer.animation;
-        if animator.current == Some(desired) {
-            continue;
-        }
-        let node = match desired {
-            OfficerAnimation::Idle => assets.characters.idle,
-            OfficerAnimation::Walk => assets.characters.jog,
-            OfficerAnimation::Aim => assets.characters.pistol_aim,
-            OfficerAnimation::Shoot => assets.characters.pistol_shoot,
-            OfficerAnimation::Hit => assets.characters.hit_head,
-            OfficerAnimation::Death => assets.characters.death,
-        };
-        let active = transitions.play(&mut player, node, Duration::from_millis(180));
-        if matches!(
-            desired,
-            OfficerAnimation::Idle | OfficerAnimation::Walk | OfficerAnimation::Aim
-        ) {
-            active.repeat();
-        }
-        animator.current = Some(desired);
+/// Avance d'un pas en se tournant vers la direction suivie. Faux si tout est bouché.
+fn advance(
+    tf: &mut Transform,
+    officer: &mut Officer,
+    walks: Option<&WalkMap>,
+    spatial: &SpatialQuery,
+    dir: Vec2,
+    step: f32,
+    pace: f32,
+) -> bool {
+    let pos = xz(tf.translation);
+    let Some((next, d)) = steer(walks, spatial, pos, dir, step, officer.side) else {
+        return false;
+    };
+    tf.translation.x = next.x;
+    tf.translation.z = next.y;
+    if pace > 1.3 {
+        officer.yaw = ease_angle(officer.yaw, yaw_to(d), TURN_RATE, step / pace);
+        tf.rotation = facing(officer.yaw);
     }
+    true
+}
+
+/// Branche les systèmes des agents dans la chaîne de la police.
+pub(super) fn chain(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            hand_out_weapons,
+            follow_tracks,
+            super::custody::watch_player,
+            dismount,
+            officer_damage,
+            officer_ai,
+            super::custody::arrest,
+        )
+            .chain()
+            .in_set(GameSet::Ai)
+            .after(super::PursuitSet)
+            .run_if(in_state(AppState::Playing)),
+    );
 }
 
 #[cfg(test)]
@@ -438,31 +834,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_dismounted_car_drops_the_expected_officers_once() {
-        let mut app = App::new();
-        app.insert_resource(WantedLevel {
-            stars: 3,
-            ..default()
-        });
-        app.insert_resource(OfficerAssets::default());
-        app.world_mut().spawn((
-            Player,
-            Transform::from_xyz(0.0, 0.9, 0.0),
-            LinearVelocity::default(),
-        ));
-        app.world_mut().spawn((
-            PoliceAi::default(),
-            VehicleHealth::default(),
-            Transform::from_xyz(20.0, 0.5, 0.0),
-        ));
-        app.add_systems(Update, dismount);
-        app.update();
-        app.update();
-        let count = app
-            .world_mut()
-            .query::<&Officer>()
-            .iter(app.world())
-            .count();
-        assert_eq!(count, OFFICERS_PER_CAR, "deux agents, une seule fois");
+    fn the_trail_leads_around_the_corner() {
+        let mut trail = Trail::default();
+        for k in 0..20 {
+            trail.push(Vec2::new(k as f32, 0.0));
+        }
+        for k in 0..20 {
+            trail.push(Vec2::new(19.0, k as f32));
+        }
+        // Un mur cache tout ce qui est après le coin.
+        let seen = |p: Vec2| p.y < 1.0;
+        let goal = trail.reachable(seen).expect("traces visibles");
+        assert!(goal.x > 17.0 && goal.y < 1.0, "le coin : {goal}");
+        assert_eq!(trail.reachable(|_| false), None);
+        // Un saut (téléportation) efface les traces.
+        trail.push(Vec2::new(500.0, 500.0));
+        assert_eq!(trail.0.len(), 1);
+    }
+
+    #[test]
+    fn yaw_and_facing_agree_with_the_model() {
+        for d in [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::new(0.6, -0.8)] {
+            let front = facing(yaw_to(d)) * Vec3::Z;
+            assert!((front - Vec3::new(d.x, 0.0, d.y)).length() < 1e-5, "{d}");
+        }
     }
 }

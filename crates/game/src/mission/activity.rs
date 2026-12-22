@@ -22,6 +22,7 @@ use crate::core::{
 };
 use crate::hud::minimap::Waypoint;
 use crate::player::Cutscene;
+use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::session::SaveNow;
 use avian3d::prelude::LinearVelocity;
 
@@ -129,7 +130,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnEnter(AppState::Playing), setup)
         .add_systems(
             Update,
-            (handle_requests, run_job, phone_info)
+            (handle_requests, hail, run_job, phone_info)
                 .chain()
                 .in_set(GameSet::Simulation)
                 .run_if(in_state(AppState::Playing)),
@@ -153,7 +154,7 @@ fn setup(
 ) {
     *activity = Activity::default();
     *notice = Notice::default();
-    file.0 = if std::env::args().any(|a| a == "--bench") {
+    file.0 = if crate::hud::staged() {
         None
     } else {
         records::path()
@@ -270,8 +271,7 @@ fn handle_requests(
     cutscene: Res<Cutscene>,
     player: Single<(Entity, &Transform), With<Player>>,
     driven: DrivenQ,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut people: RigFactory,
 ) {
     for req in requests.read() {
         match *req {
@@ -293,16 +293,9 @@ fn handle_requests(
                     continue;
                 }
                 let me = locate((player.0, player.1), &driven).pos;
-                let Some(job) = prepare(
-                    kind,
-                    me,
-                    &map,
-                    &graph,
-                    &mut rng,
-                    &mut commands,
-                    &mut meshes,
-                    &mut materials,
-                ) else {
+                let Some(job) =
+                    prepare(kind, me, &map, &graph, &mut rng, &mut commands, &mut people)
+                else {
                     notice.0 = Some((
                         "Aucun client pour l'instant, reviens plus tard.".to_owned(),
                         NOTICE_SECS,
@@ -325,8 +318,7 @@ fn prepare(
     graph: &RoadGraph,
     rng: &mut GameRng,
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    people: &mut RigFactory,
 ) -> Option<Job> {
     let mut job = Job {
         kind,
@@ -364,8 +356,7 @@ fn prepare(
             if kind == Kind::Taxi {
                 job.passenger = Some(spawn_passenger(
                     commands,
-                    meshes,
-                    materials,
+                    people,
                     job.points[0],
                     rng.next_f32(),
                 ));
@@ -375,50 +366,38 @@ fn prepare(
     Some(job)
 }
 
-/// Le client du taxi : une figure en boîtes qui attend au bord de la rue.
+/// Le client du taxi : quelqu'un qui attend au bord de la rue, un bras levé.
 fn spawn_passenger(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    people: &mut RigFactory,
     at: Vec2,
     roll: f32,
 ) -> Entity {
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let mut mat = |c: Color| {
-        materials.add(StandardMaterial {
-            base_color: c,
-            perceptual_roughness: 0.8,
-            ..default()
-        })
-    };
-    let coat = mat(Color::hsl(roll * 360.0, 0.5, 0.45));
-    let skin = mat(Color::srgb(0.85, 0.66, 0.52));
-    let part = |m: &Handle<StandardMaterial>, c: Vec3, size: Vec3| {
-        (
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(m.clone()),
-            Transform::from_translation(c).with_scale(size),
-        )
-    };
+    let client = people.spawn(
+        commands,
+        Look::civilian((roll * 1000.0) as u64),
+        roll,
+        Transform::from_xyz(at.x, 0.0, at.y)
+            .with_rotation(Quat::from_rotation_y(roll * std::f32::consts::TAU)),
+    );
     commands
-        .spawn((
+        .entity(client)
+        .insert((
             Name::new("Client du taxi"),
+            Hailing,
             DespawnOnExit(AppState::Playing),
-            Transform::from_xyz(at.x, 0.0, at.y),
-            Visibility::default(),
-            children![
-                part(&coat, Vec3::new(0.0, 0.45, 0.0), Vec3::new(0.4, 0.9, 0.28)),
-                part(&coat, Vec3::new(0.0, 1.22, 0.0), Vec3::new(0.5, 0.65, 0.3)),
-                part(
-                    &skin,
-                    Vec3::new(0.0, 1.68, 0.0),
-                    Vec3::new(0.24, 0.26, 0.24)
-                ),
-                // Un bras levé pour héler le taxi.
-                part(&coat, Vec3::new(0.3, 1.6, 0.0), Vec3::new(0.12, 0.6, 0.12)),
-            ],
         ))
         .id()
+}
+
+/// Quelqu'un qui hèle un taxi.
+#[derive(Component)]
+struct Hailing;
+
+fn hail(mut people: Query<&mut Humanoid, Added<Hailing>>) {
+    for mut person in &mut people {
+        person.act = Act::Hail;
+    }
 }
 
 /// Ce que devient l'activité après un pas de simulation.

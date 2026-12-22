@@ -1,40 +1,37 @@
-//! Joueur à pied : capsule (personnage Quaternius animé), monter/descendre d'un véhicule, caméra 3e personne à la souris.
+//! Joueur à pied : capsule (personnage généré par le code, voir `rig`), monter/descendre d'un véhicule, caméra 3e personne à la souris.
 
 pub(crate) mod character;
 mod cutscene;
 mod entry;
 mod feel;
-pub(crate) mod procedural;
 pub(crate) use cutscene::{Cutscene, Shot};
 pub mod logic;
+pub(crate) mod rig;
 
-use std::{f32::consts::PI, time::Duration};
+use std::f32::consts::PI;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
-use bevy::world_serialization::WorldInstanceReady;
-use bevy::{app::AnimationSystems, transform::TransformSystems};
 use logic::{
-    Gait, critically_damped, critically_damped_angle, critically_damped_vec3, ease_angle,
-    fit_driver, gait_for_speed, orbit_position, playback_rate, walk_velocity,
+    critically_damped, critically_damped_angle, critically_damped_vec3, ease_angle, fit_driver,
+    orbit_position, walk_velocity,
 };
 use serde::Deserialize;
 
+use crate::combat::guns::{Equipped, Fire};
 use crate::core::{
     AppState, Damage, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet,
-    MapData, Player, PlayerAction, PlayerBusted, PlayerMode, Pose, RoadGraph, Stolen, Traffic,
-    Vehicle,
+    MapData, Player, PlayerAction, PlayerBusted, PlayerMode, Pose, PulledOut, RoadGraph, Stolen,
+    Traffic, Vehicle,
 };
 use crate::input::{Action, Axes};
-use crate::interior::shop::OUTFITS;
 use crate::session::estate::Gear;
 use crate::traffic::CarJackRequest;
 use crate::vehicle::doors::DoorIntent;
 use crate::vehicle::fleet::DriverSeat;
-use character::CharacterLibrary;
 use entry::{Phase as EntryPhase, Timeline as EntryTimeline};
-use procedural::ProceduralLegs;
+use rig::{Humanoid, RigFactory, look::Look, pose::Act};
 
 // --- Réglages ---
 const RADIUS: f32 = 0.35;
@@ -50,7 +47,6 @@ const WALK_SPEED: f32 = 1.5;
 const TROT_SPEED: f32 = 3.4;
 const SPRINT_SPEED: f32 = 6.4;
 const SPRINT_HOLD_SECS: f32 = 0.2;
-const STARTLE_UPWARD_SPEED: f32 = 1.8;
 /// Distance max (centre à centre, en plan) pour monter ; vitesse max du véhicule pour descendre.
 const ENTER_RANGE: f32 = 3.0;
 pub(crate) const EXIT_MAX_SPEED: f32 = 3.0;
@@ -67,7 +63,6 @@ const CAM_DIST_BRAKE: f32 = 0.5;
 #[derive(Resource, Default)]
 struct VehicleTransition {
     active: Option<ActiveTransition>,
-    preserve_enter_pose: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -103,25 +98,20 @@ const CAM_WALL_MARGIN: f32 = 0.1;
 const CAM_MIN_DIST: f32 = 0.5;
 const CAM_WALL_SWEEP: [f32; 5] = [-0.8, -0.4, 0.0, 0.4, 0.8];
 const CAM_WALL_ANGLE_COST: f32 = 0.25;
-/// Hauteur native des personnages Quaternius, mesurée des pieds au sommet du crâne.
-const MODEL_UNITS: f32 = 1.81;
-const MODEL_SCALE: f32 = HEIGHT / MODEL_UNITS;
-/// Vitesse « naturelle » : 4·L·sin(θ)/T. Les durées T viennent des clips UAL (marche 1,333 s,
-/// trot 0,933 s, sprint 0,667 s) ; `playback_rate` les cale sur la vitesse réelle.
-const WALK_CYCLE_SECS: f32 = 1.333_333_4;
-const TROT_CYCLE_SECS: f32 = 0.933_333_34;
-const SPRINT_CYCLE_SECS: f32 = 0.666_666_7;
-const WALK_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE * 0.866 / WALK_CYCLE_SECS;
-const TROT_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE * 0.866 / TROT_CYCLE_SECS;
-const SPRINT_CLIP_SPEED: f32 = 4.0 * MODEL_SCALE / SPRINT_CYCLE_SECS;
-/// Sous cette vitesse : immobile ; les autres seuils séparent les trois allures.
+/// Sous cette vitesse (m/s), le joueur est immobile et garde son cap.
 const IDLE_BELOW: f32 = 0.2;
-const WALK_TROT_ABOVE: f32 = (WALK_SPEED + TROT_SPEED) / 2.0;
-const TROT_SPRINT_ABOVE: f32 = (TROT_SPEED + SPRINT_SPEED) / 2.0;
-/// Durée du fondu entre deux animations.
-const ANIM_BLEND: Duration = Duration::from_millis(200);
+/// Durée (s) du glissement entre le trottoir et le siège, à la montée et à la descente.
+const SEAT_SLIDE_SECS: f32 = 0.55;
+/// Saut : hauteur (m) et gravité (m/s²).
+const JUMP_HEIGHT: f32 = 0.5;
+const JUMP_GRAVITY: f32 = 24.0;
+/// Au-delà de cette hauteur (m), les jambes sont repliées.
+const TUCK_HEIGHT: f32 = 0.22;
 /// Vivacité de la rotation du modèle vers sa direction de déplacement (1/s).
 const TURN_RATE: f32 = 12.0;
+/// Inclinaison en virage (rad par m/s et rad/s) et recul visible dans les bras.
+const LEAN_GAIN: f32 = 0.006;
+const RECOIL_POSE: f32 = 6.0;
 /// Filtre : la voiture conduite (ni caméra ni joueur, pour ne pas chevaucher leurs `Transform`).
 type DrivenCar = (With<DrivenBy>, Without<Camera3d>, Without<Player>);
 
@@ -199,50 +189,38 @@ impl Default for OrbitCamera {
     }
 }
 
-/// Graphe d'animation du personnage : clips idle, walk, trot, sprint (dans l'ordre de `Gait`).
-#[derive(Resource)]
-struct PlayerAnims {
-    graph: Handle<AnimationGraph>,
-    nodes: [AnimationNodeIndex; 4],
-    /// Clips d'action (P41) : poings, substitut au coup de pied, mort, visée et tirs.
-    actions: [AnimationNodeIndex; 8],
-    driving: AnimationNodeIndex,
-}
-
-impl PlayerAnims {
-    fn node(&self, gait: Gait) -> AnimationNodeIndex {
-        self.nodes[gait as usize]
-    }
-
-    /// Clip d'une pose de combat (`None` pour la pose libre).
-    fn action(&self, pose: Pose, two_handed: bool) -> Option<AnimationNodeIndex> {
-        let i = match pose {
-            Pose::Free => return None,
-            Pose::PunchRight => 0,
-            Pose::PunchLeft => 1,
-            Pose::Kick => 2,
-            Pose::Down => 3,
-            Pose::Aim => 4 + usize::from(two_handed),
-            Pose::Shoot => 6 + usize::from(two_handed),
-        };
-        Some(self.actions[i])
-    }
-}
-
 /// Modèle visuel du joueur, déplacé dans le véhicule pendant la conduite.
-#[derive(Component)]
+#[derive(Component, Default)]
 struct PlayerModel {
     yaw: f32,
+    /// Penché dans les virages (rad).
     lean: f32,
-    recoil: f32,
-    recoil_side: f32,
-    fall_roll: f32,
-    fall_pitch: f32,
     jump_height: f32,
     jump_velocity: f32,
-    gait: Gait,
-    pose: Pose,
-    two_handed: bool,
+    /// La prochaine chute se fait face contre terre.
+    face_down: bool,
+    slide: Option<Slide>,
+}
+
+/// Le modèle passe d'une place à l'autre (siège, trottoir) au lieu de sauter.
+#[derive(Clone, Copy)]
+struct Slide {
+    from: Transform,
+    to: Transform,
+    t: f32,
+    act: Act,
+}
+
+impl Slide {
+    fn at(&self) -> Transform {
+        let u = (self.t / SEAT_SLIDE_SECS).clamp(0.0, 1.0);
+        let u = u * u * (3.0 - 2.0 * u);
+        Transform {
+            translation: self.from.translation.lerp(self.to.translation, u),
+            rotation: self.from.rotation.slerp(self.to.rotation, u),
+            scale: self.from.scale.lerp(self.to.scale, u),
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -251,10 +229,6 @@ struct GaitIntent {
     trot: bool,
     sprinting: bool,
 }
-
-/// Marque l'entité de la scène qui porte l'`AnimationPlayer` du personnage.
-#[derive(Component)]
-struct PlayerAnimator;
 
 /// Multiplicateur de la sensibilité de la souris (menu d'options, P23) : 1 = réglage d'origine.
 #[derive(Resource, Debug, Clone, Copy, Reflect)]
@@ -279,14 +253,7 @@ impl Plugin for PlayerPlugin {
             .register_type::<MouseSensitivity>()
             .register_type::<OrbitCamera>()
             .register_type::<Player>()
-            .add_systems(
-                Startup,
-                (
-                    spawn_camera,
-                    setup_title_tour,
-                    character::load_character_library,
-                ),
-            )
+            .add_systems(Startup, (spawn_camera, setup_title_tour))
             .add_systems(Update, title_camera)
             .add_systems(
                 OnEnter(AppState::Playing),
@@ -322,15 +289,10 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
-                (animate_player, apply_outfit)
+                (rejoin_body, animate_player, apply_outfit)
+                    .chain()
                     .after(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
-            )
-            .add_systems(
-                PostUpdate,
-                procedural::apply_ik
-                    .after(AnimationSystems)
-                    .before(TransformSystems::Propagate),
             )
             .add_systems(
                 FixedUpdate,
@@ -339,6 +301,7 @@ impl Plugin for PlayerPlugin {
                     .run_if(|scene: Res<Cutscene>| !scene.freezes()),
             );
         cutscene::plugin(app);
+        rig::plugin(app);
     }
 }
 
@@ -391,7 +354,7 @@ fn title_camera(
 fn spawn_player(
     mut commands: Commands,
     map: Res<MapData>,
-    characters: Res<CharacterLibrary>,
+    mut people: RigFactory,
     mut cam: ResMut<OrbitCamera>,
 ) {
     let [x, z] = map.spawn;
@@ -410,46 +373,11 @@ fn spawn_player(
     cam.wall_offset_velocity = 0.0;
     cam.look_idle = 0.0;
     cam.view = CameraView::ThirdPerson;
-    commands.insert_resource(PlayerAnims {
-        graph: characters.graph.clone(),
-        nodes: [
-            characters.idle,
-            characters.walk,
-            characters.jog,
-            characters.sprint,
-        ],
-        actions: [
-            characters.punch_jab,
-            characters.punch_cross,
-            characters.sword_attack,
-            characters.death,
-            characters.pistol_aim,
-            characters.pistol_aim,
-            characters.pistol_shoot,
-            characters.pistol_shoot,
-        ],
-        driving: characters.driving,
-    });
     let yaw = cam.yaw;
-    let model = (
-        Name::new("PlayerModel"),
-        PlayerModel {
-            yaw,
-            lean: 0.0,
-            recoil: 0.0,
-            recoil_side: 0.0,
-            fall_roll: 0.0,
-            fall_pitch: 0.0,
-            jump_height: 0.0,
-            jump_velocity: 0.0,
-            gait: Gait::Idle,
-            pose: Pose::Free,
-            two_handed: false,
-        },
-        Visibility::Inherited,
-        WorldAssetRoot(characters.male.clone()),
-        model_transform(yaw),
-    );
+    let model = people.spawn(&mut commands, Look::player(0), 0.3, model_transform(yaw));
+    commands
+        .entity(model)
+        .insert((Name::new("PlayerModel"), PlayerModel { yaw, ..default() }));
     commands
         .spawn((
             Name::new("Player"),
@@ -469,16 +397,13 @@ fn spawn_player(
             SweptCcd::default(),
             TransformInterpolation,
         ))
-        .with_children(|p| {
-            p.spawn(model).observe(start_animation);
-        });
+        .add_child(model);
 }
 
 /// Modèle posé au bas du collider ; son avant tourne avec `yaw` (lacet 0 = -Z, comme la caméra).
 fn model_transform(yaw: f32) -> Transform {
     Transform::from_xyz(0.0, -HEIGHT / 2.0, 0.0)
         .with_rotation(Quat::from_rotation_y(yaw) * character::MODEL_FACING)
-        .with_scale(Vec3::splat(MODEL_SCALE))
 }
 
 /// Conducteur assis à sa place, tête sous le toit (enfant de la voiture).
@@ -490,267 +415,143 @@ fn driver_transform(seat: Option<&DriverSeat>) -> Transform {
         .with_scale(Vec3::splat(fit.scale))
 }
 
-fn body_rotation(yaw: f32, lean: f32, recoil: f32, recoil_side: f32, fall: Vec2) -> Quat {
-    Quat::from_rotation_y(yaw)
-        * Quat::from_rotation_z(lean + recoil_side * recoil * 0.12 + fall.x)
-        * Quat::from_rotation_x(-recoil * 0.16 + fall.y)
-        * character::MODEL_FACING
-}
-
-/// Scène chargée : le fichier de personnage contient un rig, mais pas de clips intégrés.
-fn start_animation(
-    ready: On<WorldInstanceReady>,
-    mut commands: Commands,
-    children: Query<&Children>,
-    names: Query<&Name>,
-    parents: Query<&ChildOf>,
-    anims: Res<PlayerAnims>,
-) {
-    let Some(animator) =
-        character::add_animation_targets(ready.entity, &mut commands, &children, &names)
-    else {
-        error!("Impossible de trouver le squelette Armature du joueur");
-        return;
-    };
-    if let Some(actor) = parents.get(ready.entity).ok().map(ChildOf::parent) {
-        procedural::attach(
-            ready.entity,
-            actor,
-            animator,
-            0.0,
-            &mut commands,
-            &children,
-            &names,
-        );
-    }
-    commands.entity(animator).insert((
-        AnimationGraphHandle(anims.graph.clone()),
-        AnimationTransitions::new(),
-        PlayerAnimator,
-    ));
-}
-
-/// Allure selon la vitesse réelle (fondu de `ANIM_BLEND`), lecture calée sur la vitesse pour
-/// ne pas glisser, et rotation du modèle vers sa direction de déplacement.
+/// Pose du joueur (`rig`) selon ce qu'il fait, rotation du modèle vers sa direction, saut et
+/// passage de la portière au siège.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn animate_player(
     time: Res<Time>,
-    mode: Res<State<PlayerMode>>,
-    transition: Res<VehicleTransition>,
     keys: Res<ButtonInput<Action>>,
-    anims: Option<Res<PlayerAnims>>,
+    axes: Res<Axes>,
     action: Res<PlayerAction>,
     cam: Res<OrbitCamera>,
+    equipped: Res<Equipped>,
+    fire: Res<Fire>,
     mut hits: MessageReader<Damage>,
     body: Single<(Entity, &LinearVelocity), With<Player>>,
-    model: Single<(&mut Transform, &mut PlayerModel, Option<&ChildOf>)>,
-    seats: Query<&DriverSeat>,
-    mut animators: Query<
-        (
-            &mut AnimationPlayer,
-            &mut AnimationTransitions,
-            Option<&mut ProceduralLegs>,
-        ),
-        With<PlayerAnimator>,
-    >,
+    model: Single<(
+        &mut Transform,
+        &mut PlayerModel,
+        &mut Humanoid,
+        Option<&ChildOf>,
+    )>,
 ) {
-    let Some(anims) = anims else { return };
-    let (mut tf, mut model, parent) = model.into_inner();
+    let (mut tf, mut model, mut person, parent) = model.into_inner();
     let dt = time.delta_secs();
-    if transition.preserve_enter_pose
-        || transition.active.as_ref().is_some_and(|active| {
-            matches!(active.kind, TransitionKind::Enter)
-                && matches!(active.timeline.phase(), EntryPhase::Sit | EntryPhase::Close)
-        })
-    {
-        // tant que le modèle n'est pas encore rattaché à la voiture, on ne le déplace pas
-        if let Some(seat) = parent.and_then(|p| seats.get(p.parent()).ok()) {
-            *tf = driver_transform(Some(seat));
-        }
-        for (mut player, mut transitions, _) in &mut animators {
-            if player.animation(anims.driving).is_none() {
-                transitions
-                    .play(&mut player, anims.driving, ANIM_BLEND)
-                    .repeat();
-            }
-        }
-        return;
+    if let Some(mut slide) = model.slide {
+        slide.t += dt;
+        *tf = slide.at();
+        person.act = slide.act;
+        model.slide = (slide.t < SEAT_SLIDE_SECS).then_some(slide);
     }
     for hit in hits.read().filter(|hit| hit.target == body.0) {
-        let local = Quat::from_rotation_y(-model.yaw) * Vec3::new(hit.dir.x, 0.0, hit.dir.y);
-        model.recoil = 1.0;
-        model.recoil_side = -local.x.signum();
-        model.fall_roll = -local.x.signum() * 1.0;
-        model.fall_pitch = local.z.signum() * 1.0;
-        if model.jump_height <= 0.0 && action.pose != Pose::Down {
-            model.jump_velocity = STARTLE_UPWARD_SPEED;
-        }
+        person.hit(hit.dir);
+        // Poussé dans le dos : la chute se fait vers l'avant.
+        let facing = Quat::from_rotation_y(model.yaw) * Vec3::NEG_Z;
+        model.face_down = hit.dir.dot(Vec2::new(facing.x, facing.z)) > 0.0;
     }
-    model.recoil = (model.recoil - dt * 2.8).max(0.0);
-    if *mode.get() != PlayerMode::OnFoot {
+    if parent.is_none_or(|p| p.parent() != body.0) {
+        // Dans la voiture : la place est tenue par le glissement ou par `on_enter_request`.
         model.jump_height = 0.0;
         model.jump_velocity = 0.0;
-        for (mut player, mut transitions, rig) in &mut animators {
-            if let Some(mut rig) = rig {
-                rig.speed = 0.0;
-                rig.stride_distance = 4.0 * MODEL_SCALE * 0.866;
-                rig.airborne = false;
-                rig.torso_pitch = 0.0;
-            }
-            if player.animation(anims.driving).is_none() {
-                transitions
-                    .play(&mut player, anims.driving, ANIM_BLEND)
-                    .repeat();
-            }
+        person.airborne = 0.0;
+        person.steer = -axes.steer;
+        if model.slide.is_none() {
+            person.act = Act::Drive;
         }
-        model.gait = Gait::Sprint;
-        model.pose = Pose::Free;
         return;
     }
+
     if action.pose == Pose::Free && keys.just_pressed(Action::Jump) && model.jump_height <= 0.0 {
-        model.jump_velocity = (2.0_f32 * 24.0 * 0.5).sqrt();
+        model.jump_velocity = (2.0 * JUMP_GRAVITY * JUMP_HEIGHT).sqrt();
     }
-    if action.pose == Pose::Down {
+    if action.pose.incapacitated() {
         model.jump_height = 0.0;
         model.jump_velocity = 0.0;
     } else if model.jump_height > 0.0 || model.jump_velocity > 0.0 {
-        model.jump_height += model.jump_velocity * dt - 12.0 * dt * dt;
-        model.jump_velocity -= 24.0 * dt;
-        model.jump_height = model.jump_height.max(0.0);
-        if model.jump_height == 0.0 {
+        model.jump_height += model.jump_velocity * dt - 0.5 * JUMP_GRAVITY * dt * dt;
+        model.jump_velocity -= JUMP_GRAVITY * dt;
+        if model.jump_height <= 0.0 {
+            model.jump_height = 0.0;
             model.jump_velocity = 0.0;
         }
     }
-    tf.translation.y = -HEIGHT / 2.0 + model.jump_height / MODEL_SCALE;
-    // Coup, chute ou arme brandie (P41, P42) : le clip d'action remplace la marche ; il joue
-    // une fois (en boucle pour la visée), et le modèle regarde où regarde la caméra.
-    if action.pose != Pose::Free {
-        for (_, _, rig) in &mut animators {
-            if let Some(mut rig) = rig {
-                rig.speed = 0.0;
-                rig.stride_distance = 4.0 * MODEL_SCALE * 0.866;
-                rig.airborne = model.jump_height > 0.02 || action.pose == Pose::Down;
-                rig.torso_pitch = if action.pose == Pose::Aim {
-                    -cam.pitch * 0.35
-                } else if action.pose == Pose::Shoot {
-                    0.06
-                } else {
-                    0.0
-                } + model.recoil * 0.12;
-            }
-        }
-        if !matches!(action.pose, Pose::Down) {
-            model.yaw = ease_angle(model.yaw, cam.yaw, TURN_RATE * 2.0, time.delta_secs());
-        }
-        tf.rotation = body_rotation(
-            model.yaw,
-            model.lean,
-            model.recoil,
-            model.recoil_side,
-            if action.pose == Pose::Down {
-                Vec2::new(model.fall_roll, model.fall_pitch)
-            } else {
-                Vec2::ZERO
-            },
-        );
-        if (model.pose, model.two_handed) != (action.pose, action.two_handed)
-            && let Some(node) = anims.action(action.pose, action.two_handed)
-        {
-            for (mut player, mut transitions, _) in &mut animators {
-                let a = transitions.play(&mut player, node, ANIM_BLEND / 2);
-                if action.pose == Pose::Aim {
-                    a.repeat();
-                } else {
-                    a.set_speed(1.4);
-                }
-            }
-        }
-        model.pose = action.pose;
-        model.two_handed = action.two_handed;
-        return;
-    }
-    let from_action = model.pose != Pose::Free;
-    model.pose = Pose::Free;
-    let v = body.1.0.with_y(0.0);
-    let speed = v.length();
-    let gait = gait_for_speed(speed, IDLE_BELOW, WALK_TROT_ABOVE, TROT_SPRINT_ABOVE);
-    if speed >= IDLE_BELOW {
-        let target = (-v.x).atan2(-v.z);
-        let yaw_delta = (target - model.yaw + PI).rem_euclid(2.0 * PI) - PI;
-        model.yaw = ease_angle(model.yaw, target, TURN_RATE, time.delta_secs());
-        let target_lean = (-(yaw_delta / dt.max(1e-4)) * 0.035).clamp(-0.26, 0.26);
-        model.lean += (target_lean - model.lean) * (1.0 - (-8.0 * dt).exp());
-    } else {
-        model.lean += (0.0 - model.lean) * (1.0 - (-8.0 * dt).exp());
-    }
-    tf.rotation = body_rotation(
-        model.yaw,
-        model.lean,
-        model.recoil,
-        model.recoil_side,
-        Vec2::ZERO,
-    );
-    let rate = match gait {
-        Gait::Idle => 1.0,
-        Gait::Walk => playback_rate(speed, WALK_CLIP_SPEED),
-        Gait::Trot => playback_rate(speed, TROT_CLIP_SPEED),
-        Gait::Sprint => playback_rate(speed, SPRINT_CLIP_SPEED),
+    tf.translation = Vec3::new(0.0, -HEIGHT / 2.0 + model.jump_height, 0.0);
+    tf.scale = Vec3::ONE;
+    person.airborne = (model.jump_height / TUCK_HEIGHT).min(1.0);
+
+    let long = equipped
+        .0
+        .and_then(|i| crate::combat::rules::WEAPONS.get(i))
+        .is_some_and(|w| w.two_handed);
+    let act = match action.pose {
+        Pose::Free if long => Act::Carry,
+        Pose::Free => Act::Free,
+        Pose::PunchRight => Act::PunchRight,
+        Pose::PunchLeft => Act::PunchLeft,
+        Pose::Kick => Act::Kick,
+        Pose::Aim | Pose::Shoot => Act::Aim {
+            long: action.two_handed,
+        },
+        Pose::Down | Pose::Stunned => Act::Down {
+            face_down: model.face_down,
+        },
+        Pose::HandsUp => Act::HandsUp,
+        Pose::Cuffed => Act::Cuffed,
     };
-    for (mut player, mut transitions, rig) in &mut animators {
-        if let Some(mut rig) = rig {
-            rig.speed = speed;
-            rig.stride_distance = if gait == Gait::Sprint {
-                4.0 * MODEL_SCALE
-            } else {
-                4.0 * MODEL_SCALE * 0.866
-            };
-            rig.airborne = model.jump_height > 0.02;
-            rig.torso_pitch = 0.0;
+    person.act = act;
+    person.aim_pitch = -cam.pitch;
+    person.kick((fire.kick * RECOIL_POSE).min(1.0));
+
+    let v = body.1.0.with_y(0.0);
+    let old = model.yaw;
+    if matches!(action.pose, Pose::Free | Pose::HandsUp) {
+        // Le corps se tourne vers sa direction de déplacement.
+        if v.length() >= IDLE_BELOW {
+            model.yaw = ease_angle(old, (-v.x).atan2(-v.z), TURN_RATE, dt);
         }
-        if gait != model.gait || from_action || player.animation(anims.node(gait)).is_none() {
-            transitions
-                .play(&mut player, anims.node(gait), ANIM_BLEND)
-                .repeat();
-        }
-        if let Some(active) = player.animation_mut(anims.node(gait)) {
-            active.set_speed(rate);
-        }
+    } else if !action.pose.incapacitated() {
+        // Coup ou arme brandie : le corps suit la caméra, les jambes marchent de côté.
+        model.yaw = ease_angle(old, cam.yaw, TURN_RATE * 2.0, dt);
     }
-    model.gait = gait;
+    let spin = ((model.yaw - old + PI).rem_euclid(2.0 * PI) - PI) / dt.max(1e-4);
+    let lean = (spin * v.length() * LEAN_GAIN).clamp(-0.2, 0.2);
+    model.lean += (lean - model.lean) * (1.0 - (-8.0 * dt).exp());
+    tf.rotation = Quat::from_rotation_y(model.yaw)
+        * Quat::from_rotation_z(model.lean)
+        * character::MODEL_FACING;
 }
 
-/// Tenue (P40) : la teinte de la tenue portée multiplie la texture du personnage. S'applique
-/// dès que la scène est chargée, puis à chaque changement de tenue.
+/// Tenue portée (P40) : le personnage est rhabillé à chaque changement.
 fn apply_outfit(
+    mut commands: Commands,
     gear: Option<Res<Gear>>,
-    model: Single<Entity, With<PlayerModel>>,
-    children: Query<&Children>,
-    names: Query<&Name>,
-    handles: Query<&MeshMaterial3d<StandardMaterial>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut applied: Local<Option<usize>>,
+    mut person: Single<&mut Humanoid, With<PlayerModel>>,
+    mut people: RigFactory,
 ) {
     let Some(gear) = gear else { return };
-    if *applied == Some(gear.outfit) {
+    let look = Look::player(gear.outfit);
+    if *person.look() != look {
+        people.dress(&mut commands, &mut person, look);
+    }
+}
+
+/// À pied, le modèle est toujours celui du corps : si une autre voie que la descente normale
+/// (mort au volant, voiture détruite) l'a laissé dans une voiture, il revient sur le joueur.
+fn rejoin_body(
+    mut commands: Commands,
+    mode: Res<State<PlayerMode>>,
+    transition: Res<VehicleTransition>,
+    player: Single<Entity, With<Player>>,
+    mut model: Single<(Entity, &mut PlayerModel, Option<&ChildOf>)>,
+) {
+    if *mode.get() != PlayerMode::OnFoot || transition.active.is_some() {
         return;
     }
-    let tint = OUTFITS[gear.outfit.min(OUTFITS.len() - 1)].tint;
-    let mut found = false;
-    for e in children.iter_descendants(*model) {
-        let Ok(name) = names.get(e) else { continue };
-        if !(name.as_str().starts_with("Superhero") || name.as_str().starts_with("SuperHero")) {
-            continue;
-        }
-        if let Ok(h) = handles.get(e)
-            && let Some(mut m) = materials.get_mut(&h.0)
-        {
-            let alpha = m.base_color.alpha();
-            m.base_color = Color::srgba(tint[0], tint[1], tint[2], alpha);
-            found = true;
-        }
-    }
-    if found {
-        *applied = Some(gear.outfit);
+    if model.2.is_none_or(|p| p.parent() != *player) {
+        model.1.slide = None;
+        commands
+            .entity(model.0)
+            .insert((ChildOf(*player), model_transform(model.1.yaw)));
     }
 }
 
@@ -807,8 +608,8 @@ fn walk(
     action: Res<PlayerAction>,
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
-    if action.pose == Pose::Down {
-        player.0 = Vec3::ZERO; // hors service : on ne bouge plus
+    if action.pose.incapacitated() {
+        player.0 = Vec3::ZERO; // à terre ou menotté : on ne bouge plus
         return;
     }
     let speed = if intent.sprinting && keys.pressed(Action::Sprint) {
@@ -822,7 +623,7 @@ fn walk(
     player.0 = walk_velocity(
         axes.movement,
         cam.yaw,
-        speed * axes.movement.length().min(1.0),
+        speed * axes.movement.length().min(1.0) * (1.0 - action.held),
     );
 }
 
@@ -839,11 +640,15 @@ fn request_enter(
     player: Single<(Entity, &Transform), With<Player>>,
     cars: Query<(Entity, &Transform, &LinearVelocity, Has<Traffic>), With<Vehicle>>,
     seats: Query<&DriverSeat>,
+    action: Res<PlayerAction>,
     mut transition: ResMut<VehicleTransition>,
     mut carjack: MessageWriter<CarJackRequest>,
     mut commands: Commands,
 ) {
-    if transition.active.is_some() || !keys.just_pressed(Action::Interact) {
+    if transition.active.is_some()
+        || action.pose.incapacitated()
+        || !keys.just_pressed(Action::Interact)
+    {
         return;
     }
     let Some(vehicle) = nearest_enterable(player.1.translation, cars.iter()) else {
@@ -891,7 +696,7 @@ pub(crate) fn nearest_enterable<'a>(
         .map(|(e, _)| e)
 }
 
-/// E en voiture : commence la séquence de sortie sous `EXIT_MAX_SPEED`, du côté libre.
+/// E en voiture, ou agents qui l'en sortent (`PulledOut`) : commence la séquence de sortie sous `EXIT_MAX_SPEED`, du côté libre.
 fn request_exit(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
@@ -899,19 +704,22 @@ fn request_exit(
     seats: Query<&DriverSeat>,
     player: Single<(Entity, &Transform), With<Player>>,
     spatial: SpatialQuery,
+    mut pulled: MessageReader<PulledOut>,
     mut transition: ResMut<VehicleTransition>,
     mut commands: Commands,
 ) {
+    // Sorti de force par la police : pas de touche à presser.
+    let forced = pulled.read().count() > 0;
     if *mode.get() != PlayerMode::Driving
         || transition.active.is_some()
-        || !keys.just_pressed(Action::Interact)
+        || !(forced || keys.just_pressed(Action::Interact))
     {
         return;
     }
     let Some((car, _, tf, vel)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) else {
         return;
     };
-    if vel.length() >= EXIT_MAX_SPEED {
+    if !forced && vel.length() >= EXIT_MAX_SPEED {
         info!("Sortie refusée : roule trop vite ({:.1} m/s)", vel.length());
         return;
     }
@@ -946,18 +754,31 @@ fn request_exit(
     info!("Sortie refusée : pas de place libre à gauche ni à droite");
 }
 
+/// `world` exprimé dans le repère de la voiture `car` (à l'échelle 1).
+fn local_to(car: &Transform, world: &Transform) -> Transform {
+    let inverse = car.rotation.inverse();
+    Transform {
+        translation: inverse * (world.translation - car.translation),
+        rotation: inverse * world.rotation,
+        scale: world.scale,
+    }
+}
+
 /// Fait avancer la séquence pure, anime le déplacement et n'émet la demande finale qu'à la fin.
 fn advance_vehicle_transition(
     mut commands: Commands,
     time: Res<Time>,
     keys: Res<ButtonInput<Action>>,
-    mode: Res<State<PlayerMode>>,
+    action: Res<PlayerAction>,
     mut transition: ResMut<VehicleTransition>,
     mut player: Single<
         (Entity, &mut Transform, Option<&mut LinearVelocity>),
         (With<Player>, Without<Vehicle>),
     >,
-    mut models: Query<(Entity, &PlayerModel, &mut Transform), (Without<Player>, Without<Vehicle>)>,
+    mut models: Query<
+        (Entity, &mut PlayerModel, &GlobalTransform, &Transform),
+        (Without<Player>, Without<Vehicle>),
+    >,
     cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
     seats: Query<&DriverSeat>,
     mut doors: Query<&mut DoorIntent>,
@@ -965,11 +786,19 @@ fn advance_vehicle_transition(
     mut exit: MessageWriter<ExitVehicleRequest>,
 ) {
     let Some(active) = transition.active.as_mut() else {
-        if *mode.get() != PlayerMode::OnFoot {
-            transition.preserve_enter_pose = false;
-        }
         return;
     };
+    // Tué, sonné ou menotté pendant la montée (ou tué pendant la descente) : la séquence s'arrête
+    // là, `rejoin_body` ramène le modèle sur le corps.
+    let entering = matches!(active.kind, TransitionKind::Enter);
+    if action.pose == Pose::Down || (entering && action.pose.incapacitated()) {
+        if let Ok(mut door) = doors.get_mut(active.vehicle) {
+            door.open = false;
+            door.busy = false;
+        }
+        transition.active = None;
+        return;
+    }
     let previous = active.timeline.phase();
     let shorten = active.skip_armed && keys.just_pressed(Action::Interact);
     active.skip_armed = true;
@@ -993,20 +822,36 @@ fn advance_vehicle_transition(
     if phase != previous {
         match (active.kind, phase) {
             (TransitionKind::Enter, EntryPhase::Sit) => {
-                if let Ok((model, _, _)) = models.single_mut() {
-                    commands.entity(model).insert((
-                        ChildOf(active.vehicle),
-                        driver_transform(seats.get(active.vehicle).ok()),
-                    ));
+                if let (Ok((model, mut state, global, _)), Ok(car)) =
+                    (models.single_mut(), cars.get(active.vehicle))
+                {
+                    let from = local_to(car, &global.compute_transform());
+                    state.slide = Some(Slide {
+                        from,
+                        to: driver_transform(seats.get(active.vehicle).ok()),
+                        t: 0.0,
+                        act: Act::Drive,
+                    });
+                    commands
+                        .entity(model)
+                        .insert((ChildOf(active.vehicle), from));
                 }
             }
             (TransitionKind::Exit, EntryPhase::Sit) => {
-                if let (Ok((_, _, mut model_transform)), Ok(car_transform)) =
+                if let (Ok((_, mut state, _, seated)), Ok(car)) =
                     (models.single_mut(), cars.get(active.vehicle))
                 {
-                    let local = car_transform.rotation.inverse()
-                        * (active.exit_position - car_transform.translation);
-                    model_transform.translation = local;
+                    // Debout à côté de la voiture, tourné comme elle.
+                    let forward = car.forward();
+                    state.yaw = (-forward.x).atan2(-forward.z);
+                    let standing = Transform::from_translation(active.exit_position.with_y(0.0))
+                        .with_rotation(Quat::from_rotation_y(state.yaw) * character::MODEL_FACING);
+                    state.slide = Some(Slide {
+                        from: *seated,
+                        to: local_to(car, &standing),
+                        t: 0.0,
+                        act: Act::Free,
+                    });
                 }
             }
             _ => {}
@@ -1034,7 +879,6 @@ fn advance_vehicle_transition(
             }
         }
         transition.active = None;
-        transition.preserve_enter_pose = matches!(kind, TransitionKind::Enter);
     }
 }
 
@@ -1043,7 +887,7 @@ fn on_enter_request(
     mut commands: Commands,
     mut requests: MessageReader<EnterVehicleRequest>,
     player: Single<Entity, With<Player>>,
-    model: Single<Entity, With<PlayerModel>>,
+    mut model: Single<(Entity, &mut PlayerModel)>,
     seats: Query<&DriverSeat>,
     mut next: ResMut<NextState<PlayerMode>>,
 ) {
@@ -1051,7 +895,8 @@ fn on_enter_request(
         return;
     };
     commands.entity(*player).insert(RigidBodyDisabled);
-    commands.entity(*model).insert((
+    model.1.slide = None;
+    commands.entity(model.0).insert((
         ChildOf(request.vehicle),
         driver_transform(seats.get(request.vehicle).ok()),
     ));
@@ -1064,11 +909,12 @@ fn on_exit_request(
     mut commands: Commands,
     mut requests: MessageReader<ExitVehicleRequest>,
     mut player: Single<(Entity, &Transform, &mut Position), With<Player>>,
-    model: Single<(Entity, &PlayerModel), With<PlayerModel>>,
+    mut model: Single<(Entity, &mut PlayerModel)>,
     mut next: ResMut<NextState<PlayerMode>>,
 ) {
     if requests.read().next().is_some() {
         player.2.0 = player.1.translation;
+        model.1.slide = None;
         commands
             .entity(model.0)
             .insert((ChildOf(player.0), model_transform(model.1.yaw)));
@@ -1090,13 +936,14 @@ fn on_busted(
     graph: Res<RoadGraph>,
     cars: Query<(Entity, Option<&DrivenBy>, Has<Stolen>)>,
     mut player: Single<(Entity, &mut Transform, &mut Position), With<Player>>,
-    model: Single<(Entity, &PlayerModel), With<PlayerModel>>,
+    mut model: Single<(Entity, &mut PlayerModel)>,
     mut cam: ResMut<OrbitCamera>,
     mut next: ResMut<NextState<PlayerMode>>,
 ) {
     if busted.read().count() == 0 {
         return;
     }
+    model.1.slide = None;
     commands
         .entity(model.0)
         .insert((ChildOf(player.0), model_transform(model.1.yaw)));
@@ -1327,32 +1174,6 @@ mod tests {
 
     use super::*;
 
-    /// Les indices utilisés désignent bien les clips attendus dans la bibliothèque glTF.
-    #[test]
-    fn animation_indices_match_file() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/");
-        let glb = std::fs::read(format!("{path}models/characters/UAL1_Standard.glb"))
-            .expect("GLB des animations");
-        let len = u32::from_le_bytes(glb[12..16].try_into().expect("en-tête GLB")) as usize;
-        let json: serde_json::Value =
-            serde_json::from_slice(&glb[20..20 + len]).expect("JSON du GLB");
-        let name = |i: usize| json["animations"][i]["name"].as_str().map(str::to_owned);
-        assert_eq!(name(9).as_deref(), Some("Idle_Loop"));
-        assert_eq!(name(42).as_deref(), Some("Walk_Loop"));
-        assert_eq!(name(13).as_deref(), Some("Jog_Fwd_Loop"));
-        assert_eq!(name(36).as_deref(), Some("Sprint_Loop"));
-        assert_eq!(name(4).as_deref(), Some("Death01"));
-        assert_eq!(name(25).as_deref(), Some("Punch_Jab"));
-        assert_eq!(name(24).as_deref(), Some("Punch_Cross"));
-        assert_eq!(name(39).as_deref(), Some("Sword_Attack"));
-        assert_eq!(name(19).as_deref(), Some("Pistol_Aim_Neutral"));
-        assert_eq!(name(23).as_deref(), Some("Pistol_Shoot"));
-        assert_eq!(name(5).as_deref(), Some("Driving_Loop"));
-        assert_eq!(name(10).as_deref(), Some("Idle_Talking_Loop"));
-        assert_eq!(name(7).as_deref(), Some("Hit_Chest"));
-        assert_eq!(name(8).as_deref(), Some("Hit_Head"));
-    }
-
     fn press_e(app: &mut App) {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
         keys.clear();
@@ -1388,6 +1209,8 @@ mod tests {
         .add_message::<EnterVehicleRequest>()
         .add_message::<ExitVehicleRequest>()
         .add_message::<CarJackRequest>()
+        .add_message::<PulledOut>()
+        .init_resource::<PlayerAction>()
         .init_resource::<VehicleTransition>()
         .init_resource::<ButtonInput<Action>>()
         .add_systems(
@@ -1413,19 +1236,7 @@ mod tests {
             ))
             .id();
         app.world_mut().spawn((
-            PlayerModel {
-                yaw: 0.0,
-                lean: 0.0,
-                recoil: 0.0,
-                recoil_side: 0.0,
-                fall_roll: 0.0,
-                fall_pitch: 0.0,
-                jump_height: 0.0,
-                jump_velocity: 0.0,
-                gait: Gait::Idle,
-                pose: Pose::Free,
-                two_handed: false,
-            },
+            PlayerModel::default(),
             Transform::from_xyz(0.0, -HEIGHT / 2.0, 0.0),
             ChildOf(player),
         ));

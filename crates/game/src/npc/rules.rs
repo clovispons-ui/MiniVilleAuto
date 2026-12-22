@@ -15,8 +15,13 @@ pub const WALL_MARGIN: f32 = 0.45;
 pub const LINK_RADIUS: f32 = 9.0;
 /// Taille d'une case de l'index des extrémités (m).
 const CELL: f32 = 10.0;
-pub const FLEE_DURATION_MIN: f32 = 10.0;
-pub const FLEE_DURATION_MAX: f32 = 16.0;
+pub const FLEE_DURATION_MIN: f32 = 4.0;
+pub const FLEE_DURATION_MAX: f32 = 9.0;
+/// Un piéton s'écarte d'un véhicule qui passera à moins de `DANGER_GAP` m de lui (centre de la
+/// voiture) dans les `DANGER_SECS` prochaines secondes. Un trottoir est plus loin que cela des
+/// voies : la circulation normale ne fait donc peur à personne.
+pub const DANGER_SECS: f32 = 1.3;
+pub const DANGER_GAP: f32 = 1.55;
 
 /// Durée de fuite d'un piéton, selon un tirage `roll` entre 0 et 1.
 pub fn flee_duration(roll: f32) -> f32 {
@@ -129,21 +134,19 @@ pub fn route_onto(from: Vec2, seg: &[Vec2], start: bool) -> Vec<Vec2> {
     path
 }
 
-/// Un piéton à `ped` doit-il fuir une voiture en `car` roulant à `vel` (m/s, plan XZ) ?
-/// Oui si elle va vite, qu'elle est assez proche et qu'elle se dirige à peu près vers lui.
-pub fn should_flee(car: Vec2, vel: Vec2, ped: Vec2, min_speed: f32, range: f32) -> bool {
+/// Le véhicule en `car`, lancé à `vel` (m/s), va-t-il passer sur le piéton en `ped` ?
+/// On calcule le moment où il sera au plus près et la distance à cet instant.
+pub fn in_danger(car: Vec2, vel: Vec2, ped: Vec2, min_speed: f32) -> bool {
     let speed = vel.length();
     if speed < min_speed {
         return false;
     }
     let to = ped - car;
-    let dist = to.length();
-    if dist > range {
+    let when = to.dot(vel) / (speed * speed);
+    if !(0.0..=DANGER_SECS).contains(&when) {
         return false;
     }
-    // Il faut que la voiture se rapproche, dans un cône d'environ 60° devant elle (très proche :
-    // toujours).
-    dist < 3.0 || vel.normalize().dot(to / dist) > 0.5
+    (to - vel * when).length() < DANGER_GAP
 }
 
 /// Direction de fuite : sur le côté de la trajectoire où se trouve le piéton, perpendiculaire à elle.
@@ -155,11 +158,28 @@ pub fn flee_dir(car: Vec2, vel: Vec2, ped: Vec2) -> Vec2 {
     side * if lateral < 0.0 { -1.0 } else { 1.0 }
 }
 
-/// Direction de fuite d'un piéton en `ped` qui entend un coup de feu tiré en `shot`, `None` s'il
-/// est hors de portée (`range`, m). Il s'éloigne en ligne droite du tireur.
-pub fn gunshot_flee(shot: Vec2, ped: Vec2, range: f32) -> Option<Vec2> {
-    let to = ped - shot;
-    (to.length() <= range).then(|| to.normalize_or(Vec2::X))
+/// Le tireur en `from` qui vise vers `aim` (unitaire) menace-t-il `ped` ?
+pub fn aimed_at(from: Vec2, aim: Vec2, ped: Vec2, range: f32, half_angle: f32) -> bool {
+    let to = ped - from;
+    let d = to.length();
+    d > 0.1 && d <= range && (to / d).dot(aim) >= half_angle.cos()
+}
+
+/// Dégâts (PV) d'un piéton heurté à `speed` m/s : 30 PV se perdent vers 6 m/s (22 km/h).
+pub fn impact_damage(speed: f32) -> f32 {
+    ((speed - 2.0) * 7.5).max(0.0)
+}
+
+/// Écart de côté voulu pour éviter `other` quand on avance vers `dir` : 0 si personne ne gêne,
+/// sinon le côté opposé à la personne (−1 ou 1 dans le repère de `dir` tourné d'un quart).
+pub fn sidestep(pos: Vec2, dir: Vec2, other: Vec2) -> f32 {
+    let d = other - pos;
+    let ahead = d.dot(dir);
+    let lateral = d.dot(dir.perp());
+    if !(0.05..1.7).contains(&ahead) || lateral.abs() > 0.6 {
+        return 0.0;
+    }
+    if lateral > 0.0 { -1.0 } else { 1.0 }
 }
 
 /// La voiture (rectangle de demi-longueur `half_len`, demi-largeur `half_wid` autour de `car`,
@@ -190,17 +210,38 @@ mod tests {
     }
 
     #[test]
-    fn gunshot_scares_only_within_range_and_away_from_the_shooter() {
-        let shot = Vec2::new(0.0, 0.0);
-        let near = gunshot_flee(shot, Vec2::new(10.0, 0.0), 40.0).expect("à portée");
-        assert!((near - Vec2::X).length() < 1e-5, "{near:?}");
-        assert_eq!(gunshot_flee(shot, Vec2::new(41.0, 0.0), 40.0), None);
-        // Pile sur le tireur : une direction quelconque, jamais nulle.
-        assert_eq!(gunshot_flee(shot, shot, 40.0), Some(Vec2::X));
+    fn only_people_in_the_line_of_fire_feel_threatened() {
+        let aim = v(1.0, 0.0);
+        assert!(aimed_at(v(0.0, 0.0), aim, v(8.0, 0.5), 14.0, 0.2));
+        assert!(
+            !aimed_at(v(0.0, 0.0), aim, v(8.0, 6.0), 14.0, 0.2),
+            "à côté"
+        );
+        assert!(!aimed_at(v(0.0, 0.0), aim, v(30.0, 0.0), 14.0, 0.2), "loin");
+        assert!(
+            !aimed_at(v(0.0, 0.0), aim, v(-8.0, 0.0), 14.0, 0.2),
+            "derrière"
+        );
     }
 
     #[test]
-    fn pedestrians_wait_for_both_traffic_groups_and_flee_for_ten_to_sixteen_seconds() {
+    fn slow_bumps_do_not_kill() {
+        assert_eq!(impact_damage(1.5), 0.0);
+        assert!(impact_damage(4.0) < 30.0);
+        assert!(impact_damage(7.0) > 30.0);
+    }
+
+    #[test]
+    fn sidestep_goes_opposite_to_the_other_person() {
+        let (pos, dir) = (v(0.0, 0.0), v(1.0, 0.0));
+        assert_eq!(sidestep(pos, dir, v(1.0, 0.2)), -1.0);
+        assert_eq!(sidestep(pos, dir, v(1.0, -0.2)), 1.0);
+        assert_eq!(sidestep(pos, dir, v(-1.0, 0.0)), 0.0, "derrière");
+        assert_eq!(sidestep(pos, dir, v(1.0, 1.5)), 0.0, "à côté");
+    }
+
+    #[test]
+    fn pedestrians_wait_for_both_traffic_groups_and_flee_for_a_few_seconds() {
         assert!(should_wait_at_crossing(
             SignalPhase::Green,
             SignalPhase::Red
@@ -258,17 +299,22 @@ mod tests {
         assert_eq!(path_from(&seg, 99.0, true)[0], v(10.0, 10.0));
     }
 
+    /// La circulation normale ne fait fuir personne : seul compte un véhicule qui va toucher.
     #[test]
-    fn only_fast_approaching_cars_scare_pedestrians() {
+    fn traffic_on_its_lane_scares_nobody_on_the_sidewalk() {
         let car = v(0.0, 0.0);
-        // Piéton devant, voiture rapide : fuite. Lente : non.
-        assert!(should_flee(car, v(12.0, 0.0), v(10.0, 1.0), 6.0, 20.0));
-        assert!(!should_flee(car, v(3.0, 0.0), v(10.0, 1.0), 6.0, 20.0));
-        // Derrière la voiture ou trop loin : non.
-        assert!(!should_flee(car, v(12.0, 0.0), v(-10.0, 1.0), 6.0, 20.0));
-        assert!(!should_flee(car, v(12.0, 0.0), v(40.0, 0.0), 6.0, 20.0));
-        // Collé à la voiture : toujours.
-        assert!(should_flee(car, v(12.0, 0.0), v(-1.0, 1.0), 6.0, 20.0));
+        // Rue étroite (4 m) : voie au centre, trottoir à `sidewalk_offset`.
+        let side = sidewalk_offset(4.0);
+        for x in [-5.0, 0.0, 3.0, 8.0, 15.0, 30.0] {
+            assert!(!in_danger(car, v(13.0, 0.0), v(x, side), 4.0), "x = {x}");
+        }
+        // Sur la trajectoire : danger ; trop lent, déjà passé ou encore loin : non.
+        assert!(in_danger(car, v(12.0, 0.0), v(10.0, 0.8), 4.0));
+        assert!(!in_danger(car, v(3.0, 0.0), v(3.0, 0.0), 4.0));
+        assert!(!in_danger(car, v(12.0, 0.0), v(-4.0, 0.0), 4.0));
+        assert!(!in_danger(car, v(12.0, 0.0), v(40.0, 0.0), 4.0));
+        // La voiture monte sur le trottoir en biais : danger.
+        assert!(in_danger(car, v(10.0, 4.0), v(8.0, side), 4.0));
     }
 
     #[test]

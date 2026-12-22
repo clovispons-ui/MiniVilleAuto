@@ -400,7 +400,7 @@ pub const WEAPONS: [Weapon; 8] = [
         box_size: 4,
         box_price: 400,
         pitch: 1.0,
-        two_handed: true,
+        two_handed: false,
         recoil: 0.0,
         kick: 0.025,
         recoil_recovery: 0.8,

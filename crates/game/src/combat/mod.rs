@@ -125,7 +125,7 @@ fn update_life_cinematic(
     virtual_time.set_relative_speed(cinematic.0.time_scale());
     let busted_now = busted.read().count() > 0;
     if cinematic.0.outcome() == Some(rules::LifeOutcome::Arrest) && !busted_now {
-        action.pose = Pose::Down;
+        action.pose = Pose::Cuffed;
     } else if busted_now {
         action.pose = Pose::Free;
     }
@@ -180,7 +180,7 @@ fn start_swing(
     if *mode.get() != PlayerMode::OnFoot
         || inside.0.is_some()
         || swing.blow.is_some()
-        || action.pose == Pose::Down
+        || action.pose.incapacitated()
     {
         return;
     }
@@ -218,7 +218,7 @@ fn use_items(
     mut gear: ResMut<Gear>,
     mut health: Single<&mut Health, With<Player>>,
 ) {
-    if *mode.get() != PlayerMode::OnFoot || action.pose == Pose::Down || health.hp >= health.max {
+    if *mode.get() != PlayerMode::OnFoot || action.pose.incapacitated() || health.hp >= health.max {
         return;
     }
     if keys.just_pressed(Action::Medkit) && gear.medkits > 0 {
@@ -266,7 +266,7 @@ fn run_swing(
     }
     if swing.t >= blow.cooldown {
         swing.blow = None;
-        if action.pose != Pose::Down {
+        if !action.pose.incapacitated() {
             action.pose = Pose::Free;
         }
     }

@@ -11,6 +11,7 @@ mod menu;
 pub(crate) mod minimap;
 mod pairing;
 pub(crate) mod phone;
+mod scenario;
 mod session;
 mod settings;
 mod stars;
@@ -20,6 +21,8 @@ mod weapon;
 
 pub use bench::BenchPlugin;
 pub(crate) use fps::FpsWindow;
+pub(crate) use scenario::staged;
+pub(crate) use scenario::{ScenarioPlugin, requested};
 
 use bevy::prelude::*;
 

@@ -18,6 +18,7 @@ use crate::core::{
 };
 use crate::interior::layout::{Kind, VAULT_RANGE};
 use crate::interior::{ForceExit, Hostage, Inside, vault_world};
+use crate::player::rig::{Humanoid, pose::Act};
 use crate::session::SaveNow;
 use crate::session::estate::Gear;
 
@@ -242,20 +243,14 @@ fn run_bank(
 }
 
 /// Les otages sont debout tant qu'on ne les a pas maîtrisés, puis couchés.
-fn pose_hostages(active: Res<Active>, mut hostages: Query<&mut Transform, With<Hostage>>) {
+fn pose_hostages(active: Res<Active>, mut hostages: Query<&mut Humanoid, With<Hostage>>) {
     let lying = active
         .0
         .as_ref()
         .is_some_and(|r| r.heist.phase != Phase::Hostages);
-    for mut tf in &mut hostages {
-        let (rotation, y) = if lying {
-            (Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), 0.25)
-        } else {
-            (Quat::IDENTITY, 0.0)
-        };
-        if tf.rotation != rotation {
-            tf.rotation = rotation;
-            tf.translation.y = y;
+    if lying {
+        for mut person in &mut hostages {
+            person.act = Act::Down { face_down: true };
         }
     }
 }

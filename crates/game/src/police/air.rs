@@ -1,12 +1,15 @@
 //! Hélicoptère de la police (P44). À 4 étoiles ou plus, il arrive de loin, tourne autour du
-//! joueur à `ALTITUDE` m et l'éclaire d'un projecteur (spot sans ombre). Il voit le joueur à
+//! joueur à `ALTITUDE` m, l'éclaire d'un projecteur (spot sans ombre) et, à 5
+//! étoiles, un tireur ouvre le feu depuis la cabine. Il voit le joueur à
 //! travers les bâtiments tant qu'il est à moins de `SIGHT` m : on ne le sème qu'en entrant dans un
 //! intérieur ou en le distançant. Il est fait de boîtes (pas de modèle) ; le rotor tourne.
 
 use bevy::prelude::*;
 
-use super::rules::helicopter_wanted;
-use super::{DrivenCar, target_state, xz};
+use super::custody::Custody;
+use super::fire::{Gunfire, Shot};
+use super::rules::response;
+use super::{DrivenCar, Situation, target_state, xz};
 use crate::core::{AppState, DrivenBy, GameRng, GameSet, Player, WantedLevel};
 use avian3d::prelude::LinearVelocity;
 
@@ -18,6 +21,12 @@ const ORBIT_RATE: f32 = 0.3;
 /// Il arrive de cette distance (m) ; il voit le joueur à moins de `SIGHT` m (plan horizontal).
 const ARRIVAL_DIST: f32 = 240.0;
 pub(super) const SIGHT: f32 = 75.0;
+/// Tireur embarqué : portée (m), délai entre deux balles (s), chance de toucher un joueur
+/// immobile et dégâts.
+const SNIPER_RANGE: f32 = 45.0;
+const SNIPER_EVERY: f32 = 2.4;
+const SNIPER_CHANCE: f32 = 0.45;
+const SNIPER_DAMAGE: f32 = 12.0;
 /// Vitesse de rotation du rotor (rad/s).
 const ROTOR_RATE: f32 = 30.0;
 /// Le projecteur : puissance (lumens), portée (m) et demi-angle du cône (rad).
@@ -49,7 +58,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(AppState::Playing), setup)
         .add_systems(
             Update,
-            (fly, spin_rotors)
+            (fly, snipe, spin_rotors)
                 .chain()
                 .in_set(GameSet::Ai)
                 .run_if(in_state(AppState::Playing)),
@@ -162,7 +171,7 @@ fn fly(
     >,
 ) {
     let Some(assets) = assets else { return };
-    let want = helicopter_wanted(wanted.stars);
+    let want = response(wanted.stars).helicopter;
     let (target3, _) = target_state(*player, &driven);
     let target = xz(target3);
     if helis.is_empty() {
@@ -203,6 +212,39 @@ fn fly(
                 light.look_to(dir, Vec3::Y);
             }
         }
+    }
+}
+
+/// À 5 étoiles, le tireur embarqué vise le joueur dès que l'hélicoptère est sur zone.
+fn snipe(
+    time: Res<Time>,
+    here: Situation,
+    custody: Res<Custody>,
+    helis: Query<&Transform, With<Helicopter>>,
+    mut wait: Local<f32>,
+    mut gun: Gunfire,
+) {
+    *wait = (*wait - time.delta_secs()).max(0.0);
+    let plan = response(here.wanted.stars);
+    if !plan.elite || here.over() || here.inside.0.is_some() || custody.helpless() || *wait > 0.0 {
+        return;
+    }
+    let target = here.target();
+    for tf in &helis {
+        if xz(tf.translation).distance(xz(target.pos)) > SNIPER_RANGE {
+            continue;
+        }
+        *wait = SNIPER_EVERY * (0.8 + 0.4 * gun.rng.next_f32());
+        let moving = xz(target.velocity).length() > 3.0;
+        gun.shoot(
+            Shot {
+                muzzle: tf.translation + *tf.forward() * 1.5 - Vec3::Y * 0.8,
+                chance: SNIPER_CHANCE * if moving { 0.5 } else { 1.0 },
+                damage: SNIPER_DAMAGE,
+                pitch: 0.6,
+            },
+            &target,
+        );
     }
 }
 

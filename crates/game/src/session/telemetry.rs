@@ -45,7 +45,7 @@ pub struct TelemetryPlugin;
 impl Plugin for TelemetryPlugin {
     fn build(&self, app: &mut App) {
         // Pas de CSV en mesure de perf : les passes `--bench` noyaient les vrais playtests (P24).
-        if std::env::args().any(|a| a == "--bench") {
+        if crate::hud::staged() {
             return;
         }
         app.init_resource::<Telemetry>()
