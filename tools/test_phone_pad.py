@@ -1,6 +1,7 @@
 """Tests de la logique pure de phone_pad.py : python3 -m unittest tools/test_phone_pad.py"""
 
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -38,6 +39,13 @@ class PacketTest(unittest.TestCase):
         rust = (Path(__file__).parent.parent / "crates/game/src/input/actions.rs").read_text()
         for name in BUTTONS:
             self.assertIn(f'"{name}" =>', rust, name)
+
+    def test_every_page_button_is_accepted(self):
+        page = (phone_pad.STATIC_DIR / "index.html").read_text()
+        script = (phone_pad.STATIC_DIR / "phone.js").read_text()
+        names = set(re.findall(r'data-b="(\w+)"', page)) | set(re.findall(r"held\.add\('(\w+)'\)", script))
+        self.assertTrue({"jump", "weapon_wheel"} <= names)
+        self.assertEqual(names - BUTTONS, set())
 
 
 class CodeTest(unittest.TestCase):
@@ -83,11 +91,12 @@ class PadTest(unittest.TestCase):
 class FeedbackTest(unittest.TestCase):
     def test_state_is_cleaned(self):
         raw = {"mode": "car", "hp": 5000000, "kmh": -4, "stars": True, "exit": True, "weapon": "Pisto\nlet" * 20,
-               "inconnu": 1}
+               "inconnu": 1, "reserve": 120}
         s = clean_state(raw)
         self.assertEqual((s["mode"], s["hp"], s["kmh"], s["exit"]), ("car", 9999, 0, True))
         self.assertNotIn("stars", s, "un booléen n'est pas un nombre")
         self.assertNotIn("inconnu", s)
+        self.assertEqual(s["reserve"], 120)
         self.assertLessEqual(len(s["weapon"]), 40)
         self.assertNotIn("\n", s["weapon"])
         self.assertIsNone(clean_state({"mode": "hack"}))

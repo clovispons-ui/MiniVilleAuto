@@ -42,15 +42,18 @@ small{font-weight:500;color:var(--dim);font-size:.7em}
 #stick.sprint #ring{border-color:var(--amber)}
 #knob{position:absolute;left:50%;top:50%;width:calc(var(--u)*12);height:calc(var(--u)*12);margin:calc(var(--u)*-6) 0 0 calc(var(--u)*-6);border-radius:50%;background:var(--amber);opacity:.9}
 .hint{position:absolute;bottom:calc(var(--u)*6);left:0;right:0;text-align:center;color:var(--dim);font-weight:500;pointer-events:none}
+.h-look{right:calc(var(--u)*60)}
 .knows-move .h-move,.knows-look .h-look{display:none}
+/* Pouce droit : deux rangées en arc autour de Tir. Le peu pressé (arme, recharger, soins) est en haut.
+   Au moins 3u entre deux boutons, et rien à plus de 58u du bord : le reste sert à regarder. */
 #b-fire{right:calc(var(--sr,0px) + var(--u)*4);bottom:calc(var(--sb,0px) + var(--u)*5)}
-#b-aim{right:calc(var(--sr,0px) + var(--u)*30);bottom:calc(var(--sb,0px) + var(--u)*7);width:calc(var(--u)*17);height:calc(var(--u)*17)}
-#b-melee{right:calc(var(--sr,0px) + var(--u)*5);bottom:calc(var(--sb,0px) + var(--u)*31)}
-#b-jump{right:calc(var(--sr,0px) + var(--u)*23);bottom:calc(var(--sb,0px) + var(--u)*5)}
-#b-enter{right:calc(var(--sr,0px) + var(--u)*23);bottom:calc(var(--sb,0px) + var(--u)*27)}
-#b-heal{right:calc(var(--sr,0px) + var(--u)*41);bottom:calc(var(--sb,0px) + var(--u)*27);width:calc(var(--u)*14);height:calc(var(--u)*14)}
-#b-weapon{right:calc(var(--sr,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*12)}
-#b-reload{right:calc(var(--sr,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*25);height:calc(var(--u)*9)}
+#b-aim{right:calc(var(--sr,0px) + var(--u)*31);bottom:calc(var(--sb,0px) + var(--u)*5);width:calc(var(--u)*18);height:calc(var(--u)*18)}
+#b-jump{right:calc(var(--sr,0px) + var(--u)*4);bottom:calc(var(--sb,0px) + var(--u)*32)}
+#b-enter{right:calc(var(--sr,0px) + var(--u)*23);bottom:calc(var(--sb,0px) + var(--u)*32)}
+#b-melee{right:calc(var(--sr,0px) + var(--u)*42);bottom:calc(var(--sb,0px) + var(--u)*26)}
+#b-weapon{right:calc(var(--sr,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*12);width:calc(var(--u)*38);white-space:nowrap}
+#b-reload{right:calc(var(--sr,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*26);width:calc(var(--u)*22);height:calc(var(--u)*11)}
+#b-heal{right:calc(var(--sr,0px) + var(--u)*29);top:calc(var(--st,0px) + var(--u)*26);width:calc(var(--u)*13);height:calc(var(--u)*11)}
 #weapon-wheel{display:none;position:absolute;z-index:15;left:50%;top:50%;transform:translate(-50%,-50%);width:min(82vw,calc(var(--u)*76));padding:calc(var(--u)*2);grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(var(--u)*1.5);border:1px solid var(--line);border-radius:calc(var(--u)*4);background:#14110df2;box-shadow:0 0 calc(var(--u)*6)#000b}
 #ui.wheel-open #weapon-wheel{display:grid}
 #weapon-wheel .btn{position:static;width:auto;height:calc(var(--u)*15);padding:calc(var(--u)*1);font-size:.82em;touch-action:none}
