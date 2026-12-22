@@ -1,6 +1,6 @@
 //! `cargo run -p mapgen --release [-- --city=<id>]` : lit le profil `assets/cities/<id>.json` et
 //! `data/raw/`, écrit `assets/map/<id>.json` et affiche des statistiques.
-//! `--print-bbox` affiche seulement la zone de données (pour `tools/fetch_data.sh`).
+//! `--print-bbox`, `--print-horizon-bbox` et `--print-raw-dir` servent à `tools/fetch_data.sh`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -12,6 +12,8 @@ use mapgen::{buildings, graph, osm, svg, water};
 
 /// Distance maximale (m) entre un passage piéton ou un feu et son nœud du graphe.
 const ATTACH_MAX: f32 = 40.0;
+/// Un bâtiment centré à moins de cette distance (m) d'un monument du profil est son socle.
+const MONUMENT_BASE: f32 = 6.0;
 
 fn rect([west, south, east, north]: [f64; 4]) -> Rect {
     let [x0, z0] = project(west, north);
@@ -50,6 +52,10 @@ fn main() {
         println!("{}", profile.print_bbox());
         return;
     }
+    if args.iter().any(|a| a == "--print-raw-dir") {
+        println!("{}", profile.raw_dir);
+        return;
+    }
     if args.iter().any(|a| a == "--print-horizon-bbox") {
         let Some(b) = profile.print_horizon_bbox() else {
             eprintln!("ERREUR : horizon_bbox absent du profil {}", profile.id);
@@ -65,7 +71,17 @@ fn main() {
         rect(profile.play_bbox.array()),
         rect(profile.data_bbox.array()),
     );
-    let (buildings, stats) = buildings::load_dir(&raw);
+    let (mut buildings, stats) = buildings::load_dir(&raw);
+    // Le socle d'un monument du profil est aussi un « bâtiment » BD TOPO, sans intérêt ici.
+    buildings.retain(|b| {
+        let c = b
+            .outer
+            .iter()
+            .fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+        let n = b.outer.len() as f32;
+        let gap = |m: &city::Monument| (c[0] / n - m.at[0]).hypot(c[1] / n - m.at[1]);
+        !profile.monuments.iter().any(|m| gap(m) < MONUMENT_BASE)
+    });
     let elements = osm::load_dir(&raw);
     let roads = osm::roads(&elements, &data_bbox);
     let landmarks = osm::landmarks(&elements, &data_bbox);
@@ -95,7 +111,10 @@ fn main() {
     let traffic_signals = graph.attach(&signal_pts, ATTACH_MAX);
     let label = |l: &Landmark| format!("{:?} {:?}", l.name.as_deref().unwrap_or("?"), l.pos);
     let (spawn_label, police_label) = (label(spawn), label(police));
-    let (spawn, police_station) = (spawn.pos, police.pos);
+    let spawn = profile
+        .spawn
+        .map_or(spawn.pos, |p| project(p.lon, p.lat).map(|v| v as f32));
+    let police_station = police.pos;
 
     let known_ids: HashSet<String> = buildings.iter().map(|b| b.id.clone()).collect();
     let horizon_buildings = profile
@@ -199,7 +218,7 @@ fn main() {
         .collect();
     let ways: HashSet<u64> = r.iter().map(|r| r.id).collect();
     println!(
-        "Routes : {} morceaux ({} ways), dont {} ways dans la zone jouable (attendu ≈ 387)",
+        "Routes : {} morceaux ({} ways), dont {} ways dans la zone jouable",
         r.len(),
         ways.len(),
         in_play.len()

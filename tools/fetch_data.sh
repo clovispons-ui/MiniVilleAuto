@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Télécharge les snapshots bruts de la carte dans data/raw/ :
+# Télécharge les snapshots bruts de la carte dans le dossier `raw_dir` du profil de ville :
 #   - OSM (routes et repères) : Overpass, ou l'API principale d'OSM en secours ;
 #   - BD TOPO® de l'IGN (bâtiments et surfaces d'eau) via le WFS de la Géoplateforme.
-# Écrit aussi data/raw/SOURCES.md (date, URLs, licences, nombre d'objets).
+# Écrit aussi SOURCES.md dans ce dossier (date, URLs, licences, nombre d'objets).
 # À lancer rarement : les données sont commitées. Usage : tools/fetch_data.sh [--horizon] [ville]
 # Sans --horizon : zone de données ; avec --horizon : anneau extérieur (`horizon_*.json`) seulement,
 # sans toucher aux fichiers de la zone de jeu.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-OUT=data/raw
 
 HORIZON=0
 CITY_ARGS=()
@@ -20,6 +19,12 @@ for arg in "$@"; do
     CITY_ARGS=(--city "$arg")
   fi
 done
+
+# Dossier des données brutes de la ville : chaque ville a le sien.
+OUT=$(cargo run -q -p mapgen --release -- "${CITY_ARGS[@]}" --print-raw-dir) || {
+  echo "ERREUR : profil de ville illisible" >&2
+  exit 1
+}
 
 CURL=(curl -sS --connect-timeout 20 --max-time 300 --retry 4 --retry-delay 30 -A 'fetch_data.sh (curl)')
 
@@ -35,7 +40,7 @@ is_json() { [ "$(head -c1 "$1")" = "{" ]; }
 # pour traiter de la même façon le JSON compact (API OSM, IGN) et indenté (Overpass).
 count() { tr -d ' \n' <"$1" | { grep -oE "$2" || true; } | wc -l; }
 
-# On télécharge dans un dossier temporaire : data/raw/ ne change que si tout a réussi.
+# On télécharge dans un dossier temporaire : $OUT ne change que si tout a réussi.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -92,16 +97,24 @@ fetch_wfs() {
   fetch_wfs_bbox "$1" "$2" "$W" "$S" "$E" "$N" 0 >/dev/null
 }
 
-fetch_wfs batiment bdtopo_batiment
-fetch_wfs surface_hydrographique bdtopo_eau
+# En parallèle du téléchargement OSM ; les codes de retour sont lus après lui.
+fetch_wfs batiment bdtopo_batiment &
+bat_pid=$!
+fetch_wfs surface_hydrographique bdtopo_eau &
+eau_pid=$!
 
 # --- OSM ---
 OVERPASS_QUERY="[out:json][timeout:180][bbox:$S,$W,$N,$E];
 (
   way[\"highway\"];
-  nwr[\"amenity\"~\"^(police|townhall|place_of_worship)\$\"];
+  node[\"highway\"~\"^(crossing|traffic_signals|bus_stop)\$\"];
+  nwr[\"amenity\"~\"^(police|townhall|place_of_worship|pharmacy|bank|atm|restaurant|cafe|fast_food|bar|pub|bench)\$\"];
+  nwr[\"shop\"];
   nwr[\"railway\"=\"station\"];
-  nwr[\"place\"=\"square\"];
+  nwr[\"place\"~\"^(square|quarter|neighbourhood)\$\"];
+  nwr[\"natural\"~\"^(tree|tree_row)\$\"];
+  way[\"landuse\"~\"^(grass|village_green|meadow|recreation_ground|forest)\$\"];
+  way[\"leisure\"~\"^(park|garden|playground)\$\"];
 );
 out body; >; out skel qt;"
 
@@ -135,6 +148,9 @@ if [ -z "$osm_src" ]; then
   fi
   [ "$code" = 200 ] || die "API OSM : HTTP $code"
 fi
+
+wait "$bat_pid" || die "téléchargement des bâtiments"
+wait "$eau_pid" || die "téléchargement de l'eau"
 
 for f in "$tmp"/osm_*.json; do
   is_json "$f" || die "$(basename "$f") n'est pas du JSON"

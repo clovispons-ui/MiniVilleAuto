@@ -715,16 +715,21 @@ fn spawn_map(
         if option.balcony && b.wall_h >= balcony::MIN_WALL_H {
             add_balconies(&mut balconies, b, bi, offset, &placed);
         }
+        let pick = |n: usize| ((h >> 16) % n as u64) as usize;
+        let city_roof = (!style.roof_colors.is_empty()).then(|| {
+            let [r, g, b] = style.roof_colors[pick(style.roof_colors.len())];
+            Color::srgb(r, g, b)
+        });
         let tile = linear(if landmark {
             landmarks::SLATE
         } else {
-            TILE_COLORS[((h >> 16) % TILE_COLORS.len() as u64) as usize]
+            city_roof.unwrap_or(TILE_COLORS[pick(TILE_COLORS.len())])
         });
         let colors = roof::RoofColors {
             tint,
             cornice,
             tile,
-            flat: linear(FLAT_ROOF_COLOR),
+            flat: linear(city_roof.unwrap_or(FLAT_ROOF_COLOR)),
         };
         gabled += usize::from(roof::add_roof(walls, roofs, b, colors));
     }

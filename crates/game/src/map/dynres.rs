@@ -126,7 +126,7 @@ impl Plugin for DynResPlugin {
             image: None,
         })
         .add_systems(Startup, spawn_blit_camera)
-        .add_systems(PostUpdate, apply_scale);
+        .add_systems(PostUpdate, (apply_scale, clear_overlay));
         app.add_systems(Update, measure);
     }
 }
@@ -144,6 +144,19 @@ fn spawn_blit_camera(mut commands: Commands) {
         IsDefaultUiCamera,
         RenderLayers::layer(BLIT_LAYER),
     ));
+}
+
+/// Fond de la caméra d'affichage. En Haute et Ultra, elle a sa propre image (la caméra 3D est
+/// HDR, pas elle) : sans effacement, les restes du menu et un fond noir masquent la ville. En
+/// Basse et Moyenne, les deux caméras partagent la même image : l'effacer cacherait la ville.
+fn clear_overlay(quality: Res<Quality>, mut camera: Single<&mut Camera, With<BlitCamera>>) {
+    if quality.is_changed() {
+        camera.clear_color = if hdr_on(*quality) {
+            ClearColorConfig::Custom(Color::NONE)
+        } else {
+            ClearColorConfig::None
+        };
+    }
 }
 
 /// Un fps moyen par seconde, seulement en jeu (le chargement et les menus ne comptent pas).

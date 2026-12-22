@@ -1,5 +1,7 @@
-//! Missions décrites en JSON (`assets/missions/*.json`, P47) : lecteur, validation et règles pures
-//! de déroulement (sans Bevy, testées). Les fichiers sont intégrés au binaire à la compilation.
+//! Missions décrites en JSON (dossier `missions_dir` du profil de ville, P47) : lecteur,
+//! validation et règles pures de déroulement (sans Bevy, testées).
+
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -104,38 +106,27 @@ fn validate(def: &MissionDef) -> Result<(), String> {
     Ok(())
 }
 
-/// Les missions du jeu, dans l'ordre des fichiers.
+/// Les missions de la ville en cours (`missions_dir` du profil), dans l'ordre des noms de fichiers.
+/// Arrête le jeu avec un message clair si une mission manque ou est illisible.
 pub fn load_all() -> Vec<MissionDef> {
-    const FILES: [(&str, &str); 6] = [
-        (
-            "01_colis_du_quai",
-            include_str!("../../../../assets/missions/01_colis_du_quai.json"),
-        ),
-        (
-            "02_une_corvane_pour_lucien",
-            include_str!("../../../../assets/missions/02_une_corvane_pour_lucien.json"),
-        ),
-        (
-            "03_reglement_de_comptes",
-            include_str!("../../../../assets/missions/03_reglement_de_comptes.json"),
-        ),
-        (
-            "04_le_carnet_de_valmont",
-            include_str!("../../../../assets/missions/04_le_carnet_de_valmont.json"),
-        ),
-        (
-            "05_le_depot_de_lest",
-            include_str!("../../../../assets/missions/05_le_depot_de_lest.json"),
-        ),
-        (
-            "06_fin_de_partie",
-            include_str!("../../../../assets/missions/06_fin_de_partie.json"),
-        ),
-    ];
-    FILES
+    load_dir(&crate::city::missions_dir())
+}
+
+fn load_dir(dir: &Path) -> Vec<MissionDef> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("missions introuvables ({}) : {e}", dir.display()))
+        .filter_map(|f| Some(f.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "aucune mission dans {}", dir.display());
+    files
         .iter()
-        .map(|(name, text)| {
-            parse(text).unwrap_or_else(|e| panic!("mission {name} illisible : {e}"))
+        .map(|p| {
+            std::fs::read_to_string(p)
+                .map_err(|e| e.to_string())
+                .and_then(|text| parse(&text))
+                .unwrap_or_else(|e| panic!("mission {} illisible : {e}", p.display()))
         })
         .collect()
 }
@@ -246,6 +237,18 @@ mod tests {
                 .flat_map(|d| &d.steps)
                 .any(|s| s.limit_secs.is_some())
         );
+    }
+
+    /// Les autres villes ne sont pas chargées par les tests : on lit au moins leurs missions.
+    #[test]
+    fn every_city_has_readable_missions() {
+        let root = mapgen::city::repo_root();
+        for file in std::fs::read_dir(root.join("assets/cities")).expect("assets/cities") {
+            let path = file.expect("fichier").path();
+            let id = path.file_stem().and_then(|s| s.to_str()).expect("nom");
+            let city = mapgen::city::load_from_repo(id).expect("profil");
+            assert_eq!(load_dir(&root.join(&city.missions_dir)).len(), 6, "{id}");
+        }
     }
 
     #[test]

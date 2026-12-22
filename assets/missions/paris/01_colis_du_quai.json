@@ -1,0 +1,38 @@
+{
+  "id": "colis_du_quai",
+  "title": "Le colis du quai",
+  "giver": {
+    "name": "Mireille Castan",
+    "role": "Brocanteuse",
+    "at": [
+      262.0,
+      112.0
+    ]
+  },
+  "intro": "Mireille : « Tu cherches du travail ? Un paquet m'attend sur le quai des Tuileries, au bord de la Seine. »\n« Porte-le à Lucien, boulevard des Capucines. Ne l'ouvre pas, et ne traîne pas. »",
+  "outro": "Mireille (au téléphone) : « Lucien m'a appelée : le colis est bien arrivé. »\n« Tiens, voilà ta part. Il aura peut-être autre chose pour toi. »",
+  "reward": 400,
+  "requires": null,
+  "steps": [
+    {
+      "kind": "goto",
+      "text": "Retrouve le colis sur le quai des Tuileries",
+      "at": [
+        -286.3,
+        495.3
+      ],
+      "radius": 12.0,
+      "limit_secs": 220.0
+    },
+    {
+      "kind": "goto",
+      "text": "Porte-le boulevard des Capucines",
+      "at": [
+        310.5,
+        -243.7
+      ],
+      "radius": 12.0,
+      "limit_secs": 240.0
+    }
+  ]
+}

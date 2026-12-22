@@ -1207,23 +1207,23 @@ mod tests {
         // Trop cher : l'invite propose l'achat, mais l'argent ne bouge pas.
         app.update();
         assert_eq!(
-            prompt(&app).as_deref(),
-            Some("E : acheter · Studio du cours Tourny (2 500 €)")
+            prompt(&app),
+            Some(format!("E : acheter · {} (2 500 €)", PROPERTIES[0].name))
         );
         press(&mut app, Action::Interact);
         assert_eq!(app.world().resource::<Money>().0, 1000);
-        assert!(!app.world().resource::<Estate>().owns("flat_tourny"));
+        assert!(!app.world().resource::<Estate>().owns(PROPERTIES[0].id));
         assert!(app.world().resource::<Flash>().text.contains("2 500"));
 
         // Assez d'argent : achat, débit, et la porte propose désormais d'entrer.
         app.world_mut().resource_mut::<Money>().0 = 3000;
         press(&mut app, Action::Interact);
         assert_eq!(app.world().resource::<Money>().0, 500);
-        assert!(app.world().resource::<Estate>().owns("flat_tourny"));
+        assert!(app.world().resource::<Estate>().owns(PROPERTIES[0].id));
         app.update();
         assert_eq!(
-            prompt(&app).as_deref(),
-            Some("E : entrer · Studio du cours Tourny")
+            prompt(&app),
+            Some(format!("E : entrer · {}", PROPERTIES[0].name))
         );
 
         // Entrer, aller au lit, dormir : l'heure passe à 8 h.

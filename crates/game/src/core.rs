@@ -9,7 +9,7 @@ use mapgen::types::MapFile;
 /// États de l'application : chargement, menu principal, partie (monde libre, sans fin).
 #[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppState {
-    /// Chargement de `libourne.json`.
+    /// Chargement de la carte de la ville.
     #[default]
     Loading,
     /// Menu principal (P23) : la map est chargée, aucune session en cours.
@@ -42,7 +42,7 @@ pub enum GameSet {
     Ui,
 }
 
-/// La map complète, telle que lue dans `assets/map/libourne.json`.
+/// La map complète, telle que lue dans `assets/map/<ville>.json`.
 #[derive(Resource, Deref)]
 pub struct MapData(pub MapFile);
 

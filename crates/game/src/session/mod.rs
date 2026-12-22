@@ -388,12 +388,13 @@ mod tests {
     #[test]
     fn continue_restores_money_hours_and_position_new_game_resets() {
         let map = map();
+        let home = crate::city::profile().estates[0].id.as_str();
         let save = SaveData {
             money: 4200,
             pos: [-138.0, 12.0],
             hours: 17.5,
-            properties: vec!["flat_tourny".into()],
-            garage: vec!["flat_tourny:1:0".into()],
+            properties: vec![home.into()],
+            garage: vec![format!("{home}:1:0")],
             gear: Gear {
                 medkits: 3,
                 ..Gear::default()
@@ -432,7 +433,7 @@ mod tests {
         assert_eq!(app.world().resource::<TimeOfDay>().hours, 17.5);
         assert!(app.world().resource::<FenceOrder>().0.is_some());
         let estate = app.world().resource::<Estate>();
-        assert!(estate.owns("flat_tourny"), "planque retrouvée");
+        assert!(estate.owns(home), "planque retrouvée");
         assert_eq!(
             app.world().resource::<Gear>().medkits,
             3,

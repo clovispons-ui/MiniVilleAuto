@@ -320,7 +320,7 @@ mod tests {
         );
     }
 
-    /// Sur la vraie map (`assets/map/libourne.json`, à régénérer avant) : presque tous les
+    /// Sur la vraie map (`assets/map/<ville>.json`, à régénérer avant) : presque tous les
     /// nœuds sont reliés entre eux.
     #[test]
     fn real_map_is_connected() {

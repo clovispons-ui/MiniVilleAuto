@@ -1,7 +1,7 @@
 # CLAUDE.md — MiniVilleAuto
 
-Jeu solo en monde ouvert, inspiré de GTA et simplifié, sur la carte réelle de la bastide de Libourne (Gironde).
-Rust + Bevy, Linux x86_64 (Vulkan). Le plan de la phase 1 (P01 à P25, livrée en v1.0.0) est dans `docs/PLAN.md`, celui de la phase 2 (P26 à P50, monde libre, livrée en v2.0.0) dans `docs/PLAN2.md`, celui de la phase 3 (P51 à P80 : manette, rendu, voitures et armes générées par le code, ville interchangeable) dans `docs/PLAN3.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
+Jeu solo en monde ouvert, inspiré de GTA et simplifié, sur la carte réelle du centre de Paris (ville par défaut depuis P82). La première ville, la bastide de Libourne (Gironde), reste jouable avec `--city=libourne`.
+Rust + Bevy, Linux x86_64 (Vulkan). Le plan de la phase 1 (P01 à P25, livrée en v1.0.0) est dans `docs/PLAN.md`, celui de la phase 2 (P26 à P50, monde libre, livrée en v2.0.0) dans `docs/PLAN2.md`, celui de la phase 3 (P51 à P80 : manette, rendu, voitures et armes générées par le code, ville interchangeable) dans `docs/PLAN3.md`. Le passage à Paris (P81 à P83) est dans `docs/PROMPTS.md`. L'état d'avancement est dans `docs/PROGRESS.md`.
 
 Le développeur humain débute en Rust. Il relit et teste tout. Tu écris le code. Explique toujours tes changements simplement, en français.
 
@@ -56,7 +56,7 @@ Rust via rustup, version stable ≥ 1.97.1. Vérification du GPU : `vulkaninfo -
 |---|---|
 | Lancer le jeu (dev) | `cargo run -p game --features dev` |
 | Lancer le jeu (perf réelle) | `cargo run -p game --release` |
-| Régénérer la map | `cargo run -p mapgen --release` |
+| Régénérer la map | `cargo run -p mapgen --release` (Paris ; `-- --city=<id>` pour une autre ville) |
 | Récupérer les données brutes | `tools/fetch_data.sh` (rarement : les données sont commitées) |
 | Tests | `cargo test --workspace` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
@@ -67,7 +67,7 @@ La CI GitHub Actions (Ubuntu) lance `cargo build`, `clippy` et `test`, sans `dyn
 ## 6. Structure du dépôt
 
 ```
-crates/mapgen/   lib + bin, SANS Bevy. Données brutes -> assets/map/libourne.json. Fonctions pures testées.
+crates/mapgen/   lib + bin, SANS Bevy. Données brutes -> assets/map/<ville>.json. Fonctions pures testées.
 crates/game/     binaire Bevy. Un plugin par dossier :
   src/core.rs      contrat partagé : composants, messages, ressources, états, SystemSets
   src/map/         chargement de la map, meshes par chunk, colliders, bords
@@ -86,7 +86,7 @@ crates/game/     binaire Bevy. Un plugin par dossier :
   src/input/       table d'actions, manette physique, téléphone (créé en P51)
   src/vehicle/body/  voitures générées par le code (créé en P58)
   src/combat/model/  armes générées par le code (créé en P70)
-data/raw/        snapshots bruts (OSM via Overpass, BD TOPO via WFS IGN), commités
+data/raw/        snapshots bruts (OSM via Overpass, BD TOPO via WFS IGN), commités ; Paris dans data/raw/paris/
 assets/          map générée, modèles CC0, sons CC0
 assets/cities/   profils de ville (créé en P55)
 assets/vehicles/ fiches de proportions des voitures (créé en P58)
@@ -101,14 +101,14 @@ Chaque prompt dit quels modules tu peux modifier. Ne touche pas aux autres. Si `
 
 - Rust edition 2024, `rustfmt`, zéro warning `clippy`.
 - Code et identifiants en anglais. Docs, commentaires de doc et messages à l'humain en français.
-- Unités : mètres, secondes, radians. Repère : Y vers le haut, X vers l'est, Z vers le sud. Origine au centre de la zone de jeu (Libourne : lon -0.2430, lat 44.9150 ; lue dans le profil de ville à partir de P55).
+- Unités : mètres, secondes, radians. Repère : Y vers le haut, X vers l'est, Z vers le sud. Origine au centre de la zone de jeu, lue dans le profil de ville (Paris : lon 2.3258, lat 48.8680).
 - Terrain plat : tout ce qui bouge a la translation Y et les rotations X/Z verrouillées. Pas de gravité utile, pas de collider de sol.
 - Pas de `unwrap()` dans les systèmes de jeu. `expect("message clair")` autorisé au chargement des données.
 - Les constantes de réglage (vitesses, distances, délais) sont regroupées en haut de chaque plugin, ou dans une ressource éditable dans l'inspecteur.
 - Toute logique pure (géométrie, règles de recherche, score) va dans des fonctions sans Bevy, avec des tests unitaires.
 - Aucune valeur propre à une ville dans le code Rust (règle de la phase 3) : ni coordonnée, ni nom de lieu, ni style local. Elles vont dans le profil de ville `assets/cities/<ville>.json` (P55) ou se déduisent des tags OSM. Vérification à chaque prompt :
-  `grep -rniE '"[^"]*(libourne|abel.surchamp|bastide|dordogne)[^"]*"' crates/game/src crates/mapgen/src`
-  Au plus 57 lignes jusqu'à P54. À partir de P55, seule la constante `DEFAULT_CITY`.
+  `grep -rniE '"[^"]*(paris|vend[oô]me|tuileries|libourne|abel.surchamp|bastide|dordogne)[^"]*"' crates/game/src crates/mapgen/src`
+  Seule la constante `DEFAULT_CITY` doit sortir.
 
 ## 8. Budget de performance
 
@@ -160,7 +160,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
 9. Merge la branche sur `main` en fast-forward dès que tout passe (accord permanent de l'humain, 19/12/2026 : plus de « OK merge » à attendre). Pas de `git push` sans demande (décision du 18/12/2026, toujours valable). Annonce le merge dans le message final, puis enchaîne sur le prompt suivant en disant clairement que tu changes de prompt.
 
 **Avancement, toujours affiché.** Chaque message à l'humain (points d'étape comme message final) commence par une ligne :
-`Avancement — prompt PNN : X % · projet : Y % (N/80 prompts mergés)`.
+`Avancement — prompt PNN : X % · projet : Y % (N/83 prompts mergés)`.
 - X % : part faite du prompt en cours, estimée sur ses tâches et sur les étapes 1 à 10 ci-dessus.
-- Y % : prompts mergés sur `main` divisés par 80 (P01 à P80 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
+- Y % : prompts mergés sur `main` divisés par 83 (P01 à P83 de `docs/PROMPTS.md`), compté depuis `docs/PROGRESS.md`.
 - Sans prompt en cours, écris `prompt : aucun`.

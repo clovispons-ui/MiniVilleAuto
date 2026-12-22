@@ -663,7 +663,7 @@ mod tests {
         let err = purchase(car, &mut money, &mut gear, &mut estate).expect_err("pas de planque");
         assert!(err.contains("planque"), "{err}");
         assert_eq!(money, 100_000);
-        estate.buy("flat_tourny", 9999);
+        estate.buy(&crate::city::profile().estates[0].id, 9999);
         let out = purchase(car, &mut money, &mut gear, &mut estate).expect("livrée");
         assert!(matches!(out, Outcome::Done(_)));
         assert_eq!(money, 100_000 - car.price);

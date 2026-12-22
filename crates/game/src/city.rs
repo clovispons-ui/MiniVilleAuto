@@ -64,6 +64,14 @@ pub fn map_file() -> PathBuf {
     crate::map::asset_file(rel.strip_prefix("assets/").unwrap_or(&rel))
 }
 
+/// Le dossier des missions de la ville choisie, dans le même `assets/` que sa carte.
+pub fn missions_dir() -> PathBuf {
+    let dir = &profile().missions_dir;
+    let rel = dir.strip_prefix("assets/").unwrap_or(dir);
+    let map = map_file();
+    map.ancestors().nth(2).unwrap_or(&map).join(rel)
+}
+
 /// Une chaîne qui vit jusqu'à la fin du programme (les tables du profil sont lues une fois).
 pub fn leak(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())

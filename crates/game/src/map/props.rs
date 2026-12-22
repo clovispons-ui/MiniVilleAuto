@@ -189,11 +189,16 @@ fn add_frustum(
     paint(d, from, color);
 }
 
-/// Arbre : tronc et deux étages de feuillage, taille et teinte tirées de `h` (hash stable).
-fn add_tree(d: &mut MeshData, p: [f32; 2], h: u64) {
+/// Arbre : tronc et deux étages de feuillage (conifère, ou couronne `round`), taille et teinte tirées de `h` (hash stable).
+fn add_tree(d: &mut MeshData, p: [f32; 2], h: u64, round: bool) {
     let s = 0.8 + (h % 50) as f32 / 100.0;
     let leaves = LEAVES[((h >> 8) % LEAVES.len() as u64) as usize];
     add_frustum(d, p, 0.0, (0.18 * s, 0.12 * s, 2.6 * s), 6, TRUNK);
+    if round {
+        add_frustum(d, p, 2.0 * s, (0.7 * s, 1.9 * s, 1.5 * s), 8, leaves);
+        add_frustum(d, p, 3.5 * s, (1.9 * s, 0.8 * s, 1.9 * s), 8, leaves);
+        return;
+    }
     add_frustum(d, p, 1.7 * s, (1.7 * s, 0.0, 2.6 * s), 8, leaves);
     add_frustum(d, p, 3.2 * s, (1.2 * s, 0.0, 2.0 * s), 8, leaves);
 }
@@ -517,9 +522,10 @@ pub fn build(map: &MapFile) -> Props {
     for row in &map.tree_rows {
         trees.extend(along(row, TREE_ROW_STEP).into_iter().map(|(p, _)| p));
     }
+    let round = crate::city::profile().round_trees;
     for p in trees {
         if !blocked.in_building(p) && !blocked.on_road(p) {
-            put(p, &|d| add_tree(d, p, spot_hash(p)));
+            put(p, &|d| add_tree(d, p, spot_hash(p), round));
         }
     }
     for (p, toward) in lamp_spots(&map.roads, &junctions(&map.graph)) {
@@ -740,7 +746,7 @@ mod tests {
     #[test]
     fn tree_is_green_on_a_brown_trunk() {
         let mut d = MeshData::default();
-        add_tree(&mut d, [0.0, 0.0], 12345);
+        add_tree(&mut d, [0.0, 0.0], 12345, false);
         assert_eq!(d.colors.len(), d.positions.len());
         assert!(d.colors.contains(&TRUNK) && d.colors.iter().any(|c| LEAVES.contains(c)));
         assert!(d.positions.iter().all(|p| p[1] >= 0.0 && p[1] < 9.0));

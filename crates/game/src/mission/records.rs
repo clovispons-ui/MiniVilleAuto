@@ -47,9 +47,9 @@ pub fn to_json(r: &Records) -> String {
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
-/// `records.json` à côté de `save.json`.
+/// Les records de la ville en cours, à côté de sa sauvegarde.
 pub fn path() -> Option<PathBuf> {
-    crate::session::save::path().map(|p| p.with_file_name("records.json"))
+    crate::session::save::city_file("records")
 }
 
 pub fn read(path: &Path) -> Records {

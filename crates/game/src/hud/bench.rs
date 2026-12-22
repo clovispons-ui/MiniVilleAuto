@@ -256,7 +256,7 @@ fn demo_cars(
         // Deux introductions bout à bout : la scène dure plus longtemps que la mesure.
         let mut lines = crate::mission::script::lines(&missions[1].intro);
         lines.extend(crate::mission::script::lines(&missions[5].intro));
-        let giver = Vec3::new(-120.0, 0.0, 5.0);
+        let giver = spot(SPOT_SCENE).map_or(Vec3::ZERO, |s| s.2.with_y(0.0));
         scene.play(&lines, Some(crate::player::Shot::around(giver, 0.5)));
     }
     if bench.spot == SPOT_SHOOTOUT

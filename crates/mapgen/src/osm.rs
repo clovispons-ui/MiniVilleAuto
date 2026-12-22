@@ -98,6 +98,24 @@ impl Element {
     pub fn has(&self, key: &str, value: &str) -> bool {
         self.tag(key) == Some(value)
     }
+
+    /// Premier étage d'un tag numérique (`level=0;1` → 0). `None` si absent ou illisible.
+    fn number(&self, key: &str) -> Option<f32> {
+        self.tag(key)?.split(';').next()?.trim().parse().ok()
+    }
+
+    /// Vrai si l'élément est sous la rue : tunnel routier, parking souterrain, couloir de métro.
+    /// Un simple `layer=-1` (rue qui passe sous un pont) reste à l'air libre.
+    fn is_underground(&self) -> bool {
+        self.has("location", "underground")
+            || self.number("level").is_some_and(|l| l < 0.0)
+            || (self.has("tunnel", "yes") && self.number("layer").is_none_or(|l| l < 0.0))
+    }
+
+    /// Vrai si une voie passe dans un bâtiment : le jeu extrude les bâtiments sans porche.
+    fn is_inside_building(&self) -> bool {
+        self.has("tunnel", "building_passage") || self.has("indoor", "yes")
+    }
 }
 
 /// Lit `osm_000.json`, `osm_001.json`… de `dir`, fusionnés et dédoublonnés par (type, id).
@@ -132,6 +150,9 @@ pub fn roads(elements: &[Element], bbox: &Rect) -> Vec<Road> {
         };
         if way.tag("area") == Some("yes") {
             continue; // contour d'une surface (parking…), pas une voie
+        }
+        if way.is_underground() || way.is_inside_building() {
+            continue; // invisible depuis la rue, ou bouché par un mur
         }
         let (oneway, reverse) = oneway(way.tag("oneway"), way.tag("junction"));
         let pts: Vec<(u64, [f32; 2])> = way
@@ -271,6 +292,10 @@ pub fn pois(elements: &[Element], bbox: &Rect) -> Vec<Poi> {
             if key == "shop" && matches!(category, "no" | "vacant") {
                 return None;
             }
+            // Le jeu n'a que des rez-de-chaussée : ni galerie souterraine, ni étage.
+            if e.is_underground() || e.number("level").is_some_and(|l| l >= 1.0) {
+                return None;
+            }
             let p = element_pos(e, &pos)?;
             bbox.contains(p).then(|| Poi {
                 kind: kind.to_string(),
@@ -313,9 +338,12 @@ pub fn lines(
 }
 
 /// Vrai pour un chemin piéton linéaire : `footway` ou `pedestrian`, sauf les surfaces
-/// (`area=yes`, déjà comptées comme places).
+/// (`area=yes`, déjà comptées comme places), les couloirs souterrains et les passages couverts.
 pub fn is_footway(e: &Element) -> bool {
-    matches!(e.tag("highway"), Some("footway" | "pedestrian")) && !e.has("area", "yes")
+    matches!(e.tag("highway"), Some("footway" | "pedestrian"))
+        && !e.has("area", "yes")
+        && !e.is_underground()
+        && !e.is_inside_building()
 }
 
 /// Espaces verts : ways fermés tagués comme dans `GREEN_TAGS`, de centroïde dans `bbox`.
@@ -411,6 +439,34 @@ mod tests {
     }
 
     #[test]
+    fn underground_and_covered_ways_are_dropped_but_not_underpasses() {
+        let way = |id: u32, tags: &str| {
+            format!(
+                r#"{{"type":"way","id":{id},"nodes":[1,2],"tags":{{"highway":"primary"{tags}}}}}"#
+            )
+        };
+        let all = elements(
+            &[
+                way(10, ""),
+                way(11, r#","layer":"-1""#),
+                way(12, r#","tunnel":"yes","layer":"-1""#),
+                way(13, r#","tunnel":"building_passage""#),
+                way(14, r#","level":"-2""#),
+            ]
+            .join(","),
+        );
+        let ids: Vec<u64> = roads(&all, &BIG).iter().map(|r| r.id).collect();
+        assert_eq!(ids, [10, 11]);
+
+        let shops = elements(
+            r#"{"type":"way","id":20,"nodes":[1,2],"tags":{"shop":"books","level":"0;1"}},
+               {"type":"way","id":21,"nodes":[1,2],"tags":{"shop":"books","level":"-1"}},
+               {"type":"way","id":22,"nodes":[1,2],"tags":{"shop":"books","level":"2"}}"#,
+        );
+        assert_eq!(pois(&shops, &BIG).len(), 1);
+    }
+
+    #[test]
     fn exports_named_neighborhoods_and_closed_boundaries() {
         let all = elements(
             r#"{"type":"way","id":9,"nodes":[1,2,3,1],"tags":{"place":"quarter","name":"Centre"}}"#,
@@ -480,7 +536,8 @@ mod tests {
         let l = &landmarks(&elements(way), &BIG)[0];
         assert_eq!(l.kind, "police");
         // Moyenne des 3 nœuds distincts : le nœud 1 n'est pas compté deux fois.
-        assert!((l.pos[0] - 2.0 * 78.7 / 3.0).abs() < 0.5, "{:?}", l.pos);
+        let step = 111.2 * origin().1.to_radians().cos() as f32; // 0,001° de longitude (m)
+        assert!((l.pos[0] - 2.0 * step / 3.0).abs() < 0.5, "{:?}", l.pos);
     }
 
     #[test]

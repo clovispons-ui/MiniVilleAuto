@@ -19,6 +19,7 @@
   "lat": 44.915
  },
  "spawn_square": "Abel-Surchamp",
+ "church_spire": "Église Saint-Jean-Baptiste",
  "garage": {
   "lat": 44.9136447,
   "lon": -0.2482342
@@ -30,6 +31,7 @@
  "buildings_source": "bdtopo",
  "raw_dir": "data/raw",
  "missions_dir": "assets/missions",
+ "legacy_save": true,
  "attribution": "(c) OpenStreetMap contributors (ODbL) - BD TOPO(R) IGN (Licence Ouverte 2.0)",
  "bench_spots": [
   {

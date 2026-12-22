@@ -1,0 +1,53 @@
+{
+  "id": "depot_est",
+  "title": "Le dépôt des Pyramides",
+  "giver": {
+    "name": "Odile Marchal",
+    "role": "Patronne de bar",
+    "at": [
+      -176.2,
+      -42.5
+    ]
+  },
+  "intro": "Odile : « Le dépôt de Valmont, rue des Pyramides : une grille, quatre hommes armés. »\n« Il y a un camion Cargo garé du côté de la rue Tronchet. Défonce la grille avec, puis nettoie le dépôt. »\n« Prends de quoi te défendre. Ça va chauffer. »",
+  "outro": "Odile (au téléphone) : « Le dépôt est vide. On y a trouvé un plan : Valmont embarque cette nuit, depuis les quais. »\n« C'est ta dernière chance de l'arrêter. »",
+  "reward": 3500,
+  "requires": "carnet_valmont",
+  "steps": [
+    {
+      "kind": "steal",
+      "text": "Vole un camion Cargo",
+      "model": "Cargo",
+      "near": [
+        9.4,
+        -453.2
+      ]
+    },
+    {
+      "kind": "deliver",
+      "text": "Amène-le au dépôt, rue des Pyramides",
+      "at": [
+        504.3,
+        382.1
+      ],
+      "radius": 18.0,
+      "limit_secs": 240.0
+    },
+    {
+      "kind": "eliminate",
+      "text": "Élimine les gardes du dépôt",
+      "count": 4,
+      "at": [
+        504.3,
+        382.1
+      ],
+      "radius": 28.0,
+      "limit_secs": 180.0
+    },
+    {
+      "kind": "lose_cops",
+      "text": "Échappe à la police",
+      "stars": 3
+    }
+  ]
+}

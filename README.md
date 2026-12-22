@@ -1,19 +1,19 @@
 # MiniVilleAuto
 
-**Libourne, en monde libre.** Une ville entière à explorer à pied ou en voiture : vole des véhicules, entre dans les boutiques, braque, tire, fuis la police, fais des missions, des courses et des livraisons. Du lever au coucher du soleil, par tous les temps.
+**Paris, en monde libre.** Une ville entière à explorer à pied ou en voiture : vole des véhicules, entre dans les boutiques, braque, tire, fuis la police, fais des missions, des courses et des livraisons. Du lever au coucher du soleil, par tous les temps.
 
-Jeu solo en monde ouvert, inspiré des jeux de conduite en ville et simplifié, sur la carte réelle de la bastide de Libourne (Gironde) : bâtiments de la BD TOPO® de l'IGN, rues d'OpenStreetMap. Écrit en Rust avec Bevy. Linux x86_64 uniquement.
+Jeu solo en monde ouvert, inspiré des jeux de conduite en ville et simplifié, sur la carte réelle du centre de Paris (Concorde, Madeleine, Opéra, place Vendôme, Tuileries) : bâtiments de la BD TOPO® de l'IGN, rues d'OpenStreetMap. Écrit en Rust avec Bevy. Linux x86_64 uniquement.
 
-![Capture d'écran : la bastide de Libourne](docs/screenshot.png)
+![Capture d'écran : la rue Saint-Honoré, à Paris](docs/screenshot.png)
 
 ## Ce qu'on y fait
 
 - **Se promener** : une ville vivante (trafic, piétons, feux, jour et nuit, pluie), des boutiques, une banque, des maisons à acheter, un garage pour ranger ses voitures.
-- **Voler des voitures** (touche **E**) et en conduire une dizaine de modèles. Les revendre au receleur des quais (cylindre vert sur la minimap).
+- **Voler des voitures** (touche **E**) et en conduire une dizaine de modèles. Les revendre au receleur de la rue Duphot (cylindre vert sur la minimap).
 - **Se battre** : poings et pied, puis pistolet, pistolet-mitrailleur et fusil à pompe achetés à l'armurerie. Les piétons fuient, les voitures abîmées prennent feu puis explosent.
 - **Braquer** une boutique ou la banque, arme en main : plus on reste, plus le butin grossit… et plus la police s'énerve.
 - **Échapper à la police**, de 1 à 5 étoiles : voitures, agents à pied, barrages, hélicoptère, unités d'élite. Elle perd ta trace si tu restes caché assez longtemps.
-- **Faire six missions** qui racontent une histoire à Libourne (donneurs repérés par un « ! » jaune et un point jaune sur la minimap).
+- **Faire six missions** qui racontent une histoire à Paris (donneurs repérés par un « ! » jaune et un point jaune sur la minimap).
 - **Activités à l'infini** : course de rue chronométrée (médailles et record), livraisons, taxi. Tout se lance depuis le **téléphone** (touche **P**).
 - L'argent et la partie sont sauvegardés automatiquement.
 
@@ -57,11 +57,13 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`). Le texte `
 Tout ce qui est propre à une ville est dans un profil `assets/cities/<id>.json`. Le jeu et le générateur de carte prennent `--city=<id>` :
 
 ```
-cp assets/cities/libourne.json assets/cities/ma_ville.json   # puis remplir la zone, les lieux, l'attribution
+cp assets/cities/paris.json assets/cities/ma_ville.json   # puis remplir la zone, les lieux, l'attribution
 tools/fetch_data.sh ma_ville
 cargo run -p mapgen --release -- --city=ma_ville
 cargo run -p game --release -- --city=ma_ville
 ```
+
+Deux villes sont livrées : `paris` (par défaut) et `libourne` (`--city=libourne`), la première ville du jeu. Chaque ville a sa propre sauvegarde.
 
 Les étapes complètes (zone, banc de mesure, planques, missions à réécrire) sont dans [docs/CHANGER_DE_VILLE.md](docs/CHANGER_DE_VILLE.md).
 
@@ -174,4 +176,4 @@ Sécurité : le relais est le seul programme exposé au Wi-Fi, en HTTPS et derri
 - Moteur : Bevy ; physique : avian3d.
 - Développement : Clovis Pons, avec Claude Code.
 
-La police du jeu est fictive. Le jeu n'est lié ni à la ville de Libourne ni à sa police municipale.
+La police du jeu est fictive. Le jeu n'est lié ni à la Ville de Paris, ni à celle de Libourne, ni à leurs polices.

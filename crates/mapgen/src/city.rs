@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 /// La ville choisie quand on ne passe pas `--city=<id>`. Seul endroit du code qui la nomme.
-pub const DEFAULT_CITY: &str = "libourne";
+pub const DEFAULT_CITY: &str = "paris";
 
 /// Le banc de performance a des rôles liés aux indices (intérieur, fusillade, course…) : il faut
 /// au moins ces 15 endroits, et au plus 32.
@@ -113,6 +113,8 @@ pub struct FacadeStyle {
     pub tv_share: f32,
     /// Part des pièces aux rideaux tirés.
     pub curtain_share: f32,
+    /// Couleurs des toits, en pente comme plats. Vide : tuiles.
+    pub roof_colors: Vec<[f32; 3]>,
 }
 
 impl Default for FacadeStyle {
@@ -128,6 +130,7 @@ impl Default for FacadeStyle {
             lit_share: 0.45,
             tv_share: 0.12,
             curtain_share: 0.4,
+            roof_colors: Vec::new(),
         }
     }
 }
@@ -160,6 +163,14 @@ impl FacadeStyle {
                     "facade_style.{name} : au plus {max} couleurs, composantes de 0 à 1"
                 ));
             }
+        }
+        if self
+            .roof_colors
+            .iter()
+            .flatten()
+            .any(|c| !(0.0..=1.0).contains(c))
+        {
+            return Err("facade_style.roof_colors : composantes de 0 à 1".into());
         }
         if self.shutter_share > 0.0 && self.shutter_colors.is_empty() {
             return Err("facade_style.shutter_colors : au moins une couleur de volet".into());
@@ -233,6 +244,40 @@ impl HorizonConfig {
     }
 }
 
+/// Section carrée ou ronde d'un monument : `[dx, y, dz, demi-côté]` (m, depuis son pied).
+pub type Section = [f32; 4];
+
+/// Un monument absent de la BD TOPO (obélisque, colonne, tour), dressé d'après son profil.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct Monument {
+    pub name: String,
+    /// Pied `[x, z]` (m, repère du jeu). Peut être hors de la zone : silhouette au loin.
+    pub at: [f32; 2],
+    /// Rotation autour de la verticale (degrés).
+    #[serde(default)]
+    pub yaw_deg: f32,
+    /// Couleur sRGB, de 0 à 1.
+    pub color: [f32; 3],
+    /// Nombre de côtés : 4 pour un pilier carré, 16 pour une colonne.
+    pub sides: u32,
+    /// Morceaux ; chacun relie ses sections de bas en haut (deux au moins).
+    pub parts: Vec<Vec<Section>>,
+}
+
+impl Monument {
+    fn validate(&self) -> Result<(), String> {
+        let ok = (3..=32).contains(&self.sides)
+            && !self.parts.is_empty()
+            && self.parts.iter().all(|p| p.len() >= 2)
+            && self.parts.iter().flatten().all(|s| s[3] >= 0.0)
+            && self.color.iter().all(|c| (0.0..=1.0).contains(c));
+        ok.then_some(()).ok_or(format!(
+            "monuments : « {} » a besoin de 3 à 32 côtés, de 2 sections par morceau et d'une couleur de 0 à 1",
+            self.name
+        ))
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct CityProfile {
     pub id: String,
@@ -245,12 +290,27 @@ pub struct CityProfile {
     pub origin: LonLat,
     /// Nom (sans casse, tiret = espace) de la place où le joueur apparaît ; repli : la mairie.
     pub spawn_square: String,
+    /// Point d'apparition exact, si le centre de la place est occupé (statue, colonne).
+    #[serde(default)]
+    pub spawn: Option<LonLat>,
+    /// Nom OSM de l'église qui reçoit un clocher à flèche.
+    #[serde(default)]
+    pub church_spire: Option<String>,
+    #[serde(default)]
+    pub monuments: Vec<Monument>,
+    /// Arbres à couronne ronde (platanes) au lieu de conifères.
+    #[serde(default)]
+    pub round_trees: bool,
     pub garage: LonLat,
     pub hospital: LonLat,
     /// Source des bâtiments : `bdtopo` (France). Les autres sources viendront avec la ville.
     pub buildings_source: String,
     pub raw_dir: String,
+    /// Dossier des missions (`*.json`, jouées dans l'ordre des noms de fichiers).
     pub missions_dir: String,
+    /// Vrai pour la ville jouée avant les sauvegardes par ville : elle garde `save.json`.
+    #[serde(default)]
+    pub legacy_save: bool,
     pub attribution: String,
     pub bench_spots: Vec<BenchSpot>,
     /// Destination posée par le banc dès le début `[x, z]`.
@@ -331,10 +391,12 @@ impl CityProfile {
             );
         }
         for (name, p) in [
-            ("origin", &self.origin),
-            ("garage", &self.garage),
-            ("hospital", &self.hospital),
+            ("origin", Some(&self.origin)),
+            ("garage", Some(&self.garage)),
+            ("hospital", Some(&self.hospital)),
+            ("spawn", self.spawn.as_ref()),
         ] {
+            let Some(p) = p else { continue };
             if !self.play_bbox.contains(p.lon, p.lat) {
                 return Err(format!("{name} : hors de la zone jouable (play_bbox)"));
             }
@@ -381,6 +443,7 @@ impl CityProfile {
             ));
         }
         self.facade_style.validate()?;
+        self.monuments.iter().try_for_each(Monument::validate)?;
         if let Some(h) = &self.horizon {
             h.validate()?;
         }
@@ -613,5 +676,29 @@ mod tests {
         let mut j = json();
         j["facade_style"]["room_colors"] = serde_json::json!([[2.0, 0.0, 0.0]]);
         assert!(parse(&j.to_string()).is_err());
+
+        let mut j = json();
+        j["monuments"] = serde_json::json!([
+            {"name": "Tour", "at": [0, 0], "color": [1, 1, 1], "sides": 4, "parts": [[[0, 0, 0, 1]]]}
+        ]);
+        let err = parse(&j.to_string()).expect_err("une seule section");
+        assert!(err.contains("monuments"), "{err}");
+
+        let mut j = json();
+        j["facade_style"]["roof_colors"] = serde_json::json!([[0.5, 0.5, 2.0]]);
+        let err = parse(&j.to_string()).expect_err("couleur de toit");
+        assert!(err.contains("roof_colors"), "{err}");
+    }
+
+    #[test]
+    fn every_shipped_city_has_a_valid_profile_and_a_map() {
+        let dir = repo_root().join("assets/cities");
+        for file in std::fs::read_dir(dir).expect("assets/cities") {
+            let path = file.expect("fichier").path();
+            let id = path.file_stem().and_then(|s| s.to_str()).expect("nom");
+            let p = load_from_repo(id).unwrap_or_else(|e| panic!("{id} : {e}"));
+            assert_eq!(p.id, id);
+            assert!(repo_root().join(p.map_path()).is_file(), "carte de {id}");
+        }
     }
 }

@@ -1,0 +1,39 @@
+{
+  "id": "corvane_lucien",
+  "title": "Une Corvane pour Lucien",
+  "giver": {
+    "name": "Lucien Barraud",
+    "role": "Mécanicien",
+    "at": [
+      310.5,
+      -243.7
+    ]
+  },
+  "intro": "Lucien : « Le colis ? Des papiers, rien de plus. Merci. »\n« Un client, un certain Valmont, veut une Corvane. Il y en a une qui dort du côté de la place. »\n« Ramène-la au garage de recel. Si la police s'en mêle, sème-la. »",
+  "outro": "Lucien (au téléphone) : « Parfait. Valmont est ravi, un peu trop même. »\n« Il compte quitter la ville dès que ça chauffera. Garde ça pour toi. »",
+  "reward": 900,
+  "requires": "colis_du_quai",
+  "steps": [
+    {
+      "kind": "steal",
+      "text": "Vole une Corvane",
+      "model": "Corvane",
+      "near": [
+        262.0,
+        112.0
+      ]
+    },
+    {
+      "kind": "deliver",
+      "text": "Ramène-la au garage de recel",
+      "at": "garage",
+      "radius": 10.0,
+      "limit_secs": 240.0
+    },
+    {
+      "kind": "lose_cops",
+      "text": "Sème la police",
+      "stars": 0
+    }
+  ]
+}

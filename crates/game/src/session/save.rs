@@ -1,4 +1,5 @@
-//! Sauvegarde de la partie : `$HOME/.local/share/minivilleauto/save.json`. Même principe que
+//! Sauvegarde de la partie : un fichier par ville dans `$HOME/.local/share/minivilleauto/`
+//! (positions et planques n'ont de sens que dans leur ville). Même principe que
 //! `hud/settings.rs` : `parse` accepte n'importe quel texte (fichier absent ou abîmé = pas de
 //! sauvegarde), chaque valeur est bornée, `to_json` écrit le fichier.
 
@@ -123,9 +124,28 @@ pub fn to_json(s: &SaveData) -> String {
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
-pub fn path() -> Option<PathBuf> {
+/// Fichier de données `stem` d'une ville : `save_<id>.json`, ou `save.json` si `legacy`.
+fn file_name(stem: &str, id: &str, legacy: bool) -> String {
+    if legacy {
+        format!("{stem}.json")
+    } else {
+        format!("{stem}_{id}.json")
+    }
+}
+
+/// Chemin du fichier `stem` (`save`, `records`) de la ville en cours.
+pub fn city_file(stem: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".local/share/minivilleauto/save.json"))
+    let city = crate::city::profile();
+    Some(
+        PathBuf::from(home)
+            .join(".local/share/minivilleauto")
+            .join(file_name(stem, &city.id, city.legacy_save)),
+    )
+}
+
+pub fn path() -> Option<PathBuf> {
+    city_file("save")
 }
 
 pub fn read(path: &Path) -> Option<SaveData> {
@@ -198,6 +218,13 @@ mod tests {
                 .expect("ancienne sauvegarde");
         assert_eq!(save.gear.ammo, [24, 60, 16, 0, 0, 0, 0, 0]);
         assert_eq!(save.gear.loaded, [12, 30, 8, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn each_city_has_its_own_file_and_the_first_one_keeps_the_old_name() {
+        assert_eq!(file_name("save", "a", true), "save.json");
+        assert_eq!(file_name("save", "b", false), "save_b.json");
+        assert_eq!(file_name("records", "b", false), "records_b.json");
     }
 
     #[test]

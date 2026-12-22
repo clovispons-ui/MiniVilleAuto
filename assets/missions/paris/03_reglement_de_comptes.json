@@ -1,0 +1,44 @@
+{
+  "id": "reglement_de_comptes",
+  "title": "Règlement de comptes",
+  "giver": {
+    "name": "Odile Marchal",
+    "role": "Patronne de bar",
+    "at": [
+      -176.2,
+      -42.5
+    ]
+  },
+  "intro": "Odile : « Trois types rackettent mes clients boulevard des Capucines. Ils disent travailler pour Valmont. »\n« Prends une arme, fais-les partir. La police va rappliquer : prépare ta sortie. »",
+  "outro": "Odile (au téléphone) : « Ils sont partis. L'un d'eux a lâché un nom avant de s'enfuir : Valmont. »\n« Le même qui a pris ta Corvane. Il tient la ville par la peur. »",
+  "reward": 1500,
+  "requires": "corvane_lucien",
+  "steps": [
+    {
+      "kind": "goto",
+      "text": "Rends-toi boulevard des Capucines, armé",
+      "at": [
+        310.5,
+        -243.7
+      ],
+      "radius": 30.0,
+      "limit_secs": 240.0
+    },
+    {
+      "kind": "eliminate",
+      "text": "Élimine les trois racketteurs",
+      "count": 3,
+      "at": [
+        310.5,
+        -243.7
+      ],
+      "radius": 25.0,
+      "limit_secs": 150.0
+    },
+    {
+      "kind": "lose_cops",
+      "text": "Disparais avant que la police te trouve",
+      "stars": 2
+    }
+  ]
+}

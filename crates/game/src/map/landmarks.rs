@@ -1,16 +1,17 @@
-//! Repères : clocher et flèche de l'église Saint-Jean-Baptiste, pierre claire de l'hôtel de
+//! Repères : clocher et flèche de l'église du profil de ville, monuments du profil, pierre claire de l'hôtel de
 //! ville et de la gare (teinte appliquée par `spawn_map`), horloge de la gare.
 
+use avian3d::prelude::{Collider, CollisionLayers, RigidBody};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
-use mapgen::types::{Building, MapFile};
+use mapgen::city::{Monument, Section};
+use mapgen::types::{Building, MapFile, Rect};
 
 use super::bounds::in_ring;
 use super::geometry::{MeshData, ring_centroid};
 use super::roof::min_area_rect;
-use crate::core::MapData;
+use crate::core::{GameLayer, MapData};
 
-const CHURCH_NAME: &str = "Église Saint-Jean-Baptiste";
 /// Rayon (m) autour du point OSM où chercher le clocher BD TOPO : le bâtiment le plus haut.
 /// (C'est `BATIMENT0000000256774259`, nature « Eglise », hauteur 24,9 m, à 33 m du point.)
 const TOWER_SEARCH: f32 = 50.0;
@@ -30,6 +31,8 @@ const CLOCK_THICK: f32 = 0.15;
 const CLOCK_BELOW_EAVE: f32 = 1.8;
 const CLOCK_FACE: Color = Color::srgb(0.95, 0.95, 0.92);
 const CLOCK_HANDS: Color = Color::srgb(0.08, 0.08, 0.10);
+/// Hauteur (m) du collider d'un monument, centré au sol : plus haut que le joueur et les voitures.
+const MONUMENT_COLLIDER_H: f32 = 12.0;
 
 /// Bâtiment dont l'emprise contient `p`.
 fn containing(buildings: &[Building], p: [f32; 2]) -> Option<&Building> {
@@ -55,8 +58,8 @@ pub fn stone_buildings(map: &MapFile) -> Vec<&Building> {
 
 /// Clocher carré (aligné sur le bâtiment le plus haut près de l'église) et flèche pyramidale,
 /// en un seul maillage.
-fn church_mesh(map: &MapFile) -> Option<MeshData> {
-    let pos = landmark_pos(map, |l| l.name.as_deref() == Some(CHURCH_NAME))?;
+fn church_mesh(map: &MapFile, church: &str) -> Option<MeshData> {
+    let pos = landmark_pos(map, |l| l.name.as_deref() == Some(church))?;
     let dist = |b: &&Building| {
         let c = ring_centroid(&b.outer);
         (c[0] - pos[0]).hypot(c[1] - pos[1])
@@ -124,6 +127,74 @@ fn facade_facing(ring: &[[f32; 2]], target: [f32; 2]) -> Option<([f32; 2], [f32;
         .map(|(_, m, n)| (m, n))
 }
 
+/// Maillage d'un monument, en mètres autour de son pied : chaque morceau relie ses sections.
+fn monument_mesh(m: &Monument) -> MeshData {
+    let turn = m.yaw_deg.to_radians();
+    let ring = |s: &Section| -> Vec<Vec3> {
+        let foot = Quat::from_rotation_y(turn) * Vec3::new(s[0], s[1], s[2]);
+        (0..m.sides)
+            .map(|k| {
+                // Le demi-côté est l'apothème : un pilier carré a bien `2 × demi-côté` de large.
+                let step = std::f32::consts::TAU / m.sides as f32;
+                let r = s[3] / (step / 2.0).cos();
+                let a = turn + step * (k as f32 + 0.5);
+                foot + Vec3::new(a.cos(), 0.0, -a.sin()) * r
+            })
+            .collect()
+    };
+    let mut d = MeshData::default();
+    for w in m.parts.iter().flat_map(|p| p.windows(2)) {
+        let (low, high) = (ring(&w[0]), ring(&w[1]));
+        for i in 0..low.len() {
+            let j = (i + 1) % low.len();
+            for t in [[low[i], low[j], high[j]], [low[i], high[j], high[i]]] {
+                // Une section de taille nulle (pointe) donne un triangle vide : on le saute.
+                let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                if n.length_squared() > 1e-8 {
+                    d.push_triangle(t.map(Into::into), n.normalize().into());
+                }
+            }
+        }
+    }
+    d
+}
+
+/// Monuments du profil. Ceux de la zone jouable arrêtent joueur et voitures.
+fn spawn_monuments(
+    commands: &mut Commands,
+    play: &Rect,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    for m in &crate::city::profile().monuments {
+        let [r, g, b] = m.color;
+        let mut monument = commands.spawn((
+            Name::new(m.name.clone()),
+            Mesh3d(meshes.add(super::to_mesh(monument_mesh(m)))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgb(r, g, b),
+                perceptual_roughness: 0.9,
+                cull_mode: None,
+                fog_enabled: false,
+                ..default()
+            })),
+            Transform::from_xyz(m.at[0], 0.0, m.at[1]),
+            NoFrustumCulling,
+        ));
+        if play.contains(m.at) {
+            let half = m.parts.iter().flatten().map(|s| s[3]).fold(0.0, f32::max);
+            monument.insert((
+                RigidBody::Static,
+                Collider::cylinder(half, MONUMENT_COLLIDER_H),
+                CollisionLayers::new(
+                    GameLayer::Building,
+                    [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
+                ),
+            ));
+        }
+    }
+}
+
 /// Point de route le plus proche de `p` (sommets des routes : assez précis pour une façade).
 fn nearest_road_vertex(map: &MapFile, p: [f32; 2]) -> Option<[f32; 2]> {
     map.roads
@@ -142,7 +213,9 @@ pub(super) fn spawn_landmarks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    if let Some(d) = church_mesh(&map) {
+    spawn_monuments(&mut commands, &map.play_bbox, &mut meshes, &mut materials);
+    let church = crate::city::profile().church_spire.as_deref();
+    if let Some(d) = church.and_then(|name| church_mesh(&map, name)) {
         commands.spawn((
             Name::new("Church spire"),
             Mesh3d(meshes.add(super::to_mesh(d))),
@@ -156,8 +229,8 @@ pub(super) fn spawn_landmarks(
             // Projection infinie : seul le tri par `far` (230 m) la cacherait depuis la place.
             NoFrustumCulling,
         ));
-    } else {
-        warn!("repère : église « {CHURCH_NAME} » ou clocher introuvable");
+    } else if let Some(name) = church {
+        warn!("repère : église « {name} » ou clocher introuvable");
     }
 
     let station =
@@ -166,7 +239,7 @@ pub(super) fn spawn_landmarks(
         let road = nearest_road_vertex(&map, ring_centroid(&b.outer))?;
         Some((b, facade_facing(&b.outer, road)?))
     }) else {
-        warn!("repère : façade de la gare introuvable, pas d'horloge");
+        info!("repère : pas de façade de gare, donc pas d'horloge");
         return;
     };
     let normal = Vec3::new(n[0], 0.0, n[1]);
@@ -220,16 +293,54 @@ mod tests {
         assert!((n[0] - 1.0).abs() < 1e-6 && n[1].abs() < 1e-6);
     }
 
+    /// Chaque ville qui nomme une église dans son profil a son clocher, sa mairie et sa gare.
     #[test]
     fn real_map_landmarks_are_found() {
-        let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
-        let map: MapFile = serde_json::from_str(&text).expect("map lisible");
-        assert_eq!(stone_buildings(&map).len(), 2, "hôtel de ville et gare");
-        let d = church_mesh(&map).expect("clocher");
-        let top = d.positions.iter().map(|p| p[1]).fold(0.0, f32::max);
-        assert_eq!(top, SPIRE_TOP);
-        // Le clocher (24,9 m + toit) dépasse nettement les toits voisins.
-        let base = d.positions.iter().map(|p| p[1]).filter(|&y| y < SPIRE_TOP);
-        assert!(base.fold(0.0, f32::max) > 24.0);
+        let root = mapgen::city::repo_root();
+        let mut spires = 0;
+        for file in std::fs::read_dir(root.join("assets/cities")).expect("assets/cities") {
+            let path = file.expect("fichier").path();
+            let id = path.file_stem().and_then(|s| s.to_str()).expect("nom");
+            let city = mapgen::city::load_from_repo(id).expect("profil");
+            let Some(church) = city.church_spire.as_deref() else {
+                continue;
+            };
+            let text = std::fs::read_to_string(root.join(city.map_path())).expect("map générée");
+            let map: MapFile = serde_json::from_str(&text).expect("map lisible");
+            assert_eq!(stone_buildings(&map).len(), 2, "hôtel de ville et gare");
+            let d = church_mesh(&map, church).expect("clocher");
+            let top = d.positions.iter().map(|p| p[1]).fold(0.0, f32::max);
+            assert_eq!(top, SPIRE_TOP);
+            // Le clocher dépasse nettement les toits voisins.
+            let base = d.positions.iter().map(|p| p[1]).filter(|&y| y < SPIRE_TOP);
+            assert!(base.fold(0.0, f32::max) > 24.0);
+            spires += 1;
+        }
+        assert!(spires > 0, "au moins une ville a une flèche");
+    }
+
+    #[test]
+    fn monument_is_a_pillar_with_outward_walls_and_a_pointed_top() {
+        let m = Monument {
+            name: "Obélisque".into(),
+            at: [50.0, 60.0],
+            yaw_deg: 0.0,
+            color: [1.0; 3],
+            sides: 4,
+            parts: vec![vec![
+                [0.0, 0.0, 0.0, 2.0],
+                [0.0, 9.0, 0.0, 1.0],
+                [0.0, 10.0, 0.0, 0.0],
+            ]],
+        };
+        let d = monument_mesh(&m);
+        // 4 côtés de 2 triangles, puis 4 faces de pointe.
+        assert_eq!(d.triangle_count(), 12);
+        let max = |k: usize| d.positions.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
+        assert!((max(0) - 2.0).abs() < 1e-4, "largeur {}", max(0));
+        assert_eq!(max(1), 10.0);
+        for (p, n) in d.positions.iter().zip(&d.normals) {
+            assert!(p[0] * n[0] + p[2] * n[2] > -1e-3, "normale rentrante {p:?}");
+        }
     }
 }

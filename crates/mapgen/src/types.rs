@@ -1,4 +1,4 @@
-//! Structures du fichier `assets/map/libourne.json`, partagées avec le jeu.
+//! Structures du fichier `assets/map/<ville>.json`, partagées avec le jeu.
 //!
 //! Coordonnées en mètres `[x, z]` : X vers l'est, Z vers le sud (voir `projection`).
 

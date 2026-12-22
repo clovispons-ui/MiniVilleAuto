@@ -1094,3 +1094,40 @@ Prompt P80 — livraison 3.0. Périmètre : src/map/quality.rs, src/hud/bench.rs
 5. Version 3.0.0, archive testée dans un dossier vierge, bilan dans PROGRESS.md par rapport à PLAN3.md.
 Acceptation : en qualité Haute, la résolution dynamique garde au moins 30 fps ; l'archive se lance sur une machine propre. Détails : PLAN3.md § P80.
 ```
+
+---
+
+# Paris (P81 à P83)
+
+Demande de l'humain du 22/12/2026 : la carte passe à Paris, sans question. Zone choisie : Concorde, Madeleine, Opéra, place Vendôme, Tuileries, avec la Seine comme bord sud.
+
+## M17 — Paris
+
+### P81 — Données et carte de Paris
+
+```text
+Prompt P81 — données de Paris. Périmètre : tools/fetch_data.sh, crates/mapgen/, assets/cities/paris.json, data/raw/paris/, assets/map/paris.json.
+1. fetch_data.sh écrit dans le raw_dir du profil : les données de Libourne restent en place. La requête Overpass demande tout ce que lit osm.rs (commerces, arbres, bancs, feux, espaces verts).
+2. mapgen ignore ce qui est sous la rue (tunnels, parkings, couloirs de métro) et les passages sous immeuble.
+Acceptation : mapgen --city=paris réussit ; le graphe routier est relié à plus de 95 %.
+```
+
+### P82 — Paris devient la ville par défaut
+
+```text
+Prompt P82 — Paris jouable. Périmètre : assets/cities/, assets/missions/paris/, src/mission/script.rs, src/session/save.rs, src/city.rs, mapgen/src/city.rs.
+1. Profil complet : planques, commerces, circuit, banc, travellings du titre, enseignes inventées.
+2. Six missions réécrites pour Paris, lues au lancement depuis missions_dir.
+3. Une sauvegarde et des records par ville ; la partie de Libourne n'est jamais touchée.
+Acceptation : tous les tests passent sur la carte de Paris ; --city=libourne marche toujours.
+```
+
+### P83 — Paris reconnaissable
+
+```text
+Prompt P83 — l'allure de Paris. Périmètre : src/map/, assets/cities/, docs/.
+1. Toits en zinc et ardoise, balcons, volets clairs, relief de l'horizon (Montmartre).
+2. Monuments décrits dans le profil : obélisque, colonne Vendôme, tour Eiffel au loin.
+3. Banc complet, captures relues, documentation à jour.
+Acceptation : on reconnaît Paris sur les captures ; mesures notées dans PROGRESS.md.
+```
