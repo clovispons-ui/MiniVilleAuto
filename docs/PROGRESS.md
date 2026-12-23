@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 23/12/2026 (hors plan : Champs-Élysées, Arc de Triomphe, tour Eiffel, étage de l'aérogare).
+Dernière mise à jour : 23/12/2026 (hors plan : étoiles et police refaites façon GTA).
 
 ## Prompts
 
@@ -2693,3 +2693,44 @@ Demande de l'humain : des bateaux qu'on peut conduire sur la Seine, puis tout me
 - La police ne suit pas sur l'eau : elle attend sur les quais. Le vol d'un bateau ne déclenche pas d'alarme.
 - Pas de pontons ni d'escaliers de quai : on saute du quai au pont, et inversement.
 - Le pilote ne s'incline pas avec la coque (il est attaché au corps, qui reste à plat).
+
+## Hors plan — étoiles et police façon GTA (23/12/2026)
+
+Demande de l'humain : « avec une étoile pour un vol, si la police arrive derrière moi, je finis toujours par perdre : les étoiles montent et je ne peux pas lui échapper ». Revoir les étoiles et la police pour qu'elles ressemblent à GTA VI, puis merger et pousser.
+
+### Causes trouvées
+- Une étoile de plus toutes les 100 s passées en vue de la police (1 point par seconde), même sans nouveau crime : une poursuite à 1 étoile finissait toujours à 3 étoiles, donc avec des tirs, des percussions et des barrages.
+- À 1 étoile, une voiture venait rouler à la hauteur du joueur. Le moindre écart de volant vers elle comptait comme une « collision avec la police » (+56 points).
+- La police connaissait toujours la position exacte du joueur : les voitures roulaient droit sur lui par le graphe, même caché. La zone de recherche n'était qu'un dessin.
+- Vue à 360° sur 60 m : impossible de passer dans le dos d'une police.
+
+### Fait
+- **Étoiles** (`police/rules.rs`, testées) : elles ne montent plus qu'avec de nouveaux crimes. Les points d'un crime s'effacent (1 par seconde en vue, 3 caché). Barème : vol avec alarme ou témoin 1 étoile ; car-jacking, piéton renversé, coup de feu, meurtre 1 étoile (meurtre sous les yeux de la police : 2) ; agent frappé 1 étoile, puis 2 si on continue ; agent tué 2 étoiles, 3 au deuxième. Toujours au moins 12 s entre deux étoiles.
+- **Semer la police, comme dans GTA** : caché, le joueur perd **toutes** ses étoiles d'un coup au bout de 15, 22, 32, 45 ou 60 s (1 à 5 étoiles). Hors de la zone de recherche, ce temps passe trois fois plus vite. Être revu remet le compte à zéro. Changer de véhicule (ou en descendre) hors de vue, après les 3 premières secondes, offre 35 % du temps, une fois par recherche.
+- **Ce que sait la police** (`police/mod.rs`, `SearchZone`) : une voiture voit devant elle (cône de ±65°, 60 m), un agent là où il regarde, et tous voient à 15 m autour d'eux. Ce qu'une police voit, toutes le savent (radio). Perdu de vue, elle le suit encore 1,5 s (il vient de tourner au coin), puis ne connaît plus que sa dernière position.
+- **Zone de recherche** : cercle de rayon fixe (80, 110, 150, 200, 260 m selon les étoiles) autour de la dernière position connue. Un crime signalé sans police sur place (alarme, témoin) la centre sur le lieu du crime.
+- **Fouille** : caché, chaque voiture va d'abord à la dernière position connue, puis à des carrefours tirés au hasard dans la zone, à 60 % de sa vitesse. Les renforts apparaissent dans la zone, loin du joueur et hors de sa vue. Les agents à pied vont au dernier point vu, regardent autour d'eux, puis regagnent leur voiture au bout de 15 s (25 avant). L'hélicoptère tourne au-dessus du dernier point vu, sur une orbite de 55 m. Ni tir depuis les voitures, ni tireur d'hélicoptère, ni nouveau barrage, ni descente de voiture tant que la police ne sait pas où est le joueur.
+- **Poursuite** : à 1 étoile, les voitures suivent en file (sirène, sans encadrer) ; à 2, une seule vient à sa hauteur ; percussion à partir de 3 étoiles, comme avant. Choc avec la police compté seulement si le joueur fonce dessus à plus de 8 m/s (29 km/h ; 6 m/s avant), 25 points au lieu de 40. Sortir le joueur d'une voiture arrêtée prend 3 s pour un agent seul (2,4 s avant).
+- **Riposte** (renforts plus lents, moins de voitures à 3 étoiles et plus) :
+
+| Étoiles | Voitures | Une de plus toutes les | Agents à pied | Tireurs | Barrages | Hélicoptère |
+|---|---|---|---|---|---|---|
+| 1 | 2 | 9 s | 4 | 1 si le joueur est armé | 0 | non |
+| 2 | 3 | 6,5 s | 6 | 2 si le joueur est armé | 0 | non |
+| 3 | 4 | 4,5 s | 8 | 3 | 1 | non |
+| 4 | 6 | 3 s | 10 | 4 | 2 | oui |
+| 5 | 8 | 2 s | 12 (élite) | 5 | 2 | oui |
+
+- **HUD** (`hud/stars.rs`) : étoiles blanches quand la police voit le joueur, rouges quand il est caché dans la zone (elles clignotent passé 70 % de la recherche), blanches clignotantes une fois sorti de la zone, de plus en plus vite vers la fin.
+- **Se rendre** : les mains ne se lèvent que si la police sait où est le joueur.
+- Scénarios : la ligne `SCENARIO` dit si la police voit le joueur ou le cherche (avec l'avancement).
+
+### Réglages (en haut de `police/rules.rs` et `police/mod.rs`)
+`EVADE_SECS`, `OUTSIDE_RATE` (3), `SEARCH_RADIUS`, `TRACK_GRACE` (1,5 s), `SWAP_BONUS` (35 %), `NEAR_SIGHT` (15 m), `SIGHT_HALF_ANGLE_DEG` (65°), `SEARCH_SPEED` (60 %), `HEAT_COOL_SEEN` (1/s), `RAM_MIN_SPEED` (8 m/s), `SEARCH_REACHED` (14 m), `SWAP_SETTLE` (3 s).
+
+### Limites
+- GTA VI est plus récent que les connaissances de l'assistant : le modèle suit GTA V et ce que la presse décrit de GTA VI (zone de recherche, étoiles rouges, changer de véhicule). Les détails exacts de GTA VI ne sont pas vérifiés. Pas de profil du joueur (visage, vêtements), pas de traces de crime qui restent sur place, pas de 6e étoile.
+- Rien n'a été joué à la main : le dosage (temps d'évasion, rayon des zones) est à juger sur l'Iris Xe.
+- Les agents fouillent seulement le dernier point vu, pas toute la zone.
+- Une voiture garée par la police (agents descendus) reste sur place pendant que ses agents fouillent à pied.
+

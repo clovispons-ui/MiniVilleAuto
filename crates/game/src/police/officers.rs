@@ -4,7 +4,9 @@
 //! d'une voiture arrêtée, ils l'en sortent. S'il repart, ils remontent dans la leur.
 //!
 //! Un agent qui perd le joueur de vue suit ses traces (`Trail`) : il contourne donc les
-//! immeubles par où le joueur est passé, sans jamais traverser un mur.
+//! immeubles par où le joueur est passé, sans jamais traverser un mur. Les traces ne sont notées
+//! que tant que la police le voit : caché, les agents vont à sa dernière position connue et
+//! regardent autour d'eux, puis regagnent leur voiture.
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -39,7 +41,7 @@ const STROLL_SPEED: f32 = 1.6;
 const LEFT_BEHIND: f32 = 30.0;
 const HOME_REACH: f32 = 90.0;
 /// Sans ligne de vue pendant ce temps (s), ou au-delà de cette distance (m), il abandonne.
-const LOST_SECS: f32 = 25.0;
+const LOST_SECS: f32 = 15.0;
 const DESPAWN_DIST: f32 = 150.0;
 /// Un agent à terre disparaît au bout de ce temps (s), une fois hors de vue.
 const CORPSE_SECS: f32 = 15.0;
@@ -59,6 +61,8 @@ const MUZZLE_FWD: f32 = 0.65;
 const PERSONAL_SPACE: f32 = 1.0;
 const GOAL_EVERY: f32 = 0.25;
 const TURN_RATE: f32 = 10.0;
+/// Arrivé à la dernière position connue, l'agent tourne sur lui-même pour regarder (rad/s).
+const LOOK_AROUND_RATE: f32 = 1.2;
 /// Demi-dimensions (m) d'une voiture, pour la contourner ou se tenir à sa portière.
 pub(super) const CAR_HALF: [f32; 2] = [0.95, 2.3];
 /// Longueur (m) testée devant l'agent pour contourner une voiture.
@@ -235,10 +239,10 @@ pub(crate) fn bench_squad(commands: &mut Commands, people: &mut RigFactory, at: 
     }
 }
 
-/// Note les traces du joueur tant qu'il est à pied.
+/// Note les traces du joueur tant que la police sait où il est.
 pub(super) fn follow_tracks(here: Situation, mut trail: ResMut<Trail>) {
     let target = here.target();
-    if here.inside.0.is_none() {
+    if here.inside.0.is_none() && here.zone.known {
         trail.push(xz(target.pos));
     }
 }
@@ -263,7 +267,7 @@ pub(super) fn dismount(
     officers: Query<&Officer>,
 ) {
     let stars = here.wanted.stars;
-    if stars == 0 || here.over() || here.inside.0.is_some() {
+    if stars == 0 || here.over() || here.inside.0.is_some() || !here.zone.known {
         return;
     }
     let target = here.target();
@@ -449,9 +453,11 @@ pub(super) fn officer_ai(
     let stars = here.wanted.stars;
     let plan = response(stars);
     let target = here.target();
-    let at = xz(target.pos);
+    // Caché, il est là où la police l'a vu en dernier.
+    let known = here.zone.known;
+    let at = here.believed();
     let speed = xz(target.velocity).length();
-    let hidden = here.inside.0.is_some();
+    let hidden = here.inside.0.is_some() || !known;
     let over = here.over();
     let stance = force(stars, custody.threat > 0.0);
     let car_stopped = target.in_car && speed < rules::CAR_STOPPED;
@@ -533,8 +539,9 @@ pub(super) fn officer_ai(
             continue;
         }
 
-        // Retour à la voiture : recherche finie, ou joueur reparti au volant.
-        let away = target.in_car && !car_stopped && dist > LEFT_BEHIND;
+        // Retour à la voiture : recherche finie, ou joueur reparti au volant sous ses yeux. Caché,
+        // les agents fouillent à pied jusqu'à `LOST_SECS`.
+        let away = known && target.in_car && !car_stopped && dist > LEFT_BEHIND;
         if stars == 0 || away || dist > DESPAWN_DIST || officer.lost > LOST_SECS {
             let home = officer.home.and_then(|h| {
                 let (home_tf, hp, brain) = homes.get_mut(h).ok()?;
@@ -596,7 +603,7 @@ pub(super) fn officer_ai(
         officer.goal_in -= dt;
         if officer.goal_in <= 0.0 {
             officer.goal_in = GOAL_EVERY;
-            let aim = if target.in_car {
+            let aim = if known && target.in_car {
                 // La portière la plus proche de lui.
                 let side = car_fwd.perp() * (CAR_HALF[0] + 0.5);
                 let near = if (pos - at).dot(side) >= 0.0 {
@@ -640,8 +647,17 @@ pub(super) fn officer_ai(
                 pace = RUN_SPEED * officer.pace;
             }
         } else if !officer.sees || dist > hold + 3.0 {
-            wish = route;
-            pace = RUN_SPEED * 0.85 * officer.pace;
+            if known {
+                wish = route;
+                pace = RUN_SPEED * 0.85 * officer.pace;
+            } else {
+                // Il va voir là où on l'a perdu, et s'y arrête.
+                reach = officer.goal.distance(pos) - 1.5;
+                if reach > 0.0 {
+                    wish = route;
+                    pace = RUN_SPEED * 0.85 * officer.pace;
+                }
+            }
         } else if stance == Force::Gun || helpless {
             // En joue : il tourne autour du joueur et recule s'il est trop près.
             let around = to.perp() * officer.side;
@@ -677,14 +693,18 @@ pub(super) fn officer_ai(
         }
         // Deux corps ne se traversent pas.
         let gap = xz(tf.translation) - at;
-        if !target.in_car && gap.length() < BODY_GAP {
+        if known && !target.in_car && gap.length() < BODY_GAP {
             let next = at + gap.normalize_or(-to) * BODY_GAP;
             if walks.is_none_or(|w| w.clear_step(xz(tf.translation), next)) {
                 tf.translation.x = next.x;
                 tf.translation.z = next.y;
             }
         }
-        if !running {
+        if !running && !known && pace <= 0.0 {
+            // Sur place, le joueur introuvable : il regarde autour de lui.
+            officer.yaw += LOOK_AROUND_RATE * officer.side * dt;
+            tf.rotation = facing(officer.yaw);
+        } else if !running {
             officer.yaw = ease_angle(officer.yaw, yaw_to(to), TURN_RATE, dt);
             tf.rotation = facing(officer.yaw);
         }
@@ -692,7 +712,7 @@ pub(super) fn officer_ai(
         // Violences : plaquage, pistolet électrique, matraque, tir.
         let chest_of = target.pos + Vec3::Y * 0.3;
         let muzzle = tf.translation + Vec3::Y * MUZZLE_UP + Vec3::new(to.x, 0.0, to.y) * MUZZLE_FWD;
-        let fleeing = !target.in_car && speed > TACKLE_SPEED;
+        let fleeing = known && !target.in_car && speed > TACKLE_SPEED;
         if stance != Force::Cuff
             && fleeing
             && dist < TACKLE_DIST

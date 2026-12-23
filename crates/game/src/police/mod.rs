@@ -1,7 +1,10 @@
 //! Police : niveau de recherche (`rules`), ligne de vue, collision avec la police,
 //! apparition et poursuite (`ai`), agents à pied (`officers`), arrestation (`custody`), tirs
-//! (`fire`), barrages, hélicoptère et déblocage de l'IA. Avec la feature `dev`, F4 pose une voiture de police immobile
-//! devant le joueur et F2 dessine le chemin de chaque police.
+//! (`fire`), barrages, hélicoptère et déblocage de l'IA. Avec la feature `dev`, F4 pose une
+//! voiture de police immobile devant le joueur et F2 dessine le chemin de chaque police.
+//!
+//! La police ne sait où est le joueur que si l'une d'elles le voit (`SearchZone::known`), comme
+//! dans GTA. Sinon elle fouille la zone de recherche autour de sa dernière position connue.
 
 pub mod ai;
 mod air;
@@ -40,7 +43,7 @@ const EYE_HEIGHT: f32 = 1.0;
 const RAM_COOLDOWN: f32 = 4.0;
 /// Le joueur n'est fautif d'un choc que s'il fonce vers la police à plus de cette vitesse (m/s) :
 /// se frotter à elle dans une rue étroite n'est pas une attaque.
-const RAM_MIN_SPEED: f32 = 6.0;
+const RAM_MIN_SPEED: f32 = 8.0;
 
 /// Apparition : distance au joueur (m), angle minimal avec la vue de la caméra, délai entre deux
 /// apparitions (dans `rules::Response`), écart minimal avec une autre police (m), distance aux
@@ -72,6 +75,13 @@ const DRIVE_BY_DELAY: f32 = 1.7;
 const DRIVE_BY_CARS: usize = 3;
 /// Une voiture abandonnée ou détruite disparaît au-delà de cette distance (m), hors de vue.
 const WRECK_DIST: f32 = 70.0;
+/// Fouille : une voiture qui arrive à moins de cette distance (m) de son point en choisit un autre.
+const SEARCH_REACHED: f32 = 14.0;
+/// Les premières secondes de recherche, la police sait encore dans quoi roule le joueur : changer
+/// de véhicule trop tôt ne la trompe pas (s).
+const SWAP_SETTLE: f32 = 3.0;
+/// Hors du champ de la caméra, ou au-delà de cette distance (m) : une police peut y apparaître.
+const SPAWN_UNSEEN_DIST: f32 = 250.0;
 
 /// Une police bloquée depuis plus de `TELEPORT_AFTER` (s) et hors de vue saute plus loin sur
 /// son chemin.
@@ -100,7 +110,6 @@ impl Plugin for PolicePlugin {
             .init_resource::<Arrest>()
             .init_resource::<custody::Custody>()
             .init_resource::<SearchZone>()
-            .init_resource::<WantedDecay>()
             .add_systems(OnEnter(AppState::Playing), start_fresh)
             .add_systems(
                 Update,
@@ -155,6 +164,8 @@ pub struct PoliceAi {
     out: u8,
     /// Temps avant que le passager puisse tirer (s).
     shot_in: f32,
+    /// Point de la zone de recherche qu'elle fouille quand plus personne ne voit le joueur.
+    search: Option<Vec2>,
 }
 
 impl Default for PoliceAi {
@@ -166,6 +177,7 @@ impl Default for PoliceAi {
             aboard: rules::OFFICERS_PER_CAR as u8,
             out: 0,
             shot_in: 1.0,
+            search: None,
         }
     }
 }
@@ -177,22 +189,41 @@ impl PoliceAi {
     }
 }
 
-#[derive(Resource, Debug, Default)]
-struct WantedDecay(rules::DecayPhase);
-
 /// Arrestation en cours : temps restant (s) avant la réapparition, pendant le fondu au noir.
 /// Le HUD le lit pour assombrir l'écran.
 #[derive(Resource, Debug, Default)]
 pub struct Arrest(pub Option<f32>);
 
-/// Zone de recherche (P44), pour la minimap : tant qu'aucune police ne voit le joueur, un cercle
-/// autour de sa dernière position connue, qui grandit avec le temps passé caché.
+/// Ce que la police sait du joueur, et la zone de recherche (minimap, HUD) : tant qu'aucune
+/// police ne le voit, un cercle de rayon fixe (`rules::search_radius`) autour de sa dernière
+/// position connue. C'est là que la police le cherche.
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct SearchZone {
-    /// Dernière position où une police l'a vu.
+    /// Dernière position connue : là où une police l'a vu, ou le lieu d'un crime signalé.
     last_seen: Option<Vec2>,
+    /// Temps (s) pendant lequel la police suit encore le joueur qu'elle vient de perdre de vue.
+    track: f32,
+    /// La police sait où il est : en vue, ou perdu de vue depuis moins de `rules::TRACK_GRACE`.
+    pub known: bool,
+    /// Caché et sorti de la zone : la recherche avance trois fois plus vite.
+    pub outside: bool,
+    /// Part de la recherche écoulée, de 0 à 1 (le HUD clignote plus vite à la fin).
+    pub progress: f32,
+    /// Véhicule où la police l'a vu en dernier (`None` : à pied), et bonus de changement déjà donné.
+    seen_in: Option<Entity>,
+    swapped: bool,
     /// Centre (`[x, z]`) et rayon (m) à dessiner, `None` s'il est en vue ou sans recherche.
     pub zone: Option<([f32; 2], f32)>,
+}
+
+impl SearchZone {
+    /// Où la police croit le joueur : sa position réelle si elle la connaît, sinon la dernière vue.
+    pub(crate) fn believed(&self, actual: Vec2) -> Vec2 {
+        match self.last_seen {
+            Some(p) if !self.known => p,
+            _ => actual,
+        }
+    }
 }
 
 /// Ce que lit la police sur une voiture conduite : conducteur, position, vitesse.
@@ -230,6 +261,7 @@ struct Situation<'w, 's> {
     wanted: Res<'w, WantedLevel>,
     inside: Res<'w, Inside>,
     cinematic: Res<'w, LifeCinematic>,
+    zone: Res<'w, SearchZone>,
     player: Single<'w, 's, (Entity, &'static Transform, &'static LinearVelocity), With<Player>>,
     driven: Query<'w, 's, DrivenCar>,
 }
@@ -260,6 +292,11 @@ impl Situation<'_, '_> {
             .normalize_or(Vec2::NEG_Y)
     }
 
+    /// Où la police croit le joueur (plan XZ) : sa vraie position, ou la dernière connue.
+    fn believed(&self) -> Vec2 {
+        self.zone.believed(xz(self.target().pos))
+    }
+
     /// Le joueur est mort ou menotté : la scène se termine.
     fn over(&self) -> bool {
         self.cinematic.0.outcome().is_some()
@@ -271,10 +308,8 @@ fn start_fresh(
     mut arrest: ResMut<Arrest>,
     mut custody: ResMut<custody::Custody>,
     mut zone: ResMut<SearchZone>,
-    mut decay: ResMut<WantedDecay>,
     mut trail: ResMut<officers::Trail>,
 ) {
-    *decay = WantedDecay::default();
     *trail = officers::Trail::default();
     *arrest = Arrest::default();
     *custody = custody::Custody::default();
@@ -366,15 +401,33 @@ fn ram_police(
     before.extend(driven_vel.iter().map(|(e, v)| (e, xz(v.0))));
 }
 
-/// Applique les crimes de l'image au niveau de recherche. Témoin : une police qui voit le lieu.
-/// Une rafale de crimes du même type ne compte qu'une fois (`rules::crime_cooldown`).
+/// Une police voit-elle `to` : dans son champ de vue (`rules::in_view`) et sans mur entre les
+/// deux ? Une voiture regarde devant elle ; un agent (`on_foot`), là où il est tourné.
+fn spots(spatial: &SpatialQuery, eye: &Transform, on_foot: bool, to: Vec3) -> bool {
+    let facing = if on_foot {
+        eye.rotation * Vec3::Z // le modèle d'un personnage regarde vers +Z
+    } else {
+        *eye.forward()
+    };
+    rules::in_view(
+        xz(eye.translation).into(),
+        xz(facing).into(),
+        xz(to).into(),
+        SIGHT_RANGE,
+    ) && line_clear(spatial, eye.translation, to)
+}
+
+/// Applique les crimes de l'image au niveau de recherche. Témoin : une police qui voit le lieu
+/// (tout autour d'elle : elle entend aussi). Un crime signalé sans police sur place recentre la
+/// recherche sur son lieu. Une rafale de crimes du même type ne compte qu'une fois
+/// (`rules::crime_cooldown`).
 fn on_crimes(
     time: Res<Time>,
     mut crimes: MessageReader<CrimeCommitted>,
     cops: Query<&Transform, Or<(With<Police>, With<officers::Officer>)>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
-    mut decay: ResMut<WantedDecay>,
+    mut zone: ResMut<SearchZone>,
     mut recent: Local<Vec<(CrimeKind, f32)>>,
 ) {
     let now = time.elapsed_secs();
@@ -390,8 +443,13 @@ fn on_crimes(
         ) || cops.iter().any(|t| sees(&spatial, t.translation, c.pos));
         let before = *wanted;
         *wanted = rules::apply_crime(*wanted, c.kind, c.alarm, police_saw);
-        if wanted.stars > before.stars {
-            decay.0 = rules::DecayPhase::default();
+        let reported = rules::reported(c.kind, c.alarm, police_saw);
+        if wanted.stars > 0 && (reported || wanted.stars > before.stars) {
+            zone.last_seen = Some(xz(c.pos));
+            if police_saw {
+                // Sur place : elle suit le joueur depuis le lieu du crime.
+                zone.track = rules::TRACK_GRACE;
+            }
         }
         info!(
             "{:?} (alarme {}, vu par la police {police_saw}) : recherche {} → {}, {:.0} points",
@@ -400,43 +458,72 @@ fn on_crimes(
     }
 }
 
-/// Fait vivre le niveau : monte en vue d'une police, redescend hors de vue.
+/// Fait vivre le niveau : une police qui voit le joueur (champ de vue, ou hélicoptère proche) le
+/// signale à toutes les autres ; caché, la recherche avance, plus vite hors de la zone, et prend
+/// toutes les étoiles d'un coup à la fin. Changer de véhicule hors de vue l'abrège.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn update_wanted(
     time: Res<Time>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
+    rides: Query<(Entity, &DrivenBy)>,
     inside: Res<Inside>,
-    cops: Query<&Transform, Or<(With<Police>, With<officers::Officer>)>>,
+    cops: Query<(&Transform, Has<officers::Officer>), Or<(With<Police>, With<officers::Officer>)>>,
     helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
-    mut decay: ResMut<WantedDecay>,
     mut zone: ResMut<SearchZone>,
 ) {
+    let dt = time.delta_secs();
     if wanted.stars == 0 {
         // Sans étoile, seuls les points des petits délits s'effacent peu à peu.
-        let calmer = rules::tick(*wanted, time.delta_secs(), false, &mut decay.0);
+        let calmer = rules::tick(*wanted, dt, false, false);
         wanted.set_if_neq(calmer);
         *zone = SearchZone::default();
         return;
     }
     let (target, _) = target_state(*player, &cars, &inside);
+    let at = xz(target);
+    let vehicle = rides.iter().find(|(_, d)| d.0 == player.0).map(|(e, _)| e);
     // L'hélicoptère voit à travers les bâtiments, mais pas loin.
-    let seen = inside.0.is_none()
-        && (cops.iter().any(|t| sees(&spatial, t.translation, target))
+    let spotted = inside.0.is_none()
+        && (cops
+            .iter()
+            .any(|(t, on_foot)| spots(&spatial, t, on_foot, target))
             || helis
                 .iter()
-                .any(|t| xz(t.translation).distance(xz(target)) <= air::SIGHT));
-    let before = wanted.stars;
-    *wanted = rules::tick(*wanted, time.delta_secs(), seen, &mut decay.0);
-    let last = *zone.last_seen.get_or_insert(xz(target));
-    if seen {
-        zone.last_seen = Some(xz(target));
-        zone.zone = None;
+                .any(|t| xz(t.translation).distance(at) <= air::SIGHT));
+    zone.track = if spotted {
+        rules::TRACK_GRACE
     } else {
-        zone.zone = Some((last.into(), rules::search_radius(wanted.seen_timer)));
+        (zone.track - dt).max(0.0)
+    };
+    let known = spotted || zone.track > 0.0;
+    if known || zone.last_seen.is_none() {
+        zone.last_seen = Some(at);
     }
+    if known || wanted.seen_timer < SWAP_SETTLE {
+        zone.seen_in = vehicle;
+        zone.swapped = false;
+    } else if !zone.swapped && vehicle != zone.seen_in {
+        // Elle cherche la voiture qu'elle a vue, pas celle-ci (ou un piéton).
+        zone.swapped = true;
+        wanted.seen_timer += rules::swap_bonus(wanted.stars);
+        info!("recherche : le joueur a changé de véhicule hors de vue");
+    }
+    let center = zone.last_seen.unwrap_or(at);
+    let radius = rules::search_radius(wanted.stars);
+    zone.outside = !known && center.distance(at) > radius;
+    let before = wanted.stars;
+    *wanted = rules::tick(*wanted, dt, known, zone.outside);
+    if wanted.stars == 0 {
+        *zone = SearchZone::default();
+        info!("recherche : {before} → 0, police semée");
+        return;
+    }
+    zone.known = known;
+    zone.progress = rules::evade_progress(*wanted);
+    zone.zone = (!known).then_some((center.into(), radius));
     if wanted.stars != before {
         info!("recherche : {before} → {}", wanted.stars);
     }
@@ -471,7 +558,8 @@ fn police_physics() -> impl Bundle {
 }
 
 /// Envoie des voitures jusqu'au nombre voulu à ce niveau (`rules::response`), une à la fois, sur
-/// un nœud du graphe hors de vue et relié à celui du joueur.
+/// un nœud du graphe hors de vue et relié à celui où la police croit le joueur. S'il est caché,
+/// les renforts arrivent dans la zone de recherche, pas sur lui.
 #[allow(clippy::too_many_arguments)]
 fn spawn_police(
     mut commands: Commands,
@@ -486,6 +574,7 @@ fn spawn_police(
     inside: Res<Inside>,
     cam: Single<&Transform, With<Camera3d>>,
     cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
+    zone: Res<SearchZone>,
     mut wait: Local<f32>,
 ) {
     *wait -= time.delta_secs();
@@ -500,6 +589,7 @@ fn spawn_police(
     }
     *wait = plan.car_every;
     let target = xz(target_state(*player, &cars, &inside).0);
+    let believed = zone.believed(target);
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let nodes: Vec<Vec2> = graph.nodes.iter().map(|&p| Vec2::from(p)).collect();
     let usable = |i: &usize| {
@@ -510,19 +600,34 @@ fn spawn_police(
                 .all(|(t, ..)| xz(t.translation).distance(n) > SPAWN_CLEARANCE)
     };
     let behind = SPAWN_MIN_ANGLE_DEG.to_radians();
-    let mut candidates: Vec<usize> =
+    let mut candidates: Vec<usize> = if zone.known {
         ai::spawn_candidates(&nodes, target, view, SPAWN_RANGE, behind)
             .into_iter()
             .filter(usable)
-            .collect();
-    if candidates.is_empty() {
+            .collect()
+    } else {
+        let area = (believed, rules::search_radius(wanted.stars));
+        ai::search_spawn_candidates(
+            &nodes,
+            target,
+            view,
+            area,
+            SPAWN_RANGE.0,
+            behind,
+            SPAWN_UNSEEN_DIST,
+        )
+        .into_iter()
+        .filter(usable)
+        .collect()
+    };
+    if candidates.is_empty() && zone.known {
         // Dos au bord de la map : rien derrière la caméra, on accepte toutes les directions.
         candidates = ai::spawn_candidates(&nodes, target, view, SPAWN_RANGE, 0.0)
             .into_iter()
             .filter(usable)
             .collect();
     }
-    let Some(goal) = graph.nearest_node(target.into()) else {
+    let Some(goal) = graph.nearest_node(believed.into()) else {
         return;
     };
     // Tirage au hasard ; on écarte les nœuds d'une autre composante du graphe (jamais arrivés).
@@ -534,7 +639,7 @@ fn spawn_police(
             continue;
         }
         let pos = nodes[node as usize];
-        let dir = ai::spawn_heading(&graph, node, target).unwrap_or(target - pos);
+        let dir = ai::spawn_heading(&graph, node, believed).unwrap_or(believed - pos);
         // Quelques nœuds tombent dans une emprise de bâtiment (murs creux) : la police y
         // serait enfermée.
         let spot = ParkingSpot {
@@ -560,10 +665,15 @@ fn spawn_police(
             .id();
         fleet.attach(&mut commands, car, fleet::POLICE, 0);
         info!(
-            "police : apparition au nœud {node} ({:.0}, {:.0}), à {:.0} m",
+            "police : apparition au nœud {node} ({:.0}, {:.0}), à {:.0} m{}",
             pos.x,
             pos.y,
-            pos.distance(target)
+            pos.distance(target),
+            if zone.known {
+                ""
+            } else {
+                ", envoyée fouiller"
+            }
         );
         return;
     }
@@ -612,7 +722,9 @@ fn despawn_police(
 }
 
 /// Poursuite : chemin A* recalculé toutes les 1,5 s et suivi en visant 8 m devant ; de près et
-/// en vue, chaque voiture vise sa place autour du joueur (`rules::pursuit_slot`). Une voiture dont
+/// en vue, chaque voiture vise sa place autour du joueur (`rules::pursuit_slot`). Quand plus
+/// personne ne le voit, chaque voiture va à sa dernière position connue puis fouille des
+/// carrefours tirés au hasard dans la zone de recherche, sans se presser. Une voiture dont
 /// l'équipage est descendu ne bouge plus. L'IA ne remplit que `VehicleInput`.
 #[allow(clippy::too_many_arguments)]
 fn chase(
@@ -634,20 +746,26 @@ fn chase(
         &mut PoliceAi,
     )>,
     cinematic: Res<LifeCinematic>,
+    zone: Res<SearchZone>,
+    mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
     if wanted.stars == 0 {
         return;
     }
-    let (target3, vel) = target_state(*player, &cars, &inside);
-    let target = xz(target3);
+    let (actual, vel) = target_state(*player, &cars, &inside);
+    let known = zone.known;
+    // Caché : la police vise sa dernière position connue, immobile.
+    let target = zone.believed(xz(actual));
+    let target3 = Vec3::new(target.x, actual.y, target.y);
+    let vel = if known { vel } else { Vec3::ZERO };
     let driving = cars.iter().any(|(d, ..)| d.0 == player.0);
     // À pied ou arrêté au volant : on vient à lui sans l'écraser. Arrêté ou mort : on se fige.
-    let stopped = !driving || xz(vel).length() < rules::CAR_STOPPED;
+    let stopped = known && (!driving || xz(vel).length() < rules::CAR_STOPPED);
     let over = cinematic.0.outcome().is_some();
     let heading = xz(vel).normalize_or_zero();
+    let radius = rules::search_radius(wanted.stars);
     let mut slot = 0;
-    let goal = graph.nearest_node(target.into());
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let dt = time.delta_secs();
     for (cop, tf, lin, hp, mut input, mut brain) in &mut cops {
@@ -663,12 +781,36 @@ fn chase(
             };
             continue;
         }
+        // Où aller : sur le joueur, ou un point de la zone à fouiller.
+        let goal = if known {
+            brain.search = None;
+            target
+        } else {
+            let lost = brain.search.is_none_or(|g| {
+                pos.distance(g) < SEARCH_REACHED || g.distance(target) > radius + SEARCH_REACHED
+            });
+            if lost {
+                let first = brain.search.is_none() && pos.distance(target) > SEARCH_REACHED;
+                let next = if first {
+                    target // d'abord là où on l'a vu
+                } else {
+                    let pick = rng.next_f32();
+                    ai::search_point(&graph.nodes, target, radius, pos, SEARCH_REACHED, pick)
+                        .unwrap_or(target)
+                };
+                brain.search = Some(next);
+                // Bientôt, mais pas à chaque image si les points sont injoignables.
+                brain.repath_in = brain.repath_in.min(0.3);
+            }
+            brain.search.unwrap_or(target)
+        };
         brain.repath_in -= time.delta_secs();
         if brain.repath_in <= 0.0 {
             brain.repath_in = REPATH_SECS;
             let start = graph.nearest_node(pos.into());
+            let end = graph.nearest_node(goal.into());
             brain.path = start
-                .zip(goal)
+                .zip(end)
                 .and_then(|(a, b)| graph.astar(a, b))
                 .map_or_else(Vec::new, |n| {
                     graph
@@ -678,31 +820,42 @@ fn chase(
                         .collect()
                 });
             if !brain.path.is_empty() {
-                brain.path.push(target); // dernier point : le joueur lui-même
+                brain.path.push(goal); // dernier point : le joueur, ou le point fouillé
+            } else if !known {
+                brain.search = Some(pos); // injoignable : un autre point la prochaine fois
             }
         }
         // Le joueur bouge entre deux calculs : le dernier point le suit.
         if let Some(last) = brain.path.last_mut() {
-            *last = target;
+            *last = goal;
         }
         let fwd = xz(*tf.forward()).normalize_or(Vec2::NEG_Y);
         let speed = lin.0.dot(*tf.forward());
-        let direct = pos.distance(target) < DIRECT_RANGE && sees(&spatial, tf.translation, target3);
+        let direct =
+            known && pos.distance(target) < DIRECT_RANGE && sees(&spatial, tf.translation, target3);
         let (near, far) = if direct || brain.path.is_empty() {
-            let lead_secs = if wanted.stars >= 3 { LEAD_SECS } else { 0.1 };
-            let (ahead, side) = rules::pursuit_slot(wanted.stars, slot);
-            slot += 1;
-            let lead = target + xz(vel) * lead_secs + heading * ahead + heading.perp() * side;
-            (lead, lead)
+            let (lead, lead_secs) = if known {
+                let lead_secs = if wanted.stars >= 3 { LEAD_SECS } else { 0.1 };
+                let (ahead, side) = rules::pursuit_slot(wanted.stars, slot);
+                slot += 1;
+                (heading * ahead + heading.perp() * side, lead_secs)
+            } else {
+                (Vec2::ZERO, 0.0)
+            };
+            let aim = goal + xz(vel) * lead_secs + lead;
+            (aim, aim)
         } else {
             let ahead = BRAKE_LOOKAHEAD + speed.max(0.0);
             (
-                ai::aim_point(&brain.path, pos, AIM_AHEAD).unwrap_or(target),
-                ai::aim_point(&brain.path, pos, ahead).unwrap_or(target),
+                ai::aim_point(&brain.path, pos, AIM_AHEAD).unwrap_or(goal),
+                ai::aim_point(&brain.path, pos, ahead).unwrap_or(goal),
             )
         };
-        let speed_cap =
-            rules::chase_speed_cap(wanted.stars, pos.distance(target), tuning.max_speed);
+        let speed_cap = if known {
+            rules::chase_speed_cap(wanted.stars, pos.distance(target), tuning.max_speed)
+        } else {
+            tuning.max_speed * rules::SEARCH_SPEED
+        };
         let speed_cap = if stopped && direct {
             speed_cap.min(rules::approach_cap(pos.distance(target)))
         } else {
@@ -739,7 +892,7 @@ fn chase(
         let p = tf.translation;
         let off_screen =
             view.angle_to(xz(p - cam.translation)).abs() > VIEW_HALF_ANGLE_DEG.to_radians();
-        if !off_screen && line_clear(&spatial, target3, p) {
+        if !off_screen && line_clear(&spatial, actual, p) {
             continue; // le joueur la verrait sauter
         }
         // Premier point du chemin, devant elle, où la voiture tient sans rien toucher.
@@ -753,7 +906,7 @@ fn chase(
         .with_excluded_entities([cop]);
         let points = ai::teleport_points(&brain.path, pos, TELEPORT_MIN_DIST);
         let spot = points.iter().enumerate().find_map(|(i, &q)| {
-            let next = points.get(i + 1).copied().unwrap_or(target);
+            let next = points.get(i + 1).copied().unwrap_or(goal);
             let dir = (next - q).normalize_or(fwd);
             let at = Vec3::new(q.x, p.y, q.y);
             let look =
@@ -783,7 +936,8 @@ fn chase(
     }
 }
 
-/// À 3 étoiles et plus (ou contre un joueur armé), le passager d'une voiture proche tire.
+/// À 3 étoiles et plus (ou contre un joueur armé), le passager d'une voiture proche tire, si la
+/// police sait où est le joueur.
 #[allow(clippy::type_complexity)] // requête filtrée de Bevy
 fn drive_by(
     time: Res<Time>,
@@ -798,6 +952,7 @@ fn drive_by(
     if stars == 0
         || here.over()
         || here.inside.0.is_some()
+        || !here.zone.known
         || custody.helpless()
         || rules::force(stars, armed) != rules::Force::Gun
     {

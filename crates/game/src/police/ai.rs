@@ -176,6 +176,51 @@ pub fn spawn_candidates(
         .collect()
 }
 
+/// Nœuds où envoyer une police fouiller quand le joueur est caché : dans la zone de recherche
+/// (`center`, `radius`), à plus de `min_d` du joueur et hors de sa vue, c'est-à-dire derrière la
+/// caméra (plus de `min_angle` rad avec `view`) ou au-delà de `unseen_d`.
+pub fn search_spawn_candidates(
+    nodes: &[Vec2],
+    player: Vec2,
+    view: Vec2,
+    (center, radius): (Vec2, f32),
+    min_d: f32,
+    min_angle: f32,
+    unseen_d: f32,
+) -> Vec<usize> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            let to = **n - player;
+            n.distance(center) <= radius
+                && to.length() >= min_d
+                && (to.length() >= unseen_d || view.angle_to(to).abs() >= min_angle)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Un carrefour à fouiller : un nœud de la zone (`center`, `radius`) à plus de `min_d` de la
+/// voiture en `from`, choisi par `pick` (de 0 à 1, tiré au hasard). `None` si la zone est vide.
+pub fn search_point(
+    nodes: &[[f32; 2]],
+    center: Vec2,
+    radius: f32,
+    from: Vec2,
+    min_d: f32,
+    pick: f32,
+) -> Option<Vec2> {
+    let inside: Vec<Vec2> = nodes
+        .iter()
+        .map(|&p| Vec2::from(p))
+        .filter(|p| p.distance(center) <= radius && p.distance(from) > min_d)
+        .collect();
+    let k =
+        ((pick.clamp(0.0, 1.0) * inside.len() as f32) as usize).min(inside.len().checked_sub(1)?);
+    Some(inside[k])
+}
+
 /// Vrai si le joueur a provoqué le choc : il fonce vers la police (plus de `min_speed` m/s)
 /// plus vite qu'elle ne fonce vers lui. Une police qui percute le joueur n'est pas un crime.
 pub fn player_at_fault(
@@ -366,6 +411,40 @@ mod tests {
         assert_eq!(
             spawn_candidates(&nodes, Vec2::ZERO, view, range, 0.0),
             [0, 1, 4]
+        );
+    }
+
+    #[test]
+    fn reinforcements_go_to_the_search_zone_out_of_sight() {
+        let nodes = [
+            Vec2::new(0.0, 150.0),  // dans la zone, derrière le joueur : oui
+            Vec2::new(0.0, -150.0), // dans la zone, devant lui, à 150 m : non (il la verrait)
+            Vec2::new(0.0, 40.0),   // dans la zone mais trop près : non
+            Vec2::new(600.0, 0.0),  // hors de la zone : non
+            Vec2::new(0.0, -300.0), // dans la zone, devant mais très loin : oui
+        ];
+        let view = Vec2::new(0.0, -1.0);
+        let area = (Vec2::new(0.0, 0.0), 320.0);
+        let got = search_spawn_candidates(&nodes, Vec2::ZERO, view, area, 95.0, 1.5, 250.0);
+        assert_eq!(got, [0, 4]);
+    }
+
+    #[test]
+    fn search_points_stay_in_the_zone_and_move_on() {
+        let nodes = [[0.0, 0.0], [50.0, 0.0], [90.0, 0.0], [500.0, 0.0]];
+        let center = Vec2::ZERO;
+        for k in 0..10 {
+            let p = search_point(&nodes, center, 100.0, Vec2::ZERO, 10.0, k as f32 / 9.0)
+                .expect("zone non vide");
+            assert!(p.length() <= 100.0 && p.length() > 10.0, "{p}");
+        }
+        assert_eq!(
+            search_point(&nodes, center, 5.0, Vec2::ZERO, 10.0, 0.5),
+            None
+        );
+        assert_eq!(
+            search_point(&[], center, 100.0, Vec2::ZERO, 10.0, 0.5),
+            None
         );
     }
 

@@ -75,6 +75,7 @@ pub(super) fn watch_player(
     }
     let target = here.target();
     let calm = here.wanted.stars > 0
+        && here.zone.known
         && !target.in_car
         && equipped.0.is_none()
         && matches!(action.pose, Pose::Free | Pose::HandsUp)

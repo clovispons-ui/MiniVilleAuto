@@ -1,4 +1,5 @@
-//! Barrages (P44). À 3 étoiles ou plus, la police coupe la route devant le joueur : deux voitures
+//! Barrages (P44). À 3 étoiles ou plus, la police coupe la route devant le joueur (seulement si
+//! elle le voit : il faut connaître sa direction) : deux voitures
 //! en travers d'une rue qui mène à lui (un nœud du graphe devant sa direction, relié au sien par
 //! un chemin A*) et deux agents derrière. Un barrage est retiré quand il est trop loin ou quand la
 //! recherche s'arrête ; un autre est posé plus loin devant le joueur.
@@ -9,7 +10,7 @@ use mapgen::parking::{ParkingSpot, overlaps_building};
 
 use super::officers::{spawn_officer, unseen, yaw_to};
 use super::rules::response;
-use super::{DrivenCar, POLICE_SIZE, ai, target_state, xz};
+use super::{DrivenCar, POLICE_SIZE, SearchZone, ai, target_state, xz};
 use crate::core::{
     GameLayer, GameRng, GameSet, MapData, Player, Police, RoadGraph, VehicleHealth, WantedLevel,
 };
@@ -62,6 +63,7 @@ fn manage_roadblocks(
     cam: Single<&Transform, (With<Camera3d>, Without<Roadblock>)>,
     blocks: Query<(Entity, &Transform, &VehicleHealth), With<Roadblock>>,
     spatial: SpatialQuery,
+    zone: Res<SearchZone>,
     mut wait: Local<f32>,
 ) {
     let (target3, velocity) = target_state(*player, &driven, &inside);
@@ -82,7 +84,7 @@ fn manage_roadblocks(
     let Some(fleet) = fleet else {
         return;
     };
-    if count >= wanted_cars || *wait > 0.0 {
+    if count >= wanted_cars || *wait > 0.0 || !zone.known {
         return;
     }
     *wait = TRY_EVERY;
