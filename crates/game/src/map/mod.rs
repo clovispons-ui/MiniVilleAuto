@@ -643,7 +643,9 @@ fn spawn_map(
     });
     // Balcons : fer forgé, barreaux découpés par la transparence de la texture.
     let balcony_material = materials.add(StandardMaterial {
-        base_color_texture: Some(images.add(repeat_mask_image(balcony::atlas(), 128))),
+        base_color_texture: Some(
+            images.add(repeat_mask_image(balcony::atlas(), balcony::SIZE as u32)),
+        ),
         // Seuil bas : au loin, les mipmaps moyennent les barreaux et le vide.
         alpha_mode: AlphaMode::Mask(0.35),
         double_sided: true,

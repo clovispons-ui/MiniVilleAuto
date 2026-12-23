@@ -20,27 +20,50 @@ pub const RAIL_H: f32 = 0.95;
 pub const MIN_WALL_H: f32 = 6.6;
 
 /// Côté de la texture (pixels) et nombre de barreaux sur la largeur d'un balcon.
-const SIZE: usize = 128;
+pub const SIZE: usize = 256;
 const BARS: usize = 12;
-/// Lignes de la texture (de haut en bas) : lisse haute, barreaux, lisse basse, puis une bande
-/// pleine qui sert à la dalle.
-const TOP_RAIL: std::ops::Range<usize> = 0..6;
-const BOTTOM_RAIL: std::ops::Range<usize> = 96..102;
+/// Part d'un pas de barreau occupée par le fer.
+const BAR_SHARE: f32 = 0.22;
+/// Lignes de la texture (de haut en bas) : lisse haute, frise de petits anneaux, lisse, barreaux
+/// et grands anneaux, lisse, barreaux, lisse basse, puis une bande pleine qui sert à la dalle.
+const TOP_RAIL: std::ops::Range<usize> = 0..12;
+const RAILS: [std::ops::Range<usize>; 2] = [42..47, 152..157];
+const BOTTOM_RAIL: std::ops::Range<usize> = 192..204;
+const SOLID_START: usize = 224;
 const SOLID_V: f32 = 0.94;
+/// Anneaux du fer forgé, entre deux barreaux : ligne du centre et demi-hauteur (px),
+/// pour la frise du haut et pour la rangée du milieu. Rayon horizontal : calé sur le vide entre
+/// deux barreaux.
+const SMALL_RINGS: (f32, f32) = (27.0, 11.0);
+const BIG_RINGS: (f32, f32) = (99.5, 15.5);
+const RING_THICK: f32 = 2.6;
 /// v de la lisse basse : le garde-corps s'arrête là.
-pub const RAIL_V: f32 = 102.0 / SIZE as f32;
+pub const RAIL_V: f32 = BOTTOM_RAIL.end as f32 / SIZE as f32;
 /// Part de la texture que couvre un côté (0,65 m sur 2 m de façade, barreaux de même pas).
 const SIDE_U: f32 = DEPTH / WIDTH;
 
 /// Texture du fer forgé : RGBA, niveaux de mipmap à la suite. Alpha 0 entre les barreaux.
 pub fn atlas() -> (Vec<u8>, u32) {
     let mut level = Vec::with_capacity(SIZE * SIZE * 4);
+    let pitch = SIZE as f32 / BARS as f32;
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let bar = (x as f32 / SIZE as f32 * BARS as f32).fract() < 0.3;
-            let rail = TOP_RAIL.contains(&y) || BOTTOM_RAIL.contains(&y);
-            let solid = y >= 112;
-            let opaque = solid || rail || (bar && y < BOTTOM_RAIL.start);
+            let t = (x as f32 + 0.5) / pitch;
+            let bar = t.fract() < BAR_SHARE;
+            let rail = TOP_RAIL.contains(&y)
+                || BOTTOM_RAIL.contains(&y)
+                || RAILS.iter().any(|r| r.contains(&y));
+            // Anneau centré dans le vide entre deux barreaux (ellipse en pixels : la texture est
+            // étirée en hauteur sur le mur, l'anneau y redevient rond).
+            let gap = (t.fract() - (1.0 + BAR_SHARE) / 2.0) * pitch;
+            let rx = (1.0 - BAR_SHARE) * pitch / 2.0;
+            let ring = [SMALL_RINGS, BIG_RINGS].iter().any(|&(cy, ry)| {
+                let r = (gap / rx).hypot((y as f32 + 0.5 - cy) / ry);
+                (r - 1.0).abs() * rx.min(ry) < RING_THICK / 2.0
+            });
+            // Les grands anneaux remplacent les barreaux entre les deux lisses du milieu.
+            let solid = y >= SOLID_START;
+            let opaque = solid || rail || ring || (bar && y < BOTTOM_RAIL.start);
             level.extend([22, 22, 24, if opaque { 255 } else { 0 }]);
         }
     }
@@ -148,12 +171,15 @@ mod tests {
     #[test]
     fn atlas_has_open_gaps_and_solid_strip() {
         let (data, levels) = atlas();
-        assert_eq!(levels, 8); // 128 → 1
+        assert_eq!(levels, 9); // 256 → 1
         let alpha = |x: usize, y: usize| data[(y * SIZE + x) * 4 + 3];
         assert_eq!(alpha(64, 3), 255, "lisse haute");
-        assert_eq!(alpha(1, 50), 255, "barreau");
-        assert_eq!(alpha(7, 50), 0, "vide entre deux barreaux");
-        assert_eq!(alpha(64, 120), 255, "bande pleine de la dalle");
+        assert_eq!(alpha(1, 170), 255, "barreau");
+        assert_eq!(alpha(13, 170), 0, "vide entre deux barreaux");
+        assert_eq!(alpha(13, BIG_RINGS.0 as usize), 0, "centre d'un anneau");
+        let top = (BIG_RINGS.0 - BIG_RINGS.1) as usize;
+        assert_eq!(alpha(13, top), 255, "haut d'un anneau");
+        assert_eq!(alpha(64, 240), 255, "bande pleine de la dalle");
         let v = (SOLID_V * SIZE as f32) as usize;
         assert_eq!(
             alpha(64, v),
