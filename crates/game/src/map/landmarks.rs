@@ -208,6 +208,7 @@ fn monument_layers() -> CollisionLayers {
 fn spawn_monuments(
     commands: &mut Commands,
     play: &[[f32; 2]],
+    river: &[mapgen::types::Area],
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
@@ -310,7 +311,8 @@ fn spawn_monuments(
             perceptual_roughness: 0.85,
             ..default()
         });
-        let mesh = monuments::bridge(b, super::WATER_Y, BRIDGE_STONE);
+        let plan = monuments::BridgePlan::new(b, super::water_y(), river);
+        let mesh = monuments::bridge(&plan, BRIDGE_STONE);
         commands.spawn((
             Name::new(b.name.clone()),
             Mesh3d(meshes.add(super::to_mesh(mesh))),
@@ -332,6 +334,15 @@ fn spawn_monuments(
                 Transform::from_xyz(c.x, 1.0, c.y).with_rotation(yaw),
             ));
         }
+        // Sous le tablier : la caméra d'un bateau s'y arrête au lieu de passer dans la chaussée.
+        let mid = (a + e) / 2.0;
+        commands.spawn((
+            Name::new("Bridge Deck"),
+            RigidBody::Static,
+            Collider::cuboid(a.distance(e), 0.6, b.width),
+            CollisionLayers::new(GameLayer::Building, avian3d::prelude::LayerMask::NONE),
+            Transform::from_xyz(mid.x, -1.2, mid.y).with_rotation(yaw),
+        ));
     }
 }
 
@@ -353,7 +364,13 @@ pub(super) fn spawn_landmarks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    spawn_monuments(&mut commands, &map.play_ring(), &mut meshes, &mut materials);
+    spawn_monuments(
+        &mut commands,
+        &map.play_ring(),
+        map.navigable(),
+        &mut meshes,
+        &mut materials,
+    );
     let church = crate::city::profile().church_spire.as_deref();
     if let Some(d) = church.and_then(|name| church_mesh(&map, name)) {
         commands.spawn((

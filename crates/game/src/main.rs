@@ -3,6 +3,7 @@
 
 mod airfield;
 mod audio;
+mod boat;
 mod city;
 mod combat;
 mod core;
@@ -108,6 +109,7 @@ fn main() {
             combat::CombatPlugin,
             mission::MissionPlugin,
             airfield::AirfieldPlugin,
+            boat::BoatPlugin,
         ),
     ));
     if has("--low") {

@@ -86,6 +86,7 @@ crates/game/     binaire Bevy. Un plugin par dossier :
   src/interior/    intérieurs, propriétés, magasins (P38 à P40) ; plans et meubles sans Bevy (layout, furniture)
   src/mission/     braquages, missions, activités (P45 à P49)
   src/airfield/    aéroport et base militaire : décor, avions et hélicoptères, soldats, char (hors plan ; plan du terrain dans mapgen/src/airfield.rs)
+  src/boat/        bateaux sur la rivière : vedettes et bateaux-mouches pilotables, eau navigable et ponts (hors plan)
   src/input/       table d'actions, manette physique, téléphone (créé en P51)
   src/vehicle/body/  voitures générées par le code (créé en P58)
   src/combat/model/  armes générées par le code (créé en P70)

@@ -20,6 +20,7 @@ use logic::{
 use serde::Deserialize;
 
 use crate::airfield::{Aircraft, Tank};
+use crate::boat::Boat;
 use crate::combat::guns::{Equipped, Fire};
 use crate::core::{
     AppState, Damage, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet,
@@ -815,7 +816,7 @@ fn request_exit(
             &LinearVelocity,
             Option<&Collider>,
         ),
-        (Without<Player>, Without<Aircraft>),
+        (Without<Player>, Without<Aircraft>, Without<Boat>),
     >,
     seats: Query<&DriverSeat>,
     player: Single<(Entity, &Transform), With<Player>>,
@@ -1181,6 +1182,7 @@ fn orbit_camera(
             Option<&DriverSeat>,
             Option<&Aircraft>,
             Has<Tank>,
+            Option<&Boat>,
         ),
         DrivenCar,
     >,
@@ -1230,8 +1232,9 @@ fn orbit_camera(
     let driven = car.single().ok();
     let driving = driven.map(|(tf, ..)| tf);
     let seat = driven.map(|(_, seat, ..)| seat);
-    let plane = driven.and_then(|(_, _, plane, _)| plane);
-    let tank = driven.is_some_and(|(.., tank)| tank);
+    let plane = driven.and_then(|(_, _, plane, ..)| plane);
+    let tank = driven.is_some_and(|(_, _, _, tank, _)| tank);
+    let boat = driven.and_then(|(.., boat)| boat);
     let recenter_rear = orbit.view == CameraView::Rear && delta == Vec2::ZERO;
     if let Some(car_tf) = driving
         && (recenter_rear || orbit.look_idle >= CAM_RECENTER_DELAY)
@@ -1266,6 +1269,7 @@ fn orbit_camera(
                 (CAM_FOCUS_UP, CAM_DIST_CAR)
             };
             let (up, dist) = plane.map_or(ground, |a| (CAM_FOCUS_UP_PLANE, a.craft.camera()));
+            let (up, dist) = boat.map_or((up, dist), |b| b.hull.camera);
             (
                 car_tf.translation + Vec3::Y * up,
                 dist + adjustment,

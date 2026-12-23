@@ -16,7 +16,7 @@ mod base;
 mod circuit;
 mod flight;
 mod levels;
-mod models;
+pub(crate) mod models;
 mod site;
 mod tank;
 mod terminal;

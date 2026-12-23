@@ -440,6 +440,16 @@
    "stone_tile": 1.5
   }
  },
+ "quay_height": 6.0,
+ "boats": [
+  {"kind": "river_cruiser", "at": [-2357.5, 853.3], "yaw": -43.5},
+  {"kind": "speedboat", "at": [-2317.9, 815.0], "yaw": -43.5},
+  {"kind": "speedboat", "at": [-2307.5, 804.1], "yaw": -43.5},
+  {"kind": "river_cruiser", "at": [-282.1, 526.1], "yaw": 62.8},
+  {"kind": "speedboat", "at": [-211.0, 559.8], "yaw": 62.8},
+  {"kind": "speedboat", "at": [-196.0, 567.5], "yaw": 62.8}
+ ],
+ "boat_route": [[-330.0, 571.0], [-400.0, 537.0], [-452.6, 511.6], [-510.0, 484.0], [-575.0, 466.0], [-700.0, 468.0], [-892.0, 481.8], [-1000.0, 485.0]],
  "districts": {
   "seed": 75,
   "squares": [
@@ -607,6 +617,25 @@
       "depth": 105.0
      }
     ]
+   },
+   {
+    "name": "Quai Branly",
+    "points": [[-2407.8, 961.4], [-2180.4, 722.2]],
+    "roadway": 14.0,
+    "sidewalk": 6.0,
+    "tree_rows": 1,
+    "depth": 22.0,
+    "height": [18.0, 22.0],
+    "cross_every": 0.0,
+    "sides": [
+     {
+      "from": 0.0,
+      "to": 400.0,
+      "kind": "open",
+      "side": "both",
+      "depth": 22.0
+     }
+    ]
    }
   ],
   "blocks": [
@@ -653,6 +682,62 @@
     "to": [-2407.8, 961.4],
     "width": 36.0,
     "arches": 5
+   },
+   {
+    "name": "Pont de la Concorde",
+    "from": [-488.0, 584.0],
+    "to": [-420.0, 445.0],
+    "width": 35.0,
+    "arches": 5
+   },
+   {
+    "name": "Pont Alexandre-III",
+    "from": [-890.0, 548.2],
+    "to": [-894.4, 415.4],
+    "width": 40.0,
+    "arches": 1
+   },
+   {
+    "name": "Pont des Invalides",
+    "from": [-1135.5, 417.4],
+    "to": [-1133.8, 559.6],
+    "width": 18.0,
+    "arches": 4
+   },
+   {
+    "name": "Pont de l'Alma",
+    "from": [-1778.3, 430.7],
+    "to": [-1771.0, 571.1],
+    "width": 42.0,
+    "arches": 1
+   },
+   {
+    "name": "Passerelle Debilly",
+    "from": [-2228.8, 579.5],
+    "to": [-2155.3, 692.8],
+    "width": 8.0,
+    "arches": 1
+   },
+   {
+    "name": "Passerelle Léopold-Sédar-Senghor",
+    "from": [-31.4, 631.9],
+    "to": [-85.3, 749.3],
+    "width": 15.0,
+    "arches": 1
+   },
+   {
+    "name": "Pont Royal",
+    "from": [289.5, 789.1],
+    "to": [228.2, 923.1],
+    "width": 17.0,
+    "arches": 5
+   },
+   {
+    "name": "Pont du Carrousel",
+    "from": [464.4, 1022.1],
+    "to": [516.7, 882.4],
+    "width": 33.0,
+    "arches": 3
    }
   ]
  }

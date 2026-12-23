@@ -71,6 +71,10 @@ pub struct MapFile {
     /// trottoirs. Anneaux ouverts comme `Building`.
     #[serde(default)]
     pub plazas: Vec<Area>,
+    /// Eau navigable : `water` avant la découpe des tabliers de pont (les bateaux passent
+    /// dessous). Vide quand aucun pont ne coupe l'eau : c'est alors `water`.
+    #[serde(default)]
+    pub river: Vec<Area>,
 }
 
 impl MapFile {
@@ -81,6 +85,15 @@ impl MapFile {
         }
         let Rect { min, max } = self.play_bbox;
         vec![[min[0], max[1]], max, [max[0], min[1]], min]
+    }
+
+    /// L'eau où naviguent les bateaux (voir `river`).
+    pub fn navigable(&self) -> &[Area] {
+        if self.river.is_empty() {
+            &self.water
+        } else {
+            &self.river
+        }
     }
 
     /// Le plus petit rectangle qui contient toute la zone jouable.

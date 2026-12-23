@@ -2501,7 +2501,7 @@ Tout le code a été relu (`crates/`, `tools/`). Les principaux :
 
 ### Contrôles
 - `cargo test --workspace` : 522 tests du jeu et 48 de mapgen. Relais : 16 tests Python. Page téléphone : 6 tests JS.
-- **Scénarios** : `cargo run -p game --features dev -- --scenario=<nom>` joue seul une situation, écrit une ligne par seconde et des captures dans `target/scenario/`. Noms : `arrest:N`, `run:N`, `drive:N`, `sit:N` (N étoiles), `street`, `scare`, `walk`, `shop`, `bank`, `house`, `garage`, `dealer`, `bodyshop`, `armory`, `tour:N` et `fronts:N` (tournée des salles et des devantures).
+- **Scénarios** : `cargo run -p game --features dev -- --scenario=<nom>` joue seul une situation, écrit une ligne par seconde et des captures dans `target/scenario/`. Noms : `arrest:N`, `run:N`, `drive:N`, `sit:N` (N étoiles), `street`, `scare`, `walk`, `shop`, `bank`, `house`, `garage`, `dealer`, `bodyshop`, `armory`, `tour:N` et `fronts:N` (tournée des salles et des devantures), `boat:N` (bateau de l'amarrage N, voir « bateaux sur la Seine »).
 - **Banc** (trois vues, 640×360, rendu logiciel, comparé à `8cfb15a`) : 642 meshes visibles au lieu de 2 980 place Vendôme, 650 au lieu de 2 618 à l'Opéra, 796 au lieu de 2 649 pour la camionnette. Draw calls inchangés (66 → 69, 49 → 47, 60 → 57). Les fps ne veulent rien dire sans carte graphique.
 
 ### Limites
@@ -2643,3 +2643,53 @@ Demande de l'humain : une tour Eiffel et une Concorde plus belles, les Champs-É
 - L'avion de ligne ne se gare pas tout seul à une porte : après un vol, on descend sur le tarmac.
 - La circulation et les piétons des nouveaux quartiers suivent les mêmes règles qu'ailleurs, sans réglage propre.
 
+
+## Hors plan — bateaux sur la Seine (23/12/2026)
+
+Demande de l'humain : des bateaux qu'on peut conduire sur la Seine, puis tout merger et pousser.
+
+### Fait
+- **Module `boat`** (`crates/game/src/boat/`) :
+  - `hull.rs`, sans Bevy : la coque de chaque modèle, la marche (erre, gouvernail, dérive, marche arrière), l'eau navigable (`Waterway` : rivière, quais, piles et voûtes) et un pas qui glisse le long des quais au lieu de les traverser ;
+  - `models.rs` : vedette de 7,6 m (pare-brise, sièges baquets, hors-bord) et bateau-mouche de 36 m (salon vitré, timonerie, pont supérieur et ses bancs, pavillon) ;
+  - `mod.rs` : amarrage, montée et descente (E), pilotage, assiette visible (nez levé, gîte, houle), naufrage, regarnissage des amarrages loin du joueur, bruit du moteur.
+- **Seine navigable** :
+  - l'eau descend à 6 m sous les quais à Paris (`quay_height` du profil ; 1,5 m par défaut, Libourne ne change pas) ;
+  - la carte garde la rivière avant la découpe par les tabliers (`river`, `MapFile::navigable`) ;
+  - quais en pierre de taille (`map/quay.rs`) : assises et joints générés par le code, pied mouillé et verdi.
+- **Ponts à voûtes** (`BridgePlan`) : arches en anse de panier posées 1 m au-dessus de l'eau, piles avec avant-becs, tympans. Le même plan sert au dessin et à la hauteur libre des bateaux. Ponts du profil : Iéna, Concorde, Alexandre-III, Invalides, Alma, passerelle Debilly, passerelle Senghor, Pont Royal, Carrousel.
+- **Quai Branly** : nouvelle avenue au pied de la tour Eiffel, avec un amarrage.
+- **Profil** : `boats` (3 bateaux au port de la Concorde, 3 au quai Branly), `boat_route` (parcours du scénario).
+- Caméra : recul propre à chaque bateau. Un mur invisible sous les quais et sous les tabliers arrête seulement la caméra.
+
+### Réglages
+- Vedette : 17 m/s, accélération 4,5 m/s², lacet 1,1 rad/s, tirant d'air 2 m, 100 pv.
+- Bateau-mouche : 6,5 m/s, accélération 0,7 m/s², lacet 0,22 rad/s, tirant d'air 3,4 m, 300 pv.
+- Monter : à 3,5 m du bord de la coque. Descendre : sous 1,5 m/s, quai jouable à moins de 7 m du bord.
+- Choc contre un quai : sans dégât sous 4 m/s, puis 7 pv par m/s au-delà. Le long d'un mur, la coque pivote (1,5 rad/s par radian d'écart).
+- Clé des voûtes à 0,9 m sous la chaussée, soit 5,1 m d'air à Paris. Un bateau-mouche passe sur environ 77 % de l'ouverture d'une arche, la vedette sur 95 %.
+
+### Contrôles
+- Tests ajoutés :
+  - dynamique (vitesse de pointe, erre, virage, marche arrière) ;
+  - quai (arrêt, glissade) ;
+  - passage sous une arche selon le tirant d'air ;
+  - coques (taille, tirant d'air) ;
+  - appareil des quais ;
+  - vraie carte : chaque amarrage flotte et a son quai, chaque pont laisse passer les deux modèles, le parcours est libre.
+- Scénario `--scenario=boat:N` : monte dans le bateau de l'amarrage N et suit `boat_route`.
+  - `boat:4` (vedette) : passe sous la Concorde puis Alexandre-III à 17 m/s, sans dégât.
+  - `boat:3` (bateau-mouche) : passe sous la Concorde à 6,5 m/s.
+- `cargo test --workspace --release` : 588 + 63 tests verts. Clippy et le grep des noms de ville sont propres.
+- Banc (rendu logiciel, 1080p) : 4,1 fps sur toutes les vues, comme avant ; entre 21 et 159 draw calls (Concorde : 63).
+
+### Bugs trouvés en chemin
+- Pilote invisible : `DriverSeat::roof` est une hauteur absolue, pas une hauteur au-dessus de la hanche. Avec 1 m, le pilote était réduit à 45 % et caché par le dossier. Les avions ont le même défaut, sans conséquence visible : le pilote y est dans la carlingue.
+- Voûtes d'abord en demi-cercle au ras de l'eau : le bateau-mouche n'avait que ±1 m de marge et butait sur la Concorde. Elles sont passées en anse de panier.
+
+### Limites
+- Position des ponts autres qu'Iéna et Concorde : de mémoire, recalés en travers de la rivière. Erreur de ±70 m possible. Ils ne portent pas de route.
+- Pas de vagues ni de sillage : l'eau reste un plan. La houle ne bouge que la coque.
+- La police ne suit pas sur l'eau : elle attend sur les quais. Le vol d'un bateau ne déclenche pas d'alarme.
+- Pas de pontons ni d'escaliers de quai : on saute du quai au pont, et inversement.
+- Le pilote ne s'incline pas avec la coque (il est attaché au corps, qui reste à plat).

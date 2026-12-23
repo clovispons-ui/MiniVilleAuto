@@ -20,6 +20,7 @@ mod neon;
 pub(crate) mod props;
 mod puddles;
 mod quality;
+mod quay;
 mod relief;
 mod roads;
 mod roof;
@@ -49,6 +50,7 @@ pub(crate) use geometry::MeshData;
 use geometry::{chunk_of, ring_centroid};
 use mapgen::city::CinemaMaterials;
 use mapgen::types::MapFile;
+pub(crate) use monuments::BridgePlan;
 
 use crate::core::{AppState, GameLayer, MapData, RoadGraph, SignalPhase, TrafficLights};
 use crate::hud::LoadingProgress;
@@ -60,7 +62,13 @@ pub struct Boundary;
 /// Dossier `assets/` du dépôt (utilisé par `cargo run`).
 const REPO_ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
 
-const WATER_Y: f32 = -1.5;
+/// Niveau de l'eau : la hauteur des quais du profil de ville, sous le sol (y = 0).
+pub(crate) fn water_y() -> f32 {
+    -crate::city::profile().quay_height
+}
+
+/// Haut du mur de quai vu par la caméra (sous le sol : ni voiture ni piéton ne le touche).
+const QUAY_SOLID_TOP: f32 = -0.3;
 /// Retrait du mur invisible par rapport au bord de l'eau (côté terre), et sa hauteur.
 const WATER_SETBACK: f32 = 0.5;
 const BOUNDARY_H: f32 = 4.0;
@@ -119,7 +127,7 @@ const TILE_COLORS: [Color; 4] = [
 const FLAT_ROOF_COLOR: Color = Color::srgb(0.36, 0.22, 0.17);
 /// Banques : façade de pierre claire un peu froide, qui les distingue des autres bâtiments.
 const BANK_TINT: Color = Color::srgb(0.86, 0.88, 0.92);
-const QUAY_COLOR: Color = Color::srgb(0.55, 0.50, 0.42);
+const QUAY_COLOR: Color = Color::srgb(0.70, 0.65, 0.56);
 const BARRIER_RED: Color = Color::srgb(0.80, 0.08, 0.08);
 const BARRIER_WHITE: Color = Color::srgb(0.92, 0.92, 0.92);
 
@@ -663,8 +671,18 @@ fn spawn_map(
         })
     };
     let water = mat(WATER_COLOR);
-    let (quay, red, white) = (mat(QUAY_COLOR), mat(BARRIER_RED), mat(BARRIER_WHITE));
+    let (red, white) = (mat(BARRIER_RED), mat(BARRIER_WHITE));
     let decor = mat(Color::WHITE); // décor : couleurs de sommet
+    // Quais : pierre de taille en assises, salie au pied par l'eau (couleurs de sommet).
+    let quay = materials.add(StandardMaterial {
+        base_color: QUAY_COLOR,
+        base_color_texture: Some(images.add(repeat_mask_image(
+            quay::ashlar_texture(),
+            quay::ASHLAR_SIZE as u32,
+        ))),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
     // Toits : feuilles de zinc à joints debout, colorées par sommet.
     let roof = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(repeat_mask_image(
@@ -758,17 +776,22 @@ fn spawn_map(
     let floor = areas(&map.ground, 0.0);
     spawn("Ground", floor, &ground, false);
     spawn("Green", areas(&map.green, GRASS_Y), &grass, false);
-    spawn("Water", areas(&map.water, WATER_Y), &water, false);
+    // L'eau navigable passe sous les tabliers des ponts (la découpe ne sert qu'à la terre).
+    let river = map.navigable();
+    spawn("Water", areas(river, water_y()), &water, false);
 
-    // Parois de quai, de l'eau au sol. Anneaux inversés : la face visible regarde l'eau.
-    let mut quays = MeshData::default();
-    for a in &map.water {
+    // Parois de quai, de l'eau au sol. Anneaux inversés : la face visible regarde l'eau. Une
+    // copie arrêtée sous le sol sert de mur à la caméra d'un bateau (rien d'autre ne la touche).
+    let (mut quays, mut quay_solid) = (MeshData::default(), MeshData::default());
+    for a in river {
         for ring in std::iter::once(&a.outer).chain(&a.holes) {
             let rev: Vec<_> = ring.iter().rev().copied().collect();
-            quays.add_walls_between(&rev, WATER_Y, 0.0);
+            quay::add_quay(&mut quays, &rev, water_y(), 0.0);
+            quay_solid.add_walls_between(&rev, water_y(), QUAY_SOLID_TOP);
         }
     }
     spawn("Quays", quays, &quay, false);
+    let quay_solid = wall_collider(&quay_solid);
 
     // Bords : murs invisibles (zone jouable + eau en retrait), barrières aux routes coupées.
     let rings = bounds::boundary_rings(&map.play_ring(), &map.water, WATER_SETBACK);
@@ -1290,6 +1313,15 @@ fn spawn_map(
         props.lenses.len(),
         map.horizon_buildings.len()
     );
+
+    if let Some(c) = quay_solid {
+        commands.spawn((
+            Name::new("Quay walls"),
+            RigidBody::Static,
+            c,
+            CollisionLayers::new(GameLayer::Building, avian3d::prelude::LayerMask::NONE),
+        ));
+    }
 
     // Murs invisibles : couche Building (tout le monde s'y cogne), marqués `Boundary`.
     if let Some(c) = boundary {

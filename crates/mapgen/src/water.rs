@@ -26,18 +26,19 @@ pub fn water_and_ground(
     polygons: impl IntoIterator<Item = Polygon>,
     bbox: &Rect,
 ) -> (Vec<Area>, Vec<Area>) {
-    let (water, ground, _) = water_and_ground_with(polygons, bbox, &[], &[]);
+    let (water, ground, _, _) = water_and_ground_with(polygons, bbox, &[], &[]);
     (water, ground)
 }
 
 /// Comme `load_dir`, avec des terres hors de la zone des données (quartiers ajoutés) et des
-/// ponts. Renvoie aussi la zone où l'eau a été découpée.
+/// ponts. Renvoie aussi la zone où l'eau a été découpée et l'eau navigable (voir
+/// `water_and_ground_with`).
 pub fn load_dir_with(
     dir: &Path,
     bbox: &Rect,
     land: &[Vec<[f32; 2]>],
     bridges: &[Vec<[f32; 2]>],
-) -> (Vec<Area>, Vec<Area>, Rect) {
+) -> Waters {
     let polygons = read_pages::<FeatureCollection>(dir, "bdtopo_eau")
         .into_iter()
         .flat_map(|page| page.features)
@@ -53,15 +54,20 @@ pub fn load_dir_with(
 /// pour qu'une rivière ne s'arrête pas net dans le champ de vision.
 const WATER_REACH: f32 = 700.0;
 
+/// Eau, sol, zone de découpe et eau navigable : (`water`, `ground`, `world`, `river`).
+pub type Waters = (Vec<Area>, Vec<Area>, Rect, Vec<Area>);
+
 /// Eau découpée sur `bbox` agrandie aux terres `land` (et à `WATER_REACH` autour), moins les
 /// tabliers des ponts `bridges` ; sol = (`bbox` ∪ `land`) moins l'eau. Renvoie aussi la zone de
-/// découpe de l'eau. Sans terres ni ponts, c'est le découpage de `water_and_ground`.
+/// découpe de l'eau et, s'il y a des ponts, l'eau avant leur découpe : la rivière où passent les
+/// bateaux, sous les tabliers (vide sans pont). Sans terres ni ponts, c'est le découpage de
+/// `water_and_ground`.
 pub fn water_and_ground_with(
     polygons: impl IntoIterator<Item = Polygon>,
     bbox: &Rect,
     land: &[Vec<[f32; 2]>],
     bridges: &[Vec<[f32; 2]>],
-) -> (Vec<Area>, Vec<Area>, Rect) {
+) -> Waters {
     let mut world = *bbox;
     for p in land.iter().flatten() {
         world.min = [
@@ -92,6 +98,11 @@ pub fn water_and_ground_with(
         .fold(MultiPolygon::new(vec![]), |w, p| {
             w.union(&p.intersection(&rect))
         });
+    let river = if bridges.is_empty() {
+        vec![]
+    } else {
+        to_areas(&water)
+    };
     let water = bridges.iter().fold(water, |w, b| w.difference(&ring(b)));
     let ground = land
         .iter()
@@ -99,7 +110,7 @@ pub fn water_and_ground_with(
             g.union(&ring(l))
         })
         .difference(&water);
-    (to_areas(&water), to_areas(&ground), world)
+    (to_areas(&water), to_areas(&ground), world, river)
 }
 
 /// Remet les anneaux au format du fichier : ouverts, extérieur anti-horaire, trous horaires.
@@ -182,7 +193,8 @@ mod tests {
             [-280.0, 60.0],
             [-420.0, 60.0],
         ]];
-        let (water, ground, world) = water_and_ground_with([river.clone()], &bbox, &land, &deck);
+        let (water, ground, world, navigable) =
+            water_and_ground_with([river.clone()], &bbox, &land, &deck);
         assert!(world.min[0] <= -600.0 - WATER_REACH + 0.1);
         let total = |v: &[Area]| v.iter().map(area).sum::<f64>();
         // L'eau est gardée sur toute la portée (± 700 m autour des terres), moins le tablier.
@@ -193,6 +205,9 @@ mod tests {
             total(&water)
         );
         assert_eq!(water.len(), 2, "le pont coupe la rivière en deux");
+        // Les bateaux, eux, passent sous le tablier : la rivière reste d'un seul tenant.
+        assert_eq!(navigable.len(), 1);
+        assert!((total(&navigable) - 100.0 * span).abs() < 1.0);
         // Sol : les données, l'avenue, y compris sur le pont.
         assert!(
             (total(&ground) - (100.0 * 100.0 + 600.0 * 20.0)).abs() < 1.0,
@@ -200,7 +215,7 @@ mod tests {
             total(&ground)
         );
         // Sans terres ni ponts : la découpe habituelle.
-        let (w0, g0, r0) = water_and_ground_with([river], &bbox, &[], &[]);
-        assert!(w0.is_empty() && g0.len() == 1 && r0 == bbox);
+        let (w0, g0, r0, n0) = water_and_ground_with([river], &bbox, &[], &[]);
+        assert!(w0.is_empty() && g0.len() == 1 && r0 == bbox && n0.is_empty());
     }
 }

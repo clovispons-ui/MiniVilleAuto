@@ -34,17 +34,17 @@ pub struct Airframe {
     pub spinners: Vec<Spinner>,
 }
 
-fn part(m: &mut MeshData, p: [f32; 3], rot: [f32; 3], src: &MeshData, c: Rgb) {
+pub(crate) fn part(m: &mut MeshData, p: [f32; 3], rot: [f32; 3], src: &MeshData, c: Rgb) {
     append(m, src, xf(p, rot, [1.0; 3]), Some(c));
 }
 
-fn block(m: &mut MeshData, p: [f32; 3], size: [f32; 3], c: Rgb) {
+pub(crate) fn block(m: &mut MeshData, p: [f32; 3], size: [f32; 3], c: Rgb) {
     part(m, p, [0.0; 3], &cuboid(size[0], size[1], size[2]), c);
 }
 
 /// Surface tendue entre des sections fermées de même nombre de points, bouchée aux deux bouts.
 /// `smooth` : normales lissées (fuselage) ou à facettes (aile, blindage).
-fn loft(m: &mut MeshData, sections: &[Vec<Vec3>], smooth: bool, c: Rgb) {
+pub(crate) fn loft(m: &mut MeshData, sections: &[Vec<Vec3>], smooth: bool, c: Rgb) {
     let n = sections[0].len();
     let center = |s: &[Vec3]| s.iter().sum::<Vec3>() / s.len() as f32;
     let normal = |i: usize, k: usize| {

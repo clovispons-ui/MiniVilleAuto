@@ -341,6 +341,30 @@ pub struct Monument {
     pub style: Option<MonumentStyle>,
 }
 
+fn default_quay_height() -> f32 {
+    1.5
+}
+
+/// Les modèles de bateau pilotables.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BoatKind {
+    /// Canot à moteur vernis, rapide et bas sur l'eau.
+    Speedboat,
+    /// Bateau-promenade vitré, long et lent.
+    RiverCruiser,
+}
+
+/// Une place d'amarrage : un bateau y attend, nez vers `yaw` (degrés, 0 = vers −Z, sens
+/// trigonométrique vu de dessus).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct Mooring {
+    pub kind: BoatKind,
+    /// Centre du bateau `[x, z]` (m).
+    pub at: [f32; 2],
+    pub yaw: f32,
+}
+
 fn default_roughness() -> f32 {
     0.9
 }
@@ -550,6 +574,16 @@ pub struct CityProfile {
     /// Quartiers ajoutés hors des données : avenues, places, ponts (facultatif, voir `district`).
     #[serde(default)]
     pub districts: Option<crate::district::DistrictsProfile>,
+    /// Hauteur des quais au-dessus de l'eau (m) : tirant d'air sous les ponts. Défaut 1,5 m.
+    #[serde(default = "default_quay_height")]
+    pub quay_height: f32,
+    /// Bateaux amarrés le long des quais, que le joueur peut piloter (facultatif).
+    #[serde(default)]
+    pub boats: Vec<Mooring>,
+    /// Parcours sur l'eau `[x, z]` (m), suivi par le scénario `boat` : du milieu d'une arche au
+    /// milieu de la suivante (facultatif).
+    #[serde(default)]
+    pub boat_route: Vec<[f32; 2]>,
     // Champ réservé, vide pour l'instant : plans de l'écran titre (P77).
     #[serde(default)]
     pub title_shots: Vec<serde_json::Value>,
@@ -670,6 +704,19 @@ impl CityProfile {
         }
         if let Some(a) = &self.airfield {
             a.validate()?;
+        }
+        if !(0.5..=12.0).contains(&self.quay_height) {
+            return Err("quay_height : entre 0,5 et 12 m au-dessus de l'eau".into());
+        }
+        if self
+            .boats
+            .iter()
+            .any(|b| !b.at.iter().chain([&b.yaw]).all(|v| v.is_finite()))
+        {
+            return Err("boats : positions et caps finis".into());
+        }
+        if self.boat_route.iter().flatten().any(|v| !v.is_finite()) {
+            return Err("boat_route : points finis".into());
         }
         if let Some(d) = &self.districts {
             d.validate()?;

@@ -5,9 +5,10 @@
 //! Repère local du monument : pied à l'origine, Y vers le haut ; le jeu tourne l'entité de
 //! `yaw_deg`. Les couleurs sont peintes par sommet (sRGB du profil converti en linéaire).
 
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 use mapgen::city::{ArchSpec, FountainSpec, LatticeSpec};
-use mapgen::district::Bridge;
+use mapgen::district::{Bridge, inside};
+use mapgen::types::Area;
 
 use super::geometry::MeshData;
 
@@ -821,58 +822,247 @@ pub fn fountain_water(f: &FountainSpec) -> MeshData {
     d
 }
 
-/// Pont : parapets de pierre, bandeau et arches sur les deux rives du tablier, avant-becs des
-/// piles dans l'eau, lampadaires. En coordonnées du monde ; `water_y` : niveau de l'eau.
-pub fn bridge(b: &Bridge, water_y: f32, stone: [f32; 3]) -> MeshData {
+/// Pile entre deux arches : demi-épaisseur le long de l'axe (m), saillie de l'avant-bec.
+const PIER_HALF: f32 = 2.4;
+const CUTWATER: f32 = 3.2;
+/// Clé des voûtes sous la chaussée (m) : le reste est la maçonnerie du tablier.
+const VAULT_CROWN: f32 = -0.9;
+/// Naissance des voûtes au-dessus de l'eau (m) : arches en anse de panier posées sur les piles,
+/// qui laissent passer un bateau large sur l'essentiel de leur ouverture.
+const SPRING_UP: f32 = 1.0;
+/// Pas de recherche des berges le long de l'axe (m).
+const BANK_STEP: f32 = 0.5;
+/// Segments d'une voûte de pont.
+const VAULT_SEGMENTS: usize = 16;
+
+/// Fraction de l'ouverture au point `i` d'une voûte : serrée aux naissances, où l'ellipse monte
+/// à pic, lâche à la clé (pas d'angle égaux sur le demi-cercle).
+fn vault_u(i: usize) -> f32 {
+    (1.0 - (std::f32::consts::PI * i as f32 / VAULT_SEGMENTS as f32).cos()) / 2.0
+}
+
+/// Plan d'un pont au-dessus de la rivière : l'axe, la travée d'eau, les piles et les voûtes.
+/// Sert au dessin et aux bateaux (hauteur libre sous le pont).
+#[derive(Debug, Clone)]
+pub struct BridgePlan {
+    a: Vec2,
+    t: Vec2,
+    n: Vec2,
+    len: f32,
+    half: f32,
+    /// Abscisses (m depuis `from`) entre lesquelles tout le tablier est au-dessus de l'eau.
+    span: (f32, f32),
+    arches: u32,
+    water_y: f32,
+}
+
+impl BridgePlan {
+    /// `river` : l'eau navigable (non découpée par les tabliers). Sans eau sous l'axe, la travée
+    /// couvre tout le pont.
+    pub fn new(b: &Bridge, water_y: f32, river: &[Area]) -> Self {
+        let (a, e) = (Vec2::from(b.from), Vec2::from(b.to));
+        let len = a.distance(e);
+        let t = (e - a) / len.max(1e-3);
+        let n = Vec2::new(-t.y, t.x);
+        let half = b.width / 2.0;
+        let wet = |p: Vec2| {
+            river
+                .iter()
+                .any(|w| inside(&w.outer, p.into()) && !w.holes.iter().any(|h| inside(h, p.into())))
+        };
+        // Pour l'axe et les deux flancs : première et dernière abscisse mouillées.
+        let steps = (len / BANK_STEP).ceil() as usize;
+        let mut span = (0.0f32, len);
+        let mut found = true;
+        for o in [-half, 0.0, half] {
+            let s_at = |i: usize| (i as f32 * BANK_STEP).min(len);
+            let wet_at = |i: usize| wet(a + t * s_at(i) + n * o);
+            let first = (0..=steps).find(|&i| wet_at(i));
+            let last = (0..=steps).rev().find(|&i| wet_at(i));
+            match (first, last) {
+                (Some(f), Some(l)) => span = (span.0.max(s_at(f)), span.1.min(s_at(l))),
+                _ => found = false,
+            }
+        }
+        if !found || span.1 - span.0 < 2.0 * PIER_HALF * b.arches as f32 {
+            span = (0.0, len);
+        }
+        Self {
+            a,
+            t,
+            n,
+            len,
+            half,
+            span,
+            arches: b.arches.max(1),
+            water_y,
+        }
+    }
+
+    /// Point du monde à l'abscisse `s`, au décalage `o` de l'axe, à la hauteur `y`.
+    fn at(&self, s: f32, o: f32, y: f32) -> Vec3 {
+        let p = self.a + self.t * s + self.n * o;
+        Vec3::new(p.x, y, p.y)
+    }
+
+    /// Centre de la pile `k` (1 ≤ k < arches).
+    fn pier(&self, k: u32) -> f32 {
+        self.span.0 + (self.span.1 - self.span.0) * k as f32 / self.arches as f32
+    }
+
+    /// Ouverture de l'arche `k` (0 ≤ k < arches), entre les nus des piles ou des culées.
+    fn arch(&self, k: u32) -> (f32, f32) {
+        let s0 = if k == 0 {
+            self.span.0
+        } else {
+            self.pier(k) + PIER_HALF
+        };
+        let s1 = if k + 1 == self.arches {
+            self.span.1
+        } else {
+            self.pier(k + 1) - PIER_HALF
+        };
+        (s0, s1)
+    }
+
+    /// Naissance des voûtes (y).
+    fn spring(&self) -> f32 {
+        (self.water_y + SPRING_UP).min(VAULT_CROWN - 0.5)
+    }
+
+    /// Hauteur de l'intrados à la fraction `u` d'une arche : demi-ellipse de la naissance à la clé.
+    fn vault_y(&self, u: f32) -> f32 {
+        let u = u.clamp(0.0, 1.0);
+        let spring = self.spring();
+        spring + (VAULT_CROWN - spring) * 2.0 * (u * (1.0 - u)).sqrt()
+    }
+
+    /// Rectangle (min, max) qui contient le pont et ses avant-becs, vu de dessus.
+    pub fn extent(&self) -> (Vec2, Vec2) {
+        let reach = self.half + CUTWATER;
+        let pts = [
+            self.a + self.n * reach,
+            self.a - self.n * reach,
+            self.a + self.t * self.len + self.n * reach,
+            self.a + self.t * self.len - self.n * reach,
+        ];
+        let lo = pts.iter().fold(Vec2::splat(f32::MAX), |m, p| m.min(*p));
+        let hi = pts.iter().fold(Vec2::splat(f32::MIN), |m, p| m.max(*p));
+        (lo, hi)
+    }
+
+    /// Dessous de la maçonnerie en `p` (monde) : `None` hors de l'emprise du pont, sinon la
+    /// hauteur sous laquelle on passe (sous l'eau pour une pile ou une culée).
+    pub fn underside(&self, p: Vec2) -> Option<f32> {
+        let d = p - self.a;
+        let (s, o) = (d.dot(self.t), d.dot(self.n).abs());
+        if !(0.0..=self.len).contains(&s) {
+            return None;
+        }
+        let solid = Some(self.water_y - 1.0);
+        let in_pier = (1..self.arches).any(|k| (s - self.pier(k)).abs() <= PIER_HALF);
+        if o > self.half + 0.4 {
+            // Hors du tablier : seuls les avant-becs dépassent.
+            return (in_pier && o <= self.half + CUTWATER).then_some(self.water_y - 1.0);
+        }
+        if s < self.span.0 || s > self.span.1 || in_pier {
+            return solid;
+        }
+        (0..self.arches).find_map(|k| {
+            let (s0, s1) = self.arch(k);
+            (s0..=s1)
+                .contains(&s)
+                .then(|| self.vault_y((s - s0) / (s1 - s0).max(1e-3)))
+        })
+    }
+}
+
+/// Pont : parapets de pierre, bandeau, voûtes qu'on voit et sous lesquelles on passe en bateau,
+/// piles à avant-becs, culées, lampadaires. En coordonnées du monde.
+pub fn bridge(plan: &BridgePlan, stone: [f32; 3]) -> MeshData {
     let mut d = MeshData::default();
-    let a = Vec3::new(b.from[0], 0.0, b.from[1]);
-    let e = Vec3::new(b.to[0], 0.0, b.to[1]);
-    let len = (e - a).length();
-    let t = (e - a) / len.max(1e-3);
-    let n = Vec3::Y.cross(t).normalize();
-    let half = b.width / 2.0;
-    let at = |s: f32, o: f32, y: f32| a + t * s + n * o + Vec3::Y * y;
+    let p = plan;
+    let (len, half) = (p.len, p.half);
+    let t = Vec3::new(p.t.x, 0.0, p.t.y);
+    let n = Vec3::new(p.n.x, 0.0, p.n.y);
+    let low = p.water_y - 0.3;
+    let deck = -0.6;
     paint(&mut d, stone, |d| {
         for side in [1.0f32, -1.0] {
             // Parapet plein (balustrade simplifiée) et sa lisse.
             let o0 = side * (half - PARAPET_W);
             let o1 = side * half;
             let (lo, hi) = (o0.min(o1), o0.max(o1));
-            let p = [
-                at(0.0, lo, 0.0),
-                at(len, lo, 0.0),
-                at(len, hi, 0.0),
-                at(0.0, hi, 0.0),
+            let c = [
+                p.at(0.0, lo, 0.0),
+                p.at(len, lo, 0.0),
+                p.at(len, hi, 0.0),
+                p.at(0.0, hi, 0.0),
             ];
             let up = Vec3::Y * PARAPET_H;
             for i in 0..4 {
-                let (c0, c1) = (p[i], p[(i + 1) % 4]);
-                let mid = (c0 + c1) / 2.0 - (p[0] + p[2]) / 2.0;
+                let (c0, c1) = (c[i], c[(i + 1) % 4]);
+                let mid = (c0 + c1) / 2.0 - (c[0] + c[2]) / 2.0;
                 quad(d, [c0, c1, c1 + up, c0 + up], mid.normalize_or_zero());
             }
-            quad(d, [p[0] + up, p[1] + up, p[2] + up, p[3] + up], Vec3::Y);
+            quad(d, [c[0] + up, c[1] + up, c[2] + up, c[3] + up], Vec3::Y);
             // Bandeau de corniche, en saillie sous le parapet.
             let face = side * (half + 0.35);
             quad(
                 d,
                 [
-                    at(0.0, face, -0.6),
-                    at(len, face, -0.6),
-                    at(len, face, 0.05),
-                    at(0.0, face, 0.05),
+                    p.at(0.0, face, deck),
+                    p.at(len, face, deck),
+                    p.at(len, face, 0.05),
+                    p.at(0.0, face, 0.05),
                 ],
                 n * side,
             );
+            // Tympans au-dessus des voûtes, et flancs des piles et des culées.
+            let flank = side * half;
+            for k in 0..p.arches {
+                let (s0, s1) = p.arch(k);
+                for i in 0..VAULT_SEGMENTS {
+                    let (u0, u1) = (vault_u(i), vault_u(i + 1));
+                    let s = |u: f32| s0 + (s1 - s0) * u;
+                    quad(
+                        d,
+                        [
+                            p.at(s(u0), flank, p.vault_y(u0)),
+                            p.at(s(u1), flank, p.vault_y(u1)),
+                            p.at(s(u1), flank, deck),
+                            p.at(s(u0), flank, deck),
+                        ],
+                        n * side,
+                    );
+                }
+            }
+            let mut solid = vec![(0.0, p.span.0), (p.span.1, len)];
+            solid.extend((1..p.arches).map(|k| (p.pier(k) - PIER_HALF, p.pier(k) + PIER_HALF)));
+            for (s0, s1) in solid {
+                if s1 - s0 > 0.01 {
+                    quad(
+                        d,
+                        [
+                            p.at(s0, flank, low),
+                            p.at(s1, flank, low),
+                            p.at(s1, flank, deck),
+                            p.at(s0, flank, deck),
+                        ],
+                        n * side,
+                    );
+                }
+            }
         }
-        // Avant-becs : une pile en pointe de part et d'autre, entre deux arches.
-        for k in 1..b.arches {
-            let s = len * k as f32 / b.arches as f32;
+        // Avant-becs : une pointe de part et d'autre de chaque pile.
+        for k in 1..p.arches {
+            let s = p.pier(k);
             for side in [1.0f32, -1.0] {
-                let base = at(s, side * half, 0.0);
-                let tip = base + n * (side * 3.2);
-                let w = t * 2.4;
-                let y0 = Vec3::Y * (water_y - 0.3);
-                let y1 = Vec3::Y * -0.6;
+                let base = p.at(s, side * half, 0.0);
+                let tip = base + n * (side * CUTWATER);
+                let w = t * PIER_HALF;
+                let y0 = Vec3::Y * low;
+                let y1 = Vec3::Y * deck;
                 for (c0, c1) in [(base - w, tip), (tip, base + w)] {
                     let mid = (c0 + c1) / 2.0 - base;
                     quad(
@@ -881,7 +1071,6 @@ pub fn bridge(b: &Bridge, water_y: f32, stone: [f32; 3]) -> MeshData {
                         mid.normalize_or_zero(),
                     );
                 }
-                // Chapeau de l'avant-bec, et le socle d'une statue.
                 let cap = [base - w, tip, base + w];
                 d.push_triangle(
                     [
@@ -894,32 +1083,39 @@ pub fn bridge(b: &Bridge, water_y: f32, stone: [f32; 3]) -> MeshData {
             }
         }
     });
-    // Arches peintes à l'ombre sur le flanc, entre les piles.
-    paint(&mut d, shade(stone, 0.55), |d| {
-        for side in [1.0f32, -1.0] {
-            let face = side * (half + 0.36);
-            for k in 0..b.arches {
-                let s0 = len * k as f32 / b.arches as f32 + 2.4;
-                let s1 = len * (k + 1) as f32 / b.arches as f32 - 2.4;
-                let segs = 12;
-                for i in 0..segs {
-                    let u0 = i as f32 / segs as f32;
-                    let u1 = (i + 1) as f32 / segs as f32;
-                    let y = |u: f32| {
-                        (water_y - 0.2) + (water_y.abs() - 0.7) * (std::f32::consts::PI * u).sin()
-                    };
-                    let s = |u: f32| s0 + (s1 - s0) * u;
-                    quad(
-                        d,
-                        [
-                            at(s(u0), face, water_y - 0.2),
-                            at(s(u1), face, water_y - 0.2),
-                            at(s(u1), face, y(u1)),
-                            at(s(u0), face, y(u0)),
-                        ],
-                        n * side,
-                    );
-                }
+    // Intrados des voûtes, dans l'ombre du tablier : on le voit depuis l'eau.
+    paint(&mut d, shade(stone, 0.62), |d| {
+        for k in 0..p.arches {
+            let (s0, s1) = p.arch(k);
+            // Nus des piles sous la naissance, tournés vers l'ouverture.
+            for (at, dir) in [(s0, 1.0), (s1, -1.0)] {
+                quad(
+                    d,
+                    [
+                        p.at(at, -half, p.water_y - 0.2),
+                        p.at(at, half, p.water_y - 0.2),
+                        p.at(at, half, p.spring()),
+                        p.at(at, -half, p.spring()),
+                    ],
+                    t * dir,
+                );
+            }
+            for i in 0..VAULT_SEGMENTS {
+                let (u0, u1) = (vault_u(i), vault_u(i + 1));
+                let s = |u: f32| s0 + (s1 - s0) * u;
+                let (ds, dy) = (s(u1) - s(u0), p.vault_y(u1) - p.vault_y(u0));
+                // Normale tournée vers l'ouverture (vers le bas et l'intérieur de l'arche).
+                let normal = (t * dy - Vec3::Y * ds).normalize_or(Vec3::NEG_Y);
+                quad(
+                    d,
+                    [
+                        p.at(s(u0), -half, p.vault_y(u0)),
+                        p.at(s(u1), -half, p.vault_y(u1)),
+                        p.at(s(u1), half, p.vault_y(u1)),
+                        p.at(s(u0), half, p.vault_y(u0)),
+                    ],
+                    normal,
+                );
             }
         }
     });
@@ -929,7 +1125,7 @@ pub fn bridge(b: &Bridge, water_y: f32, stone: [f32; 3]) -> MeshData {
         for k in 0..=count {
             let s = len * k as f32 / count as f32;
             for side in [1.0f32, -1.0] {
-                let foot = at(s, side * (half - PARAPET_W / 2.0), PARAPET_H);
+                let foot = p.at(s, side * (half - PARAPET_W / 2.0), PARAPET_H);
                 beam(d, foot, foot + Vec3::Y * 4.2, 0.16);
                 cuboid(
                     d,
@@ -1082,12 +1278,76 @@ mod tests {
             width: 36.0,
             arches: 5,
         };
-        let d = bridge(&b, -1.5, [0.8, 0.76, 0.68]);
+        // Rivière de x = 15 à x = 135 : culées sur les berges, 5 arches au-dessus de l'eau.
+        let river = [Area {
+            outer: vec![
+                [15.0, -500.0],
+                [135.0, -500.0],
+                [135.0, 500.0],
+                [15.0, 500.0],
+            ],
+            holes: vec![],
+        }];
+        let plan = BridgePlan::new(&b, -6.0, &river);
+        assert!((plan.span.0 - 15.0).abs() <= 0.5 && (plan.span.1 - 135.0).abs() <= 0.5);
+        let d = bridge(&plan, [0.8, 0.76, 0.68]);
         let (lo, hi) = bounds(&d);
         assert!(lo.x >= -0.5 && hi.x <= 150.5, "{lo} {hi}");
-        assert!(hi.z > 18.0 && lo.z < -18.0 && lo.y < -1.5);
+        assert!(hi.z > 18.0 && lo.z < -18.0 && lo.y < -6.0);
         assert_eq!(d.colors.len(), d.positions.len());
-        // Rien sur la chaussée : tout est au-delà de ± (18 − 0,6) m de l'axe.
-        assert!(d.positions.iter().all(|p| p[2].abs() >= 17.3));
+        // Rien sur la chaussée : sous l'emprise de la route, tout reste sous le tablier.
+        assert!(
+            d.positions
+                .iter()
+                .all(|p| p[2].abs() >= 17.3 || p[1] <= VAULT_CROWN + 1e-3)
+        );
+    }
+
+    #[test]
+    fn boats_pass_under_the_arches_but_not_through_the_piers() {
+        let b = Bridge {
+            name: "Pont".into(),
+            from: [0.0, 0.0],
+            to: [150.0, 0.0],
+            width: 36.0,
+            arches: 5,
+        };
+        let river = [Area {
+            outer: vec![
+                [15.0, -500.0],
+                [135.0, -500.0],
+                [135.0, 500.0],
+                [15.0, 500.0],
+            ],
+            holes: vec![],
+        }];
+        let plan = BridgePlan::new(&b, -6.0, &river);
+        // Au milieu de la première arche : près de 5 m d'air au-dessus de l'eau.
+        let (s0, s1) = plan.arch(0);
+        let mid = plan
+            .underside(Vec2::new((s0 + s1) / 2.0, 3.0))
+            .expect("sous le pont");
+        assert!((mid - VAULT_CROWN).abs() < 1e-3, "{mid}");
+        // Près de la naissance, l'air manque (la voûte part d'un mètre au-dessus de l'eau) ; sur
+        // une pile, on est arrêté.
+        let near = plan
+            .underside(Vec2::new(s0 + 0.05, 0.0))
+            .expect("sous le pont");
+        assert!(near < -4.5, "{near}");
+        // Au quart de l'ouverture, encore plus de 4 m d'air : un bateau large passe.
+        let quarter = plan
+            .underside(Vec2::new(s0 + (s1 - s0) / 4.0, 0.0))
+            .expect("sous le pont");
+        assert!(quarter + 6.0 > 4.0, "{quarter}");
+        let pier = plan.underside(Vec2::new(plan.pier(1), 10.0)).expect("pile");
+        assert!(pier < -6.0);
+        // L'avant-bec dépasse du flanc ; plus loin, plus rien.
+        assert!(plan.underside(Vec2::new(plan.pier(1), 20.0)).is_some());
+        assert!(plan.underside(Vec2::new(plan.pier(1), 25.0)).is_none());
+        assert!(plan.underside(Vec2::new((s0 + s1) / 2.0, 20.0)).is_none());
+        assert!(plan.underside(Vec2::new(-5.0, 0.0)).is_none());
+        // Sans eau sous l'axe : la travée couvre tout le pont.
+        let dry = BridgePlan::new(&b, -6.0, &[]);
+        assert_eq!(dry.span, (0.0, 150.0));
     }
 }

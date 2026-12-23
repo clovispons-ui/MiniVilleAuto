@@ -116,7 +116,7 @@ fn main() {
         .retain(|b| !data_bbox.contains(centroid(&b.outer)));
     roads.extend(district.roads.iter().cloned());
     // L'eau des données brutes déborde de leur zone : on la garde sous les quartiers.
-    let (water, ground, world) =
+    let (water, ground, world, river) =
         water::load_dir_with(&raw, &data_bbox, &district.footprint, &district.decks);
     let wet = |p: [f32; 2]| water.iter().any(|a| district::inside(&a.outer, p));
     district
@@ -233,6 +233,7 @@ fn main() {
         neighborhoods,
         outline,
         plazas: district.plazas.clone(),
+        river,
     };
 
     let json = serde_json::to_vec(&map).expect("sérialisation de la map");

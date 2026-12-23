@@ -23,6 +23,7 @@
 //! | `terminal:N` | l'aérogare : vues fixes ; `terminal:20`, le joueur le traverse à pied ; `terminal:21`, avec un coup de feu |
 //! | `gate` | l'aérogare : escalier, passerelle de la porte 2, puis aux commandes de l'avion de ligne, qui recule et roule (50 s) |
 //! | `map` | la carte entière, ouverte |
+//! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
 
 use avian3d::prelude::{LinearVelocity, Position};
 use bevy::prelude::*;
@@ -41,6 +42,8 @@ use crate::player::OrbitCamera;
 const LENGTH: f32 = 26.0;
 /// Le scénario `gate` dure plus longtemps : la marche jusqu'à l'avion, puis le recul.
 const GATE_LENGTH: f32 = 50.0;
+/// `boat` aussi : un bateau-mouche met du temps à prendre son erre.
+const BOAT_LENGTH: f32 = 60.0;
 const SHOT_EVERY: f32 = 2.0;
 const SETUP: f32 = 1.5;
 /// Les lieux de `tour`, le temps passé dans chacun, et leur nombre par lancement.
@@ -116,7 +119,7 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, airfield, report)
+            (play, tour, airfield, boat, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
@@ -149,9 +152,7 @@ fn play(
     let driving = matches!(script.name.as_str(), "drive" | "sit");
     if !script.ready && script.t > SETUP {
         script.ready = true;
-        if !matches!(script.name.as_str(), "tour" | "fronts")
-            && !AIRFIELD.contains(&script.name.as_str())
-        {
+        if !matches!(script.name.as_str(), "tour" | "fronts") && !solo(&script.name) {
             wanted.stars = script.stars;
         }
         if driving {
@@ -168,7 +169,7 @@ fn play(
         if !matches!(
             script.name.as_str(),
             "arrest" | "run" | "drive" | "sit" | "street" | "scare" | "tour" | "fronts"
-        ) && !AIRFIELD.contains(&script.name.as_str())
+        ) && !solo(&script.name)
         {
             visit.write(crate::interior::VisitRequest {
                 place: script.name.clone(),
@@ -198,9 +199,7 @@ fn play(
         }
     }
     // La caméra tourne doucement autour du joueur, pour voir la scène de partout.
-    if !matches!(script.name.as_str(), "run" | "drive" | "tour" | "fronts")
-        && !AIRFIELD.contains(&script.name.as_str())
-    {
+    if !matches!(script.name.as_str(), "run" | "drive" | "tour" | "fronts") && !solo(&script.name) {
         if script.name == "sit" {
             // au volant, la caméra se recentre toute seule : on lui impose un tour, au ras du toit
             cam.yaw = script.t * 0.5;
@@ -209,6 +208,76 @@ fn play(
             cam.yaw += dt * 0.25;
         }
     }
+}
+
+/// `boat:N` : le joueur est posé sur le quai à côté du bateau de l'amarrage N, monte avec E, puis
+/// suit plein gaz les points `route` du profil (milieu d'arche par milieu d'arche).
+#[allow(clippy::type_complexity)] // système Bevy
+fn boat(
+    script: Res<Script>,
+    time: Res<Time>,
+    map: Res<crate::core::MapData>,
+    mut axes: ResMut<Axes>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut player: Single<(&mut Position, &mut Transform), With<Player>>,
+    boats: Query<(&Transform, &crate::boat::Boat, Has<DrivenBy>), Without<Player>>,
+    mut leg: Local<usize>,
+) {
+    if script.name != "boat" {
+        return;
+    }
+    let profile = crate::city::profile();
+    let Some(mooring) = profile.boats.get(script.stars as usize) else {
+        return;
+    };
+    let t = script.t - SETUP;
+    let now = |at: f32| t >= at && t - time.delta_secs() < at;
+    let home = Vec2::from(mooring.at);
+    // Le bateau piloté, sinon celui de l'amarrage.
+    let near = boats.iter().find(|(.., aboard)| *aboard).or_else(|| {
+        boats.iter().min_by(|a, b| {
+            let d = |tf: &Transform| tf.translation.xz().distance(home);
+            d(a.0).total_cmp(&d(b.0))
+        })
+    });
+    let Some((tf, b, aboard)) = near else { return };
+    if now(0.0) {
+        // Sur le quai, face au bateau, du côté de la terre.
+        let side = tf.rotation * Vec3::X;
+        let spot = (1..14)
+            .flat_map(|i| [1.0f32, -1.0].map(|k| k * (b.hull.half.x + 0.25 * i as f32)))
+            .map(|off| tf.translation + side * off)
+            .find(|p| crate::map::is_playable(&map, [p.x, p.z], 0.4));
+        if let Some(p) = spot {
+            player.0.0 = p.with_y(player.0.0.y);
+            player.1.translation = player.0.0;
+        }
+        *leg = 0;
+    }
+    keys.release(Action::Interact);
+    if now(1.0) {
+        keys.press(Action::Interact);
+    }
+    if !aboard || t < 2.0 {
+        return;
+    }
+    let route = &profile.boat_route;
+    let Some(to) = route.get(*leg).map(|p| Vec2::from(*p)) else {
+        axes.throttle = 0.0;
+        axes.brake = 0.3;
+        return;
+    };
+    let gap = to - tf.translation.xz();
+    if gap.length() < 12.0 {
+        *leg += 1;
+        info!("SCENARIO point {} à {t:.1} s", *leg);
+    }
+    let want = (-gap.x).atan2(-gap.y);
+    let yaw = tf.rotation.to_euler(EulerRot::YXZ).0;
+    let error = (want - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    axes.steer = (-error * 2.5).clamp(-1.0, 1.0);
+    axes.throttle = 1.0;
 }
 
 /// Vues de `terminal`, dans le plan du terrain.
@@ -234,6 +303,12 @@ fn view_of(script: &Script, count: usize) -> usize {
 
 /// Scénarios joués par `airfield`.
 const AIRFIELD: [&str; 7] = ["airfield", "fly", "tank", "base", "map", "terminal", "gate"];
+
+/// Scénarios qui mènent seuls leur partie : ni étoiles, ni visite, ni caméra tournante ; leur
+/// nombre choisit un lieu, pas un niveau de recherche.
+fn solo(name: &str) -> bool {
+    AIRFIELD.contains(&name) || name == "boat"
+}
 /// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
 const VIEWS: [([f32; 3], [f32; 3]); 16] = [
     ([1390.0, 170.0, 900.0], [700.0, 0.0, 350.0]),
@@ -577,7 +652,7 @@ fn report(
     if script.t > SHOT_EVERY * (script.shots + 1) as f32 {
         script.shots += 1;
         if std::fs::create_dir_all(SHOTS_DIR).is_ok() {
-            let n = if AIRFIELD.contains(&script.name.as_str()) {
+            let n = if solo(&script.name) {
                 format!("{}", script.stars)
             } else {
                 String::new()
@@ -588,10 +663,10 @@ fn report(
                 .observe(save_to_disk(file));
         }
     }
-    let length = if script.name == "gate" {
-        GATE_LENGTH
-    } else {
-        LENGTH
+    let length = match script.name.as_str() {
+        "gate" => GATE_LENGTH,
+        "boat" => BOAT_LENGTH,
+        _ => LENGTH,
     };
     if script.t > length {
         exit.write(AppExit::Success);
