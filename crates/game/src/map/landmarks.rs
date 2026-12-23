@@ -3,12 +3,14 @@
 
 use avian3d::prelude::{Collider, CollisionLayers, RigidBody};
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use mapgen::city::{Monument, Section};
-use mapgen::types::{Building, MapFile, Rect};
+use mapgen::city::{Monument, MonumentStyle, Section};
+use mapgen::types::{Building, MapFile};
 
 use super::bounds::in_ring;
 use super::geometry::{MeshData, ring_centroid};
+use super::monuments;
 use super::roof::min_area_rect;
 use crate::core::{GameLayer, MapData};
 
@@ -33,6 +35,8 @@ const CLOCK_FACE: Color = Color::srgb(0.95, 0.95, 0.92);
 const CLOCK_HANDS: Color = Color::srgb(0.08, 0.08, 0.10);
 /// Hauteur (m) du collider d'un monument, centré au sol : plus haut que le joueur et les voitures.
 const MONUMENT_COLLIDER_H: f32 = 12.0;
+/// Pierre des ponts (calcaire clair, un peu plus gris que les façades).
+const BRIDGE_STONE: [f32; 3] = [0.78, 0.75, 0.68];
 
 /// Bâtiment dont l'emprise contient `p`.
 fn containing(buildings: &[Building], p: [f32; 2]) -> Option<&Building> {
@@ -127,11 +131,12 @@ fn facade_facing(ring: &[[f32; 2]], target: [f32; 2]) -> Option<([f32; 2], [f32;
         .map(|(_, m, n)| (m, n))
 }
 
-/// Maillage d'un monument, en mètres autour de son pied : chaque morceau relie ses sections.
+/// Maillage d'un monument en troncs empilés, en mètres autour de son pied `at` : chaque morceau
+/// relie ses sections, peint de sa couleur s'il en a une, et répété à chaque pied de `also_at`.
 fn monument_mesh(m: &Monument) -> MeshData {
     let turn = m.yaw_deg.to_radians();
-    let ring = |s: &Section| -> Vec<Vec3> {
-        let foot = Quat::from_rotation_y(turn) * Vec3::new(s[0], s[1], s[2]);
+    let ring = |s: &Section, foot: Vec3| -> Vec<Vec3> {
+        let foot = foot + Quat::from_rotation_y(turn) * Vec3::new(s[0], s[1], s[2]);
         (0..m.sides)
             .map(|k| {
                 // Le demi-côté est l'apothème : un pilier carré a bien `2 × demi-côté` de large.
@@ -143,53 +148,188 @@ fn monument_mesh(m: &Monument) -> MeshData {
             .collect()
     };
     let mut d = MeshData::default();
-    for w in m.parts.iter().flat_map(|p| p.windows(2)) {
-        let (low, high) = (ring(&w[0]), ring(&w[1]));
-        for i in 0..low.len() {
-            let j = (i + 1) % low.len();
-            for t in [[low[i], low[j], high[j]], [low[i], high[j], high[i]]] {
-                // Une section de taille nulle (pointe) donne un triangle vide : on le saute.
-                let n = (t[1] - t[0]).cross(t[2] - t[0]);
-                if n.length_squared() > 1e-8 {
-                    d.push_triangle(t.map(Into::into), n.normalize().into());
+    for foot in m.feet() {
+        let foot = Vec3::new(foot[0] - m.at[0], 0.0, foot[1] - m.at[1]);
+        for (k, part) in m.parts.iter().enumerate() {
+            let color = m.part_colors.get(k).copied().unwrap_or(m.color);
+            monuments::paint(&mut d, color, |d| {
+                for w in part.windows(2) {
+                    let (low, high) = (ring(&w[0], foot), ring(&w[1], foot));
+                    for i in 0..low.len() {
+                        let j = (i + 1) % low.len();
+                        for t in [[low[i], low[j], high[j]], [low[i], high[j], high[i]]] {
+                            // Une section de taille nulle (pointe) donne un triangle vide.
+                            let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                            if n.length_squared() > 1e-8 {
+                                d.push_triangle(t.map(Into::into), n.normalize().into());
+                            }
+                        }
+                    }
                 }
-            }
+            });
         }
+    }
+    if m.part_colors.is_empty() {
+        d.colors.clear();
     }
     d
 }
 
-/// Monuments du profil. Ceux de la zone jouable arrêtent joueur et voitures.
+/// Collisions d'un monument dans son repère local : pavés `(centre, demi-taille)`, ou cylindre.
+enum Solid {
+    Boxes(Vec<(Vec3, Vec3)>),
+    Round { radius: f32, height: f32 },
+}
+
+fn monument_solid(m: &Monument) -> Solid {
+    match &m.style {
+        Some(MonumentStyle::Lattice(l)) => Solid::Boxes(monuments::lattice_feet(l)),
+        Some(MonumentStyle::Arch(a)) => Solid::Boxes(monuments::arch_piers(a)),
+        Some(MonumentStyle::Fountain(f)) => Solid::Round {
+            radius: f.basin + 0.6,
+            height: 2.0 * f.rim,
+        },
+        None => Solid::Round {
+            radius: m.parts.iter().flatten().map(|s| s[3]).fold(0.0, f32::max),
+            height: MONUMENT_COLLIDER_H,
+        },
+    }
+}
+
+fn monument_layers() -> CollisionLayers {
+    CollisionLayers::new(
+        GameLayer::Building,
+        [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
+    )
+}
+
+/// Monuments du profil, et ponts des quartiers ajoutés. Ceux de la zone jouable arrêtent joueur et
+/// voitures.
 fn spawn_monuments(
     commands: &mut Commands,
-    play: &Rect,
+    play: &[[f32; 2]],
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    for m in &crate::city::profile().monuments {
-        let [r, g, b] = m.color;
-        let mut monument = commands.spawn((
-            Name::new(m.name.clone()),
-            Mesh3d(meshes.add(super::to_mesh(monument_mesh(m)))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::srgb(r, g, b),
-                perceptual_roughness: 0.9,
-                cull_mode: None,
-                fog_enabled: false,
-                ..default()
-            })),
-            Transform::from_xyz(m.at[0], 0.0, m.at[1]),
-            NoFrustumCulling,
+    let profile = crate::city::profile();
+    for m in &profile.monuments {
+        let painted = m.style.is_some() || !m.part_colors.is_empty();
+        let [r, g, b] = if painted { [1.0; 3] } else { m.color };
+        let material = materials.add(StandardMaterial {
+            base_color: Color::srgb(r, g, b),
+            metallic: m.metallic,
+            perceptual_roughness: m.roughness,
+            cull_mode: None,
+            fog_enabled: false,
+            ..default()
+        });
+        let turn = Quat::from_rotation_y(m.yaw_deg.to_radians());
+        // Troncs empilés : un seul maillage pour tous les pieds. Formes générées : une entité
+        // par pied, tournée de `yaw_deg`.
+        let (feet, mesh, rotation): (Vec<[f32; 2]>, MeshData, Quat) = match &m.style {
+            None => (vec![m.at], monument_mesh(m), Quat::IDENTITY),
+            Some(MonumentStyle::Lattice(l)) => (
+                m.feet().collect(),
+                monuments::lattice_tower(l, m.color),
+                turn,
+            ),
+            Some(MonumentStyle::Arch(a)) => (
+                m.feet().collect(),
+                monuments::triumphal_arch(a, m.color),
+                turn,
+            ),
+            Some(MonumentStyle::Fountain(f)) => {
+                (m.feet().collect(), monuments::fountain(f, m.color), turn)
+            }
+        };
+        let handle = meshes.add(super::to_mesh(mesh));
+        let solid = monument_solid(m);
+        for foot in feet {
+            let mut e = commands.spawn((
+                Name::new(m.name.clone()),
+                Mesh3d(handle.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_xyz(foot[0], 0.0, foot[1]).with_rotation(rotation),
+                NoFrustumCulling,
+            ));
+            if let Some(MonumentStyle::Fountain(f)) = &m.style {
+                let water = materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.16, 0.27, 0.31),
+                    perceptual_roughness: 0.06,
+                    reflectance: 0.6,
+                    ..default()
+                });
+                e.with_child((
+                    Name::new("Fountain Water"),
+                    Mesh3d(meshes.add(super::to_mesh(monuments::fountain_water(f)))),
+                    MeshMaterial3d(water),
+                    Transform::default(),
+                    NotShadowCaster,
+                ));
+            }
+            // Les pieds des troncs empilés sont dans le maillage : un collider par pied.
+            let local: Vec<[f32; 2]> = if m.style.is_none() {
+                m.feet().map(|p| [p[0] - m.at[0], p[1] - m.at[1]]).collect()
+            } else {
+                vec![[0.0, 0.0]]
+            };
+            for off in local {
+                let world = [foot[0] + off[0], foot[1] + off[1]];
+                if !in_ring(play, world) {
+                    continue;
+                }
+                let at = Vec3::new(off[0], 0.0, off[1]);
+                match &solid {
+                    Solid::Round { radius, height } => {
+                        e.with_child((
+                            RigidBody::Static,
+                            Collider::cylinder(*radius, *height),
+                            monument_layers(),
+                            Transform::from_translation(at),
+                        ));
+                    }
+                    Solid::Boxes(boxes) => {
+                        for (c, h) in boxes {
+                            e.with_child((
+                                RigidBody::Static,
+                                Collider::cuboid(2.0 * h.x, 2.0 * h.y, 2.0 * h.z),
+                                monument_layers(),
+                                Transform::from_translation(at + *c),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Ponts : parapets, flancs et lampadaires (le tablier est la chaussée de la carte).
+    let bridges = profile.districts.iter().flat_map(|d| &d.bridges);
+    for b in bridges {
+        let material = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.85,
+            ..default()
+        });
+        let mesh = monuments::bridge(b, super::WATER_Y, BRIDGE_STONE);
+        commands.spawn((
+            Name::new(b.name.clone()),
+            Mesh3d(meshes.add(super::to_mesh(mesh))),
+            MeshMaterial3d(material),
+            Transform::default(),
         ));
-        if play.contains(m.at) {
-            let half = m.parts.iter().flatten().map(|s| s[3]).fold(0.0, f32::max);
-            monument.insert((
+        // Parapets solides : on ne tombe pas à l'eau depuis le pont.
+        let (a, e) = (Vec2::from(b.from), Vec2::from(b.to));
+        let t = (e - a).normalize_or_zero();
+        let n = Vec2::new(-t.y, t.x);
+        let yaw = Quat::from_rotation_arc(Vec3::X, Vec3::new(t.x, 0.0, t.y));
+        for side in [1.0f32, -1.0] {
+            let c = (a + e) / 2.0 + n * side * (b.width / 2.0 - 0.3);
+            commands.spawn((
+                Name::new("Bridge Parapet"),
                 RigidBody::Static,
-                Collider::cylinder(half, MONUMENT_COLLIDER_H),
-                CollisionLayers::new(
-                    GameLayer::Building,
-                    [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
-                ),
+                Collider::cuboid(a.distance(e), 2.0, 0.6),
+                monument_layers(),
+                Transform::from_xyz(c.x, 1.0, c.y).with_rotation(yaw),
             ));
         }
     }
@@ -213,7 +353,7 @@ pub(super) fn spawn_landmarks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    spawn_monuments(&mut commands, &map.play_bbox, &mut meshes, &mut materials);
+    spawn_monuments(&mut commands, &map.play_ring(), &mut meshes, &mut materials);
     let church = crate::city::profile().church_spire.as_deref();
     if let Some(d) = church.and_then(|name| church_mesh(&map, name)) {
         commands.spawn((
@@ -332,6 +472,11 @@ mod tests {
                 [0.0, 9.0, 0.0, 1.0],
                 [0.0, 10.0, 0.0, 0.0],
             ]],
+            part_colors: vec![],
+            also_at: vec![],
+            metallic: 0.0,
+            roughness: 0.9,
+            style: None,
         };
         let d = monument_mesh(&m);
         // 4 côtés de 2 triangles, puis 4 faces de pointe.

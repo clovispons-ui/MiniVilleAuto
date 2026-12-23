@@ -67,6 +67,10 @@ pub struct MapFile {
     /// anti-horaire vu de dessus. Vide : c'est `play_bbox`.
     #[serde(default)]
     pub outline: Vec<[f32; 2]>,
+    /// Places et trottoirs larges des quartiers ajoutés (hors plan), dessinés comme les
+    /// trottoirs. Anneaux ouverts comme `Building`.
+    #[serde(default)]
+    pub plazas: Vec<Area>,
 }
 
 impl MapFile {

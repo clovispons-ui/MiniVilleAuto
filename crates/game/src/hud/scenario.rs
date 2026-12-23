@@ -21,6 +21,7 @@
 //! | `tank` | au volant d'un char, qui avance et tire |
 //! | `base` | à pied, le joueur entre dans la base et attend |
 //! | `terminal:N` | l'aérogare : vues fixes ; `terminal:20`, le joueur le traverse à pied ; `terminal:21`, avec un coup de feu |
+//! | `gate` | l'aérogare : escalier, passerelle de la porte 2, puis aux commandes de l'avion de ligne, qui recule et roule (50 s) |
 //! | `map` | la carte entière, ouverte |
 
 use avian3d::prelude::{LinearVelocity, Position};
@@ -38,6 +39,8 @@ use crate::player::OrbitCamera;
 
 /// Durée d'un scénario, temps entre deux captures, mise en place (s de jeu).
 const LENGTH: f32 = 26.0;
+/// Le scénario `gate` dure plus longtemps : la marche jusqu'à l'avion, puis le recul.
+const GATE_LENGTH: f32 = 50.0;
 const SHOT_EVERY: f32 = 2.0;
 const SETUP: f32 = 1.5;
 /// Les lieux de `tour`, le temps passé dans chacun, et leur nombre par lancement.
@@ -230,7 +233,7 @@ fn view_of(script: &Script, count: usize) -> usize {
 }
 
 /// Scénarios joués par `airfield`.
-const AIRFIELD: [&str; 6] = ["airfield", "fly", "tank", "base", "map", "terminal"];
+const AIRFIELD: [&str; 7] = ["airfield", "fly", "tank", "base", "map", "terminal", "gate"];
 /// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
 const VIEWS: [([f32; 3], [f32; 3]); 16] = [
     ([1390.0, 170.0, 900.0], [700.0, 0.0, 350.0]),
@@ -265,6 +268,7 @@ fn airfield(
     tanks: Query<(Entity, &Transform), (With<Tank>, Without<Player>)>,
     mut grab: Single<&mut bevy::window::CursorOptions>,
     mut leg: Local<usize>,
+    mut boarded_at: Local<f32>,
 ) {
     let (Some(p), true) = (
         crate::airfield::profile(),
@@ -320,6 +324,54 @@ fn airfield(
         "map" => {
             if now(0.5) {
                 keys.press(Action::Map);
+            }
+        }
+        "gate" => {
+            // De la sûreté à la porte 2 : escalier, salle de l'étage, passerelle, porte de
+            // l'avion de ligne. Aux commandes, on recule (frein à l'arrêt), puis on roule.
+            const ROUTE: [[f32; 2]; 7] = [
+                [886.2, 448.0],
+                [869.8, 447.5],
+                [869.8, 437.0],
+                [866.0, 435.0],
+                [866.0, 405.0],
+                [866.0, 399.5],
+                [868.6, 399.4],
+            ];
+            if now(0.0) {
+                put([886.2, 452.0]);
+                *leg = 0;
+            }
+            keys.release(Action::Interact);
+            keys.press(Action::Sprint);
+            if t > 1.0 {
+                if let Some(to) = ROUTE.get(*leg) {
+                    let to = Vec2::from(p.at(*to)) - here;
+                    cam.yaw = (-to.x).atan2(-to.y);
+                    // Ralentir près du point : à quelques images par seconde, on le dépasserait.
+                    axes.movement = Vec2::Y * (to.length() / 3.0).clamp(0.15, 1.0);
+                    if to.length() < 1.0 {
+                        *leg += 1;
+                        info!(
+                            "SCENARIO étape {} à {t:.1} s, hauteur {:.2}",
+                            *leg, player.1.translation.y
+                        );
+                    }
+                } else if *leg == ROUTE.len() {
+                    keys.press(Action::Interact);
+                    *leg += 1;
+                    *boarded_at = t;
+                } else {
+                    let since = t - *boarded_at;
+                    axes.brake = if (1.0..10.0).contains(&since) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    axes.throttle = if since > 11.0 { 0.5 } else { 0.0 };
+                    axes.steer = if since > 12.0 { 0.6 } else { 0.0 };
+                    cam.yaw += time.delta_secs() * 0.2;
+                }
             }
         }
         "fly" => {
@@ -536,7 +588,12 @@ fn report(
                 .observe(save_to_disk(file));
         }
     }
-    if script.t > LENGTH {
+    let length = if script.name == "gate" {
+        GATE_LENGTH
+    } else {
+        LENGTH
+    };
+    if script.t > length {
         exit.write(AppExit::Success);
     }
 }

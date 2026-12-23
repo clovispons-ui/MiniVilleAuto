@@ -1116,7 +1116,7 @@ mod tests {
         };
         let (solid, leaves) = (tris(&c.solid), tris(&c.leaves));
         assert!(
-            solid < 3_000_000 && leaves < 1_000_000,
+            solid < 3_500_000 && leaves < 1_600_000,
             "{solid} pleins, {leaves} feuilles"
         );
         // Sans platanes, aucune feuille.

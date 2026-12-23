@@ -8,7 +8,7 @@ use std::fs;
 use mapgen::city::{self, DEFAULT_CITY};
 use mapgen::projection::{project, set_origin};
 use mapgen::types::{Landmark, MAP_VERSION, MapFile, Rect};
-use mapgen::{airfield, buildings, graph, osm, svg, water};
+use mapgen::{airfield, buildings, district, graph, osm, svg, water};
 
 /// Distance maximale (m) entre un passage piéton ou un feu et son nœud du graphe.
 const ATTACH_MAX: f32 = 40.0;
@@ -24,6 +24,14 @@ fn rect([west, south, east, north]: [f64; 4]) -> Rect {
         min: [x0 as f32, z0 as f32],
         max: [x1 as f32, z1 as f32],
     }
+}
+
+fn centroid(ring: &[[f32; 2]]) -> [f32; 2] {
+    let n = ring.len().max(1) as f32;
+    let s = ring
+        .iter()
+        .fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+    [s[0] / n, s[1] / n]
 }
 
 fn median(mut values: Vec<f32>) -> f32 {
@@ -81,25 +89,58 @@ fn main() {
             .iter()
             .fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
         let n = b.outer.len() as f32;
-        let gap = |m: &city::Monument| (c[0] / n - m.at[0]).hypot(c[1] / n - m.at[1]);
-        !profile.monuments.iter().any(|m| gap(m) < MONUMENT_BASE)
+        let gap = |f: [f32; 2]| (c[0] / n - f[0]).hypot(c[1] / n - f[1]);
+        !profile
+            .monuments
+            .iter()
+            .any(|m| m.feet().any(|f| gap(f) < MONUMENT_BASE))
     });
     let elements = osm::load_dir(&raw);
     let mut roads = osm::roads(&elements, &data_bbox);
     let landmarks = osm::landmarks(&elements, &data_bbox);
-    let (water, ground) = water::load_dir(&raw, &data_bbox);
-    // Terrain d'aviation : ses routes prolongent celles de la ville, la zone jouable s'agrandit.
-    let outline = profile.airfield.as_ref().map_or_else(Vec::new, |a| {
-        let plan = a
-            .roads(&roads)
-            .and_then(|extra| Ok((extra, a.outline(&play_bbox, &roads)?)));
-        let (extra, outline) = plan.unwrap_or_else(|e| {
-            eprintln!("ERREUR : {e}");
-            std::process::exit(1);
+    let fail = |e: String| -> ! {
+        eprintln!("ERREUR : {e}");
+        std::process::exit(1);
+    };
+    // Quartiers hors données (avenues, places, ponts) : ils prolongent les rues de la ville.
+    let horizon_rect = profile.horizon_bbox.map(|hb| rect(hb.array()));
+    let mut district = profile
+        .districts
+        .as_ref()
+        .map_or_else(Default::default, |d| {
+            district::build(d, &roads, horizon_rect.as_ref()).unwrap_or_else(|e| fail(e))
         });
-        roads.extend(extra);
-        outline
-    });
+    // Les données ont déjà leurs bâtiments : on n'en invente pas dans leur zone.
+    district
+        .buildings
+        .retain(|b| !data_bbox.contains(centroid(&b.outer)));
+    roads.extend(district.roads.iter().cloned());
+    // L'eau des données brutes déborde de leur zone : on la garde sous les quartiers.
+    let (water, ground, world) =
+        water::load_dir_with(&raw, &data_bbox, &district.footprint, &district.decks);
+    let wet = |p: [f32; 2]| water.iter().any(|a| district::inside(&a.outer, p));
+    district
+        .buildings
+        .retain(|b| !b.outer.iter().any(|p| wet(*p)));
+    district.trees.retain(|t| !wet(*t));
+    district.horizon.retain(|b| !wet(b.center));
+    // Terrain d'aviation : ses routes prolongent celles de la ville, la zone jouable s'agrandit.
+    let outline = match &profile.airfield {
+        Some(a) => {
+            let extra = a.roads(&roads).unwrap_or_else(|e| fail(e));
+            let outline = a
+                .outline(&play_bbox, &roads, &district.shapes)
+                .unwrap_or_else(|e| fail(e));
+            roads.extend(extra);
+            outline
+        }
+        None if !district.shapes.is_empty() => airfield::merge_outline(
+            &play_bbox,
+            district.shapes.iter().map(|r| airfield::ring_polygon(r)),
+        )
+        .unwrap_or_else(|e| fail(format!("districts : {e}"))),
+        None => Vec::new(),
+    };
     let dry = graph::dry_segment(&water);
     let mut graph = if outline.is_empty() {
         graph::build(&roads, graph::playable_segment(play_bbox, &water))
@@ -142,15 +183,33 @@ fn main() {
         .horizon_bbox
         .map(|hb| buildings::load_horizon_dir(&raw, &data_bbox, &rect(hb.array()), &known_ids))
         .unwrap_or_default();
+    // Les avenues ajoutées remplacent les boîtes lointaines qui étaient sur leur tracé.
+    horizon_buildings.retain(|b| !district.covers(b.center));
+    horizon_buildings.extend(district.horizon.iter().copied());
     if let Some(a) = &profile.airfield {
         horizon_buildings.retain(|b| !a.covers(b.center, HORIZON_CLEARANCE));
     }
+    let mut trees = osm::tagged_nodes(&elements, &data_bbox, "natural", "tree");
+    trees.extend(district.trees.iter().copied());
+    // Rien ne pousse sous un monument (piles de la tour, arc, bassins, colonnes).
+    trees.retain(|t| {
+        !profile.monuments.iter().any(|m| {
+            let r = m.clear_radius();
+            m.feet().any(|f| (t[0] - f[0]).hypot(t[1] - f[1]) < r)
+        })
+    });
+    let mut green = osm::green_areas(&elements, &data_bbox);
+    green.extend(district.green.iter().cloned());
+    let mut neighborhoods = osm::neighborhoods(&elements, &data_bbox);
+    neighborhoods.extend(district.neighborhoods.iter().cloned());
+    buildings.extend(district.buildings.iter().cloned());
 
     let map = MapFile {
         version: MAP_VERSION,
         origin: [profile.origin.lon, profile.origin.lat],
         play_bbox,
-        data_bbox,
+        // Zone où l'eau et le sol sont découpés : celle des données, agrandie aux quartiers.
+        data_bbox: world,
         buildings,
         roads,
         water,
@@ -162,17 +221,18 @@ fn main() {
         garage,
         hospital,
         pois: osm::pois(&elements, &data_bbox),
-        trees: osm::tagged_nodes(&elements, &data_bbox, "natural", "tree"),
+        trees,
         tree_rows: osm::lines(&elements, &data_bbox, |e| e.has("natural", "tree_row")),
         benches: osm::tagged_nodes(&elements, &data_bbox, "amenity", "bench"),
         bus_stops: osm::tagged_nodes(&elements, &data_bbox, "highway", "bus_stop"),
         crossings,
         traffic_signals,
         footways: osm::lines(&elements, &data_bbox, osm::is_footway),
-        green: osm::green_areas(&elements, &data_bbox),
+        green,
         horizon_buildings,
-        neighborhoods: osm::neighborhoods(&elements, &data_bbox),
+        neighborhoods,
         outline,
+        plazas: district.plazas.clone(),
     };
 
     let json = serde_json::to_vec(&map).expect("sérialisation de la map");

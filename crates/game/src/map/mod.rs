@@ -15,6 +15,7 @@ mod horizon;
 mod landmarks;
 mod lettering;
 mod mansard;
+mod monuments;
 mod neon;
 pub(crate) mod props;
 mod puddles;
@@ -1025,7 +1026,9 @@ fn spawn_map(
     // Routes (P27) : chaussée, trottoirs surélevés avec bordure, marquages. Par chunk.
     let started = std::time::Instant::now();
     let mut road_tris = 0;
-    for ((cx, cz), (road, side)) in roads::areas_by_chunk(&map.roads, &map.footways, &map.water) {
+    for ((cx, cz), (road, side)) in
+        roads::areas_by_chunk(&map.roads, &map.footways, &map.plazas, &map.water)
+    {
         let (mut flat, mut top, mut curbs) = Default::default();
         roads::add_area(&mut flat, &road, roads::ROAD_Y);
         roads::add_area(&mut top, &side, roads::CURB_H);
@@ -1276,7 +1279,8 @@ fn spawn_map(
         &mut commands,
         &mut meshes,
         &mut materials,
-        &map.data_bbox,
+        &map.ground,
+        &map.water,
         &map.horizon_buildings,
         crate::city::profile().horizon.as_ref(),
     );

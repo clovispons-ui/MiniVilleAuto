@@ -312,30 +312,28 @@ impl AirfieldProfile {
         Ok(out)
     }
 
-    /// Bord de la zone jouable : la ville, le couloir de la route d'accès et la zone, réunis.
-    /// `roads` : celles de la ville ; celle qui mène au couloir est élargie elle aussi.
-    pub fn outline(&self, play: &Rect, roads: &[Road]) -> Result<Vec<[f32; 2]>, String> {
+    /// Bord de la zone jouable : la ville, le couloir de la route d'accès et la zone, réunis,
+    /// avec les zones `extra` (anneaux, quartiers ajoutés). `roads` : celles de la ville ; celle
+    /// qui mène au couloir est élargie elle aussi.
+    pub fn outline(
+        &self,
+        play: &Rect,
+        roads: &[Road],
+        extra: &[Vec<[f32; 2]>],
+    ) -> Result<Vec<[f32; 2]>, String> {
         let start = self.link[0];
         let reaches = |r: &&Road| {
             let near = |p: &[f32; 2]| (p[0] - start[0]).hypot(p[1] - start[1]) < LINK_SNAP;
             r.id < FIRST_ID && r.points.iter().any(near)
         };
         let city = roads.iter().filter(reaches).map(|r| r.points.as_slice());
-        let shape = city
+        let parts = city
             .chain([self.link.as_slice()])
             .flat_map(|line| line.windows(2))
             .map(|w| corridor(w[0], w[1], LINK_HALF))
-            .fold(
-                rect_polygon(play).union(&rect_polygon(&self.zone())),
-                |all, part| all.union(&part),
-            );
-        let [one] = shape.0.as_slice() else {
-            return Err("airfield : la zone ne touche pas la ville".into());
-        };
-        // Les raccords des bandes laissent des crans de quelques centimètres : on les gomme.
-        open_ring(&one.exterior().simplify(OUTLINE_SLACK))
-            .map(|r| orient(r, true))
-            .ok_or("airfield : contour vide".into())
+            .chain([rect_polygon(&self.zone())])
+            .chain(extra.iter().map(|r| polygon(r)));
+        merge_outline(play, parts).map_err(|e| format!("airfield : {e}"))
     }
 
     /// Vrai si `p` est dans la zone ou le couloir, à `margin` m près : la ville lointaine n'y est
@@ -352,6 +350,33 @@ impl AirfieldProfile {
                 .windows(2)
                 .any(|w| segment_distance(p, w[0], w[1]) < LINK_HALF + margin)
     }
+}
+
+/// Contour d'un seul tenant : `play` réuni aux zones `parts`, crans gommés, anti-horaire vu de
+/// dessus. Erreur si une zone ne touche pas les autres.
+pub fn merge_outline(
+    play: &Rect,
+    parts: impl IntoIterator<Item = Polygon>,
+) -> Result<Vec<[f32; 2]>, String> {
+    let shape = parts.into_iter().fold(
+        geo::MultiPolygon::new(vec![rect_polygon(play)]),
+        |all, part| all.union(&part),
+    );
+    let [one] = shape.0.as_slice() else {
+        return Err(format!(
+            "la zone jouable est en {} morceaux (une zone ne touche pas la ville)",
+            shape.0.len()
+        ));
+    };
+    // Les raccords des bandes laissent des crans de quelques centimètres : on les gomme.
+    open_ring(&one.exterior().simplify(OUTLINE_SLACK))
+        .map(|r| orient(r, true))
+        .ok_or("contour vide".into())
+}
+
+/// Anneau `[x, z]` → polygone `geo`.
+pub fn ring_polygon(ring: &[[f32; 2]]) -> Polygon {
+    polygon(ring)
 }
 
 /// Distance d'un point à un segment.
@@ -476,7 +501,9 @@ mod tests {
         let mine = profile().roads(&roads).expect("raccord");
         assert_eq!(mine[0].nodes[0], 71, "part du bout de la rue");
         roads.extend(mine);
-        let outline = profile().outline(&PLAY, &[city_road()]).expect("contour");
+        let outline = profile()
+            .outline(&PLAY, &[city_road()], &[])
+            .expect("contour");
         let mut g = crate::graph::build(&roads, inside_outline(&outline));
         assert_eq!(g.keep_largest_component(), 0, "tout est relié");
         // Aucun cul-de-sac dans la zone : le trafic peut toujours continuer.
@@ -488,12 +515,14 @@ mod tests {
                 .sum::<usize>();
             assert!(degree >= 2 || n[0] > -720.0, "cul-de-sac en {n:?}");
         }
-        assert!(profile().roads(&[]).is_err() && profile().outline(&PLAY, &[]).is_err());
+        assert!(profile().roads(&[]).is_err() && profile().outline(&PLAY, &[], &[]).is_err());
     }
 
     #[test]
     fn the_outline_is_one_ring_around_city_corridor_and_zone() {
-        let ring = profile().outline(&PLAY, &[city_road()]).expect("contour");
+        let ring = profile()
+            .outline(&PLAY, &[city_road()], &[])
+            .expect("contour");
         assert!(crate::buildings::is_ccw_from_above(&ring));
         let inside = inside_outline(&ring);
         let dot = |p: [f32; 2]| inside(p, p);

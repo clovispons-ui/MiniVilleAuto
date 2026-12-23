@@ -14,7 +14,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use mapgen::airfield::{self as plan, AirfieldProfile, Block, Names};
 
-use super::{Paints, models, profile};
+use super::{Paints, levels, models, profile};
 use crate::core::GameLayer;
 use crate::interior::Decorator;
 use crate::interior::furniture::{self as furn, BLACK, Goods, STEEL, WALNUT, WHITE};
@@ -46,6 +46,8 @@ const EAVES: f32 = 14.2;
 /// Portes de la façade sud (x), et leur largeur et hauteur.
 pub const DOORS: [f32; 4] = [-104.0, -26.0, 52.0, 130.0];
 const DOOR_W: f32 = 3.2;
+/// Largeur de l'entrée d'une passerelle, à l'étage (m).
+const BRIDGE_W: f32 = 3.2;
 const DOOR_H: f32 = 2.9;
 /// Cloison entre le côté ville et le côté pistes, et ses deux passages.
 const SPLIT_Z: f32 = 2.0;
@@ -213,12 +215,17 @@ fn board(s: &mut Set, at: P3, title: &str, names: &Names, first: usize) {
 pub fn shell() -> Set {
     let mut s = Set::new(7);
     let north: Vec<f32> = (0..plan::GATES.len()).map(gate_door).collect();
-    s.at([0.0, 0.0, HZ - 0.3], 0.0, |s| facade(s, HX, &DOORS));
-    // Tourné d'un demi-tour, X change de signe.
+    s.at([0.0, 0.0, HZ - 0.3], 0.0, |s| facade(s, HX, &DOORS, &[]));
+    // Tourné d'un demi-tour, X change de signe. À l'étage : l'entrée des passerelles.
     let mirrored: Vec<f32> = north.iter().map(|x| -x).collect();
-    s.at([0.0, 0.0, -HZ + 0.3], PI, |s| facade(s, HX, &mirrored));
+    let bridges: Vec<f32> = (0..plan::GATES.len())
+        .map(|i| CENTER[0] - levels::arm(i))
+        .collect();
+    s.at([0.0, 0.0, -HZ + 0.3], PI, |s| {
+        facade(s, HX, &mirrored, &bridges)
+    });
     for (x, yaw) in [(HX - 0.3, FRAC_PI_2), (-HX + 0.3, -FRAC_PI_2)] {
-        s.at([x, 0.0, 0.0], yaw, |s| facade(s, HZ, &[]));
+        s.at([x, 0.0, 0.0], yaw, |s| facade(s, HZ, &[], &[]));
     }
     // Le toit, pour la caméra et pour ce qui vole.
     s.solid([-HX, EAVES, -HZ], [HX, plan::TERMINAL_H, HZ]);
@@ -240,8 +247,9 @@ fn bollards(s: &mut Set, x: f32, z: f32) {
     }
 }
 
-/// Un pan de façade de `2 × half` m, extérieur vers +Z, ouvert aux portes `doors`.
-fn facade(s: &mut Set, half: f32, doors: &[f32]) {
+/// Un pan de façade de `2 × half` m, extérieur vers +Z, ouvert aux portes `doors` et, à l'étage,
+/// aux passerelles `bridges`.
+fn facade(s: &mut Set, half: f32, doors: &[f32], bridges: &[f32]) {
     const BAY: f32 = 5.0;
     let wavy = half > HZ + 1.0;
     let mut doors: Vec<f32> = doors.to_vec();
@@ -265,13 +273,41 @@ fn facade(s: &mut Set, half: f32, doors: &[f32]) {
         s.solid([from, 0.0, -0.15], [to, DOOR_H, 0.15]);
         from = to + DOOR_W;
     }
-    s.slab(
-        Skin::Glass,
-        [-half, DOOR_H, -0.02],
-        [half, EAVES, 0.02],
-        furn::GLASS,
-    );
-    s.solid([-half, DOOR_H, -0.15], [half, EAVES, 0.15]);
+    // Vitrage au-dessus des portes, percé à l'étage là où arrive une passerelle.
+    let mut bridges: Vec<f32> = bridges.to_vec();
+    bridges.sort_by(f32::total_cmp);
+    let (low, high) = (levels::FLOOR_Y, levels::FLOOR_Y + levels::BRIDGE_H);
+    let mut from = -half;
+    for edge in bridges.iter().copied().chain([f32::INFINITY]) {
+        let to = (edge - BRIDGE_W / 2.0).min(half);
+        s.slab(
+            Skin::Glass,
+            [from, DOOR_H, -0.02],
+            [to, EAVES, 0.02],
+            furn::GLASS,
+        );
+        s.solid([from, DOOR_H, -0.15], [to, EAVES, 0.15]);
+        if edge.is_finite() {
+            let (x0, x1) = (to, to + BRIDGE_W);
+            // Le seuil reste sous les pieds : un bord à hauteur du plancher accroche.
+            for (y0, y1, solid) in [(DOOR_H, low, low - 0.3), (high, EAVES, EAVES)] {
+                s.slab(Skin::Glass, [x0, y0, -0.02], [x1, y1, 0.02], furn::GLASS);
+                s.solid([x0, y0, -0.15], [x1, solid, 0.15]);
+            }
+            // Cadre de l'ouverture.
+            for x in [x0, x1] {
+                s.slab(
+                    Skin::Metal,
+                    [x - 0.08, low, -0.2],
+                    [x + 0.08, high, 0.2],
+                    STEEL,
+                );
+            }
+            s.slab(Skin::Metal, [x0, high - 0.12, -0.2], [x1, high, 0.2], STEEL);
+            s.slab(Skin::Metal, [x0, low - 0.1, -0.2], [x1, low, 0.2], STEEL);
+        }
+        from = to + BRIDGE_W;
+    }
     // Traverses, puis montants (sauf en travers d'une porte).
     for (y, t) in [(DOOR_H, 0.16), (6.4, 0.10), (10.2, 0.10), (EAVES, 0.16)] {
         s.slab(Skin::Satin, [-half, y, -0.09], [half, y + t, 0.09], PLASTER);
@@ -282,12 +318,24 @@ fn facade(s: &mut Set, half: f32, doors: &[f32]) {
         let blocked = doors.iter().any(|d| (d - x).abs() < DOOR_W / 2.0 + 0.1);
         let y0 = if blocked { DOOR_H } else { 0.0 };
         let top = if wavy { roof_y(x) } else { EAVES + 0.4 };
-        s.slab(
-            Skin::Satin,
-            [x - 0.09, y0, -0.16],
-            [x + 0.09, top, 0.16],
-            PLASTER,
-        );
+        // Un montant ne traverse pas l'entrée d'une passerelle.
+        let opening = bridges.iter().any(|b| (b - x).abs() < BRIDGE_W / 2.0 + 0.1);
+        let spans = if opening {
+            vec![
+                (y0, levels::FLOOR_Y - 0.1),
+                (levels::FLOOR_Y + levels::BRIDGE_H, top),
+            ]
+        } else {
+            vec![(y0, top)]
+        };
+        for (lo, hi) in spans {
+            s.slab(
+                Skin::Satin,
+                [x - 0.09, lo, -0.16],
+                [x + 0.09, hi, 0.16],
+                PLASTER,
+            );
+        }
         if wavy && i < n {
             // Imposte sous l'ondulation du toit.
             let mid = roof_y(x + BAY / 2.0) - 0.1;
@@ -350,9 +398,181 @@ pub fn interior(names: &Names) -> Set {
     shops(&mut s);
     for i in 0..plan::GATES.len() {
         gate(&mut s, i, names);
+        upper_gate(&mut s, i);
     }
     signs(&mut s, names);
     s
+}
+
+/// Rectangle du plan, dans le repère local de l'aérogare : `[x0, z0, x1, z1]`.
+fn local(b: Block) -> Block {
+    [
+        b[0] - CENTER[0],
+        b[1] - CENTER[1],
+        b[2] - CENTER[0],
+        b[3] - CENTER[1],
+    ]
+}
+
+/// Garde-corps vitré de `a` à `b` (au sol du repère, hauteur `y`), et son volume bloquant.
+fn railing(s: &mut Set, a: [f32; 2], b: [f32; 2], y: f32) {
+    let (lo, hi) = (
+        [a[0].min(b[0]), a[1].min(b[1])],
+        [a[0].max(b[0]), a[1].max(b[1])],
+    );
+    let t = 0.04;
+    s.slab(
+        Skin::Glass,
+        [lo[0] - t, y, lo[1] - t],
+        [hi[0] + t, y + 1.0, hi[1] + t],
+        furn::GLASS,
+    );
+    s.slab(
+        Skin::Metal,
+        [lo[0] - 0.05, y + 1.0, lo[1] - 0.05],
+        [hi[0] + 0.05, y + 1.08, hi[1] + 0.05],
+        STEEL,
+    );
+    s.solid(
+        [lo[0] - 0.1, y, lo[1] - 0.1],
+        [hi[0] + 0.1, y + 1.2, hi[1] + 0.1],
+    );
+}
+
+/// Étage de la porte `i` : salle d'embarquement sur poteaux, escalier, passerelle et cabine.
+/// Les planchers sont dans `levels` ; ici, ce qu'on voit et les murs qui retiennent.
+fn upper_gate(s: &mut Set, i: usize) {
+    let y = levels::FLOOR_Y;
+    let top = y + levels::BRIDGE_H;
+    let [x0, z0, x1, z1] = local(levels::platform(i));
+    let stair = levels::stair(i);
+    let (sx, half) = (stair.head[0] - CENTER[0], stair.width / 2.0);
+    let (foot, head) = (stair.foot[1] - CENTER[1], stair.head[1] - CENTER[1]);
+    // Dalle, moquette, poteaux.
+    s.slab(Skin::Satin, [x0, y - 0.35, z0], [x1, y, z1], PLASTER);
+    s.slab(
+        Skin::Matte,
+        [x0 + 0.1, y, z0 + 0.1],
+        [x1 - 0.1, y + 0.02, z1 - 0.1],
+        NAVY,
+    );
+    for x in [x0 + 0.4, sx - half - 0.4] {
+        s.tube(Skin::Satin, [x, 0.0, z1 - 0.4], 0.18, y - 0.35, WHITE);
+        s.solid([x - 0.2, 0.0, z1 - 0.6], [x + 0.2, y - 0.35, z1 - 0.2]);
+    }
+    railing(s, [x0, z1], [sx - half, z1], y);
+    railing(s, [x0, z0], [x0, z1], y);
+    railing(s, [x1, z0], [x1, z1], y);
+    // Escalier plein, marche par marche ; rampes vitrées des deux côtés.
+    let steps = (y / 0.18).round() as usize;
+    let run = (foot - head) / steps as f32;
+    for k in 0..steps {
+        let (za, zb) = (foot - run * (k + 1) as f32, foot - run * k as f32);
+        let h = y * (k + 1) as f32 / steps as f32;
+        s.slab(
+            Skin::Satin,
+            [sx - half, 0.0, za],
+            [sx + half, h, zb],
+            PLASTER,
+        );
+        s.slab(
+            Skin::Metal,
+            [sx - half, h, zb - 0.06],
+            [sx + half, h + 0.01, zb],
+            STEEL,
+        );
+    }
+    for x in [sx - half, sx + half] {
+        let n = if x < sx {
+            [-1.0, 0.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let glass = [
+            [x, 0.0, foot],
+            [x, y, head],
+            [x, y + 1.0, head],
+            [x, 1.0, foot],
+        ];
+        s.face(Skin::Glass, glass, n, furn::GLASS);
+        s.face(Skin::Glass, glass, [-n[0], 0.0, 0.0], furn::GLASS);
+        s.bar(Skin::Metal, [x, 1.0, foot], [x, y + 1.0, head], 0.03, STEEL);
+        s.solid([x - 0.1, 0.0, head], [x + 0.1, y + 1.2, foot]);
+    }
+    // Sous la salle, on ne passe pas sous le haut de l'escalier.
+    s.solid([sx - half, 0.0, head - 0.55], [sx + half, y - 0.4, head]);
+    // Numéro de la porte, au-dessus de l'entrée de la passerelle.
+    let [cx0, cz0, cx1, _] = local(levels::corridor(i));
+    let mid = (cx0 + cx1) / 2.0;
+    s.cube(
+        Skin::Satin,
+        [mid, top + 0.1, z0 + 0.25],
+        [3.2, 0.6, 0.1],
+        SIGN,
+    );
+    let line = format!("PORTE {}", i + 1);
+    text(
+        s,
+        Skin::Glow,
+        [mid, top + 0.22, z0 + 0.31],
+        0.34,
+        &line,
+        AMBER,
+    );
+    // Passerelle : plancher, parois basses et hautes (le vitrage est au milieu), plafond, lumière.
+    let [_, kz0, kx1, kz1] = local(levels::cab(i));
+    let corridor_end = z0 + 0.1;
+    let floor = |s: &mut Set, a: [f32; 2], b: [f32; 2]| {
+        s.slab(
+            Skin::Matte,
+            [a[0], y - 0.06, a[1]],
+            [b[0], y + 0.01, b[1]],
+            [0.18, 0.2, 0.24],
+        );
+        s.slab(
+            Skin::Satin,
+            [a[0], top - 0.05, a[1]],
+            [b[0], top, b[1]],
+            PLASTER,
+        );
+    };
+    floor(s, [cx0, cz0], [cx1, corridor_end]);
+    floor(s, [cx1, kz0], [kx1, kz1]);
+    // Le plafond arrête la caméra (elle reste dans le tube au lieu de filmer le toit) ; il est
+    // au-dessus de la tête, personne ne s'y cogne.
+    s.solid([cx0, top, cz0], [cx1, top + 0.3, corridor_end]);
+    s.solid([cx1, top, kz0], [kx1, top + 0.3, kz1]);
+    let wall = |s: &mut Set, x: f32, za: f32, zb: f32| {
+        for (lo, hi) in [(y, 4.35), (5.55, top - 0.05)] {
+            s.slab(Skin::Satin, [x - 0.05, lo, za], [x + 0.05, hi, zb], PLASTER);
+        }
+        s.solid([x - 0.12, y, za], [x + 0.12, top, zb]);
+    };
+    wall(s, cx0 + 0.08, cz0, corridor_end);
+    wall(s, cx1 - 0.08, kz1, corridor_end);
+    for (za, zb, xa, xb) in [
+        (kz0 - 0.1, kz0 + 0.02, cx0, kx1),
+        (kz1 - 0.02, kz1 + 0.1, cx1, kx1),
+    ] {
+        s.slab(Skin::Satin, [xa, y, za], [xb, top, zb], PLASTER);
+        s.solid([xa, y, za], [xb, top, zb]);
+    }
+    s.cube(
+        Skin::Glow,
+        [mid, top - 0.08, (cz0 + corridor_end) / 2.0],
+        [0.3, 0.03, corridor_end - cz0 - 1.0],
+        PALE_GLOW,
+    );
+    // Soufflet noir au bout de la cabine, contre le fuselage.
+    for (za, zb) in [(kz0, kz0 + 0.35), (kz1 - 0.35, kz1)] {
+        s.slab(Skin::Matte, [kx1 - 0.3, y, za], [kx1, top, zb], BLACK);
+    }
+    s.slab(
+        Skin::Matte,
+        [kx1 - 0.3, top - 0.35, kz0],
+        [kx1, top, kz1],
+        BLACK,
+    );
 }
 
 /// Piliers, cloison, rampes lumineuses.

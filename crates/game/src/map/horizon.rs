@@ -6,8 +6,9 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use geo::BooleanOps;
 use mapgen::city::HorizonConfig;
-use mapgen::types::{HorizonBox, Rect};
+use mapgen::types::{Area, HorizonBox};
 
 use super::geometry::MeshData;
 use super::quality::{Quality, ViewReach, hdr_on};
@@ -25,8 +26,10 @@ pub const BUILDING_LOD_MARGIN: f32 = 120.0;
 const RELIEF_SEGMENTS: usize = 180;
 /// Bas du ruban de relief (m, sous le niveau de l'eau).
 const RELIEF_BOTTOM: f32 = -15.0;
-/// Distance du sol extérieur autour de `data_bbox` (m).
-const OUTER_GROUND_EXTENT: f32 = 3800.0;
+/// Demi-côté du sol extérieur (m), autour de l'origine : au-delà de l'aéroport.
+const OUTER_GROUND_EXTENT: f32 = 6500.0;
+/// Hauteur du sol extérieur (m), sous celui de la carte.
+const OUTER_GROUND_Y: f32 = -0.05;
 /// Pas d'échantillonnage des lumières lointaines (1 bâtiment d'horizon sur N).
 const LIGHT_STRIDE: usize = 4;
 /// Demi-largeur d'un croisillon de lumière lointaine (m).
@@ -120,29 +123,15 @@ pub fn build_relief_mesh(cfg: &HorizonConfig) -> MeshData {
     d
 }
 
-/// Quatre bandes de sol extérieur autour de `data_bbox` (à `y = -0.05`) pour que les bâtiments
-/// lointains reposent sur un sol et non sur le vide du ciel.
-pub fn outer_ground_mesh(data_bbox: &Rect) -> MeshData {
+/// Sol extérieur (à `y = -0.05`) : un grand carré moins le sol de la carte et l'eau, pour que les
+/// bâtiments lointains reposent sur un sol et non sur le vide du ciel, et que l'eau des quartiers
+/// ajoutés reste visible.
+pub fn outer_ground_mesh(ground: &[Area], water: &[Area]) -> MeshData {
+    let e = f64::from(OUTER_GROUND_EXTENT);
+    let big = geo::Rect::new(geo::coord! { x: -e, y: -e }, geo::coord! { x: e, y: e }).to_polygon();
+    let solid = super::roads::union_of(ground).union(&super::roads::union_of(water));
     let mut d = MeshData::default();
-    let y = -0.05;
-    let [dx0, dz0] = data_bbox.min;
-    let [dx1, dz1] = data_bbox.max;
-    let e = OUTER_GROUND_EXTENT;
-    let n = [0.0, 1.0, 0.0];
-    let c = [1.0; 4];
-    for (x0, z0, x1, z1) in [
-        (-e, -e, dx0, e),
-        (dx1, -e, e, e),
-        (dx0, -e, dx1, dz0),
-        (dx0, dz1, dx1, e),
-    ] {
-        d.push_quad(
-            [[x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0]],
-            [[0.0; 2]; 4],
-            n,
-            c,
-        );
-    }
+    super::roads::add_area(&mut d, &big.difference(&solid), OUTER_GROUND_Y);
     d
 }
 
@@ -200,7 +189,8 @@ pub fn spawn_horizon(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    data_bbox: &Rect,
+    ground: &[Area],
+    water: &[Area],
     horizon_boxes: &[HorizonBox],
     relief_cfg: Option<&HorizonConfig>,
 ) -> HorizonVisuals {
@@ -212,7 +202,7 @@ pub fn spawn_horizon(
     });
     commands.spawn((
         Name::new("Outer Ground"),
-        Mesh3d(meshes.add(super::to_mesh(outer_ground_mesh(data_bbox)))),
+        Mesh3d(meshes.add(super::to_mesh(outer_ground_mesh(ground, water)))),
         MeshMaterial3d(outer_ground_mat),
         NotShadowCaster,
     ));
@@ -366,6 +356,33 @@ pub struct HorizonReliefTag;
 mod tests {
     use super::*;
     use mapgen::city::HorizonRidge;
+
+    #[test]
+    fn outer_ground_leaves_holes_for_the_map_ground_and_the_water() {
+        let square = |x: f32, z: f32, side: f32| Area {
+            outer: vec![[x, z], [x, z + side], [x + side, z + side], [x + side, z]],
+            holes: vec![],
+        };
+        let d = outer_ground_mesh(
+            &[square(-100.0, -100.0, 200.0)],
+            &[square(500.0, 0.0, 100.0)],
+        );
+        let area: f32 = d
+            .positions
+            .chunks(3)
+            .map(|t| {
+                let (a, b, c) = (t[0], t[1], t[2]);
+                ((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])).abs() / 2.0
+            })
+            .sum();
+        let e = 2.0 * OUTER_GROUND_EXTENT;
+        let expected = e * e - 200.0 * 200.0 - 100.0 * 100.0;
+        assert!(
+            (area - expected).abs() / expected < 1e-4,
+            "{area} / {expected}"
+        );
+        assert!(d.positions.iter().all(|p| p[1] == OUTER_GROUND_Y));
+    }
 
     #[test]
     fn hysteresis_prevents_oscillation_around_threshold() {

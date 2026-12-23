@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 pub mod airfield;
 pub mod buildings;
 pub mod city;
+pub mod district;
 pub mod graph;
 pub mod osm;
 pub mod parking;

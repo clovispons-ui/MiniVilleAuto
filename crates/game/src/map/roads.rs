@@ -86,10 +86,25 @@ fn buffered<'a>(
         .fold(MultiPolygon(Vec::new()), |acc, mp| acc.union(&mp))
 }
 
-/// Chaussée et trottoirs, en polygones 2D.
+/// Anneaux (avec trous) → polygones `geo`, unis un à un (deux qui se chevauchent restent pleins).
+pub fn union_of(areas: &[Area]) -> MultiPolygon<f64> {
+    areas
+        .iter()
+        .map(|a| {
+            Polygon::new(
+                ring_f64(&a.outer),
+                a.holes.iter().map(|h| ring_f64(h)).collect(),
+            )
+        })
+        .fold(MultiPolygon(Vec::new()), |acc, p| acc.union(&p))
+}
+
+/// Chaussée et trottoirs, en polygones 2D. `plazas` : places et trottoirs larges, pavés comme les
+/// trottoirs.
 pub fn road_areas(
     roads: &[Road],
     footways: &[Vec<[f32; 2]>],
+    plazas: &[Area],
     water: &[Area],
 ) -> (MultiPolygon<f64>, MultiPolygon<f64>) {
     let asphalt = buffered(roads.iter().map(|r| (r.points.as_slice(), r.width)), |w| {
@@ -116,7 +131,11 @@ pub fn road_areas(
             })
             .collect(),
     );
-    let sidewalk = outer.union(&paths).difference(&asphalt).difference(&water);
+    let sidewalk = outer
+        .union(&paths)
+        .union(&union_of(plazas))
+        .difference(&asphalt)
+        .difference(&water);
     (asphalt, sidewalk)
 }
 
@@ -144,12 +163,24 @@ fn touches(points: &[[f32; 2]], x0: f32, x1: f32, z0: f32, z1: f32) -> bool {
 pub fn areas_by_chunk(
     roads: &[Road],
     footways: &[Vec<[f32; 2]>],
+    plazas: &[Area],
     water: &[Area],
 ) -> HashMap<(i32, i32), (MultiPolygon<f64>, MultiPolygon<f64>)> {
     // Toutes les cellules couvertes par la boîte de chaque segment (un long segment peut
     // traverser un chunk sans y avoir de sommet).
     let mut cells: Vec<(i32, i32)> = Vec::new();
-    for line in roads.iter().map(|r| &r.points).chain(footways) {
+    let rings = plazas.iter().map(|a| {
+        let mut r = a.outer.clone();
+        r.extend(a.outer.first().copied());
+        r
+    });
+    let plaza_lines: Vec<Vec<[f32; 2]>> = rings.collect();
+    for line in roads
+        .iter()
+        .map(|r| &r.points)
+        .chain(footways)
+        .chain(&plaza_lines)
+    {
         for w in line.windows(2) {
             let (lo, hi) = (road_chunk_of(w[0]), road_chunk_of(w[1]));
             for cx in lo.0.min(hi.0)..=lo.0.max(hi.0) {
@@ -171,7 +202,9 @@ pub fn areas_by_chunk(
         let local_paths: Vec<Vec<[f32; 2]>> =
             footways.iter().filter(|f| near(f)).cloned().collect();
         let local_water: Vec<Area> = water.iter().filter(|w| near(&w.outer)).cloned().collect();
-        let (asphalt, sidewalk) = road_areas(&local_roads, &local_paths, &local_water);
+        let local_plazas: Vec<Area> = plazas.iter().filter(|a| near(&a.outer)).cloned().collect();
+        let (asphalt, sidewalk) =
+            road_areas(&local_roads, &local_paths, &local_plazas, &local_water);
         let square = geo::Rect::new((x0 as f64, z0 as f64), (x1 as f64, z1 as f64)).to_polygon();
         out.insert(
             (cx, cz),
@@ -547,7 +580,7 @@ mod tests {
     #[test]
     fn sidewalk_borders_the_road_without_covering_it() {
         let r = road(vec![[0.0, 0.0], [100.0, 0.0]], 6.0, "residential", false);
-        let (asphalt, sidewalk) = road_areas(&[r], &[], &[]);
+        let (asphalt, sidewalk) = road_areas(&[r], &[], &[], &[]);
         // 100 × 6 m de chaussée + 2 demi-disques aux bouts (rayon 3).
         let a = asphalt.unsigned_area();
         assert!(
@@ -573,14 +606,39 @@ mod tests {
     }
 
     #[test]
+    fn plazas_are_paved_like_sidewalks_but_not_over_the_road() {
+        let r = road(vec![[10.0, 0.0], [90.0, 0.0]], 10.0, "primary", false);
+        // Place de 100 × 60 m centrée sur la rue : trottoir partout sauf la chaussée.
+        let plaza = Area {
+            outer: vec![[0.0, -30.0], [0.0, 30.0], [100.0, 30.0], [100.0, -30.0]],
+            holes: vec![],
+        };
+        let (asphalt, sidewalk) = road_areas(
+            std::slice::from_ref(&r),
+            &[],
+            std::slice::from_ref(&plaza),
+            &[],
+        );
+        assert!(sidewalk.intersection(&asphalt).unsigned_area() < 1.0);
+        // Chaussée : 80 × 10 m et deux demi-disques de rayon 5 aux bouts.
+        let a = sidewalk.unsigned_area();
+        let road = 800.0 + 25.0 * std::f64::consts::PI;
+        assert!((a - (6000.0 - road)).abs() < 5.0, "{a}");
+        // Découpée par chunk, la place est entière.
+        let parts = areas_by_chunk(&[r], &[], &[plaza], &[]);
+        let sum: f64 = parts.values().map(|p| p.1.unsigned_area()).sum();
+        assert!((sum - a).abs() < 1.0, "{sum} / {a}");
+    }
+
+    #[test]
     fn chunks_split_and_uvs_in_meters() {
         let r = road(vec![[-50.0, 10.0], [350.0, 10.0]], 6.0, "service", false);
-        let (asphalt, sidewalk) = road_areas(std::slice::from_ref(&r), &[], &[]);
+        let (asphalt, sidewalk) = road_areas(std::slice::from_ref(&r), &[], &[], &[]);
         assert!(
             sidewalk.0.is_empty(),
             "pas de trottoir le long d'une voie de service"
         );
-        let parts = areas_by_chunk(&[r], &[], &[]);
+        let parts = areas_by_chunk(&[r], &[], &[], &[]);
         assert_eq!(parts.len(), 3); // x de -53 à 353 : chunks -1, 0 et 1 (200 m)
         let sum: f64 = parts.values().map(|p| p.0.unsigned_area()).sum();
         assert!((sum - asphalt.unsigned_area()).abs() < 1.0);
@@ -597,7 +655,7 @@ mod tests {
     fn real_map_has_sidewalks_lines_and_zebras() {
         let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("map lisible");
-        let parts = areas_by_chunk(&map.roads, &map.footways, &map.water);
+        let parts = areas_by_chunk(&map.roads, &map.footways, &map.plazas, &map.water);
         let (road, side): (f64, f64) = parts
             .values()
             .map(|(a, s)| (a.unsigned_area(), s.unsigned_area()))

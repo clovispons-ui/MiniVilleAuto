@@ -658,7 +658,8 @@ mod tests {
         assert!(count(BUILDING) > 20_000, "bâtiments : {}", count(BUILDING));
         assert!(count(WATER) > 20_000, "eau : {}", count(WATER));
         assert!(count(ROAD_MINOR) > 10_000, "rues : {}", count(ROAD_MINOR));
-        assert!(g.w > 1000 && g.w < 3200, "{}", g.w);
+        // L'aéroport est au bout de la Grande-Armée, à 4,3 km à l'ouest : environ 4 900 px.
+        assert!(g.w > 1000 && g.w < 6000, "{}", g.w);
         if let Some(p) = airfield {
             let [u0, v0, _, _] = plan::RUNWAY;
             assert_eq!(g.sample(p.at([u0 + 300.0, v0 + 8.0])), RUNWAY);

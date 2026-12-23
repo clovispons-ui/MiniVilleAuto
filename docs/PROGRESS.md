@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 23/12/2026 (hors plan : rendu réaliste, qualité Cinéma).
+Dernière mise à jour : 23/12/2026 (hors plan : Champs-Élysées, Arc de Triomphe, tour Eiffel, étage de l'aérogare).
 
 ## Prompts
 
@@ -2601,3 +2601,45 @@ Rendu logiciel seulement (lavapipe, 1280×720) : environ 4,5 fps, sans valeur po
 - Toits : zinc toujours généré par le code, sans texture scannée.
 - La vue « Place Vendôme » du banc montre une tache grise au premier plan : la caméra du banc est posée sur le joueur (déjà le cas avant).
 - Le coût réel en images par seconde est inconnu : à mesurer avec `cargo run -p game --release -- --bench --no-vsync --quality=cinema` sur la machine visée.
+
+## Hors plan — Champs-Élysées, monuments, étage de l'aérogare (23/12/2026)
+
+Demande de l'humain : une tour Eiffel et une Concorde plus belles, les Champs-Élysées jusqu'à l'aéroport avec l'Arc de Triomphe sur la route, et un étage à l'aérogare pour monter dans les avions. Ses choix : échelle réelle, on monte dans l'avion et on le pilote, tour réaliste de près comme de loin et accessible à pied.
+
+### Fait
+- **Quartiers générés** (`mapgen/src/district.rs`, bloc `districts` du profil) : places en anneau (Rond-Point, Étoile, Trocadéro) avec immeubles et percées, avenues avec rives d'immeubles, jardins, esplanades et rues transversales, grands bâtiments posés à la main (palais de Chaillot, École militaire), ponts. Les routes rejoignent le graphe de la ville. Avenues : Champs-Élysées (Concorde → Rond-Point → Étoile, 1,7 km), Grande-Armée (vers l'aéroport), Kléber, jardins du Trocadéro, pont d'Iéna, Champ-de-Mars.
+- **Seine prolongée** hors des données (`water.rs`, `WATER_REACH` 700 m) ; les ponts la coupent.
+- **Aéroport déplacé** d'environ 2 km vers l'ouest (zone `min [-4298.5,-1658.4]`), relié au bout de la Grande-Armée. Le contour jouable réunit la ville, les quartiers et l'aéroport (`airfield::merge_outline`).
+- **Monuments en vraie géométrie** (`map/monuments.rs`, champ `style` des monuments du profil) :
+  - tour Eiffel en treillis : 4 piles courbes en panneaux à croisillons, arcs sur les 4 faces, 3 étages avec garde-corps, lanterne et antenne (330 m), socles de pierre. On marche dessous et entre les piles ; seuls les pieds arrêtent.
+  - Arc de Triomphe (45 × 22 × 50 m) : grandes et petites voûtes traversantes, corniche, attique, frise, archivoltes, pilastres, groupes sculptés sur les piles, boucliers de l'attique.
+  - Concorde : obélisque en granit rose à pyramidion doré, 2 fontaines (bassin, vasques, colonne et figures en bronze, eau), 8 pavillons à statues, 20 colonnes rostrales vertes et or.
+  - Pont d'Iéna : parapets, cordon, avant-becs, arches sur les flancs, lampadaires.
+- **Étage de l'aérogare** (`airfield/levels.rs`, `terminal.rs`) : à chaque porte, un escalier de 19 marches monte à une plateforme à 3,4 m, puis une passerelle couverte mène à la cabine collée à la porte avant de l'avion. La hauteur du joueur suit les marches et les planchers (`stand_on_floor`, `Position.y`), sans gravité ni collider de sol.
+- **Avion de ligne pilotable** (`Craft::Airliner`) : un à chacune des portes 1, 2 et 4 (la 3 reste libre pour l'avion qui arrive). On monte à la porte avant (touche d'action, à moins de 2,6 m, depuis la passerelle). Freiner à l'arrêt recule l'avion (repoussage), puis on roule et on décolle. En descendant à la porte, on ressort sur la passerelle.
+
+### Bugs trouvés en chemin
+- Deux esplanades qui se suivent étaient fusionnées avec la profondeur de la première : le contour jouable coupait les pieds de la tour Eiffel. Corrigé (coupure aussi au changement de profondeur), test `open_sides_of_different_depths_stay_apart`.
+- La caméra passait au-dessus du toit de la passerelle : le plafond est maintenant un solide qui l'arrête.
+- Le scénario `gate` dépassait ses points de passage en rendu logiciel (1,5 image/s) : il ralentit près d'eux.
+
+### Réglages
+- `levels.rs` : `FLOOR_Y` 3,4 m, `BRIDGE_H` 2,8 m, `DOOR_REACH` 2,6 m, porte de l'avion `AIRLINER_DOOR` (1,95 ; 3,4 ; −13,6).
+- Avion de ligne : vitesse maxi 82 m/s, décrochage 36 m/s, accélération 4,2 m/s², recul −3 m/s.
+- `district.rs` : lots de 14 à 30 m, pas des arbres 9 m (jardins 13 m), bande d'horizon de 260 m.
+- `monuments.rs` : `ARC_SEGMENTS` 20, `ROUND_SEGMENTS` 28, `RELIEF` 0,35 m, `LAMP_STEP` 24 m.
+- Profil `paris.json` : bloc `districts` (places, avenues, côtés, bâtiments, ponts) et styles `lattice`, `arch`, `fountain` des monuments.
+- Carte : 2 783 bâtiments, 537 routes, 6 285 arbres, graphe de 346 nœuds et 447 arcs.
+
+### Contrôles
+- Tests ajoutés : quartiers (9), monuments (4), étages (2), validation des styles du profil, eau hors données. Tests adaptés au nouveau terrain : aéroport, minicarte, places, mobilier, rue dense.
+- Scénario `--scenario=gate` : on monte l'escalier de la porte 2, on suit la passerelle, on monte dans l'avion, il recule puis roule. Hauteur relevée : 0,9 m au sol, 4,3 m en haut.
+- Banc : 5 vues ajoutées (Arc depuis les Champs-Élysées, tour depuis le Champ-de-Mars, sous la tour, depuis le Trocadéro, Concorde).
+
+### Limites
+- Rendu logiciel seulement dans le conteneur : fps réels inconnus. La tour fait 19 660 triangles, l'Arc 1 684, une fontaine 740.
+- La tour ne se visite pas (pas d'ascenseur ni d'escalier vers les étages).
+- Les immeubles des quartiers générés sont des boîtes à toit mansardé du style de la ville, pas des bâtiments réels de la BD TOPO.
+- L'avion de ligne ne se gare pas tout seul à une porte : après un vol, on descend sur le tarmac.
+- La circulation et les piétons des nouveaux quartiers suivent les mêmes règles qu'ailleurs, sans réglage propre.
+

@@ -307,6 +307,10 @@ impl HorizonConfig {
 pub type Section = [f32; 4];
 
 /// Un monument absent de la BD TOPO (obélisque, colonne, tour), dressé d'après son profil.
+///
+/// Sans `style`, il est dessiné par ses morceaux `parts` (troncs empilés). Avec un `style`, le jeu
+/// génère sa forme (arc, tour en treillis, fontaine) ; `parts` ne sert plus qu'aux obstacles des
+/// avions. `also_at` répète le monument (lampadaires, statues) en un seul maillage.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct Monument {
     pub name: String,
@@ -320,20 +324,169 @@ pub struct Monument {
     /// Nombre de côtés : 4 pour un pilier carré, 16 pour une colonne.
     pub sides: u32,
     /// Morceaux ; chacun relie ses sections de bas en haut (deux au moins).
+    #[serde(default)]
     pub parts: Vec<Vec<Section>>,
+    /// Couleur de chaque morceau (sinon `color` partout).
+    #[serde(default)]
+    pub part_colors: Vec<[f32; 3]>,
+    /// Autres pieds `[x, z]` du même monument.
+    #[serde(default)]
+    pub also_at: Vec<[f32; 2]>,
+    /// Métal (0 à 1) et rugosité (0 à 1) de la matière ; défaut : pierre mate.
+    #[serde(default)]
+    pub metallic: f32,
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub style: Option<MonumentStyle>,
+}
+
+fn default_roughness() -> f32 {
+    0.9
+}
+
+/// Forme générée par le jeu.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MonumentStyle {
+    /// Tour métallique en treillis : quatre piles courbes, arcs, plateformes, flèche.
+    Lattice(LatticeSpec),
+    /// Arc de triomphe : un bloc percé d'une grande arche et d'une arche transversale.
+    Arch(ArchSpec),
+    /// Fontaine à vasques dans un bassin rond.
+    Fountain(FountainSpec),
+}
+
+/// Tour en treillis. Les profils sont des points `[hauteur, valeur]` (m), interpolés.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct LatticeSpec {
+    /// Demi-largeur extérieure de la tour selon la hauteur.
+    pub outline: Vec<[f32; 2]>,
+    /// Côté d'une pile selon la hauteur, jusqu'à `merge`.
+    pub pier: Vec<[f32; 2]>,
+    /// Hauteur où les quatre piles se rejoignent en un seul fût.
+    pub merge: f32,
+    /// Plateformes : `[hauteur, épaisseur]` (m) ; leur demi-côté suit `outline`.
+    pub floors: Vec<[f32; 2]>,
+    /// Haut du fût et haut de l'antenne (m).
+    pub top: f32,
+    pub antenna: f32,
+    /// Hauteur des panneaux du treillis (m) ; membrures et croisillons : section (m).
+    pub panel: f32,
+    pub chord: f32,
+    pub brace: f32,
+    /// Clé des grands arcs entre les piles (m), sous le premier étage.
+    pub arch_crown: f32,
+    /// Socles de pierre au pied des piles : hauteur (m) et couleur.
+    pub plinth: f32,
+    pub stone: [f32; 3],
+}
+
+/// Arc de triomphe. Les grandes arches percent les faces de `width` m, les petites celles de
+/// `depth` m.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct ArchSpec {
+    pub width: f32,
+    pub depth: f32,
+    pub height: f32,
+    /// Grande arche : largeur et hauteur sous clé (m).
+    pub big: [f32; 2],
+    /// Petite arche : largeur et hauteur sous clé (m).
+    pub small: [f32; 2],
+    /// Corniche : bas et haut (m) ; l'attique va du haut de la corniche au sommet.
+    pub cornice: [f32; 2],
+}
+
+/// Fontaine : un bassin rond, une colonne et des vasques `[hauteur, rayon]` (m).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct FountainSpec {
+    pub basin: f32,
+    pub rim: f32,
+    pub column: f32,
+    pub bowls: Vec<[f32; 2]>,
+    /// Couleur du bronze (vasques, colonne) ; `color` du monument : la pierre du bassin.
+    pub bronze: [f32; 3],
 }
 
 impl Monument {
+    /// Tous les pieds du monument.
+    pub fn feet(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
+        std::iter::once(self.at).chain(self.also_at.iter().copied())
+    }
+
+    /// Rayon au sol (m) autour d'un pied où rien d'autre ne doit pousser (arbres, socles BD TOPO).
+    pub fn clear_radius(&self) -> f32 {
+        let parts = self.parts.iter().flatten();
+        let base = parts.map(|s| s[0].hypot(s[2]) + s[3]).fold(0.0, f32::max);
+        match &self.style {
+            Some(MonumentStyle::Lattice(l)) => l.outline.first().map_or(base, |p| p[1] * 1.45),
+            Some(MonumentStyle::Arch(a)) => a.width.hypot(a.depth) / 2.0 + 3.0,
+            Some(MonumentStyle::Fountain(f)) => f.basin + 2.0,
+            None => base + 1.0,
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
+        let unit = |c: &[f32; 3]| c.iter().all(|v| (0.0..=1.0).contains(v));
         let ok = (3..=32).contains(&self.sides)
-            && !self.parts.is_empty()
+            && (self.style.is_some() || !self.parts.is_empty())
             && self.parts.iter().all(|p| p.len() >= 2)
             && self.parts.iter().flatten().all(|s| s[3] >= 0.0)
-            && self.color.iter().all(|c| (0.0..=1.0).contains(c));
-        ok.then_some(()).ok_or(format!(
-            "monuments : « {} » a besoin de 3 à 32 côtés, de 2 sections par morceau et d'une couleur de 0 à 1",
-            self.name
-        ))
+            && unit(&self.color)
+            && self.part_colors.iter().all(unit)
+            && (0.0..=1.0).contains(&self.metallic)
+            && (0.0..=1.0).contains(&self.roughness);
+        if !ok {
+            return Err(format!(
+                "monuments : « {} » a besoin de 3 à 32 côtés, de 2 sections par morceau (ou d'un style) et de couleurs de 0 à 1",
+                self.name
+            ));
+        }
+        let fail = |what: &str| Err(format!("monuments : « {} » : {what}", self.name));
+        match &self.style {
+            Some(MonumentStyle::Lattice(l)) => {
+                let rising =
+                    |v: &[[f32; 2]]| v.len() >= 2 && v.windows(2).all(|w| w[1][0] > w[0][0]);
+                if !rising(&l.outline)
+                    || !rising(&l.pier)
+                    || l.merge <= 0.0
+                    || l.top <= l.merge
+                    || l.antenna < l.top
+                    || l.panel <= 0.0
+                    || l.chord <= 0.0
+                    || l.brace <= 0.0
+                    || !unit(&l.stone)
+                {
+                    return fail(
+                        "treillis : profils croissants, fût au-dessus des piles, tailles > 0",
+                    );
+                }
+            }
+            Some(MonumentStyle::Arch(a)) => {
+                let fits = a.big[0] < a.width
+                    && a.small[0] < a.depth
+                    && a.big[1] < a.cornice[0]
+                    && a.small[1] < a.big[1] - a.big[0] / 2.0
+                    && a.cornice[0] < a.cornice[1]
+                    && a.cornice[1] < a.height
+                    && a.small[1] > a.small[0] / 2.0
+                    && a.big[1] > a.big[0] / 2.0;
+                if !fits {
+                    return fail("arc : les arches doivent tenir sous la corniche, dans le bloc");
+                }
+            }
+            Some(MonumentStyle::Fountain(f))
+                if f.basin <= 0.0
+                    || f.rim <= 0.0
+                    || f.column <= 0.0
+                    || f.bowls.is_empty()
+                    || !unit(&f.bronze) =>
+            {
+                return fail("fontaine : bassin, margelle, colonne et vasques > 0");
+            }
+            Some(MonumentStyle::Fountain(_)) | None => {}
+        }
+        Ok(())
     }
 }
 
@@ -394,6 +547,9 @@ pub struct CityProfile {
     /// Rendu réaliste (qualité Cinéma, `./start.sh --realiste`). Absent : Cinéma retombe sur Ultra.
     #[serde(default)]
     pub cinema: Option<CinemaStyle>,
+    /// Quartiers ajoutés hors des données : avenues, places, ponts (facultatif, voir `district`).
+    #[serde(default)]
+    pub districts: Option<crate::district::DistrictsProfile>,
     // Champ réservé, vide pour l'instant : plans de l'écran titre (P77).
     #[serde(default)]
     pub title_shots: Vec<serde_json::Value>,
@@ -515,6 +671,9 @@ impl CityProfile {
         if let Some(a) = &self.airfield {
             a.validate()?;
         }
+        if let Some(d) = &self.districts {
+            d.validate()?;
+        }
         if !matches!(self.buildings_source.as_str(), "bdtopo") {
             return Err(format!(
                 "buildings_source « {} » inconnue (seule « bdtopo » est codée)",
@@ -606,7 +765,7 @@ mod tests {
     fn default_profile_is_read_and_valid() {
         let p = default();
         assert_eq!(p.id, DEFAULT_CITY);
-        assert_eq!(p.bench_spots.len(), 15, "le banc a quinze endroits");
+        assert_eq!(p.bench_spots.len(), 20, "le banc a vingt endroits");
         assert_eq!(p.estates.len(), 3);
         assert_eq!(p.venues.len(), 3);
         assert!(p.race_circuit.len() >= 3);

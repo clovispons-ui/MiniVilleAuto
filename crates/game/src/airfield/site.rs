@@ -8,6 +8,7 @@ use std::f32::consts::PI;
 use bevy::math::{Mat4, Quat, Vec3};
 use mapgen::airfield::{self as plan, AirfieldProfile, Block};
 
+use super::levels;
 use super::models::{self, Rgb};
 use super::terminal;
 use crate::map::MeshData;
@@ -630,7 +631,6 @@ fn airport(s: &mut Site, profile: &AirfieldProfile) {
     );
 
     // --- Portes : passerelle vitrée, avion garé, marquage, engins de piste.
-    let count = profile.names.airlines.len();
     for (i, gate) in plan::GATES.into_iter().enumerate() {
         s.mark(
             [gate - 0.15, 235.0, gate + 0.15, plan::GATE_NOSE_V + 4.0],
@@ -645,42 +645,33 @@ fn airport(s: &mut Site, profile: &AirfieldProfile) {
             ],
             YELLOW,
         );
-        let arm = gate - 6.0;
-        s.bx(
-            [arm - 1.6, plan::GATE_NOSE_V - 6.0, arm + 1.6, v0],
-            3.4,
-            6.2,
-            SHEET,
-        );
-        s.bx(
-            [arm - 1.65, plan::GATE_NOSE_V - 5.0, arm + 1.65, v0 - 2.0],
-            4.4,
-            5.5,
-            GLASS,
-        );
-        s.bx(
-            [
-                arm - 1.0,
-                plan::GATE_NOSE_V - 6.0,
-                gate - 1.9,
-                plan::GATE_NOSE_V - 3.0,
-            ],
-            3.3,
-            6.3,
-            STEEL,
-        );
+        // Passerelle praticable (`levels`) : un tube ouvert aux deux bouts, plancher, toit et
+        // flancs (tôle, bandeau vitré, tôle), puis la cabine contre le fuselage.
+        let arm = levels::arm(i);
+        let (y0, y1) = (levels::FLOOR_Y, levels::FLOOR_Y + levels::BRIDGE_H);
+        let [cu0, vn, cu1, _] = levels::corridor(i);
+        let [_, _, ku1, ks] = levels::cab(i);
+        s.bx([cu0, vn, cu1, v0], y0 - 0.15, y0, SHEET);
+        s.bx([cu0, vn, cu1, v0], y1, y1 + 0.15, SHEET);
+        for (a, b, from) in [(cu0, cu0 + 0.1, vn), (cu1 - 0.1, cu1, ks)] {
+            s.bx([a, from, b, v0], y0, 4.4, SHEET);
+            s.bx([a, from, b, v0], 4.4, 5.5, GLASS);
+            s.bx([a, from, b, v0], 5.5, y1, SHEET);
+        }
+        s.bx([cu1, vn, ku1, ks], y0 - 0.2, y0, STEEL);
+        s.bx([cu1, vn, ku1, ks], y1, y1 + 0.2, STEEL);
+        s.bx([cu0, vn - 0.12, ku1, vn], y0 - 0.2, y1 + 0.2, STEEL);
+        s.bx([cu1, ks, ku1, ks + 0.12], y0 - 0.2, y1 + 0.2, STEEL);
         for v in [plan::GATE_NOSE_V - 3.0, v0 - 8.0] {
-            s.pole([arm, v], 0.0, 3.4, (0.35, 0.35), 10, STEEL);
-            s.block([arm - 0.4, v - 0.4, arm + 0.4, v + 0.4], 0.0, BLOCK_H);
+            s.pole([arm, v], 0.0, y0 - 0.15, (0.35, 0.35), 10, STEEL);
+            // Sous le plancher seulement : on marche dans la passerelle au-dessus.
+            s.block([arm - 0.4, v - 0.4, arm + 0.4, v + 0.4], 0.0, y0 - 0.4);
         }
         if i == 2 {
             continue; // une porte libre : c'est là que se range un avion qui arrive
         }
-        let plane = models::airliner(profile.names.airlines[i % count].1).body;
+        // L'avion de ligne de cette porte est pilotable (`aircraft`) : ici, ses engins de piste.
         let v = plan::GATE_NOSE_V - 18.4;
-        s.put([gate, v], Mat4::from_rotation_y(PI), &plane, None);
-        s.block([gate - 1.9, v - 18.0, gate + 1.9, v + 18.0], 0.0, 6.1);
-        s.block([gate - 6.8, v - 1.0, gate + 6.8, v + 6.0], 0.0, 3.6);
         for (du, dv, c) in [
             (9.0, 10.0, YELLOW),
             (9.5, 4.0, WHITE),
@@ -1196,9 +1187,9 @@ fn barrier(s: &mut Site, u: f32, v: f32) {
 #[cfg(test)]
 pub fn test_profile() -> AirfieldProfile {
     AirfieldProfile {
-        min: [-2300.0, -680.0],
-        max: [-900.0, 270.0],
-        link: vec![[-712.0, 102.0], [-900.0, 20.0]],
+        min: [-4298.5, -1658.4],
+        max: [-2898.5, -708.4],
+        link: vec![[-2835.5, -927.9], [-2898.5, -958.4]],
         names: plan::Names {
             airport: "AEROPORT TEST".into(),
             base: "CAMP TEST".into(),

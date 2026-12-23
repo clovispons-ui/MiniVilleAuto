@@ -8,12 +8,14 @@
 //! - `circuit` : l'avion de ligne qui atterrit, se gare et repart ;
 //! - `base` : zone interdite, soldats, alerte, caisses ;
 //! - `tank` : le char ;
-//! - `terminal` : l'intérieur de l'aérogare, ses gens et ses allées.
+//! - `terminal` : l'intérieur de l'aérogare, ses gens et ses allées ;
+//! - `levels` : l'étage des salles d'embarquement, ses escaliers et ses passerelles.
 
 mod aircraft;
 mod base;
 mod circuit;
 mod flight;
+mod levels;
 mod models;
 mod site;
 mod tank;
@@ -108,6 +110,7 @@ impl Plugin for AirfieldPlugin {
         circuit::plugin(app);
         tank::plugin(app);
         terminal::plugin(app);
+        levels::plugin(app);
     }
 }
 

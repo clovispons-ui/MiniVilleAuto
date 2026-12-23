@@ -808,8 +808,9 @@ mod tests {
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
         let p = build(&map, true);
         let tris: usize = p.chunks.values().map(|d| d.indices.len() / 3).sum();
-        assert!(tris > 20_000 && tris < 400_000, "{tris} triangles");
+        // Avec les avenues ajoutées (Champs-Élysées, Kléber…) : environ 540 000.
+        assert!(tris > 20_000 && tris < 800_000, "{tris} triangles");
         assert!(!p.lenses.is_empty() && !p.heads.is_empty());
-        assert!(p.chunks.len() < 100, "{} chunks", p.chunks.len());
+        assert!(p.chunks.len() < 200, "{} chunks", p.chunks.len());
     }
 }

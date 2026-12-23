@@ -7,9 +7,12 @@
 use avian3d::prelude::*;
 use bevy::audio::Volume;
 use bevy::prelude::*;
-use mapgen::airfield::AirfieldProfile;
+use std::f32::consts::PI;
+
+use mapgen::airfield::{self as plan, AirfieldProfile};
 
 use super::flight::{Contact, Flight, Obstacles, Perf, Stick, turn_back};
+use super::levels;
 use super::models::{self, Airframe, Rgb};
 use super::site::Solid;
 use super::{Paints, profile};
@@ -56,6 +59,8 @@ pub(crate) enum Craft {
     Fighter,
     Heli,
     ArmyHeli,
+    /// Avion de ligne aux couleurs de la compagnie `n` du profil ; on y monte par la passerelle.
+    Airliner(u8),
 }
 
 impl Craft {
@@ -111,6 +116,18 @@ impl Craft {
                 lift: 12.0,
                 ..heli
             },
+            // Lourd et lent à réagir : long à lancer, large en virage.
+            Craft::Airliner(_) => Perf {
+                max_speed: 82.0,
+                stall: 36.0,
+                accel: 4.2,
+                brake: 4.5,
+                max_pitch: 0.3,
+                max_roll: 0.5,
+                agility: 1.3,
+                turn: 0.32,
+                ..plane
+            },
         }
     }
 
@@ -121,6 +138,16 @@ impl Craft {
             Craft::Fighter => models::fighter(),
             Craft::Heli => models::helicopter(false, BLUE),
             Craft::ArmyHeli => models::helicopter(true, BLUE),
+            Craft::Airliner(n) => {
+                let tail = profile()
+                    .and_then(|p| {
+                        p.names
+                            .airlines
+                            .get(n as usize % p.names.airlines.len().max(1))
+                    })
+                    .map_or(BLUE, |a| a.1);
+                models::airliner(tail)
+            }
         }
     }
 
@@ -131,6 +158,7 @@ impl Craft {
             Craft::Fighter => "Avion de chasse",
             Craft::Heli => "Hélicoptère",
             Craft::ArmyHeli => "Hélicoptère d'attaque",
+            Craft::Airliner(_) => "Avion de ligne",
         }
     }
 
@@ -141,6 +169,8 @@ impl Craft {
             Craft::Business => (Vec3::new(1.0, 1.5, 7.3), 6.8),
             Craft::Fighter => (Vec3::new(1.2, 1.4, 7.2), 4.8),
             Craft::Heli | Craft::ArmyHeli => (Vec3::new(1.2, 1.5, 4.2), 3.0),
+            // Le fuselage monte jusqu'à 6 m : la boîte couvre le bas, jusqu'au seuil des portes.
+            Craft::Airliner(_) => (Vec3::new(2.0, 2.4, 18.4), 17.5),
         }
     }
 
@@ -151,6 +181,7 @@ impl Craft {
             Craft::Business => (Vec3::new(-0.35, 1.75, -4.6), 0.95),
             Craft::Fighter => (Vec3::new(0.0, 2.0, -3.4), 0.9),
             Craft::Heli | Craft::ArmyHeli => (Vec3::new(-0.45, 1.45, -1.7), 1.0),
+            Craft::Airliner(_) => (Vec3::new(-0.5, 3.75, -15.2), 1.0),
         };
         DriverSeat { hip, roof }
     }
@@ -160,6 +191,7 @@ impl Craft {
         match self {
             Craft::Prop | Craft::Heli | Craft::ArmyHeli => 14.0,
             Craft::Business | Craft::Fighter => 19.0,
+            Craft::Airliner(_) => 38.0,
         }
     }
 
@@ -173,6 +205,7 @@ impl Craft {
             Craft::Prop => 1.0,
             Craft::Heli | Craft::ArmyHeli => 0.62,
             Craft::Business | Craft::Fighter => 1.9,
+            Craft::Airliner(_) => 1.45,
         }
     }
 }
@@ -290,7 +323,7 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Les places, en mètres du plan : `(appareil, u, v, cap)` ; cap 0 regarde au nord (la piste).
-const STANDS: [(Craft, f32, f32, f32); 11] = [
+const STANDS: [(Craft, f32, f32, f32); 14] = [
     (Craft::Prop, 1122.0, 398.0, 0.0),
     (Craft::Prop, 1174.0, 398.0, 0.0),
     (Craft::Business, 1278.0, 394.0, 0.0),
@@ -302,6 +335,25 @@ const STANDS: [(Craft, f32, f32, f32); 11] = [
     (Craft::ArmyHeli, 410.0, 318.0, 0.0),
     (Craft::ArmyHeli, 460.0, 318.0, 0.0),
     (Craft::ArmyHeli, 510.0, 318.0, 0.0),
+    // Avions de ligne aux portes 1, 2 et 4, nez vers l'aérogare (la porte 3 reste aux arrivées).
+    (
+        Craft::Airliner(0),
+        plan::GATES[0],
+        plan::GATE_NOSE_V - 18.4,
+        PI,
+    ),
+    (
+        Craft::Airliner(1),
+        plan::GATES[1],
+        plan::GATE_NOSE_V - 18.4,
+        PI,
+    ),
+    (
+        Craft::Airliner(3),
+        plan::GATES[3],
+        plan::GATE_NOSE_V - 18.4,
+        PI,
+    ),
 ];
 
 /// Une nouvelle partie : toutes les places sont vides, `restock` les remplit.
@@ -448,16 +500,24 @@ fn spawn(
         .id()
 }
 
-/// L'appareil que le joueur peut prendre d'ici, s'il y en a un.
+/// L'appareil que le joueur peut prendre d'ici, s'il y en a un. `me` : ses pieds.
 fn within_reach<'a>(
-    me: Vec2,
+    me: Vec3,
     all: impl Iterator<Item = (Entity, &'a Transform, &'a Aircraft, &'a VehicleHealth)>,
 ) -> Option<Entity> {
     all.filter(|(_, _, a, hp)| hp.hp > 0.0 && a.wreck.is_none())
         .filter_map(|(e, tf, a, _)| {
+            if let Craft::Airliner(_) = a.craft {
+                // Avion de ligne : par sa porte. À quai, depuis la passerelle seulement.
+                let door = door_of(tf);
+                let gap = door.xz().distance(me.xz());
+                let upstairs = me.y > levels::FLOOR_Y - 1.0;
+                let ok = gap < levels::DOOR_REACH && (upstairs || docked(tf).is_none());
+                return ok.then_some((e, gap));
+            }
             // Distance au fuselage, pas au centre : on monte aussi par l'arrière d'un jet.
             let (half, _) = a.craft.size();
-            let local = tf.rotation.inverse() * (Vec3::new(me.x, 0.0, me.y) - tf.translation);
+            let local = tf.rotation.inverse() * (me.with_y(0.0) - tf.translation);
             let gap = (Vec2::new(local.x, local.z).abs() - Vec2::new(half.x, half.z))
                 .max(Vec2::ZERO)
                 .length();
@@ -465,6 +525,18 @@ fn within_reach<'a>(
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(e, _)| e)
+}
+
+/// Porte avant d'un avion de ligne, dans le monde.
+fn door_of(tf: &Transform) -> Vec3 {
+    tf.translation + tf.rotation * levels::AIRLINER_DOOR
+}
+
+/// La porte d'embarquement contre laquelle cet avion de ligne est garé, s'il y en a une.
+fn docked(tf: &Transform) -> Option<usize> {
+    let p = profile()?;
+    let door = door_of(tf).xz();
+    (0..plan::GATES.len()).find(|&i| Vec2::from(p.at(levels::door(i))).distance(door) < 1.0)
 }
 
 /// E à pied, près d'un appareil : on monte directement au poste de pilotage.
@@ -488,7 +560,8 @@ fn board(
     if cars.iter().any(|c| c.translation.xz().distance(me) < 3.0) {
         return;
     }
-    let Some(vehicle) = within_reach(me, aircraft.iter()) else {
+    let feet = player.translation - Vec3::Y * (HEIGHT / 2.0);
+    let Some(vehicle) = within_reach(feet, aircraft.iter()) else {
         return;
     };
     enter.write(EnterVehicleRequest { vehicle });
@@ -506,6 +579,17 @@ fn board(
 /// Rappel des commandes, affiché en montant.
 fn controls(craft: Craft, device: LastDevice) -> &'static str {
     let hovers = craft.perf().hovers;
+    if let Craft::Airliner(_) = craft {
+        // Garé nez contre l'aérogare : il faut d'abord reculer.
+        return match device {
+            LastDevice::Keyboard => {
+                "FREINER À L'ARRÊT POUR RECULER · AVANCER POUR ACCÉLÉRER · ESPACE DÉCOLLER"
+            }
+            LastDevice::Gamepad => {
+                "LT À L'ARRÊT POUR RECULER · RT ACCÉLÉRER · STICK EN ARRIÈRE DÉCOLLER"
+            }
+        };
+    }
     match (device, hovers) {
         (LastDevice::Keyboard, true) => "ESPACE MONTER · MAJ DESCENDRE",
         (LastDevice::Keyboard, false) => "AVANCER POUR ACCÉLÉRER · ESPACE DÉCOLLER",
@@ -543,6 +627,14 @@ fn leave(
     let grounded = !a.flight.airborne && tf.translation.y < 0.6;
     if !forced && (!grounded || vel.length() > EXIT_SPEED) {
         notices.write(Notice("POSE-TOI AU SOL POUR DESCENDRE".into()));
+        return;
+    }
+    // Avion de ligne à quai : on ressort par la porte, dans la passerelle.
+    if matches!(a.craft, Craft::Airliner(_)) && docked(tf).is_some() {
+        let out = tf.translation + tf.rotation * (levels::AIRLINER_DOOR + Vec3::X * 1.1);
+        commands.entity(e).remove::<DrivenBy>();
+        let spot = out.with_y(levels::FLOOR_Y + HEIGHT / 2.0);
+        physics.p1().to(&mut commands, spot);
         return;
     }
     let (half, _) = a.craft.size();
@@ -929,7 +1021,12 @@ mod tests {
     #[test]
     fn every_craft_can_take_off_within_the_runway() {
         let length = plan::RUNWAY[2] - plan::RUNWAY[0];
-        for craft in [Craft::Prop, Craft::Business, Craft::Fighter] {
+        for craft in [
+            Craft::Prop,
+            Craft::Business,
+            Craft::Fighter,
+            Craft::Airliner(0),
+        ] {
             let perf = craft.perf();
             let mut f = Flight::default();
             let (mut run, dt) = (0.0, 1.0 / 64.0);
