@@ -24,6 +24,7 @@
 //! | `gate` | l'aérogare : escalier, passerelle de la porte 2, puis aux commandes de l'avion de ligne, qui recule et roule (50 s) |
 //! | `map` | la carte entière, ouverte |
 //! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
+//! | `aim` | pistolet face au passant le plus proche : Tir tenu (vue dans le viseur, cible verrouillée), relâché, puis lunette du fusil de précision |
 
 use avian3d::prelude::{LinearVelocity, Position};
 use bevy::prelude::*;
@@ -119,7 +120,7 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, airfield, boat, report)
+            (play, tour, airfield, boat, aim, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
@@ -307,7 +308,72 @@ const AIRFIELD: [&str; 7] = ["airfield", "fly", "tank", "base", "map", "terminal
 /// Scénarios qui mènent seuls leur partie : ni étoiles, ni visite, ni caméra tournante ; leur
 /// nombre choisit un lieu, pas un niveau de recherche.
 fn solo(name: &str) -> bool {
-    AIRFIELD.contains(&name) || name == "boat"
+    AIRFIELD.contains(&name) || name == "boat" || name == "aim"
+}
+
+/// `aim` : pistolet en main, face au passant le plus proche ; Tir tenu (vue dans le viseur,
+/// cible verrouillée) puis relâché ; enfin le fusil de précision, visé à la lunette.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+fn aim(
+    script: Res<Script>,
+    time: Res<Time>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut cam: ResMut<OrbitCamera>,
+    mut equipped: ResMut<crate::combat::guns::Equipped>,
+    mut gear: ResMut<crate::session::estate::Gear>,
+    mut grab: Single<&mut bevy::window::CursorOptions>,
+    player: Single<&Transform, With<Player>>,
+    people: Query<(&Transform, &Health), Without<Player>>,
+) {
+    use crate::combat::guns::SNIPER;
+    let t = script.t - SETUP;
+    if script.name != "aim" || t < 0.0 {
+        return;
+    }
+    let now = |at: f32| t >= at && t - time.delta_secs() < at;
+    grab.grab_mode = bevy::window::CursorGrabMode::Locked;
+    if now(0.0) {
+        gear.arms |= 1 | 1 << SNIPER;
+        gear.ammo[0] = gear.ammo[0].max(48);
+        gear.loaded[0] = 12;
+        gear.ammo[SNIPER] = gear.ammo[SNIPER].max(10);
+        gear.loaded[SNIPER] = 5;
+        equipped.0 = Some(0);
+    }
+    if now(8.0) {
+        equipped.0 = Some(SNIPER);
+    }
+    // Face à la personne la plus proche avant chaque visée : le verrouillage la prendra.
+    if now(0.5) || now(10.5) {
+        let me = player.translation;
+        let near = people
+            .iter()
+            .filter(|(tf, health)| {
+                health.hp > 0.0 && (4.0..40.0).contains(&tf.translation.distance(me))
+            })
+            .min_by(|a, b| {
+                let d = |tf: &Transform| tf.translation.distance(me);
+                d(a.0).total_cmp(&d(b.0))
+            });
+        if let Some((tf, _)) = near {
+            let eye = me + Vec3::Y * crate::player::EYE_UP;
+            let chest = tf.translation + Vec3::Y * crate::combat::rules::LOCK_CHEST;
+            let (yaw, pitch) = crate::combat::rules::view_angles(eye.to_array(), chest.to_array());
+            cam.yaw = yaw;
+            cam.pitch = pitch.max(0.05);
+            info!("SCENARIO cible à {:.1} m", tf.translation.distance(me));
+        }
+    }
+    if (1.5..7.0).contains(&t) {
+        keys.press(Action::Fire);
+    } else {
+        keys.release(Action::Fire);
+    }
+    if (11.0..17.0).contains(&t) {
+        keys.press(Action::Aim);
+    } else {
+        keys.release(Action::Aim);
+    }
 }
 /// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
 const VIEWS: [([f32; 3], [f32; 3]); 16] = [

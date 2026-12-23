@@ -542,9 +542,144 @@ pub fn spread_dir(dir: [f32; 3], spread: f32, r1: f32, r2: f32) -> [f32; 3] {
     ])
 }
 
+/// Quand part le coup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerStyle {
+    /// Dès l'appui (couteau, tir depuis une voiture).
+    Press,
+    /// Tant que la détente est tenue (armes automatiques).
+    Hold,
+    /// Au relâché : maintenir vise, relâcher tire (armes à coup par coup, à pied).
+    Release,
+}
+
+/// Style de détente d'une arme : à pied, les armes à coup par coup visent tant qu'on tient
+/// Tir et tirent au relâché ; les automatiques tirent tant qu'on tient ; le couteau frappe tout
+/// de suite. Au volant, rien ne change : le coup part à l'appui.
+pub fn trigger_style(weapon: &Weapon, on_foot: bool) -> TriggerStyle {
+    if weapon.auto {
+        TriggerStyle::Hold
+    } else if on_foot && weapon.mode != WeaponMode::Melee {
+        TriggerStyle::Release
+    } else {
+        TriggerStyle::Press
+    }
+}
+
+/// Verrouillage de la visée (façon GTA) : demi-angle du cône (rad) où l'on cherche une cible
+/// autour du centre de l'écran, et portée maximale (m), bornée par celle de l'arme.
+pub const LOCK_CONE: f32 = 0.35;
+pub const LOCK_MAX_RANGE: f32 = 90.0;
+/// À angle égal, la cible la plus proche gagne : pénalité (rad) par mètre de distance.
+pub const LOCK_DISTANCE_WEIGHT: f32 = 0.002;
+/// Hauteur visée sur la cible : la poitrine (m au-dessus des pieds).
+pub const LOCK_CHEST: f32 = 1.25;
+/// Décalage à la souris (rad) au-delà duquel le verrouillage lâche : on vise librement.
+pub const LOCK_BREAK: f32 = 0.14;
+
+/// Angles de vue `(lacet, tangage)` pour regarder de `from` vers `to`, dans la convention de la
+/// caméra orbitale : lacet 0 vers -Z, `atan2(-x, -z)` ; tangage positif vers le bas.
+pub fn view_angles(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
+    let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    let flat = (dx * dx + dz * dz).sqrt();
+    ((-dx).atan2(-dz), (-dy).atan2(flat))
+}
+
+/// Écart d'angle ramené dans [-π, π[ (pour aller d'un cap à l'autre par le plus court).
+pub fn wrap_angle(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+/// Note d'une cible possible pour le verrouillage (plus petite = meilleure) : l'angle entre le
+/// regard `forward` (unitaire) et la cible vue de `from`, plus un peu de sa distance. `None` hors
+/// du cône `cone`, au-delà de `range` ou collée au joueur.
+pub fn lock_score(
+    forward: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    cone: f32,
+    range: f32,
+) -> Option<f32> {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !(0.5..=range).contains(&dist) {
+        return None;
+    }
+    let cos = (forward[0] * d[0] + forward[1] * d[1] + forward[2] * d[2]) / dist;
+    let angle = cos.clamp(-1.0, 1.0).acos();
+    (angle <= cone).then_some(angle + dist * LOCK_DISTANCE_WEIGHT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trigger_style_follows_the_weapon_and_the_mode() {
+        let style = |i: usize, on_foot| trigger_style(&WEAPONS[i], on_foot);
+        // Pistolet, pompe, précision, roquette, grenade : viser puis tirer au relâché.
+        for i in [0, 2, 5, 6, 7] {
+            assert_eq!(style(i, true), TriggerStyle::Release, "{}", WEAPONS[i].name);
+            assert_eq!(style(i, false), TriggerStyle::Press, "{}", WEAPONS[i].name);
+        }
+        // Pistolet-mitrailleur et fusil d'assaut : tir continu, à pied comme en voiture.
+        for i in [1, 4] {
+            assert_eq!(style(i, true), TriggerStyle::Hold, "{}", WEAPONS[i].name);
+            assert_eq!(style(i, false), TriggerStyle::Hold, "{}", WEAPONS[i].name);
+        }
+        assert_eq!(style(3, true), TriggerStyle::Press, "couteau");
+    }
+
+    #[test]
+    fn view_angles_match_the_orbit_camera_convention() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        let (yaw, pitch) = view_angles([0.0; 3], [0.0, 0.0, -10.0]);
+        assert!(close(yaw, 0.0) && close(pitch, 0.0));
+        // Vers +X : lacet -π/2 (la caméra tourne de -90° autour de Y).
+        let (yaw, _) = view_angles([0.0; 3], [5.0, 0.0, 0.0]);
+        assert!(close(yaw, -std::f32::consts::FRAC_PI_2), "{yaw}");
+        // Cible plus bas : tangage positif (on regarde vers le bas), 45° ici.
+        let (_, pitch) = view_angles([0.0, 2.0, 0.0], [0.0, 0.0, -2.0]);
+        assert!(close(pitch, std::f32::consts::FRAC_PI_4), "{pitch}");
+        // Même regard que la caméra : rot_y(lacet) · rot_x(-tangage) · (-Z).
+        let (from, to) = ([1.0, 1.6, 2.0], [-7.0, 0.4, 9.0]);
+        let (yaw, pitch) = view_angles(from, to);
+        let look = bevy::math::Quat::from_rotation_y(yaw)
+            * bevy::math::Quat::from_rotation_x(-pitch)
+            * bevy::math::Vec3::NEG_Z;
+        let want = (bevy::math::Vec3::from(to) - bevy::math::Vec3::from(from)).normalize();
+        assert!(look.distance(want) < 1e-4, "{look} {want}");
+    }
+
+    #[test]
+    fn wrap_angle_takes_the_short_way() {
+        use std::f32::consts::PI;
+        assert!((wrap_angle(0.3) - 0.3).abs() < 1e-6);
+        assert!((wrap_angle(2.0 * PI + 0.3) - 0.3).abs() < 1e-5);
+        assert!((wrap_angle(PI + 0.2) - (-PI + 0.2)).abs() < 1e-5);
+        assert!((wrap_angle(-PI - 0.2) - (PI - 0.2)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lock_prefers_the_target_nearest_the_centre_then_the_closest() {
+        let forward = [0.0, 0.0, -1.0];
+        let eye = [0.0, 1.6, 0.0];
+        let score = |to| lock_score(forward, eye, to, LOCK_CONE, LOCK_MAX_RANGE);
+        // Pile au centre, à 20 m : bien noté.
+        let centre = score([0.0, 1.6, -20.0]).expect("au centre");
+        // Un peu sur le côté : moins bien.
+        let side = score([4.0, 1.6, -20.0]).expect("dans le cône");
+        assert!(centre < side);
+        // Même angle, plus près : mieux.
+        let near = score([0.0, 1.6, -8.0]).expect("devant");
+        assert!(near < centre);
+        // Hors du cône, derrière, trop loin ou collé au joueur : rien.
+        assert_eq!(score([20.0, 1.6, -20.0]), None);
+        assert_eq!(score([0.0, 1.6, 10.0]), None);
+        assert_eq!(score([0.0, 1.6, -200.0]), None);
+        assert_eq!(score([0.0, 1.6, -0.2]), None);
+    }
 
     #[test]
     fn life_sequence_uses_real_time_stages_and_ends_after_respawn() {

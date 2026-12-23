@@ -7,20 +7,23 @@ use bevy::prelude::*;
 
 use super::DrivenCar;
 use super::logic::critically_damped;
-use crate::combat::guns::{Equipped, ExplosionShake};
+use crate::combat::guns::{Equipped, ExplosionShake, SNIPER};
 use crate::core::{DrivenBy, Player, PlayerAction, VehicleCrash};
 use crate::input::Axes;
 use crate::session::estate::Gear;
 
 /// FOV à pied et en visée, puis base voiture et élargissement maximal en virage (rad).
 const FOOT_FOV: f32 = 58.0 * PI / 180.0;
-const AIM_FOV: f32 = 46.0 * PI / 180.0;
+/// Vue dans le viseur : zoom ≈ 1,5× par rapport à la marche.
+const AIM_FOV: f32 = 40.0 * PI / 180.0;
 const SNIPER_FOV: f32 = 11.0 * PI / 180.0;
 const BASE_FOV: f32 = 57.0 * PI / 180.0;
 const FOV_GAIN: f32 = 7.0 * PI / 180.0;
 /// Vitesse à laquelle le braquage produit le FOV maximal (m/s) et pulsation du ressort.
 const FOV_FULL_SPEED: f32 = 25.0;
 const FOV_SPRING_OMEGA: f32 = 9.0;
+/// À pied, le zoom de la visée est plus vif (rad/s).
+const FOV_AIM_OMEGA: f32 = 20.0;
 /// Tremblement : choc (m/s) qui donne le tremblement maximal, décroissance (1/s), amplitude (m).
 const SHAKE_FULL_DV: f32 = 18.0;
 const SHAKE_DECAY: f32 = 1.8;
@@ -83,14 +86,18 @@ pub(super) fn camera_feel(
     shake.trauma = (shake.trauma - SHAKE_DECAY * dt).max(0.0);
     let (tf, projection) = &mut *cam;
     if let Projection::Perspective(p) = &mut **projection {
-        let target = match car.single() {
-            Ok(velocity) => fov_for_speed(velocity.length(), axes.steer),
-            Err(_) if action.aiming && equipped.0 == Some(5) && gear.owns_weapon(5) => SNIPER_FOV,
-            Err(_) if action.aiming => AIM_FOV,
-            Err(_) => FOOT_FOV,
+        let sniper = equipped.0 == Some(SNIPER) && gear.owns_weapon(SNIPER);
+        let (target, omega) = match car.single() {
+            Ok(velocity) => (
+                fov_for_speed(velocity.length(), axes.steer),
+                FOV_SPRING_OMEGA,
+            ),
+            Err(_) if action.aiming && sniper => (SNIPER_FOV, FOV_AIM_OMEGA),
+            Err(_) if action.aiming => (AIM_FOV, FOV_AIM_OMEGA),
+            Err(_) => (FOOT_FOV, FOV_AIM_OMEGA),
         };
         (p.fov, shake.fov_velocity) =
-            critically_damped(p.fov, shake.fov_velocity, target, FOV_SPRING_OMEGA, dt);
+            critically_damped(p.fov, shake.fov_velocity, target, omega, dt);
     }
     if shake.trauma > 0.0 {
         let (x, y, roll) = shake_offset(shake.trauma, time.elapsed_secs());

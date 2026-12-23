@@ -2693,3 +2693,76 @@ Demande de l'humain : des bateaux qu'on peut conduire sur la Seine, puis tout me
 - La police ne suit pas sur l'eau : elle attend sur les quais. Le vol d'un bateau ne déclenche pas d'alarme.
 - Pas de pontons ni d'escaliers de quai : on saute du quai au pont, et inversement.
 - Le pilote ne s'incline pas avec la coque (il est attaché au corps, qui reste à plat).
+
+## Hors plan — visée et tir du joueur (23/12/2026)
+
+Demande de l'humain : il était très difficile de toucher quelqu'un. Il veut voir le zoom d'une visée en tenant Tir, que le coup parte au relâché, et que le bouton Viser ne fasse que viser. Ses choix : vue dans le viseur, armes automatiques à part, verrouillage façon GTA.
+
+### Fait
+- **Détente** (`combat/rules.rs`, `trigger_style`) :
+  - à pied, armes à coup par coup (pistolet, fusil à pompe, fusil de précision, lance-roquettes, grenade) : tenir Tir vise, relâcher tire ;
+  - pistolet-mitrailleur et fusil d'assaut : tir continu tant que Tir est tenu, en visée ;
+  - couteau : coup dès l'appui ; au volant, rien ne change (tir dès l'appui).
+- **Viser** (clic droit, gâchette gauche) : vise seulement, ne tire jamais.
+- **Vue dans le viseur** : en visée à pied, la caméra glisse de l'épaule à l'œil, l'arme monte à l'œil (organes de visée dans l'axe) et le champ se resserre. Au relâché, retour à l'épaule.
+- **Lunette** du fusil de précision : rond clair, bords noirs et croix fine. Le modèle du fusil est caché derrière.
+- **Verrouillage façon GTA** (`AimLock`) :
+  - au début de la visée, la caméra se cale sur la poitrine de la personne la plus proche du centre de l'écran, si elle est visible ;
+  - elle suit ensuite la cible quand elle bouge ;
+  - un petit mouvement de souris affine la visée (la tête), un grand mouvement lâche la cible ;
+  - la cible est lâchée si elle meurt, si elle reste cachée 0,5 s ou si elle part trop loin ;
+  - le point de visée devient rouge tant qu'une cible est verrouillée.
+- **Bugs corrigés** :
+  - le recul faisait descendre la visée vers le sol (signe inversé dans `apply_weapon_recoil` et dans l'à-coup de la caméra) ; il la relève maintenant ;
+  - à l'œil (vue V puis clic droit), l'arme était tête en bas : un seul `Quat::from_rotation_arc` entre deux directions presque opposées tournait autour de X ; on fait maintenant le demi-tour autour de Y, puis le petit écart ;
+  - à l'œil, l'arrière de l'arme touchait la caméra et bouchait la moitié de l'écran. L'arme est maintenant tenue à distance de l'œil (bras tendu pour le pistolet) et un peu sous la ligne de visée, pour que la cible reste visible.
+- En visée complète, la dispersion des balles est réduite.
+- Point de visée rond avec un liseré sombre, lisible sur fond clair.
+- Scénario `--scenario=aim` : pistolet face au passant le plus proche, Tir tenu puis relâché, puis lunette du fusil de précision.
+
+### Réglages
+- Champ de vision : 40° en visée (avant : 46°), 11° à la lunette, 58° à pied. Ressort du zoom à pied : 20 rad/s (9 rad/s en voiture).
+- Glissement de la caméra : 0,12 s. Montée de l'arme à l'œil : 0,15 s.
+- Après un tir au relâché, la vue reste 0,35 s dans le viseur. Un relâché pendant la cadence de l'arme attend jusqu'à 0,35 s.
+- Dispersion en visée complète : × 0,6.
+- Distance œil–arme en visée (m), dans l'ordre de `WEAPONS` : 0,32 / 0,18 / 0,12 / – / 0,10 / 0,06 / 0,08 / –. L'arme descend de 0,04 rad (≈ 2°) sous la ligne de visée.
+- Verrouillage :
+  - cône de 0,35 rad (20°) autour du centre de l'écran ;
+  - portée : celle de l'arme, 90 m au plus ;
+  - point visé : la poitrine, 1,25 m au-dessus des pieds ;
+  - la cible lâche quand la souris l'a écartée de plus de 0,14 rad ;
+  - arrivée sur la cible : l'écart fond à 18 /s (environ 0,15 s) ;
+  - ligne de vue testée sur les 6 meilleures cibles.
+- Sensibilité de la souris : × 0,6 en visée, × 0,2 à la lunette.
+- À l'œil (visée, première personne à pied), on peut lever la tête jusqu'à 1 rad (57°), contre 0,1 rad à l'épaule.
+
+### Contrôles
+- Tests ajoutés :
+  - style de détente par arme ;
+  - angles de vue (convention de la caméra) ;
+  - écart d'angle le plus court ;
+  - choix de la cible (centre, distance, cône, portée) ;
+  - dans une petite application Bevy : Tir tenu (visée et verrouillage), relâché (coup en file) ;
+  - Viser ne tire pas, et une cible morte est lâchée ;
+  - une personne derrière un mur n'est pas verrouillée ;
+  - changer d'arme pendant que Tir est tenu annule le coup.
+  - l'arme montée à l'œil reste droite.
+- Scénario `--scenario=aim`, joué en rendu logiciel (llvmpipe, 1280 × 720, qualité basse) :
+  - de 4 à 8 s : vue dans le viseur, pistolet bras tendu, passant à 30 m verrouillé (point rouge sur la poitrine), la caméra le suit pendant qu'il marche ;
+  - à 9 s : le coup part au relâché (1 étoile) ;
+  - à 10 s : retour à l'épaule ;
+  - de 14 à 18 s : lunette du fusil de précision, cible verrouillée.
+- `cargo test --workspace` : 597 + 63 tests verts. Le grep des noms de ville est propre.
+- Clippy : mon code est propre. Deux erreurs `needless_range_loop` existaient déjà dans `map/decals.rs` et `world/env.rs` avec clippy 1.97.1. Je n'y ai pas touché.
+
+### Limites
+- Grenade : pas d'arc de trajectoire affiché pendant la visée.
+- Plusieurs cibles proches : pour en changer, il faut lâcher la visée et viser de nouveau (pas de touche « cible suivante »).
+- Manette : le stick droit ajoute à l'écart de visée en continu. Un stick tenu longtemps lâche la cible.
+- Une personne au sol mais encore en vie est visée à hauteur de poitrine debout, donc au-dessus d'elle.
+- Un relâché pendant le rechargement est perdu (le rechargement dure plus de 0,35 s).
+- Recul permanent : pendant le verrouillage, la caméra suit la cible et l'ignore. Seul l'à-coup visible reste.
+- Les distances œil–arme sont réglées à l'œil sur le pistolet seulement. Les autres armes n'ont pas été regardées à l'écran.
+- Pas de bras en première personne : l'arme flotte devant la caméra, comme avant en vue V.
+- À faible fps (rendu logiciel), la cible verrouillée a une image de retard ; à 45 fps, l'écart est de quelques centimètres.
+- Vu en chemin, sans y toucher : le texte « arme et munitions » en bas à gauche chevauche la mini-carte.

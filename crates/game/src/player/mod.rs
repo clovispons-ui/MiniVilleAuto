@@ -11,6 +11,7 @@ pub(crate) mod rig;
 use std::f32::consts::PI;
 
 use avian3d::prelude::*;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 use logic::{
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use crate::airfield::{Aircraft, Tank};
 use crate::boat::Boat;
 use crate::combat::guns::{Equipped, Fire};
+use crate::combat::rules::{LOCK_BREAK, view_angles, wrap_angle};
 use crate::core::{
     AppState, Damage, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet,
     MapData, Player, PlayerAction, PlayerBusted, PlayerMode, Pose, PulledOut, RoadGraph, Stolen,
@@ -141,6 +143,17 @@ const CAM_FOCUS_UP_PLANE: f32 = 3.0;
 const CAM_SENSITIVITY: f32 = 0.0025;
 const PITCH_MIN: f32 = -0.1;
 const PITCH_MAX: f32 = 1.2;
+/// Hauteur de l'œil au-dessus du centre du joueur (m) : vue à la première personne et visée.
+pub(crate) const EYE_UP: f32 = 0.68;
+/// À l'œil (visée, première personne à pied), on peut lever la tête bien plus haut (rad).
+const PITCH_MIN_EYE: f32 = -1.0;
+/// Durée (s) du glissement de la caméra de l'épaule à l'œil quand on vise, et retour.
+const AIM_VIEW_SECS: f32 = 0.12;
+/// Sensibilité de la souris en visée (le champ est plus serré), puis dans la lunette.
+const AIM_SENSITIVITY: f32 = 0.6;
+const SCOPE_SENSITIVITY: f32 = 0.2;
+/// Arrivée de la caméra sur une cible verrouillée : vitesse de fonte de l'écart (1/s).
+const LOCK_SNAP_RATE: f32 = 18.0;
 /// Pulsations des ressorts de suivi, de recentrage et de contournement (rad/s).
 const CAM_SPRING_OMEGA: f32 = 10.0;
 const CAM_RECENTER_OMEGA: f32 = 8.0;
@@ -188,6 +201,8 @@ pub(crate) struct OrbitCamera {
     wall_offset_velocity: f32,
     look_idle: f32,
     view: CameraView,
+    /// Visée à pied : 0 caméra à l'épaule, 1 caméra à l'œil (vue dans le viseur).
+    aim_blend: f32,
 }
 
 #[derive(Deserialize)]
@@ -206,12 +221,14 @@ struct TitleTour {
 const TITLE_SHOT_SECS: f32 = 10.5;
 
 impl OrbitCamera {
+    /// Le recul relève le regard (un tangage plus petit regarde plus haut).
     pub(crate) fn apply_weapon_recoil(&mut self, amount: f32) {
-        self.pitch = (self.pitch + amount).clamp(PITCH_MIN, PITCH_MAX);
+        self.pitch = (self.pitch - amount).clamp(PITCH_MIN_EYE, PITCH_MAX);
     }
 
+    /// Vue à la première personne : choisie (touche V) ou visée à pied.
     pub(crate) fn is_first_person(&self) -> bool {
-        self.view == CameraView::FirstPerson
+        self.view == CameraView::FirstPerson || self.aim_blend > 0.5
     }
 }
 
@@ -239,6 +256,7 @@ impl Default for OrbitCamera {
             wall_offset_velocity: 0.0,
             look_idle: 0.0,
             view: CameraView::ThirdPerson,
+            aim_blend: 0.0,
         }
     }
 }
@@ -335,7 +353,8 @@ impl Plugin for PlayerPlugin {
                     on_enter_request,
                     on_exit_request,
                     on_busted,
-                    orbit_camera,
+                    // Après la visée : la caméra suit la cible qu'elle vient de verrouiller.
+                    orbit_camera.after(crate::combat::guns::AimSet),
                     feel::camera_feel,
                     cutscene::drive,
                 )
@@ -429,6 +448,7 @@ fn spawn_player(
     cam.wall_offset_velocity = 0.0;
     cam.look_idle = 0.0;
     cam.view = CameraView::ThirdPerson;
+    cam.aim_blend = 0.0;
     let yaw = cam.yaw;
     let model = people.spawn(&mut commands, Look::player(0), 0.3, model_transform(yaw));
     commands
@@ -1161,14 +1181,21 @@ fn on_busted(
     cam.look_idle = 0.0;
 }
 
+/// Ce que la caméra lit des armes : arme en main, recul, et cible verrouillée qu'elle suit.
+#[derive(SystemParam)]
+struct Aiming<'w> {
+    equipped: Res<'w, crate::combat::guns::Equipped>,
+    fire: Res<'w, crate::combat::guns::Fire>,
+    lock: ResMut<'w, crate::combat::guns::AimLock>,
+}
+
 /// Caméra orbitale, première personne, vue arrière et contournement des murs.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn orbit_camera(
     time: Res<Time>,
     axes: Res<Axes>,
     sensitivity: Res<MouseSensitivity>,
-    equipped: Res<crate::combat::guns::Equipped>,
-    recoil: Res<crate::combat::guns::Fire>,
+    mut aiming: Aiming,
     cursor: Single<&CursorOptions>,
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
@@ -1203,7 +1230,11 @@ fn orbit_camera(
     if *mode.get() != PlayerMode::Driving && orbit.view == CameraView::Rear {
         orbit.view = CameraView::ThirdPerson;
     }
-    **avatar = if orbit.view == CameraView::FirstPerson {
+    let on_foot = *mode.get() == PlayerMode::OnFoot;
+    let aim_view = action.aiming && on_foot;
+    let step = dt / AIM_VIEW_SECS;
+    orbit.aim_blend += (if aim_view { 1.0 } else { 0.0 } - orbit.aim_blend).clamp(-step, step);
+    **avatar = if orbit.is_first_person() {
         Visibility::Hidden
     } else {
         Visibility::Inherited
@@ -1216,18 +1247,62 @@ fn orbit_camera(
         Vec2::ZERO
     };
     let delta = mouse + axes.look_pad;
-    let sniper_scope = action.aiming && *mode.get() == PlayerMode::OnFoot && equipped.0 == Some(5);
-    let k = CAM_SENSITIVITY * sensitivity.0 * if sniper_scope { 0.2 } else { 1.0 };
+    let zoom = if aim_view && aiming.equipped.0 == Some(crate::combat::guns::SNIPER) {
+        SCOPE_SENSITIVITY
+    } else if aim_view {
+        AIM_SENSITIVITY
+    } else {
+        1.0
+    };
+    let k = CAM_SENSITIVITY * sensitivity.0 * zoom;
+    let look = Vec2::new(-delta.x * k, delta.y * k);
     if delta.length_squared() > 0.0 {
         orbit.look_idle = 0.0;
-        orbit.yaw -= delta.x * k;
         orbit.yaw_velocity = 0.0;
         orbit.wall_offset_velocity = 0.0;
     } else {
         orbit.look_idle += dt;
     }
-    orbit.pitch = (orbit.pitch + delta.y * k).clamp(PITCH_MIN, PITCH_MAX);
-    let pitch = (orbit.pitch + recoil.kick).clamp(PITCH_MIN, PITCH_MAX);
+    // Visée verrouillée : le regard suit la poitrine de la cible ; la souris l'affine (la tête)
+    // et, poussée plus loin, lâche la cible.
+    let lock = &mut aiming.lock;
+    let mut free_look = true;
+    if aim_view && lock.target.is_some() {
+        let eye = player.translation + Vec3::Y * EYE_UP;
+        let (yaw, pitch) = view_angles(eye.to_array(), lock.point.to_array());
+        if lock.fresh {
+            lock.fresh = false;
+            lock.snap = Vec2::new(wrap_angle(orbit.yaw - yaw), orbit.pitch - pitch);
+            lock.nudge = Vec2::ZERO;
+        }
+        lock.nudge += look;
+        if lock.nudge.length() > LOCK_BREAK {
+            lock.target = None;
+        } else {
+            lock.snap *= (-LOCK_SNAP_RATE * dt).exp();
+            if lock.snap.length() < 1e-3 {
+                lock.snap = Vec2::ZERO;
+            }
+            let goal = yaw + lock.snap.x + lock.nudge.x;
+            orbit.yaw += wrap_angle(goal - orbit.yaw);
+            orbit.pitch = pitch + lock.snap.y + lock.nudge.y;
+            free_look = false;
+        }
+    }
+    if free_look {
+        orbit.yaw += look.x;
+        orbit.pitch += look.y;
+    }
+    // À l'œil, on lève la tête plus haut ; en sortant de la visée, la limite redescend avec
+    // la caméra, sans à-coup.
+    let pitch_min = if on_foot && orbit.view == CameraView::FirstPerson {
+        PITCH_MIN_EYE
+    } else {
+        PITCH_MIN + (PITCH_MIN_EYE - PITCH_MIN) * orbit.aim_blend
+    };
+    orbit.pitch = orbit.pitch.clamp(pitch_min, PITCH_MAX);
+    // L'à-coup du recul relève le regard un instant.
+    let pitch = (orbit.pitch - aiming.fire.kick).clamp(pitch_min, PITCH_MAX);
 
     let driven = car.single().ok();
     let driving = driven.map(|(tf, ..)| tf);
@@ -1332,7 +1407,7 @@ fn orbit_camera(
     );
 
     if is_first_person {
-        let camera_pos = driving.map_or(player.translation + Vec3::Y * 0.68, |car_tf| {
+        let camera_pos = driving.map_or(player.translation + Vec3::Y * EYE_UP, |car_tf| {
             let seat = seat.flatten().unwrap_or(&FALLBACK_SEAT);
             car_tf.transform_point(fit_driver(seat.hip, seat.roof, DRIVER_SCALE).eye)
         });
@@ -1393,6 +1468,14 @@ fn orbit_camera(
     let dir = orbit_position(Vec3::ZERO, yaw, pitch, 1.0);
     cam.translation = orbit.focus + dir * orbit.boom;
     cam.look_at(orbit.focus, Vec3::Y);
+    // Visée à pied : la caméra glisse de l'épaule jusqu'à l'œil (vue dans le viseur).
+    if orbit.aim_blend > 0.0 && driving.is_none() {
+        let t = orbit.aim_blend * orbit.aim_blend * (3.0 - 2.0 * orbit.aim_blend);
+        let eye = player.translation + Vec3::Y * EYE_UP;
+        let sight = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-pitch);
+        cam.translation = cam.translation.lerp(eye, t);
+        cam.rotation = cam.rotation.slerp(sight, t);
+    }
 }
 
 #[cfg(test)]

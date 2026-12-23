@@ -1,6 +1,12 @@
 //! Armes à feu (P42). 1, 2, 3 : pistolet, pistolet-mitrailleur, fusil à pompe (si achetés à
-//! l'armurerie) ; 0 : ranger l'arme ; molette : arme suivante. Clic droit : viser (caméra
-//! par-dessus l'épaule) ; clic gauche : tirer, à pied comme en voiture.
+//! l'armurerie) ; 0 : ranger l'arme ; molette : arme suivante.
+//!
+//! À pied, viser passe en vue dans le viseur (première personne, zoom) et verrouille la personne
+//! la plus proche du centre de l'écran, façon GTA ; un petit coup de souris affine (la tête),
+//! un grand le lâche. Clic droit : viser seulement. Clic gauche : avec une arme à coup par coup
+//! (pistolet, pompe, précision, roquette, grenade), maintenir vise et relâcher tire ; avec une
+//! automatique (pistolet-mitrailleur, fusil d'assaut), tir continu tant qu'on tient, en visée.
+//! Au volant, le clic gauche tire tout de suite, comme avant.
 //!
 //! Le tir est instantané. Un premier rayon part de la caméra pour trouver le point visé, puis
 //! chaque plomb part de la poitrine du joueur (ou du toit de sa voiture) vers ce point, dévié
@@ -20,7 +26,7 @@ use super::model::{
     render::{WeaponAnchors, WeaponPartNode, spawn_weapon_model},
 };
 use super::particles::{self, ParticleEmitter, ParticleKind, ParticleSlot};
-use super::rules::{self, WEAPONS, Weapon, WeaponMode};
+use super::rules::{self, TriggerStyle, WEAPONS, Weapon, WeaponMode};
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameRng, GameSet, Health,
     Player, PlayerAction, PlayerMode, Police, Pose, Vehicle, VehicleHealth,
@@ -28,7 +34,7 @@ use crate::core::{
 use crate::input::{Action, Axes};
 use crate::interior::Inside;
 use crate::map::Boundary;
-use crate::player::OrbitCamera;
+use crate::player::{EYE_UP, OrbitCamera};
 use crate::session::estate::Gear;
 
 /// Rayon (m) et hauteur (m) du cylindre qui représente un piéton pour les balles.
@@ -50,6 +56,31 @@ const SHOT_VOLUME: f32 = 0.7;
 /// On ne dessine que les trois premières traces d'une salve (le fusil tire six plombs).
 const MAX_TRACERS: usize = 3;
 const WHEEL_SLOT_COUNT: usize = WEAPONS.len() + 1;
+/// Indice du fusil de précision dans `WEAPONS` : sa visée passe par la lunette.
+pub(crate) const SNIPER: usize = 5;
+/// Durée (s) de la montée de l'arme à l'œil, et de sa descente.
+const ADS_SECS: f32 = 0.15;
+/// Après un tir au relâché, la vue reste dans le viseur ce temps (s) : tirer plusieurs fois de
+/// suite ne fait pas sortir et rentrer la caméra à chaque coup.
+const AIM_LINGER: f32 = 0.35;
+/// Un relâché arrivé pendant la cadence de l'arme attend ce temps au plus (s) avant d'être perdu.
+const SHOT_QUEUE_SECS: f32 = 0.35;
+/// En visée complète, la dispersion des balles est multipliée par ce facteur.
+const ADS_SPREAD: f32 = 0.6;
+/// Une cible cachée plus longtemps que ça (s) n'est plus verrouillée.
+const LOCK_LOST_SECS: f32 = 0.5;
+/// On teste la ligne de vue des quelques meilleures cibles seulement.
+const LOCK_CANDIDATES: usize = 6;
+/// Distance (m) entre l'œil et le point de visée arrière de chaque arme, dans l'ordre de
+/// `WEAPONS` : le pistolet se tient bras tendu, les fusils s'épaulent. Sans elle, l'arrière de
+/// l'arme touche la caméra et bouche l'écran.
+const ADS_EYE_RELIEF: [f32; 8] = [0.32, 0.18, 0.12, 0.0, 0.1, 0.06, 0.08, 0.0];
+/// À l'œil, l'arme descend de cet angle (rad, ≈ 2°) sous la ligne de visée : la cible reste
+/// visible au-dessus du guidon, et le point de visée montre où part la balle.
+const ADS_DROP: f32 = 0.04;
+/// Lunette : diamètre du cercle (part de la hauteur de l'écran) et visée où elle s'affiche.
+const SCOPE_SIZE: f32 = 84.0;
+const SCOPE_FROM_ADS: f32 = 0.9;
 
 /// L'arme en main (indice dans `WEAPONS`), `None` : à mains nues.
 #[derive(Resource, Default, Debug, Clone, Copy)]
@@ -63,7 +94,36 @@ pub(crate) struct Fire {
     reload_weapon: Option<usize>,
     pub(crate) kick: f32,
     hit_marker_t: f32,
+    /// Arme dont la détente est tenue (tir au relâché) : la visée dure tant qu'on tient.
+    armed: Option<usize>,
+    /// Temps restant (s) d'un tir au relâché qui attend la fin de la cadence ; 0 : aucun.
+    queued: f32,
+    /// Temps restant (s) dans le viseur après un tir.
+    linger: f32,
+    /// Arme montée à l'œil : 0 à la hanche, 1 dans le viseur.
+    pub(crate) ads: f32,
 }
+
+/// Verrouillage de la visée sur une personne (façon GTA). `update_aim` choisit la cible et suit
+/// sa poitrine ; la caméra (`player`) s'y cale et y ajoute le coup de souris du joueur.
+#[derive(Resource, Default, Debug)]
+pub(crate) struct AimLock {
+    pub(crate) target: Option<Entity>,
+    /// Poitrine de la cible, mise à jour à chaque image.
+    pub(crate) point: Vec3,
+    /// Nouvelle cible : la caméra n'a pas encore noté d'où elle part.
+    pub(crate) fresh: bool,
+    /// Écart d'arrivée de la caméra sur la cible (lacet, tangage), qui fond en ~0,15 s.
+    pub(crate) snap: Vec2,
+    /// Décalage choisi à la souris depuis le verrouillage (lacet, tangage).
+    pub(crate) nudge: Vec2,
+    /// Temps passé sans ligne de vue sur la cible (s).
+    hidden_t: f32,
+}
+
+/// Visée puis tir du joueur : la caméra passe après (elle suit la cible verrouillée).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AimSet;
 
 #[derive(Resource, Default)]
 pub(super) struct WeaponWheel {
@@ -112,6 +172,8 @@ pub(crate) struct GunModel {
 #[derive(Component)]
 struct Crosshair;
 #[derive(Component)]
+struct ScopeOverlay;
+#[derive(Component)]
 struct WeaponText;
 #[derive(Component)]
 struct HitMarker;
@@ -123,6 +185,7 @@ struct WheelText;
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Equipped>()
         .init_resource::<Fire>()
+        .init_resource::<AimLock>()
         .init_resource::<WeaponWheel>()
         .add_message::<ExplosionShake>()
         .add_systems(OnEnter(AppState::Playing), setup)
@@ -138,7 +201,11 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (fire_weapon, tick_projectiles, tick_fx)
+            (
+                (update_aim, fire_weapon).chain().in_set(AimSet),
+                tick_projectiles,
+                tick_fx,
+            )
                 .chain()
                 .after(super::run_swing)
                 .in_set(GameSet::Simulation)
@@ -165,10 +232,12 @@ fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut equipped: ResMut<Equipped>,
     mut fire: ResMut<Fire>,
+    mut lock: ResMut<AimLock>,
     mut wheel: ResMut<WeaponWheel>,
 ) {
     *equipped = Equipped::default();
     *fire = Fire::default();
+    *lock = AimLock::default();
     *wheel = WeaponWheel::default();
     let mut unlit = |c: Color| {
         materials.add(StandardMaterial {
@@ -195,11 +264,66 @@ fn setup(
             width: px(6),
             height: px(6),
             margin: UiRect::new(px(-3), px(0), px(-3), px(0)),
+            border_radius: BorderRadius::MAX,
             ..default()
         },
         BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
+        Outline::new(px(1), px(0), Color::srgba(0.0, 0.0, 0.0, 0.6)),
         Visibility::Hidden,
     ));
+    // Lunette du fusil de précision : un rond clair au milieu d'un écran noir (le contour très
+    // épais du rond fait le noir), traversé d'une croix fine.
+    let line = |horizontal: bool| {
+        (
+            Node {
+                position_type: PositionType::Absolute,
+                left: if horizontal { px(0) } else { percent(50) },
+                top: if horizontal { percent(50) } else { px(0) },
+                width: if horizontal { percent(100) } else { px(2) },
+                height: if horizontal { px(2) } else { percent(100) },
+                margin: if horizontal {
+                    UiRect::top(px(-1))
+                } else {
+                    UiRect::left(px(-1))
+                },
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.85)),
+        )
+    };
+    commands
+        .spawn((
+            Name::new("Lunette"),
+            ScopeOverlay,
+            DespawnOnExit(AppState::Playing),
+            GlobalZIndex(19),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            Visibility::Hidden,
+        ))
+        .with_children(|parent| {
+            parent
+                .spawn((
+                    Node {
+                        width: vh(SCOPE_SIZE),
+                        height: vh(SCOPE_SIZE),
+                        flex_shrink: 0.0,
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    Outline::new(px(4000), px(0), Color::BLACK),
+                ))
+                .with_children(|lens| {
+                    lens.spawn(line(true));
+                    lens.spawn(line(false));
+                });
+        });
     commands.spawn((
         Name::new("Marqueur de touche"),
         HitMarker,
@@ -488,19 +612,30 @@ fn attach_guns(
     commands.entity(camera).add_children(&first_person_models);
 }
 
+/// Lunette affichée : fusil de précision monté à l'œil.
+fn scoped(action: &PlayerAction, equipped: &Equipped, fire: &Fire) -> bool {
+    action.aiming && equipped.0 == Some(SNIPER) && fire.ads >= SCOPE_FROM_ADS
+}
+
 fn show_guns(
     equipped: Res<Equipped>,
     mode: Res<State<PlayerMode>>,
     action: Res<PlayerAction>,
     orbit: Res<OrbitCamera>,
+    fire: Res<Fire>,
     mut guns: Query<(&GunModel, &mut Visibility)>,
 ) {
     let shown = (*mode.get() == PlayerMode::OnFoot && !action.pose.incapacitated())
         .then_some(equipped.0)
         .flatten();
+    // Dans la lunette, le fusil lui-même boucherait la vue.
+    let scope = scoped(&action, &equipped, &fire);
     for (gun, mut vis) in &mut guns {
         vis.set_if_neq(
-            if shown == Some(gun.index) && gun.first_person == orbit.is_first_person() {
+            if shown == Some(gun.index)
+                && gun.first_person == orbit.is_first_person()
+                && !(scope && gun.first_person)
+            {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -516,24 +651,60 @@ fn update_hud(
     action: Res<PlayerAction>,
     wheel: Res<WeaponWheel>,
     time: Res<Time>,
+    lock: Res<AimLock>,
     mut fire: ResMut<Fire>,
-    mut cross: Single<&mut Visibility, With<Crosshair>>,
+    mut cross: Single<(&mut Visibility, &mut BackgroundColor), With<Crosshair>>,
+    mut scope: Single<
+        &mut Visibility,
+        (
+            With<ScopeOverlay>,
+            Without<Crosshair>,
+            Without<HitMarker>,
+            Without<WheelRoot>,
+        ),
+    >,
     mut text: Single<&mut Text, (With<WeaponText>, Without<WheelText>)>,
-    mut marker: Single<&mut Visibility, (With<HitMarker>, Without<Crosshair>, Without<WheelRoot>)>,
+    mut marker: Single<
+        &mut Visibility,
+        (
+            With<HitMarker>,
+            Without<Crosshair>,
+            Without<WheelRoot>,
+            Without<ScopeOverlay>,
+        ),
+    >,
     mut wheel_root: Single<
         &mut Visibility,
-        (With<WheelRoot>, Without<Crosshair>, Without<HitMarker>),
+        (
+            With<WheelRoot>,
+            Without<Crosshair>,
+            Without<HitMarker>,
+            Without<ScopeOverlay>,
+        ),
     >,
     mut wheel_text: Single<&mut Text, (With<WheelText>, Without<WeaponText>)>,
 ) {
     let current = equipped.0.filter(|&i| gear.owns_weapon(i));
-    cross.set_if_neq(
+    let (cross_vis, cross_color) = &mut *cross;
+    cross_vis.set_if_neq(
         if current.is_some() && (action.aiming || *mode.get() == PlayerMode::Driving) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         },
     );
+    // Rouge : une personne est verrouillée.
+    let color = if action.aiming && lock.target.is_some() {
+        Color::srgba(1.0, 0.2, 0.15, 0.95)
+    } else {
+        Color::srgba(1.0, 1.0, 1.0, 0.85)
+    };
+    cross_color.set_if_neq(BackgroundColor(color));
+    scope.set_if_neq(if scoped(&action, &equipped, &fire) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
     let s = current.map_or_else(String::new, |i| {
         let weapon = WEAPONS[i];
         if weapon.uses_ammo {
@@ -581,26 +752,39 @@ fn update_hud(
     }
 }
 
+/// Arme de première personne : à la hanche, ou montée à l'œil (organes de visée dans l'axe de
+/// la caméra) ; `Fire::ads` glisse de l'une à l'autre.
 fn position_first_person_weapons(
-    action: Res<PlayerAction>,
+    fire: Res<Fire>,
     mut guns: Query<(&GunModel, &WeaponAnchors, &mut Transform)>,
 ) {
+    let t = fire.ads * fire.ads * (3.0 - 2.0 * fire.ads);
     for (gun, anchors, mut transform) in &mut guns {
         if !gun.first_person {
             continue;
         }
         let grip = Vec3::from(anchors.0.right_grip);
-        if action.aiming
-            && let (Some(eye), Some(muzzle)) = (anchors.0.eye, anchors.0.muzzle)
-        {
-            let eye = Vec3::from(eye);
-            let direction = (Vec3::from(muzzle) - eye).normalize_or(-Vec3::Z);
-            transform.rotation = Quat::from_rotation_arc(direction, Vec3::NEG_Z);
-            transform.translation = -(transform.rotation * eye);
-        } else {
-            transform.rotation = Quat::from_rotation_y(std::f32::consts::PI);
-            transform.translation = Vec3::new(0.22, -0.17, -0.48) - transform.rotation * grip;
-        }
+        let hip_rotation = Quat::from_rotation_y(std::f32::consts::PI);
+        let hip = Vec3::new(0.22, -0.17, -0.48) - hip_rotation * grip;
+        let (rotation, translation) = match (anchors.0.eye, anchors.0.muzzle) {
+            (Some(eye), Some(muzzle)) if t > 0.0 => {
+                let eye = Vec3::from(eye);
+                let direction = (Vec3::from(muzzle) - eye).normalize_or(-Vec3::Z);
+                // Demi-tour autour de Y (comme à la hanche), puis le petit écart qui reste : un
+                // seul arc de +Z vers -Z, presque opposés, tournerait autour de X et retournerait
+                // l'arme tête en bas.
+                let sight =
+                    Quat::from_rotation_arc(hip_rotation * direction, Vec3::NEG_Z) * hip_rotation;
+                let rotation = hip_rotation.slerp(sight, t);
+                let relief = ADS_EYE_RELIEF.get(gun.index).copied().unwrap_or(0.1);
+                let reach = relief + Vec3::from(muzzle).distance(eye);
+                let at_eye = Vec3::new(0.0, -ADS_DROP * reach, -relief) - sight * eye;
+                (rotation, hip.lerp(at_eye, t))
+            }
+            _ => (hip_rotation, hip),
+        };
+        transform.rotation = rotation;
+        transform.translation = translation;
     }
 }
 
@@ -653,6 +837,7 @@ struct Controls<'w, 's> {
     cursor: Single<'w, 's, &'static CursorOptions>,
     mode: Res<'w, State<PlayerMode>>,
     inside: Res<'w, Inside>,
+    lock: Res<'w, AimLock>,
 }
 
 /// Sorties de `fire_weapon` : effets, son et messages.
@@ -675,6 +860,137 @@ struct Output<'w, 's> {
     damage: MessageWriter<'w, Damage>,
     crimes: MessageWriter<'w, CrimeCommitted>,
     shots: MessageWriter<'w, GunShot>,
+}
+
+/// Visée du joueur à pied : détente tenue ou bouton Viser, montée de l'arme à l'œil, et
+/// verrouillage façon GTA de la personne la plus proche du centre de l'écran.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
+fn update_aim(
+    time: Res<Time>,
+    keys: Res<ButtonInput<Action>>,
+    cursor: Single<&CursorOptions>,
+    mode: Res<State<PlayerMode>>,
+    equipped: Res<Equipped>,
+    gear: Res<Gear>,
+    mut fire: ResMut<Fire>,
+    mut lock: ResMut<AimLock>,
+    mut action: ResMut<PlayerAction>,
+    cam: Single<&Transform, (With<Camera3d>, Without<Player>)>,
+    player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
+    targets: Query<(Entity, &Transform, &Health), (Without<Player>, Without<Camera3d>)>,
+    boundaries: Query<Entity, With<Boundary>>,
+    spatial: SpatialQuery,
+) {
+    let dt = time.delta_secs();
+    let weapon_index = equipped.0.filter(|&i| gear.owns_weapon(i));
+    let on_foot = *mode.get() == PlayerMode::OnFoot
+        && !action.pose.incapacitated()
+        && !matches!(action.pose, Pose::PunchRight | Pose::PunchLeft | Pose::Kick);
+    let locked = cursor.grab_mode == CursorGrabMode::Locked;
+    fire.queued = (fire.queued - dt).max(0.0);
+    fire.linger = (fire.linger - dt).max(0.0);
+    let aim_weapon = weapon_index.filter(|&w| WEAPONS[w].mode != WeaponMode::Melee);
+    let style = weapon_index.map(|w| rules::trigger_style(&WEAPONS[w], on_foot));
+    // Arme changée, rangée, voiture, menu ouvert : la détente tenue ne tirera pas.
+    if fire.armed != weapon_index || !on_foot || !locked {
+        fire.armed = None;
+    }
+    if style == Some(TriggerStyle::Release) && on_foot && locked && keys.just_pressed(Action::Fire)
+    {
+        fire.armed = weapon_index;
+    }
+    if fire.armed.is_some() && !keys.pressed(Action::Fire) {
+        // Relâché : le coup part dès que l'arme est prête (`fire_weapon`).
+        fire.armed = None;
+        fire.queued = SHOT_QUEUE_SECS;
+        fire.linger = AIM_LINGER;
+    }
+    if style == Some(TriggerStyle::Hold) && on_foot && keys.just_released(Action::Fire) {
+        fire.linger = AIM_LINGER;
+    }
+    let holding = match style {
+        Some(TriggerStyle::Release) => fire.armed.is_some(),
+        Some(TriggerStyle::Hold) => keys.pressed(Action::Fire),
+        Some(TriggerStyle::Press) | None => false,
+    };
+    action.aiming = on_foot
+        && locked
+        && aim_weapon.is_some()
+        && (keys.pressed(Action::Aim) || holding || fire.linger > 0.0 || fire.queued > 0.0);
+    let ads_goal = if action.aiming { 1.0 } else { 0.0 };
+    fire.ads = move_toward(fire.ads, ads_goal, dt / ADS_SECS);
+    let Some(w) = aim_weapon.filter(|_| action.aiming) else {
+        lock.target = None;
+        return;
+    };
+
+    // Verrouillage : ligne de vue depuis l'œil, que seuls murs et voitures coupent.
+    let eye = player.translation + Vec3::Y * EYE_UP;
+    let range = WEAPONS[w].range.min(rules::LOCK_MAX_RANGE);
+    let filter = SpatialQueryFilter::from_mask(SOLID).with_excluded_entities(boundaries.iter());
+    let visible = |point: Vec3| {
+        let to = point - eye;
+        let dist = to.length();
+        Dir3::new(to).is_ok_and(|dir| {
+            spatial
+                .cast_ray(eye, dir, dist, true, &filter)
+                .is_none_or(|hit| hit.distance > dist - BODY_RADIUS)
+        })
+    };
+    if let Some(target) = lock.target {
+        match targets.get(target) {
+            Ok((_, tf, health))
+                if health.hp > 0.0 && tf.translation.distance(eye) <= range * 1.3 =>
+            {
+                lock.point = tf.translation + Vec3::Y * rules::LOCK_CHEST;
+                lock.hidden_t = if visible(lock.point) {
+                    0.0
+                } else {
+                    lock.hidden_t + dt
+                };
+                if lock.hidden_t > LOCK_LOST_SECS {
+                    lock.target = None;
+                }
+            }
+            // Morte, partie ou trop loin : on vise librement (un nouvel appui verrouille).
+            _ => lock.target = None,
+        }
+    }
+    if lock.target.is_some() || !(keys.just_pressed(Action::Aim) || keys.just_pressed(Action::Fire))
+    {
+        return;
+    }
+    // La plus proche du centre de l'écran : l'angle se mesure depuis la caméra.
+    let forward = cam.forward().to_array();
+    let from = cam.translation.to_array();
+    let reach = range + cam.translation.distance(eye);
+    let mut candidates: Vec<(f32, Entity, Vec3)> = targets
+        .iter()
+        .filter(|(_, _, health)| health.hp > 0.0)
+        .filter_map(|(entity, tf, _)| {
+            let chest = tf.translation + Vec3::Y * rules::LOCK_CHEST;
+            rules::lock_score(forward, from, chest.to_array(), rules::LOCK_CONE, reach)
+                .map(|score| (score, entity, chest))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, entity, chest)) = candidates
+        .into_iter()
+        .take(LOCK_CANDIDATES)
+        .find(|(_, _, chest)| chest.distance(eye) <= range && visible(*chest))
+    {
+        *lock = AimLock {
+            target: Some(entity),
+            point: chest,
+            fresh: true,
+            ..default()
+        };
+    }
+}
+
+/// Avance `from` vers `to` d'au plus `step`.
+fn move_toward(from: f32, to: f32, step: f32) -> f32 {
+    from + (to - from).clamp(-step, step)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
@@ -724,6 +1040,7 @@ fn fire_weapon(
         cursor,
         mode,
         inside,
+        lock,
     } = ctl;
     let Output {
         commands,
@@ -771,21 +1088,21 @@ fn fire_weapon(
     let weapon: &Weapon = &WEAPONS[w];
     let locked = cursor.grab_mode == CursorGrabMode::Locked;
     action.two_handed = weapon.two_handed;
-    action.aiming =
-        on_foot && weapon.mode != WeaponMode::Melee && locked && mouse.pressed(Action::Aim);
+    // `action.aiming` vient de `update_aim`.
     if on_foot {
         action.pose = pose_for(fire.shoot_t > 0.0, action.aiming);
     } else if matches!(action.pose, Pose::Aim | Pose::Shoot) {
         action.pose = Pose::Free;
     }
+    let wants = match rules::trigger_style(weapon, on_foot) {
+        TriggerStyle::Press => mouse.just_pressed(Action::Fire),
+        TriggerStyle::Hold => mouse.pressed(Action::Fire),
+        TriggerStyle::Release => fire.queued > 0.0,
+    };
     let trigger = locked
         && inside.0.is_none()
         && (on_foot || (driving && weapon.mode != WeaponMode::Melee))
-        && if weapon.auto {
-            mouse.pressed(Action::Fire)
-        } else {
-            mouse.just_pressed(Action::Fire)
-        };
+        && wants;
     if !trigger
         || fire.cooldown > 0.0
         || fire.reload_weapon.is_some()
@@ -798,6 +1115,7 @@ fn fire_weapon(
         gear.loaded[w] -= 1;
     }
     fire.cooldown += weapon.interval;
+    fire.queued = 0.0;
     if on_foot {
         fire.shoot_t = SHOOT_POSE;
     }
@@ -834,7 +1152,12 @@ fn fire_weapon(
         .fold(f32::MAX, f32::min);
     let ground = rules::ground_hit(eye.y, cam_dir.y).unwrap_or(f32::MAX);
     let aim_dist = wall.min(body).min(ground).max(AIM_MIN);
-    let aim_point = eye + *cam_dir * aim_dist;
+    // Tant que la caméra arrive sur la cible verrouillée (un tir vite relâché), on tire sur elle.
+    let arriving = lock.fresh || lock.snap.length() > 0.02;
+    let aim_point = match lock.target {
+        Some(_) if on_foot && arriving => lock.point,
+        _ => eye + *cam_dir * aim_dist,
+    };
     let first_person = on_foot && orbit.is_first_person();
     let muzzle = if on_foot {
         weapon_muzzle(w, first_person, weapon_models)
@@ -926,10 +1249,11 @@ fn fire_weapon(
         ));
     } else {
         let mut tracers = 0;
+        let spread = weapon.spread * (1.0 - (1.0 - ADS_SPREAD) * fire.ads);
         for _ in 0..weapon.pellets {
             let d = Vec3::from(rules::spread_dir(
                 base.to_array(),
-                weapon.spread,
+                spread,
                 rng.next_f32(),
                 rng.next_f32(),
             ));
@@ -1440,6 +1764,171 @@ mod tests {
         assert_eq!(pose_for(true, false), Pose::Shoot);
         assert_eq!(pose_for(false, true), Pose::Aim);
         assert_eq!(pose_for(false, false), Pose::Free);
+    }
+
+    /// Joueur au pistolet, caméra derrière lui vers -Z, une personne droit devant à 15 m et une
+    /// autre loin sur le côté. Renvoie l'application, la personne de face et la seconde.
+    fn aim_app(wall: bool) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::state::app::StatesPlugin,
+            AssetPlugin::default(),
+            TransformPlugin,
+            PhysicsPlugins::default(),
+            bevy::mesh::MeshPlugin,
+            bevy::scene::ScenePlugin,
+        ))
+        .insert_resource(Gravity(Vec3::ZERO))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 64.0),
+        ))
+        .init_state::<PlayerMode>()
+        .init_resource::<PlayerAction>()
+        .init_resource::<ButtonInput<Action>>()
+        .init_resource::<Fire>()
+        .init_resource::<AimLock>()
+        .insert_resource(Equipped(Some(0)))
+        .insert_resource(Gear {
+            arms: 1,
+            ammo: [24, 0, 0, 0, 0, 0, 0, 0],
+            ..default()
+        })
+        .add_systems(Update, update_aim);
+        app.world_mut().spawn(CursorOptions {
+            grab_mode: CursorGrabMode::Locked,
+            ..default()
+        });
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Transform::from_xyz(0.6, 2.1, 4.0).looking_to(Vec3::NEG_Z, Vec3::Y),
+        ));
+        app.world_mut()
+            .spawn((Player, Transform::from_xyz(0.0, 0.9, 0.0)));
+        let front = app
+            .world_mut()
+            .spawn((Transform::from_xyz(0.8, 0.0, -15.0), Health::full(30.0)))
+            .id();
+        let side = app
+            .world_mut()
+            .spawn((Transform::from_xyz(14.0, 0.0, -15.0), Health::full(30.0)))
+            .id();
+        if wall {
+            app.world_mut().spawn((
+                RigidBody::Static,
+                Collider::cuboid(6.0, 6.0, 0.5),
+                CollisionLayers::new(GameLayer::Building, LayerMask::ALL),
+                Transform::from_xyz(0.0, 3.0, -7.0),
+            ));
+        }
+        app.finish(); // ressources posées par les plugins d'avian à la fin de leur montage
+        app.cleanup();
+        for _ in 0..4 {
+            app.update();
+        }
+        (app, front, side)
+    }
+
+    fn press(app: &mut App, action: Action, down: bool) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
+        if down {
+            keys.press(action);
+        } else {
+            keys.release(action);
+        }
+        app.update(); // `just_pressed` et `just_released` ne valent que pour cette image
+        app.world_mut()
+            .resource_mut::<ButtonInput<Action>>()
+            .clear();
+    }
+
+    #[test]
+    fn holding_fire_aims_and_locks_then_releasing_queues_the_shot() {
+        let (mut app, front, _) = aim_app(false);
+        press(&mut app, Action::Fire, true);
+        let world = app.world();
+        assert!(world.resource::<PlayerAction>().aiming);
+        assert_eq!(world.resource::<Fire>().armed, Some(0));
+        // La personne de face est verrouillée, pas celle sur le côté.
+        assert_eq!(world.resource::<AimLock>().target, Some(front));
+        assert!(world.resource::<AimLock>().fresh);
+        for _ in 0..20 {
+            app.update();
+        }
+        let world = app.world();
+        assert!(world.resource::<PlayerAction>().aiming, "tenu : on vise");
+        assert_eq!(world.resource::<Fire>().ads, 1.0, "arme montée à l'œil");
+        assert_eq!(world.resource::<Fire>().queued, 0.0, "pas encore de tir");
+
+        press(&mut app, Action::Fire, false);
+        let world = app.world();
+        let fire = world.resource::<Fire>();
+        assert_eq!(fire.armed, None);
+        assert!(fire.queued > 0.0, "relâché : le coup part");
+        assert!(
+            world.resource::<PlayerAction>().aiming,
+            "la vue reste un instant"
+        );
+        for _ in 0..64 {
+            app.update();
+        }
+        let world = app.world();
+        assert!(!world.resource::<PlayerAction>().aiming);
+        assert_eq!(world.resource::<AimLock>().target, None);
+        assert_eq!(world.resource::<Fire>().queued, 0.0);
+    }
+
+    #[test]
+    fn aim_button_only_aims_and_a_dead_target_is_released() {
+        let (mut app, front, _) = aim_app(false);
+        press(&mut app, Action::Aim, true);
+        assert_eq!(app.world().resource::<AimLock>().target, Some(front));
+        press(&mut app, Action::Aim, false);
+        let world = app.world();
+        assert!(!world.resource::<PlayerAction>().aiming);
+        assert_eq!(world.resource::<Fire>().queued, 0.0, "viser ne tire pas");
+
+        press(&mut app, Action::Aim, true);
+        app.world_mut()
+            .get_mut::<Health>(front)
+            .expect("personne de face")
+            .hp = 0.0;
+        app.update();
+        assert_eq!(app.world().resource::<AimLock>().target, None);
+    }
+
+    #[test]
+    fn a_person_behind_a_wall_is_not_locked() {
+        let (mut app, _, _) = aim_app(true);
+        press(&mut app, Action::Aim, true);
+        let world = app.world();
+        assert!(world.resource::<PlayerAction>().aiming);
+        assert_eq!(world.resource::<AimLock>().target, None);
+    }
+
+    #[test]
+    fn switching_weapon_while_holding_fire_drops_the_shot() {
+        let (mut app, _, _) = aim_app(false);
+        press(&mut app, Action::Fire, true);
+        app.world_mut().resource_mut::<Equipped>().0 = None;
+        press(&mut app, Action::Fire, false);
+        let fire = app.world().resource::<Fire>();
+        assert_eq!(fire.armed, None);
+        assert_eq!(fire.queued, 0.0);
+    }
+
+    /// Arme à l'œil : la ligne de visée part vers l'avant de la caméra et l'arme reste droite.
+    #[test]
+    fn sight_rotation_keeps_the_gun_upright() {
+        let hip = Quat::from_rotation_y(std::f32::consts::PI);
+        let (eye, muzzle) = (Vec3::new(0.0, 0.05, -0.07), Vec3::new(0.0, 0.03, 0.145));
+        let direction = (muzzle - eye).normalize();
+        let sight = Quat::from_rotation_arc(hip * direction, Vec3::NEG_Z) * hip;
+        assert!((sight * direction).distance(Vec3::NEG_Z) < 1e-5);
+        assert!(
+            (sight * Vec3::Y).y > 0.99,
+            "le haut de l'arme reste en haut"
+        );
     }
 
     #[test]
