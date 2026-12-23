@@ -768,6 +768,7 @@ mod tests {
             edge: (0, 0),
             along: 2.0,
             width: 4.0,
+            door_at: 0.0,
             wall_h,
         }
     }

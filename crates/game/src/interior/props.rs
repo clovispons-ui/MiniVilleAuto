@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use mapgen::types::MapFile;
 
 use super::layout::Kind;
+use crate::map::shops;
 
 /// Une propriété à vendre.
 #[derive(Debug, Clone, Copy)]
@@ -57,10 +58,11 @@ pub struct DoorSite {
 }
 
 /// Une façade doit faire au moins cette longueur (m), et le bâtiment cette hauteur de mur (m).
-const MIN_EDGE: f32 = 4.5;
+const MIN_EDGE: f32 = 5.8;
 const MIN_WALL_H: f32 = 3.4;
-/// Distance minimale à une autre porte déjà posée (m).
-const MIN_DOOR_GAP: f32 = 6.0;
+/// Distance minimale à une autre porte déjà posée (m) : une devanture de commerce déborde de 5,4 m
+/// au plus d'un côté de sa porte, celle d'un lieu spécial de 2,7 m.
+const MIN_DOOR_GAP: f32 = 8.4;
 /// On cherche les bâtiments dont un sommet est à moins de cette distance de la cible (m).
 const SEARCH_RADIUS: f32 = 70.0;
 /// Le trottoir devant la porte doit être libre jusqu'à cette distance (m).
@@ -80,7 +82,7 @@ fn inside(ring: &[[f32; 2]], p: [f32; 2]) -> bool {
 }
 
 /// La façade la plus proche de `target` : milieu d'une arête assez longue d'un bâtiment assez
-/// haut, devant laquelle il n'y a pas d'autre bâtiment, à l'écart de `taken` (portes déjà posées).
+/// haut, devant laquelle il n'y a pas d'autre bâtiment, qui donne sur la rue, à l'écart de `taken` (portes déjà posées).
 pub fn find_site(map: &MapFile, target: [f32; 2], taken: &[[f32; 2]]) -> Option<DoorSite> {
     let near: Vec<usize> = map
         .buildings
@@ -121,7 +123,7 @@ pub fn find_site(map: &MapFile, target: [f32; 2], taken: &[[f32; 2]]) -> Option<
             let crowded = taken
                 .iter()
                 .any(|t| (t[0] - pos[0]).hypot(t[1] - pos[1]) < MIN_DOOR_GAP);
-            if !blocked && !crowded {
+            if !blocked && !crowded && shops::on_street(map, &near, front(1.5)) {
                 best = Some((d, DoorSite { pos, normal }));
             }
         }

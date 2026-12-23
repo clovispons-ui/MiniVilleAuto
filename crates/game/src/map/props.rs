@@ -13,6 +13,7 @@ use mapgen::types::{MapFile, Road};
 
 use super::geometry::{MeshData, chunk_of, ring_centroid};
 use super::roads::{CURB_H, dist, junctions, point_at, project, road_chunk_of};
+use super::shopfront::has_awning;
 use super::shops::{CAFE, Placed, RESTAURANT};
 
 /// Distance entre deux lampadaires d'une même rue, et décalage du pied depuis le bord (m).
@@ -468,7 +469,7 @@ pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
             let count =
                 tables_for((p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]));
             for i in 0..count {
-                let x = (i as f32 - (count as f32 - 1.0) / 2.0) * TABLE_SPACING;
+                let x = p.clear_side() + (i as f32 - (count as f32 - 1.0) / 2.0) * TABLE_SPACING;
                 let at = f.at(x, TERRACE_OUT);
                 add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
                 add_frustum(
@@ -481,7 +482,7 @@ pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
                 );
                 add_chair(d, f, x, TERRACE_OUT - CHAIR_GAP, -1.0);
                 add_chair(d, f, x, TERRACE_OUT + CHAIR_GAP, 1.0);
-                if i == 0 {
+                if i == 0 && !has_awning(p.slot) {
                     let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
                     add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
                     add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
@@ -490,8 +491,7 @@ pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
         }
         if h.is_multiple_of(BAG_ONE_IN) {
             let side = if (h >> 9) & 1 == 0 { -1.0 } else { 1.0 };
-            let width = (p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]);
-            let base = side * (width / 2.0 + 0.9);
+            let base = side * (p.width / 2.0 + 0.7);
             for k in 0..3u64 {
                 let jitter = ((h >> (12 + 4 * k)) & 7) as f32 / 7.0;
                 let at = f.at(base + (k as f32 - 1.0) * 0.32, 0.3 + 0.12 * jitter);
@@ -619,23 +619,7 @@ mod street_tests {
     use super::*;
 
     fn shop(slot: usize) -> Placed {
-        Placed {
-            building: "b".into(),
-            bank: false,
-            slot,
-            sign: [
-                [0.0, 2.6, 0.04],
-                [4.0, 2.6, 0.04],
-                [4.0, 3.1, 0.04],
-                [0.0, 3.1, 0.04],
-            ],
-            glass: None,
-            normal: [0.0, 0.0, 1.0],
-            edge: (0, 0),
-            along: 2.0,
-            width: 4.0,
-            wall_h: 8.0,
-        }
+        Placed::sample(slot, 6.2, 2.2)
     }
 
     #[test]

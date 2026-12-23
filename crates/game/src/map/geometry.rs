@@ -72,7 +72,7 @@ impl MeshData {
     }
 
     /// Quad `a0, b0, b1, a1` (4 sommets partagés) avec UV et couleur ; sens corrigé selon `normal`.
-    pub(super) fn push_quad(
+    pub(crate) fn push_quad(
         &mut self,
         p: [[f32; 3]; 4],
         uv: [[f32; 2]; 4],

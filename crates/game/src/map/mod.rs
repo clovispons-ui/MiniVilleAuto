@@ -19,6 +19,7 @@ mod puddles;
 mod quality;
 mod roads;
 mod roof;
+pub(crate) mod shopfront;
 pub(crate) mod shops;
 
 pub use horizon::{DistantLights, HorizonVisuals, update_lod_cells};
@@ -37,6 +38,7 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+pub(crate) use facade::mip_chain;
 pub(crate) use geometry::MeshData;
 use geometry::{chunk_of, ring_centroid};
 use mapgen::types::MapFile;
@@ -1008,8 +1010,10 @@ fn spawn_map(
             Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
         );
     }
-    // Terrasses des cafés et restaurants, sacs-poubelles devant les commerces (P64).
-    for ((cx, cz), d) in props::street_furniture(&placed) {
+    // Terrasses des cafés et restaurants, sacs-poubelles (P64) et devantures des commerces.
+    let mut street = props::street_furniture(&placed);
+    shopfront::build(&placed, &mut street);
+    for ((cx, cz), d) in street {
         spawn_lod(
             &format!("Terraces {cx},{cz}"),
             d,

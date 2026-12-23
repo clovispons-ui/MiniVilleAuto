@@ -261,6 +261,7 @@ fn demo_cars(
     bench: Res<Bench>,
     parked: Query<(Entity, &Transform), (With<crate::core::Parked>, Without<crate::core::Player>)>,
     mut people: crate::player::rig::RigFactory,
+    mut decor: crate::interior::Decorator,
     mut wanted: ResMut<crate::core::WantedLevel>,
     mut player: Query<(&mut Transform, &mut avian3d::prelude::Position), With<crate::core::Player>>,
     mut scene: ResMut<crate::player::Cutscene>,
@@ -269,7 +270,7 @@ fn demo_cars(
 ) {
     if bench.spot == SPOT_INTERIOR && !done[SPOT_INTERIOR] {
         done[SPOT_INTERIOR] = true;
-        crate::interior::bench_room(&mut commands, &mut people);
+        crate::interior::bench_room(&mut commands, &mut people, &mut decor);
     }
     if bench.spot == SPOT_ACTIVITY && !done[SPOT_ACTIVITY] {
         done[SPOT_ACTIVITY] = true;

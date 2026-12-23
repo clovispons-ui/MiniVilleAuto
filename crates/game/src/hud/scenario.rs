@@ -12,6 +12,8 @@
 //! | `street` | rien : on regarde passer les gens |
 //! | `scare` | un coup de feu au bout de 6 s |
 //! | `shop`, `bank`, `house`, `garage`, `dealer`, `bodyshop`, `armory` | entre dans ce lieu |
+//! | `tour:N` | visite tous les intérieurs à partir du N-ième, quatre par lancement |
+//! | `fronts:N` | pareil, vus de la rue |
 
 use avian3d::prelude::{LinearVelocity, Position};
 use bevy::prelude::*;
@@ -29,6 +31,36 @@ use crate::player::OrbitCamera;
 const LENGTH: f32 = 26.0;
 const SHOT_EVERY: f32 = 2.0;
 const SETUP: f32 = 1.5;
+/// Les lieux de `tour`, le temps passé dans chacun, et leur nombre par lancement.
+const TOUR: [&str; 25] = [
+    "BOULANGERIE",
+    "CAFE",
+    "BAR",
+    "RESTAURANT",
+    "BOUCHERIE",
+    "PHARMACIE",
+    "COIFFURE",
+    "BEAUTE",
+    "BOUTIQUE",
+    "CHAUSSURES",
+    "EPICERIE",
+    "OPTICIEN",
+    "BIJOUTERIE",
+    "FLEURISTE",
+    "PRESSE",
+    "ELECTRONIQUE",
+    "LIBRAIRIE",
+    "CINEMA",
+    "COMMERCE",
+    "dealer",
+    "bodyshop",
+    "armory",
+    "bank",
+    "house",
+    "garage",
+];
+const TOUR_STAY: f32 = 4.4;
+const TOUR_STOPS: usize = 4;
 const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/scenario");
 
 /// La partie est mise en scène (banc de mesure ou scénario) : ni sauvegarde ni télémétrie.
@@ -72,7 +104,7 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, report)
+            (play, tour, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
@@ -99,7 +131,9 @@ fn play(
     let driving = matches!(script.name.as_str(), "drive" | "sit");
     if !script.ready && script.t > SETUP {
         script.ready = true;
-        wanted.stars = script.stars;
+        if !matches!(script.name.as_str(), "tour" | "fronts") {
+            wanted.stars = script.stars;
+        }
         if driving {
             let me = player.0.translation;
             let near = cars.iter().min_by(|a, b| {
@@ -113,9 +147,12 @@ fn play(
         }
         if !matches!(
             script.name.as_str(),
-            "arrest" | "run" | "drive" | "sit" | "street" | "scare"
+            "arrest" | "run" | "drive" | "sit" | "street" | "scare" | "tour" | "fronts"
         ) {
-            visit.write(crate::interior::VisitRequest(script.name.clone()));
+            visit.write(crate::interior::VisitRequest {
+                place: script.name.clone(),
+                outside: false,
+            });
         }
     }
     if script.name == "scare" && script.t > 6.0 && script.t - dt <= 6.0 {
@@ -134,8 +171,66 @@ fn play(
         }
     }
     // La caméra tourne doucement autour du joueur, pour voir la scène de partout.
-    if !matches!(script.name.as_str(), "run" | "drive") {
+    if !matches!(script.name.as_str(), "run" | "drive" | "tour" | "fronts") {
         cam.yaw += dt * 0.25;
+    }
+}
+
+/// Visite guidée : une vue depuis l'entrée, puis une vue de l'entrée depuis le comptoir.
+fn tour(
+    mut commands: Commands,
+    script: Res<Script>,
+    time: Res<Time>,
+    mut cam: ResMut<OrbitCamera>,
+    mut visit: MessageWriter<crate::interior::VisitRequest>,
+    mut player: Single<&mut Position, With<Player>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let t = script.t - SETUP;
+    let outside = script.name == "fronts";
+    if !(outside || script.name == "tour") || t < 0.0 {
+        return;
+    }
+    let before = t - time.delta_secs();
+    let stop = (t / TOUR_STAY) as usize;
+    let Some(name) = TOUR
+        .get(script.stars as usize + stop)
+        .filter(|_| stop < TOUR_STOPS)
+    else {
+        exit.write(AppExit::Success);
+        return;
+    };
+    let now = |at: f32| {
+        let at = stop as f32 * TOUR_STAY + at;
+        before < at && t >= at
+    };
+    if now(0.0) || stop == 0 && before < 0.0 {
+        visit.write(crate::interior::VisitRequest {
+            place: (*name).to_owned(),
+            outside,
+        });
+    }
+    if now(2.4) && outside {
+        cam.yaw -= 0.9;
+    } else if now(2.4) {
+        let at = crate::interior::counter_world();
+        player.0.x = at.x + 1.2;
+        player.0.z = at.y + 0.3;
+        cam.yaw = std::f32::consts::PI + 0.5;
+    }
+    let mut shoot = |k: u32| {
+        if std::fs::create_dir_all(SHOTS_DIR).is_ok() {
+            let file = format!("{SHOTS_DIR}/{}_{name}_{k}.png", script.name);
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(file));
+        }
+    };
+    if now(1.4) {
+        shoot(1);
+    }
+    if now(3.6) {
+        shoot(2);
     }
 }
 
@@ -182,6 +277,9 @@ fn report(
             action.held,
             player.2.map_or(0.0, |h| h.hp),
         );
+    }
+    if matches!(script.name.as_str(), "tour" | "fronts") {
+        return;
     }
     if script.t > SHOT_EVERY * (script.shots + 1) as f32 {
         script.shots += 1;

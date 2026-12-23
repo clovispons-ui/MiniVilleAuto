@@ -7,9 +7,13 @@
 //! Les pièces sont bâties à l'entrée et détruites à la sortie, à `ORIGIN` (6 km de la carte).
 //! Le sol n'a pas de collider (terrain plat : Y verrouillé), les murs et les meubles solides si.
 
+mod build;
+mod furniture;
 mod garage;
 pub mod layout;
+mod print;
 pub mod props;
+pub mod set;
 pub mod shop;
 pub mod venues;
 
@@ -17,17 +21,24 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use crate::core::{
-    AppState, GameLayer, GameSet, MapData, Money, Player, PlayerAction, PlayerMode, TimeOfDay,
-    Vehicle, WantedLevel,
+    AppState, GameSet, MapData, Money, Player, PlayerAction, PlayerMode, TimeOfDay, Vehicle,
+    WantedLevel,
 };
 use crate::input::Action;
-use crate::map::shops::{self, SIGNS};
+use crate::map::shops::{self, Icon, SIGNS, SignType};
+use crate::map::{MeshData, shopfront, to_mesh};
 use crate::player::OrbitCamera;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::police::officers::facing;
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
-use layout::{BED, COUNTER, COUNTER_RANGE, EXIT_RANGE, Kind, Room, SLEEP_RANGE, VAULT, room};
+pub use build::Decorator;
+use build::{RoomSkins, Show, showroom_cars};
+pub use layout::stand;
+use layout::{
+    BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, SLEEP_RANGE, Size, Trade,
+    VAULT, daylight, room, size_of,
+};
 use props::PROPERTIES;
 use shop::{Menu, ShopMenu, Stock, stock_for};
 use venues::VENUES;
@@ -38,22 +49,12 @@ const ORIGIN: Vec3 = Vec3::new(6000.0, 0.0, 6000.0);
 const ENTER_RANGE: f32 = 2.2;
 /// Durée d'un demi-fondu (s).
 const FADE_SECS: f32 = 0.3;
-const WALL_THICKNESS: f32 = 0.3;
 /// Le joueur ressort à cette distance devant la porte (m).
 const OUT_OF_DOOR: f32 = 1.3;
-const LIGHT_INTENSITY: f32 = 220_000.0;
 /// Durée d'un message bref (s).
 const FLASH_SECS: f32 = 3.0;
 /// Les personnes d'un intérieur gardent les mains en l'air ce temps (s) après la menace.
 const SCARED_SECS: f32 = 6.0;
-/// Place (locale) de la personne à la caisse, et places et caps des personnes de la banque.
-const CASHIER: [f32; 2] = [0.0, -2.3];
-const HOSTAGES: [([f32; 2], f32); 4] = [
-    ([-3.5, 1.0], 2.4),
-    ([3.2, 0.6], 0.6),
-    ([-1.2, -0.9], 3.1),
-    ([2.0, 2.6], 2.9),
-];
 /// Heure du réveil (h).
 const WAKE_HOUR: f32 = 8.0;
 
@@ -116,6 +117,13 @@ pub struct Presence {
     pub stock: Option<Stock>,
 }
 
+impl Presence {
+    /// Dimensions de la pièce où l'on est.
+    fn size(&self) -> Size {
+        size_of(self.kind, Trade::of(self.label, self.stock))
+    }
+}
+
 /// Le joueur est dans un intérieur : `Some` tant qu'il y est. La sauvegarde et la minimap lisent
 /// `return_pos` pour ne jamais enregistrer une position hors de la carte.
 #[derive(Resource, Default)]
@@ -159,6 +167,7 @@ impl Plugin for InteriorPlugin {
             .init_resource::<Flash>()
             .init_resource::<ShopMenu>()
             .init_resource::<PropertyMarks>()
+            .init_resource::<RoomSkins>()
             .add_message::<ForceExit>()
             .add_message::<VisitRequest>()
             .add_systems(OnEnter(AppState::Playing), (build_doors, spawn_ui))
@@ -204,13 +213,14 @@ fn build_doors(
     map: Res<MapData>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     mut inside: ResMut<Inside>,
     mut transition: ResMut<Transition>,
 ) {
     *inside = Inside::default();
     *transition = Transition::default();
     let placed = shops::place(&map);
-    let sites: Vec<Site> = shops::doors(&map, &placed)
+    let sites: Vec<Site> = shops::doors(&placed)
         .into_iter()
         .map(|d| Site {
             pos: Vec2::from(d.pos),
@@ -254,49 +264,78 @@ fn build_doors(
             None => warn!("lieu {} : aucune façade trouvée", VENUES[i].name),
         }
     }
-    let frame = meshes.add(Cuboid::new(1.3, 2.35, 0.1));
-    let leaf = meshes.add(Cuboid::new(1.0, 2.1, 0.16));
-    let mut mat = |c: Color| {
-        materials.add(StandardMaterial {
-            base_color: c,
-            perceptual_roughness: 0.8,
-            ..default()
-        })
-    };
-    let frame_mat = mat(Color::srgb(0.80, 0.78, 0.72));
-    let shop_mat = mat(Color::srgb(0.12, 0.32, 0.30));
-    let bank_mat = mat(Color::srgb(0.10, 0.16, 0.38));
-    let home_mat = mat(Color::srgb(0.45, 0.28, 0.14));
-    let garage_mat = mat(Color::srgb(0.50, 0.52, 0.55));
-    for s in &sites {
-        // Le pavé a son +Z vers la normale : lacet = atan2(nx, nz).
-        let rot = Quat::from_rotation_y(s.normal.x.atan2(s.normal.y));
-        let at = |off: f32, y: f32| {
-            Transform::from_xyz(s.pos.x + s.normal.x * off, y, s.pos.y + s.normal.y * off)
-                .with_rotation(rot)
-        };
-        commands.spawn((
-            Name::new("Porte (cadre)"),
-            DespawnOnExit(AppState::Playing),
-            Mesh3d(frame.clone()),
-            MeshMaterial3d(frame_mat.clone()),
-            at(0.05, 1.175),
-        ));
-        commands.spawn((
+    // Les portes des commerces de rue sont dans leur devanture (`map::shopfront`). Restent celles
+    // des planques et des lieux spéciaux, faites des mêmes pièces.
+    let paint = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        perceptual_roughness: 0.65,
+        ..default()
+    });
+    let signs = venue_signs();
+    let sign_mat = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(build::atlas_image(shops::atlas_of(&signs)))),
+        perceptual_roughness: 0.6,
+        ..default()
+    });
+    for s in sites
+        .iter()
+        .filter(|s| s.prop.is_some() || s.venue.is_some())
+    {
+        let look = s.venue.map_or_else(
+            || shopfront::house_door(s.kind),
+            |v| shopfront::venue_front(VENUES[v].accent),
+        );
+        // Le repère de la porte a son +Z vers la rue : lacet = atan2(nx, nz).
+        let place = Transform::from_xyz(s.pos.x, 0.0, s.pos.y)
+            .with_rotation(Quat::from_rotation_y(s.normal.x.atan2(s.normal.y)));
+        let mut door = commands.spawn((
             Name::new(format!("Porte {}", s.label)),
             DespawnOnExit(AppState::Playing),
-            Mesh3d(leaf.clone()),
-            MeshMaterial3d(match s.kind {
-                Kind::Bank => bank_mat.clone(),
-                Kind::Home => home_mat.clone(),
-                Kind::Garage => garage_mat.clone(),
-                Kind::Shop => shop_mat.clone(),
-            }),
-            at(0.08, 1.05),
+            Mesh3d(meshes.add(to_mesh(look))),
+            MeshMaterial3d(paint.clone()),
+            place,
         ));
+        if let Some(v) = s.venue {
+            door.with_child((
+                Name::new("Enseigne"),
+                Mesh3d(meshes.add(to_mesh(venue_sign(v)))),
+                MeshMaterial3d(sign_mat.clone()),
+            ));
+        }
     }
     info!("intérieurs : {} portes", sites.len());
     commands.insert_resource(Doors(sites));
+}
+
+/// Enseignes écrites des lieux spéciaux, dans l'ordre de `VENUES`.
+fn venue_signs() -> Vec<SignType> {
+    VENUES
+        .iter()
+        .map(|v| {
+            let icon = match v.stock {
+                Stock::Dealer => Icon::Gem,
+                Stock::Paint => Icon::Flower,
+                _ => Icon::Eyes,
+            };
+            let bg = v.accent.map(|c| (c * 200.0) as u8);
+            shops::sign(v.name, bg, [245, 240, 226], icon)
+        })
+        .collect()
+}
+
+/// Panneau de l'enseigne n° `i`, dans le repère de la porte.
+fn venue_sign(i: usize) -> MeshData {
+    let (w, y, h, z) = shopfront::VENUE_SIGN;
+    let [u0, v0, u1, v1] = shops::sign_uv(i);
+    let x = w / 2.0;
+    let mut m = MeshData::default();
+    m.push_quad(
+        [[-x, y, z], [x, y, z], [x, y + h, z], [-x, y + h, z]],
+        [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+        [0.0, 0.0, 1.0],
+        [1.0; 4],
+    );
+    m
 }
 
 fn spawn_ui(mut commands: Commands) {
@@ -351,33 +390,69 @@ fn leave_all(
 }
 
 /// Pour `--bench` : bâtit une banque comme si on y était entré (mesure et capture).
-pub fn bench_room(commands: &mut Commands, people: &mut RigFactory) {
-    let RigFactory {
-        meshes, materials, ..
-    } = people;
-    build_room(
-        commands,
-        meshes,
-        materials,
-        &room(Kind::Bank),
-        accent_of(SIGNS[shops::BANK_FIRST].label),
-    );
+pub fn bench_room(commands: &mut Commands, people: &mut RigFactory, decor: &mut Decorator) {
+    let accent = accent_of(SIGNS[shops::BANK_FIRST].label);
+    let plan = room(Kind::Bank, Trade::General, accent, 1.0);
+    decor.build(commands, people, plan, 1, &[]);
     spawn_hostages(commands, people);
 }
 
-/// Entre directement dans un lieu, par son nom court (scénarios de mise au point).
+/// Bâtit l'intérieur d'une porte : la pièce, les gens, les voitures exposées ou rangées.
+fn furnish(
+    commands: &mut Commands,
+    people: &mut RigFactory,
+    decor: &mut Decorator,
+    site: &Site,
+    estate: &Estate,
+    hours: f32,
+) {
+    let trade = Trade::of(site.label, site.stock);
+    let accent = site
+        .venue
+        .map_or_else(|| accent_of(site.label), |v| VENUES[v].accent);
+    let shows: Vec<Show> = match (site.kind, trade) {
+        (Kind::Shop, Trade::Dealer) => showroom_cars(),
+        // Une voiture en cours de peinture.
+        (Kind::Shop, Trade::Bodyshop) => vec![(1, 3)],
+        // Les voitures rangées dans ce garage.
+        (Kind::Garage, _) => site.prop.map_or_else(Vec::new, |i| {
+            let id = PROPERTIES[i].id;
+            let kept = estate.garage.iter().filter(|c| c.prop == id);
+            kept.map(|c| (c.spec, c.paint)).collect()
+        }),
+        _ => Vec::new(),
+    };
+    let plan = room(site.kind, trade, accent, daylight(hours));
+    decor.build(commands, people, plan, seed_of(site.label), &shows);
+    match site.kind {
+        Kind::Shop => spawn_cashier(commands, people, site.label),
+        Kind::Bank => spawn_hostages(commands, people),
+        _ => {}
+    }
+}
+
+/// Entre directement dans un lieu, par son nom court, ou s'arrête devant sa porte (scénarios de
+/// mise au point).
 #[derive(Message, Debug, Clone)]
-pub struct VisitRequest(pub String);
+pub struct VisitRequest {
+    pub place: String,
+    pub outside: bool,
+}
+
+/// Recul devant la porte pour regarder une devanture (m).
+const FACADE_VIEW: f32 = 4.5;
 
 fn visit(
     mut requests: MessageReader<VisitRequest>,
     doors: Res<Doors>,
     mut transition: ResMut<Transition>,
+    mut cam: ResMut<OrbitCamera>,
+    mut player: Single<&mut Position, With<Player>>,
 ) {
-    let Some(VisitRequest(name)) = requests.read().last() else {
+    let Some(request) = requests.read().last() else {
         return;
     };
-    let wanted = |s: &Site| match name.as_str() {
+    let wanted = |s: &Site| match request.place.as_str() {
         "shop" => s.kind == Kind::Shop && s.venue.is_none(),
         "bank" => s.kind == Kind::Bank,
         "house" => s.kind == Kind::Home,
@@ -387,7 +462,15 @@ fn visit(
         "armory" => s.stock == Some(Stock::Arms),
         label => s.label.eq_ignore_ascii_case(label),
     };
-    if let Some(i) = doors.0.iter().position(wanted) {
+    let Some(i) = doors.0.iter().position(wanted) else {
+        return;
+    };
+    if request.outside {
+        let site = doors.0[i];
+        let at = site.pos + site.normal * FACADE_VIEW;
+        (player.x, player.z) = (at.x, at.y);
+        cam.yaw = site.normal.x.atan2(site.normal.y) + 0.35;
+    } else {
         *transition = Transition {
             goal: Some(Goal::Enter(i)),
             ..default()
@@ -421,11 +504,12 @@ pub fn vault_world() -> Vec2 {
 #[derive(Component)]
 pub struct Hostage;
 
-/// Les personnes de la banque : deux clients dans la salle, une personne au guichet, un vigile.
+/// Les personnes de la banque : des clients dans la salle, une personne au guichet, un vigile.
 fn spawn_hostages(commands: &mut Commands, people: &mut RigFactory) {
     for (k, (at, yaw)) in HOSTAGES.into_iter().enumerate() {
         let look = match k {
-            3 => Look::officer(false, 2),
+            2 => Look::shopkeeper(61, [0.16, 0.20, 0.32]),
+            4 => Look::officer(false, 2),
             k => Look::civilian(17 + 5 * k as u64),
         };
         let person = people.spawn(
@@ -517,7 +601,7 @@ fn interact(
     let me = Vec2::new(tf.translation.x, tf.translation.z);
     let go = keys.just_pressed(Action::Interact);
     if let Some(p) = inside.0 {
-        let door = world_of(room(p.kind).door());
+        let door = world_of(p.size().door());
         if Vec2::new(door.x, door.z).distance(me) <= EXIT_RANGE {
             prompt.0 = Some(format!("E : sortir ({})", p.kind.label()));
             if go {
@@ -681,6 +765,8 @@ fn run_transition(
     mut transition: ResMut<Transition>,
     mut inside: ResMut<Inside>,
     mut people: RigFactory,
+    mut decor: Decorator,
+    estate: Res<Estate>,
     mut cam: ResMut<OrbitCamera>,
     mut tod: ResMut<TimeOfDay>,
     mut flash: ResMut<Flash>,
@@ -698,23 +784,15 @@ fn run_transition(
         let arrival: Option<(Vec3, Vec2)> = match goal {
             Goal::Enter(i) => {
                 let site = doors.0[i];
-                let r = room(site.kind);
-                let RigFactory {
-                    meshes, materials, ..
-                } = &mut people;
-                build_room(
+                commands.despawn_all::<With<InteriorPart>>();
+                furnish(
                     &mut commands,
-                    meshes,
-                    materials,
-                    &r,
-                    site.venue
-                        .map_or_else(|| accent_of(site.label), |v| VENUES[v].accent),
+                    &mut people,
+                    &mut decor,
+                    &site,
+                    &estate,
+                    tod.hours,
                 );
-                match site.kind {
-                    Kind::Shop => spawn_cashier(&mut commands, &mut people, site.label),
-                    Kind::Bank => spawn_hostages(&mut commands, &mut people),
-                    _ => {}
-                }
                 inside.0 = Some(Presence {
                     kind: site.kind,
                     return_pos: site.pos + site.normal * OUT_OF_DOOR,
@@ -722,7 +800,8 @@ fn run_transition(
                     label: site.label,
                     stock: site.stock,
                 });
-                Some((world_of(r.spawn()), Vec2::NEG_Y))
+                let size = size_of(site.kind, Trade::of(site.label, site.stock));
+                Some((world_of(size.spawn()), Vec2::NEG_Y))
             }
             Goal::Exit => {
                 let Some(p) = inside.0.take() else {
@@ -735,6 +814,22 @@ fn run_transition(
             Goal::Sleep => {
                 let slept = hours_slept(tod.hours);
                 tod.hours = WAKE_HOUR;
+                // Le jour s'est levé derrière les fenêtres : la chambre est refaite.
+                let site = inside.0.and_then(|p| {
+                    let here = |s: &&Site| s.kind == p.kind && s.label == p.label;
+                    doors.0.iter().find(here).copied()
+                });
+                if let Some(site) = site {
+                    commands.despawn_all::<With<InteriorPart>>();
+                    furnish(
+                        &mut commands,
+                        &mut people,
+                        &mut decor,
+                        &site,
+                        &estate,
+                        WAKE_HOUR,
+                    );
+                }
                 flash.say(format!(
                     "Réveil à {WAKE_HOUR:.0} h ({slept:.0} h de sommeil)"
                 ));
@@ -761,16 +856,19 @@ fn run_transition(
 #[derive(Component)]
 struct Cashier;
 
+/// Graine d'un commerce : les mêmes personnes à chaque visite.
+fn seed_of(label: &str) -> u64 {
+    label
+        .bytes()
+        .fold(7_u64, |h, b| h * 31 % 9973 + u64::from(b))
+}
+
 /// La personne qui tient la caisse (P45) : debout derrière le comptoir, face à la porte. Effacée
 /// avec le reste de la pièce (`InteriorPart`).
 fn spawn_cashier(commands: &mut Commands, people: &mut RigFactory, label: &str) {
-    // La même personne à chaque visite du même commerce.
-    let seed = label
-        .bytes()
-        .fold(7_u64, |h, b| h * 31 % 9973 + u64::from(b));
     let person = people.spawn(
         commands,
-        Look::shopkeeper(seed, [0.85, 0.84, 0.80]),
+        Look::shopkeeper(seed_of(label), [0.85, 0.84, 0.80]),
         0.4,
         Transform::from_translation(world_of(CASHIER)).with_rotation(facing(std::f32::consts::PI)),
     );
@@ -785,141 +883,6 @@ fn accent_of(label: &str) -> [f32; 3] {
         .iter()
         .find(|s| s.label == label)
         .map_or([0.4, 0.4, 0.45], |s| s.bg.map(|c| f32::from(c) / 255.0))
-}
-
-/// Bâtit la pièce : sol, plafond, quatre murs (colliders), mobilier, porte intérieure, lumières.
-fn build_room(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    r: &Room,
-    accent: [f32; 3],
-) {
-    let layers = CollisionLayers::new(
-        GameLayer::Building,
-        [GameLayer::Player, GameLayer::Vehicle, GameLayer::Police],
-    );
-    let mut part = |commands: &mut Commands,
-                    name: &str,
-                    center: Vec3,
-                    size: Vec3,
-                    color: [f32; 3],
-                    solid: bool| {
-        let material = materials.add(StandardMaterial {
-            base_color: Color::srgb(color[0], color[1], color[2]),
-            perceptual_roughness: 0.9,
-            ..default()
-        });
-        let mut e = commands.spawn((
-            Name::new(name.to_string()),
-            InteriorPart,
-            Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
-            MeshMaterial3d(material),
-            Transform::from_translation(ORIGIN + center),
-        ));
-        if solid {
-            e.insert((
-                RigidBody::Static,
-                Collider::cuboid(size.x, size.y, size.z),
-                layers,
-            ));
-        }
-    };
-    let (w, d, h) = (r.width, r.depth, r.height);
-    let t = WALL_THICKNESS;
-    part(
-        commands,
-        "Sol",
-        Vec3::new(0.0, -0.05, 0.0),
-        Vec3::new(w + 2.0 * t, 0.1, d + 2.0 * t),
-        r.floor,
-        false,
-    );
-    part(
-        commands,
-        "Plafond",
-        Vec3::new(0.0, h + 0.05, 0.0),
-        Vec3::new(w + 2.0 * t, 0.1, d + 2.0 * t),
-        r.ceiling,
-        false,
-    );
-    let wall_y = h / 2.0;
-    part(
-        commands,
-        "Mur nord",
-        Vec3::new(0.0, wall_y, -d / 2.0 - t / 2.0),
-        Vec3::new(w + 2.0 * t, h, t),
-        r.wall,
-        true,
-    );
-    part(
-        commands,
-        "Mur sud",
-        Vec3::new(0.0, wall_y, d / 2.0 + t / 2.0),
-        Vec3::new(w + 2.0 * t, h, t),
-        r.wall,
-        true,
-    );
-    part(
-        commands,
-        "Mur ouest",
-        Vec3::new(-w / 2.0 - t / 2.0, wall_y, 0.0),
-        Vec3::new(t, h, d),
-        r.wall,
-        true,
-    );
-    part(
-        commands,
-        "Mur est",
-        Vec3::new(w / 2.0 + t / 2.0, wall_y, 0.0),
-        Vec3::new(t, h, d),
-        r.wall,
-        true,
-    );
-    // Porte intérieure : cadre clair et battant sombre contre le mur sud.
-    part(
-        commands,
-        "Porte (cadre)",
-        Vec3::new(0.0, 1.175, d / 2.0 - 0.03),
-        Vec3::new(1.3, 2.35, 0.06),
-        [0.80, 0.78, 0.72],
-        false,
-    );
-    part(
-        commands,
-        "Porte (battant)",
-        Vec3::new(0.0, 1.05, d / 2.0 - 0.08),
-        Vec3::new(1.0, 2.1, 0.06),
-        [0.30, 0.20, 0.12],
-        false,
-    );
-    for (i, item) in r.items.iter().enumerate() {
-        let min = Vec3::from(item.min);
-        let max = Vec3::from(item.max);
-        let color = if item.accent { accent } else { item.color };
-        part(
-            commands,
-            &format!("Meuble {i}"),
-            (min + max) / 2.0,
-            max - min,
-            color,
-            item.solid,
-        );
-    }
-    for (i, l) in r.lights.iter().enumerate() {
-        commands.spawn((
-            Name::new(format!("Lumière {i}")),
-            InteriorPart,
-            PointLight {
-                color: Color::srgb(1.0, 0.93, 0.80),
-                intensity: LIGHT_INTENSITY,
-                range: 16.0,
-                shadow_maps_enabled: false,
-                ..default()
-            },
-            Transform::from_translation(ORIGIN + Vec3::new(l[0], h - 0.4, l[1])),
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -964,7 +927,7 @@ mod tests {
     fn interiors_are_far_from_the_map() {
         // La carte tient dans ±1 km ; les pièces aussi loin que possible du brouillard (250 m).
         const { assert!(ORIGIN.x > 3000.0 && ORIGIN.z > 3000.0) };
-        let spawn = world_of(room(Kind::Bank).spawn());
+        let spawn = world_of(size_of(Kind::Bank, Trade::General).spawn());
         assert!(spawn.x > 5000.0);
     }
 
@@ -1001,6 +964,8 @@ mod tests {
             .init_resource::<ButtonInput<Action>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<RoomSkins>()
             .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
             .init_resource::<RigCache>()
             .init_resource::<OrbitCamera>()
@@ -1058,7 +1023,7 @@ mod tests {
             .get::<Transform>(player)
             .expect("joueur")
             .translation;
-        let spawn = world_of(room(Kind::Shop).spawn());
+        let spawn = world_of(size_of(Kind::Shop, Trade::Pharmacy).spawn());
         assert!(
             (at.x - spawn.x).abs() < 1e-3 && (at.z - spawn.z).abs() < 1e-3,
             "{at:?}"
@@ -1146,6 +1111,8 @@ mod tests {
             .init_resource::<ButtonInput<Action>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<RoomSkins>()
             .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
             .init_resource::<RigCache>()
             .init_resource::<OrbitCamera>()
