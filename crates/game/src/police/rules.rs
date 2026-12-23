@@ -1,9 +1,15 @@
-//! Règles de la police, sans Bevy : fonctions pures testées.
+//! Règles de la police, sans Bevy : fonctions pures testées. Le modèle suit GTA (V et VI).
 //!
-//! **Les étoiles** montent par points. Chaque crime en rapporte selon sa gravité (`crime_heat`) ;
-//! il en faut de plus en plus pour l'étoile suivante (`STAR_COST`), et deux étoiles sont toujours
-//! séparées d'au moins `STAR_GAP` secondes. Un accrochage ou un coup de poing ne vaut donc plus
-//! une étoile à lui seul.
+//! **Les étoiles** ne montent qu'avec de nouveaux crimes, jamais parce que la police vous suit.
+//! Chaque crime rapporte des points selon sa gravité (`crime_heat`) ; il en faut de plus en plus
+//! pour l'étoile suivante (`STAR_COST`), deux étoiles sont séparées d'au moins `STAR_GAP` s, et
+//! les points s'effacent peu à peu. Un accrochage ou un coup de poing ne vaut donc pas une étoile
+//! de plus à lui seul.
+//!
+//! **Semer la police** : tant qu'aucune police ne voit le joueur, elle fouille une zone de
+//! recherche (`search_radius`) autour de sa dernière position connue. Caché assez longtemps
+//! (`evade_secs`, trois fois plus vite une fois sorti de la zone), il perd toutes ses étoiles
+//! d'un coup. Être revu remet le compte à zéro. Changer de véhicule hors de vue aide.
 //!
 //! **La riposte** suit le niveau (`Response`) : voitures, agents, tireurs, barrages, hélicoptère.
 //! À 1 étoile on veut menotter le joueur ; à 2, on ajoute le pistolet électrique et le plaquage ;
@@ -16,21 +22,31 @@ pub const MAX_STARS: u8 = 5;
 pub const STAR_COST: [f32; 5] = [60.0, 100.0, 150.0, 210.0, 280.0];
 /// Temps minimal entre deux étoiles gagnées (s).
 pub const STAR_GAP: f32 = 12.0;
-/// Points gagnés par seconde en vue de la police, perdus par seconde une fois caché.
-pub const HEAT_SEEN: f32 = 1.0;
+/// Points d'un crime perdus par seconde : en vue de la police, puis caché ou sans étoile.
+pub const HEAT_COOL_SEEN: f32 = 1.0;
 pub const HEAT_LOSS: f32 = 3.0;
 /// Un crime commis sous les yeux de la police pèse plus lourd.
 pub const WITNESS_FACTOR: f32 = 1.4;
-/// Temps hors de vue avant la première étoile perdue, puis avant chaque étoile suivante.
-pub const DECAY_FIRST_SECS: f32 = 12.0;
-pub const DECAY_NEXT_SECS: f32 = 8.0;
+/// Temps caché (s) dans la zone de recherche pour perdre toutes ses étoiles, de 1 à 5 étoiles.
+pub const EVADE_SECS: [f32; 5] = [15.0, 22.0, 32.0, 45.0, 60.0];
+/// Hors de la zone de recherche, le temps caché compte ce nombre de fois plus vite.
+pub const OUTSIDE_RATE: f32 = 3.0;
+/// Rayon (m) de la zone de recherche, de 1 à 5 étoiles.
+pub const SEARCH_RADIUS: [f32; 5] = [80.0, 110.0, 150.0, 200.0, 260.0];
+/// Après avoir perdu le joueur de vue, la police connaît encore sa position pendant ce temps (s) :
+/// elle l'a vu tourner au coin de la rue.
+pub const TRACK_GRACE: f32 = 1.5;
+/// Changer de véhicule (ou en descendre) hors de vue : la police cherche celui qu'elle a vu.
+/// Part du temps d'évasion offerte, une fois par recherche.
+pub const SWAP_BONUS: f32 = 0.35;
+/// Vue d'une police : tout autour jusqu'à `NEAR_SIGHT` (m), puis dans un cône de
+/// ±`SIGHT_HALF_ANGLE_DEG` autour de son regard.
+pub const NEAR_SIGHT: f32 = 15.0;
+pub const SIGHT_HALF_ANGLE_DEG: f32 = 65.0;
+/// En fouille, une voiture de police roule à cette part de sa vitesse maximale.
+pub const SEARCH_SPEED: f32 = 0.6;
 /// À moins de cette distance, la police ralentit pour éviter de percuter à 2 étoiles ou moins.
 pub const NON_RAMMING_DIST: f32 = 10.0;
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct DecayPhase {
-    first_decay_done: bool,
-}
 
 // --- Riposte selon le niveau ----------------------------------------------------------------
 
@@ -53,78 +69,47 @@ pub struct Response {
     pub elite: bool,
 }
 
+/// Une ligne de `RESPONSES` : seuls les champs qui changent d'un niveau à l'autre.
+#[allow(clippy::too_many_arguments)]
+const fn level(
+    cars: usize,
+    car_every: f32,
+    officers: usize,
+    shooters: usize,
+    damage: f32,
+    fire_every: f32,
+    accuracy: f32,
+    roadblocks: usize,
+) -> Response {
+    Response {
+        cars,
+        car_every,
+        officers,
+        shooters,
+        damage,
+        fire_every,
+        accuracy,
+        roadblocks,
+        helicopter: false,
+        elite: false,
+    }
+}
+
+/// Une voiture de plus toutes les `car_every` s : à 1 étoile, la première patrouille arrive
+/// tout de suite, la seconde ne vient en renfort que 9 s plus tard.
 const RESPONSES: [Response; 6] = [
+    level(0, 12.0, 0, 0, 0.0, 2.0, 0.0, 0),
+    level(2, 9.0, 4, 1, 5.0, 1.6, 0.7, 0),
+    level(3, 6.5, 6, 2, 6.0, 1.4, 0.8, 0),
+    level(4, 4.5, 8, 3, 7.0, 1.2, 0.95, 1),
     Response {
-        cars: 0,
-        car_every: 5.0,
-        officers: 0,
-        shooters: 0,
-        damage: 0.0,
-        fire_every: 2.0,
-        accuracy: 0.0,
-        roadblocks: 0,
-        helicopter: false,
-        elite: false,
-    },
-    Response {
-        cars: 2,
-        car_every: 2.5,
-        officers: 3,
-        shooters: 1,
-        damage: 6.0,
-        fire_every: 1.5,
-        accuracy: 0.8,
-        roadblocks: 0,
-        helicopter: false,
-        elite: false,
-    },
-    Response {
-        cars: 3,
-        car_every: 2.0,
-        officers: 5,
-        shooters: 2,
-        damage: 6.0,
-        fire_every: 1.3,
-        accuracy: 0.9,
-        roadblocks: 0,
-        helicopter: false,
-        elite: false,
-    },
-    Response {
-        cars: 5,
-        car_every: 1.4,
-        officers: 7,
-        shooters: 3,
-        damage: 7.0,
-        fire_every: 1.1,
-        accuracy: 1.0,
-        roadblocks: 1,
-        helicopter: false,
-        elite: false,
-    },
-    Response {
-        cars: 7,
-        car_every: 1.0,
-        officers: 9,
-        shooters: 4,
-        damage: 8.0,
-        fire_every: 1.0,
-        accuracy: 1.1,
-        roadblocks: 2,
         helicopter: true,
-        elite: false,
+        ..level(6, 3.0, 10, 4, 8.0, 1.05, 1.05, 2)
     },
     Response {
-        cars: 9,
-        car_every: 0.7,
-        officers: 12,
-        shooters: 5,
-        damage: 9.0,
-        fire_every: 0.85,
-        accuracy: 1.25,
-        roadblocks: 2,
         helicopter: true,
         elite: true,
+        ..level(8, 2.0, 12, 5, 9.0, 0.9, 1.2, 2)
     },
 ];
 
@@ -192,12 +177,6 @@ pub const STUN_IMMUNITY: f32 = 4.5;
 pub const BATON_DAMAGE: f32 = 7.0;
 pub const BATON_EVERY: f32 = 1.2;
 
-/// Zone de recherche (rayon en m) : la dernière position connue du joueur, qui grandit tant que
-/// la police ne le voit plus.
-pub const SEARCH_RADIUS_MIN: f32 = 70.0;
-pub const SEARCH_RADIUS_GROWTH: f32 = 2.0;
-pub const SEARCH_RADIUS_MAX: f32 = 220.0;
-
 /// Points de vie d'un agent apparaissant à ce niveau.
 pub fn officer_hp(stars: u8) -> f32 {
     if response(stars).elite {
@@ -205,11 +184,6 @@ pub fn officer_hp(stars: u8) -> f32 {
     } else {
         OFFICER_HP
     }
-}
-
-/// Rayon (m) de la zone de recherche après `hidden_secs` secondes hors de vue.
-pub fn search_radius(hidden_secs: f32) -> f32 {
-    (SEARCH_RADIUS_MIN + SEARCH_RADIUS_GROWTH * hidden_secs).min(SEARCH_RADIUS_MAX)
 }
 
 /// Une voiture de police qui roule à `speed` à `dist` m du joueur doit-elle déposer ses agents ?
@@ -253,17 +227,21 @@ pub fn approach_cap(dist: f32) -> f32 {
 }
 
 /// Place visée autour de la voiture du joueur par la voiture de police numéro `slot`, dans le
-/// repère de sa cible : (vers l'avant, vers la droite), en mètres. À 3 étoiles et plus, la
-/// première percute et les suivantes visent l'aile arrière ; en dessous, elles encadrent.
+/// repère de sa cible : (vers l'avant, vers la droite), en mètres. À 1 étoile, les voitures le
+/// suivent en file, sirène hurlante ; à 2, une seule vient se mettre à sa hauteur ; à 3 et plus,
+/// la première percute et les suivantes visent l'aile arrière.
 pub fn pursuit_slot(stars: u8, slot: usize) -> (f32, f32) {
-    match (stars >= 3, slot % 4) {
+    match (stars, slot % 4) {
         (_, 0) => (0.0, 0.0),
-        (true, 1) => (-1.6, 1.2),
-        (true, 2) => (-1.6, -1.2),
-        (true, _) => (5.0, 0.0),
-        (false, 1) => (1.0, 2.6),
-        (false, 2) => (1.0, -2.6),
-        (false, _) => (-7.0, 0.0),
+        (0..=1, 1) => (-9.0, 1.2),
+        (0..=1, 2) => (-16.0, -1.2),
+        (0..=1, _) => (-22.0, 0.0),
+        (2, 1) => (1.0, 2.6),
+        (2, 2) => (-8.0, -1.0),
+        (2, _) => (-14.0, 0.0),
+        (_, 1) => (-1.6, 1.2),
+        (_, 2) => (-1.6, -1.2),
+        _ => (5.0, 0.0),
     }
 }
 
@@ -276,7 +254,7 @@ pub const GRAB_CAR_DIST: f32 = 1.5;
 /// Temps (s) qu'il faut à un agent seul pour menotter un joueur debout, ou pour le sortir d'une
 /// voiture arrêtée. À terre ou mains en l'air, c'est `HELPLESS_FACTOR` fois plus rapide.
 pub const CUFF_SECS: f32 = 1.8;
-pub const PULL_SECS: f32 = 2.4;
+pub const PULL_SECS: f32 = 3.0;
 pub const HELPLESS_FACTOR: f32 = 2.2;
 /// Chaque agent de plus ajoute cette part de vitesse.
 pub const HELP_SHARE: f32 = 0.5;
@@ -310,19 +288,25 @@ pub fn gap_to_car(pos: [f32; 2], car: [f32; 2], fwd: [f32; 2], half: [f32; 2]) -
 
 // --- Étoiles --------------------------------------------------------------------------------
 
-/// Points d'un crime et étoiles qu'il vaut d'office (`0` : aucune).
+/// Points d'un crime et étoiles qu'il vaut d'office (`0` : personne ne l'a signalé).
 fn crime_heat(kind: CrimeKind, alarm: bool, police_saw: bool) -> (f32, u8) {
     match kind {
         CrimeKind::CarTheft => (10.0, u8::from(alarm || police_saw)),
-        CrimeKind::PoliceCollision => (40.0, u8::from(police_saw)),
-        CrimeKind::CarJack => (45.0, 1),
-        CrimeKind::RunOver => (55.0, 1),
-        CrimeKind::Assault => (32.0, u8::from(police_saw)),
-        CrimeKind::Shooting => (14.0, 1),
-        CrimeKind::Murder => (75.0, 1),
-        CrimeKind::OfficerHit => (30.0, 2),
-        CrimeKind::OfficerDown => (110.0, 2),
+        CrimeKind::PoliceCollision => (25.0, u8::from(police_saw)),
+        CrimeKind::CarJack => (40.0, 1),
+        CrimeKind::RunOver => (45.0, 1),
+        CrimeKind::Assault => (30.0, u8::from(police_saw)),
+        CrimeKind::Shooting => (20.0, 1),
+        CrimeKind::Murder => (70.0, if police_saw { 2 } else { 1 }),
+        CrimeKind::OfficerHit => (45.0, 1),
+        CrimeKind::OfficerDown => (120.0, 2),
     }
+}
+
+/// Le crime est signalé à la police (témoin, alarme, ou police sur place) : il vaut au moins
+/// une étoile et relance la recherche autour de son lieu.
+pub fn reported(kind: CrimeKind, alarm: bool, police_saw: bool) -> bool {
+    crime_heat(kind, alarm, police_saw).1 > 0
 }
 
 /// Un crime du même type ne compte qu'une fois pendant ce temps (s) : une rafale ou une voiture
@@ -336,9 +320,14 @@ pub fn crime_cooldown(kind: CrimeKind) -> f32 {
     }
 }
 
+/// Points qu'il faut pour l'étoile suivante (`None` : déjà au maximum).
+fn next_cost(stars: u8) -> Option<f32> {
+    STAR_COST.get(usize::from(stars)).copied()
+}
+
 /// Donne l'étoile suivante si les points et le délai le permettent.
 fn promote(mut s: WantedLevel) -> WantedLevel {
-    let Some(&cost) = STAR_COST.get(usize::from(s.stars)) else {
+    let Some(cost) = next_cost(s.stars) else {
         s.heat = 0.0;
         return s; // déjà au maximum
     };
@@ -355,6 +344,14 @@ fn promote(mut s: WantedLevel) -> WantedLevel {
     }
 }
 
+/// Efface `amount` points, sauf si une étoile est déjà acquise et n'attend que la fin du délai.
+fn cool(mut s: WantedLevel, amount: f32) -> WantedLevel {
+    if next_cost(s.stars).is_none_or(|cost| s.heat < cost) {
+        s.heat = (s.heat - amount).max(0.0);
+    }
+    s
+}
+
 /// Niveau après un crime. `police_saw` : un agent ou une voiture de police a vu la scène.
 pub fn apply_crime(
     state: WantedLevel,
@@ -363,63 +360,86 @@ pub fn apply_crime(
     police_saw: bool,
 ) -> WantedLevel {
     let (points, floor) = crime_heat(kind, alarm, police_saw);
+    // Un vol de voiture discret ne regarde personne.
+    if kind == CrimeKind::CarTheft && floor == 0 {
+        return state;
+    }
     if state.stars < floor {
         return WantedLevel {
             stars: floor,
             ..Default::default()
         };
     }
-    // Un vol de voiture discret ne regarde personne.
-    if kind == CrimeKind::CarTheft && floor == 0 {
-        return state;
-    }
     let weight = if police_saw { WITNESS_FACTOR } else { 1.0 };
     let mut s = state;
     s.heat += points * weight;
-    if police_saw && s.stars > 0 {
-        s.seen_timer = 0.0;
+    if floor > 0 {
+        s.seen_timer = 0.0; // signalé : la recherche repart de zéro
     }
     promote(s)
 }
 
-/// Avance le temps de `dt` secondes. `seen` : une police a le joueur en ligne de vue.
-pub fn tick(state: WantedLevel, dt: f32, seen: bool, decay: &mut DecayPhase) -> WantedLevel {
-    let mut s = state;
-    if s.stars == 0 {
-        *decay = DecayPhase::default();
+/// Temps caché (s) dans la zone de recherche pour semer la police à `stars` étoiles.
+pub fn evade_secs(stars: u8) -> f32 {
+    EVADE_SECS[usize::from(stars.clamp(1, MAX_STARS) - 1)]
+}
+
+/// Rayon (m) de la zone de recherche à `stars` étoiles.
+pub fn search_radius(stars: u8) -> f32 {
+    SEARCH_RADIUS[usize::from(stars.clamp(1, MAX_STARS) - 1)]
+}
+
+/// Part de la recherche déjà écoulée, de 0 (vu à l'instant) à 1 (semée).
+pub fn evade_progress(state: WantedLevel) -> f32 {
+    if state.stars == 0 {
+        return 0.0;
+    }
+    (state.seen_timer / evade_secs(state.stars)).clamp(0.0, 1.0)
+}
+
+/// Temps d'évasion offert quand le joueur change de véhicule hors de vue.
+pub fn swap_bonus(stars: u8) -> f32 {
+    evade_secs(stars) * SWAP_BONUS
+}
+
+/// Avance le temps de `dt` secondes. `seen` : une police connaît la position du joueur ;
+/// `outside` : il est hors de la zone de recherche. Le temps passé en vue ne donne aucune étoile.
+pub fn tick(state: WantedLevel, dt: f32, seen: bool, outside: bool) -> WantedLevel {
+    let dt = dt.max(0.0);
+    if state.stars == 0 {
         return WantedLevel {
-            heat: (s.heat - HEAT_LOSS * dt).max(0.0),
+            heat: (state.heat - HEAT_LOSS * dt).max(0.0),
             ..Default::default()
         };
     }
-    s.since_star += dt.max(0.0);
+    let mut s = state;
+    s.since_star += dt;
     if seen {
         s.seen_timer = 0.0;
-        *decay = DecayPhase::default();
-        s.heat += HEAT_SEEN * dt;
-        return promote(s);
+        return promote(cool(s, HEAT_COOL_SEEN * dt));
     }
-    s.heat = (s.heat - HEAT_LOSS * dt).max(0.0);
-    s.seen_timer += dt.max(0.0);
-    while s.stars > 0 {
-        let threshold = if decay.first_decay_done {
-            DECAY_NEXT_SECS
-        } else {
-            DECAY_FIRST_SECS
-        };
-        if s.seen_timer < threshold {
-            break;
-        }
-        s.seen_timer -= threshold;
-        s.stars -= 1;
-        decay.first_decay_done = true;
+    s = cool(s, HEAT_LOSS * dt);
+    s.seen_timer += dt * if outside { OUTSIDE_RATE } else { 1.0 };
+    if s.seen_timer >= evade_secs(s.stars) {
+        return WantedLevel::default();
     }
-    if s.stars == 0 {
-        *decay = DecayPhase::default();
-        WantedLevel::default()
-    } else {
-        s
+    promote(s)
+}
+
+/// Une police en `eye`, qui regarde vers `facing`, voit-elle `target` (plan XZ, sans les murs) ?
+/// Tout autour jusqu'à `NEAR_SIGHT`, puis dans son cône de vue jusqu'à `range`.
+pub fn in_view(eye: [f32; 2], facing: [f32; 2], target: [f32; 2], range: f32) -> bool {
+    let d = [target[0] - eye[0], target[1] - eye[1]];
+    let dist = d[0].hypot(d[1]);
+    if dist <= NEAR_SIGHT {
+        return true;
     }
+    let look = facing[0].hypot(facing[1]);
+    if dist > range || look < 1e-6 {
+        return dist <= range;
+    }
+    let cos = (d[0] * facing[0] + d[1] * facing[1]) / (dist * look);
+    cos >= SIGHT_HALF_ANGLE_DEG.to_radians().cos()
 }
 
 #[cfg(test)]
@@ -433,11 +453,14 @@ mod tests {
         }
     }
 
-    /// Fait avancer le temps par pas de 0,1 s.
-    fn run(mut s: WantedLevel, secs: f32, seen: bool) -> WantedLevel {
-        let mut decay = DecayPhase::default();
+    /// Fait avancer le temps par pas de 0,1 s, dans la zone de recherche.
+    fn run(s: WantedLevel, secs: f32, seen: bool) -> WantedLevel {
+        run_at(s, secs, seen, false)
+    }
+
+    fn run_at(mut s: WantedLevel, secs: f32, seen: bool, outside: bool) -> WantedLevel {
         for _ in 0..(secs * 10.0).round() as u32 {
-            s = tick(s, 0.1, seen, &mut decay);
+            s = tick(s, 0.1, seen, outside);
         }
         s
     }
@@ -526,7 +549,17 @@ mod tests {
             s = apply_crime(s, CrimeKind::PoliceCollision, false, true);
             s = run(s, crime_cooldown(CrimeKind::PoliceCollision), true);
         }
-        assert!(s.stars <= 2, "{} étoiles en 12 s", s.stars);
+        assert_eq!(s.stars, 1, "trois chocs en 12 s");
+    }
+
+    /// Le défaut signalé par l'humain : une police qui le suit à 1 étoile finissait toujours par
+    /// en donner d'autres. Le temps passé en vue n'en donne plus aucune.
+    #[test]
+    fn a_long_chase_without_new_crime_stays_at_one_star() {
+        let s = run(at(1), 600.0, true);
+        assert_eq!(s.stars, 1);
+        assert_eq!(run(at(3), 600.0, true).stars, 3);
+        assert_eq!(run(at(0), 100.0, true), at(0), "sans crime, rien");
     }
 
     #[test]
@@ -542,10 +575,27 @@ mod tests {
     }
 
     #[test]
-    fn attacking_an_officer_is_worth_two_stars_at_once() {
-        assert_eq!(crime(at(0), CrimeKind::OfficerHit).stars, 2);
-        assert_eq!(crime(at(0), CrimeKind::OfficerDown).stars, 2);
-        assert_eq!(crime(at(4), CrimeKind::OfficerDown).stars, 4);
+    fn crime_points_fade_away() {
+        let s = apply_crime(at(1), CrimeKind::PoliceCollision, false, true);
+        assert!(s.heat > 30.0);
+        assert_eq!(run(s, 60.0, true).heat, 0.0, "une minute plus tard, oublié");
+    }
+
+    /// Un agent touché ou tué l'a toujours vu (`on_crimes` le force).
+    #[test]
+    fn hitting_an_officer_then_killing_one_escalates() {
+        let cop = |s, kind| apply_crime(s, kind, false, true);
+        assert_eq!(cop(at(0), CrimeKind::OfficerHit).stars, 1);
+        let mut s = cop(at(0), CrimeKind::OfficerHit);
+        s = run(s, STAR_GAP + 0.1, true);
+        s = cop(s, CrimeKind::OfficerHit);
+        assert_eq!(s.stars, 1, "un seul coup de plus");
+        s = cop(s, CrimeKind::OfficerHit);
+        assert_eq!(s.stars, 2, "on se bat avec la police");
+        assert_eq!(cop(at(0), CrimeKind::OfficerDown).stars, 2);
+        let s = run(cop(at(0), CrimeKind::OfficerDown), STAR_GAP + 0.1, true);
+        assert_eq!(cop(s, CrimeKind::OfficerDown).stars, 3, "deux agents tués");
+        assert_eq!(cop(at(4), CrimeKind::OfficerDown).stars, 4);
     }
 
     #[test]
@@ -561,6 +611,8 @@ mod tests {
             1
         );
         assert_eq!(apply_crime(at(2), CrimeKind::CarTheft, true, true).stars, 2);
+        assert!(!reported(CrimeKind::CarTheft, false, false));
+        assert!(reported(CrimeKind::CarTheft, true, false));
     }
 
     #[test]
@@ -574,39 +626,79 @@ mod tests {
             assert_eq!(crime(at(0), kind).stars, 1, "{kind:?}");
             assert_eq!(crime(at(2), kind).stars, 2, "{kind:?}");
         }
-    }
-
-    #[test]
-    fn staying_in_sight_adds_stars_slowly() {
-        let s = run(at(1), STAR_COST[1] - 2.0, true);
-        assert_eq!(s.stars, 1);
-        assert_eq!(run(s, 4.0, true).stars, 2);
-        assert_eq!(run(at(1), 2_000.0, true).stars, MAX_STARS, "plafond");
-        assert_eq!(run(at(0), 100.0, true), at(0), "sans crime, rien");
-    }
-
-    #[test]
-    fn decay_waits_then_drops_star_by_star() {
-        let s = run(at(2), DECAY_FIRST_SECS - 0.5, false);
-        assert_eq!(s.stars, 2);
-        assert_eq!(run(at(2), DECAY_FIRST_SECS + 0.5, false).stars, 1);
-        let all = DECAY_FIRST_SECS + DECAY_NEXT_SECS + 0.5;
-        assert_eq!(run(at(2), all, false), at(0));
-    }
-
-    #[test]
-    fn being_seen_resets_decay_and_large_steps_keep_the_rest() {
-        let s = run(at(1), DECAY_FIRST_SECS - 1.0, false);
-        let s = run(s, 0.1, true);
-        assert_eq!(run(s, DECAY_FIRST_SECS - 1.0, false).stars, 1);
-        let mut decay = DecayPhase::default();
-        let s = tick(
-            at(5),
-            DECAY_FIRST_SECS + 2.0 * DECAY_NEXT_SECS,
-            false,
-            &mut decay,
+        assert_eq!(
+            apply_crime(at(0), CrimeKind::Murder, false, true).stars,
+            2,
+            "meurtre sous les yeux de la police"
         );
-        assert_eq!((s.stars, s.seen_timer), (2, 0.0));
+    }
+
+    #[test]
+    fn hiding_long_enough_clears_every_star_at_once() {
+        for stars in 1..=MAX_STARS {
+            let secs = evade_secs(stars);
+            assert_eq!(run(at(stars), secs - 0.5, false).stars, stars, "{stars}");
+            assert_eq!(run(at(stars), secs + 0.2, false), at(0), "{stars}");
+        }
+        assert!(evade_secs(5) > evade_secs(1));
+    }
+
+    #[test]
+    fn leaving_the_search_zone_is_three_times_faster() {
+        let secs = evade_secs(2) / OUTSIDE_RATE;
+        assert_eq!(run_at(at(2), secs - 0.5, false, true).stars, 2);
+        assert_eq!(run_at(at(2), secs + 0.2, false, true), at(0));
+    }
+
+    #[test]
+    fn being_seen_again_restarts_the_search() {
+        let s = run(at(1), evade_secs(1) - 1.0, false);
+        assert!(evade_progress(s) > 0.9);
+        let s = run(s, 0.1, true);
+        assert_eq!(evade_progress(s), 0.0);
+        assert_eq!(run(s, evade_secs(1) - 1.0, false).stars, 1);
+        // Un crime signalé pendant la recherche la relance aussi.
+        let s = run(at(1), evade_secs(1) - 1.0, false);
+        assert_eq!(crime(s, CrimeKind::Shooting).seen_timer, 0.0);
+    }
+
+    #[test]
+    fn a_pending_star_still_arrives_while_hidden() {
+        let mut s = at(2);
+        for _ in 0..3 {
+            s = crime(s, CrimeKind::Murder);
+        }
+        assert_eq!(s.stars, 2);
+        assert_eq!(run(s, STAR_GAP + 0.2, false).stars, 3);
+    }
+
+    #[test]
+    fn the_search_zone_and_the_swap_bonus_follow_the_level() {
+        for stars in 2..=MAX_STARS {
+            assert!(search_radius(stars) > search_radius(stars - 1));
+            assert!(swap_bonus(stars) > swap_bonus(stars - 1));
+        }
+        assert_eq!(search_radius(0), search_radius(1));
+        assert_eq!(search_radius(9), search_radius(MAX_STARS));
+        assert!(swap_bonus(1) < evade_secs(1));
+    }
+
+    #[test]
+    fn police_see_ahead_and_close_by_but_not_behind() {
+        let (eye, north) = ([0.0, 0.0], [0.0, -1.0]);
+        assert!(in_view(eye, north, [0.0, -50.0], 60.0), "devant");
+        assert!(!in_view(eye, north, [0.0, -70.0], 60.0), "trop loin");
+        assert!(in_view(eye, north, [10.0, -40.0], 60.0), "de biais");
+        assert!(!in_view(eye, north, [0.0, 40.0], 60.0), "dans son dos");
+        assert!(!in_view(eye, north, [40.0, 0.0], 60.0), "sur le côté");
+        assert!(
+            in_view(eye, north, [0.0, 12.0], 60.0),
+            "tout près, même dans le dos"
+        );
+        assert!(
+            in_view(eye, [0.0, 0.0], [0.0, 40.0], 60.0),
+            "regard inconnu"
+        );
     }
 
     // --- Arrestation ---
@@ -649,20 +741,16 @@ mod tests {
     fn pursuit_is_cautious_until_three_stars() {
         assert!(chase_speed_cap(2, 5.0, 20.0) < 20.0);
         assert_eq!(chase_speed_cap(3, 5.0, 20.0), 20.0);
+        // À 1 étoile, personne ne se met à sa hauteur : les voitures suivent derrière.
+        assert!((1..4).all(|k| pursuit_slot(1, k).0 < -5.0));
+        assert_eq!((1..4).filter(|&k| pursuit_slot(2, k).0 > 0.0).count(), 1);
         // Les voitures ne visent pas toutes le même point.
-        for stars in [1, 3] {
+        for stars in [1, 2, 3] {
             let slots: Vec<_> = (0..4).map(|k| pursuit_slot(stars, k)).collect();
             for (i, a) in slots.iter().enumerate() {
                 assert!(slots[i + 1..].iter().all(|b| a != b));
             }
         }
-    }
-
-    #[test]
-    fn search_zone_grows_while_hidden_and_stops_at_the_max() {
-        assert_eq!(search_radius(0.0), SEARCH_RADIUS_MIN);
-        assert!(search_radius(30.0) > search_radius(10.0));
-        assert_eq!(search_radius(10_000.0), SEARCH_RADIUS_MAX);
     }
 
     #[test]

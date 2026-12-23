@@ -2,14 +2,15 @@
 //! joueur à `ALTITUDE` m, l'éclaire d'un projecteur (spot sans ombre) et, à 5
 //! étoiles, un tireur ouvre le feu depuis la cabine. Il voit le joueur à
 //! travers les bâtiments tant qu'il est à moins de `SIGHT` m : on ne le sème qu'en entrant dans un
-//! intérieur ou en le distançant. Il est fait de boîtes (pas de modèle) ; le rotor tourne.
+//! intérieur ou en le distançant. Perdu de vue, il tourne au-dessus de la dernière position
+//! connue, sur une orbite plus large. Il est fait de boîtes (pas de modèle) ; le rotor tourne.
 
 use bevy::prelude::*;
 
 use super::custody::Custody;
 use super::fire::{Gunfire, Shot};
 use super::rules::response;
-use super::{DrivenCar, Situation, target_state, xz};
+use super::{DrivenCar, SearchZone, Situation, target_state, xz};
 use crate::core::{AppState, DrivenBy, GameRng, GameSet, Player, WantedLevel};
 use avian3d::prelude::LinearVelocity;
 
@@ -17,6 +18,8 @@ use avian3d::prelude::LinearVelocity;
 const ALTITUDE: f32 = 26.0;
 const SPEED: f32 = 26.0;
 const ORBIT_RADIUS: f32 = 30.0;
+/// Orbite de recherche (m), quand plus personne ne voit le joueur.
+const SEARCH_ORBIT: f32 = 55.0;
 const ORBIT_RATE: f32 = 0.3;
 /// Il arrive de cette distance (m) ; il voit le joueur à moins de `SIGHT` m (plan horizontal).
 const ARRIVAL_DIST: f32 = 240.0;
@@ -142,9 +145,9 @@ fn spawn_heli(commands: &mut Commands, a: &HeliAssets, pos: Vec3, angle: f32) {
     ));
 }
 
-/// Position visée sur l'orbite autour de `center` pour l'angle `angle`.
-fn orbit_point(center: Vec2, angle: f32) -> Vec2 {
-    center + Vec2::from_angle(angle) * ORBIT_RADIUS
+/// Position visée sur l'orbite de rayon `radius` autour de `center` pour l'angle `angle`.
+fn orbit_point(center: Vec2, angle: f32, radius: f32) -> Vec2 {
+    center + Vec2::from_angle(angle) * radius
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
@@ -157,6 +160,7 @@ fn fly(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     driven: Query<DrivenCar>,
     inside: Res<crate::interior::Inside>,
+    zone: Res<SearchZone>,
     mut helis: Query<
         (Entity, &mut Transform, &mut Helicopter),
         (Without<Player>, Without<DrivenBy>),
@@ -173,8 +177,14 @@ fn fly(
 ) {
     let Some(assets) = assets else { return };
     let want = response(wanted.stars).helicopter;
-    let (target3, _) = target_state(*player, &driven, &inside);
-    let target = xz(target3);
+    let (actual, _) = target_state(*player, &driven, &inside);
+    let target = zone.believed(xz(actual));
+    let target3 = Vec3::new(target.x, actual.y, target.y);
+    let orbit = if zone.known {
+        ORBIT_RADIUS
+    } else {
+        SEARCH_ORBIT
+    };
     if helis.is_empty() {
         if want {
             let angle = rng.next_f32() * std::f32::consts::TAU;
@@ -203,7 +213,7 @@ fn fly(
             continue;
         }
         heli.angle = (heli.angle + ORBIT_RATE * dt) % std::f32::consts::TAU;
-        let goal = orbit_point(target, heli.angle);
+        let goal = orbit_point(target, heli.angle, orbit);
         let pos = xz(tf.translation);
         let step = (goal - pos).clamp_length_max(SPEED * dt);
         tf.translation.x += step.x;
@@ -224,7 +234,8 @@ fn fly(
     }
 }
 
-/// À 5 étoiles, le tireur embarqué vise le joueur dès que l'hélicoptère est sur zone.
+/// À 5 étoiles, le tireur embarqué vise le joueur dès que l'hélicoptère est sur zone et qu'il
+/// sait où il est.
 fn snipe(
     time: Res<Time>,
     here: Situation,
@@ -235,7 +246,13 @@ fn snipe(
 ) {
     *wait = (*wait - time.delta_secs()).max(0.0);
     let plan = response(here.wanted.stars);
-    if !plan.elite || here.over() || here.inside.0.is_some() || custody.helpless() || *wait > 0.0 {
+    if !plan.elite
+        || !here.zone.known
+        || here.over()
+        || here.inside.0.is_some()
+        || custody.helpless()
+        || *wait > 0.0
+    {
         return;
     }
     let target = here.target();
@@ -271,7 +288,7 @@ mod tests {
     fn orbit_point_stays_on_the_circle() {
         let c = Vec2::new(10.0, -5.0);
         for k in 0..8 {
-            let p = orbit_point(c, k as f32 * 0.8);
+            let p = orbit_point(c, k as f32 * 0.8, ORBIT_RADIUS);
             assert!((p.distance(c) - ORBIT_RADIUS).abs() < 1e-3);
         }
     }

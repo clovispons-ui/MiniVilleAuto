@@ -604,6 +604,7 @@ fn report(
     mut commands: Commands,
     mut script: ResMut<Script>,
     wanted: Res<WantedLevel>,
+    zone: Res<crate::police::SearchZone>,
     action: Res<PlayerAction>,
     player: Single<(&Transform, &LinearVelocity, Option<&Health>), With<Player>>,
     people: Query<(&Name, &Transform)>,
@@ -634,11 +635,20 @@ fn report(
             .collect();
         cars.sort_unstable();
         info!(
-            "SCENARIO {second:2} s : {}★ {:.0} pts, {:?} tenu {:.2}, pv {:.0}, {speed:.1} m/s, \
-             haut {:.1} m, au volant {}, \
+            "SCENARIO {second:2} s : {}★ {:.0} pts, police {}, {:?} tenu {:.2}, pv {:.0}, \
+             {speed:.1} m/s, haut {:.1} m, au volant {}, \
              agents {officers:?} m, voitures (m, m/s) {cars:?}",
             wanted.stars,
             wanted.heat,
+            match (wanted.stars, zone.known, zone.outside) {
+                (0, ..) => "absente".to_string(),
+                (_, true, _) => "le voit".to_string(),
+                (_, false, out) => format!(
+                    "cherche ({:.0} %{})",
+                    zone.progress * 100.0,
+                    if out { ", hors zone" } else { "" }
+                ),
+            },
             action.pose,
             action.held,
             player.2.map_or(0.0, |h| h.hp),
