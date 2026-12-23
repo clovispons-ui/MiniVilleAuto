@@ -24,7 +24,7 @@ pub use parked::Alarm;
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Player, Vehicle, VehicleCrash, VehicleHealth, VehicleInput,
+    Pause, Player, Vehicle, VehicleCrash, VehicleHealth, VehicleInput,
 };
 use crate::hud::LoadingProgress;
 use crate::input::{Action, Axes};
@@ -52,12 +52,13 @@ impl Plugin for VehiclePlugin {
                     doors::animate,
                     visual::emit_fx,
                     visual::update_puffs,
-                    horn::honk,
+                    horn::honk.run_if(in_state(Pause::Running)),
                 )
                     .chain()
                     .after(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
             )
+            .add_systems(OnExit(Pause::Running), horn::hush)
             .register_type::<VehicleTuning>()
             .register_type::<Handling>()
             .register_type::<Vehicle>()

@@ -7,7 +7,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use mapgen::parking::{ParkingSpot, overlaps_building};
 
-use super::officers::{spawn_officer, yaw_to};
+use super::officers::{spawn_officer, unseen, yaw_to};
 use super::rules::response;
 use super::{DrivenCar, POLICE_SIZE, ai, target_state, xz};
 use crate::core::{
@@ -58,18 +58,23 @@ fn manage_roadblocks(
     mut rng: ResMut<GameRng>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     driven: Query<DrivenCar>,
+    inside: Res<crate::interior::Inside>,
     cam: Single<&Transform, (With<Camera3d>, Without<Roadblock>)>,
-    blocks: Query<(Entity, &Transform), With<Roadblock>>,
+    blocks: Query<(Entity, &Transform, &VehicleHealth), With<Roadblock>>,
+    spatial: SpatialQuery,
     mut wait: Local<f32>,
 ) {
-    let (target3, velocity) = target_state(*player, &driven);
+    let (target3, velocity) = target_state(*player, &driven, &inside);
     let target = xz(target3);
     let wanted_cars = response(wanted.stars).roadblocks * 2;
     let mut count = 0;
-    for (e, tf) in &blocks {
-        if wanted_cars == 0 || xz(tf.translation).distance(target) > KEEP_DIST {
+    for (e, tf, hp) in &blocks {
+        // Une épave ne barre plus rien : elle ne compte plus. Rien ne s'efface à la vue du joueur.
+        let useless = wanted_cars == 0 || hp.hp <= 0.0;
+        let far = xz(tf.translation).distance(target) > KEEP_DIST;
+        if far || (useless && unseen(&cam, &spatial, tf.translation)) {
             commands.entity(e).despawn();
-        } else {
+        } else if !useless {
             count += 1;
         }
     }
@@ -108,7 +113,7 @@ fn manage_roadblocks(
         let at = nodes[node];
         let free = blocks
             .iter()
-            .all(|(_, t)| xz(t.translation).distance(at) > SPACING);
+            .all(|(_, t, _)| xz(t.translation).distance(at) > SPACING);
         if !free || !crate::map::is_playable(&map, at.into(), EDGE_MARGIN) {
             continue;
         }

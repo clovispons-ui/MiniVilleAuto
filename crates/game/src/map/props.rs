@@ -571,12 +571,11 @@ pub fn build(map: &MapFile) -> Props {
                 (e, pts)
             })
             .collect();
-        // Rangées par angle : deux bras opposés ont la même parité, donc le même groupe.
         let angle = |pts: &[[f32; 2]]| (pts[1][1] - pts[0][1]).atan2(pts[1][0] - pts[0][0]);
         edges.retain(|(_, pts)| pts.len() >= 2);
-        edges.sort_by(|a, b| angle(&a.1).total_cmp(&angle(&b.1)));
+        let angles: Vec<f32> = edges.iter().map(|(_, pts)| angle(pts)).collect();
         let widest = edges.iter().map(|(e, _)| e.width).fold(0.0, f32::max);
-        for (i, (e, pts)) in edges.iter().enumerate() {
+        for (e, pts) in &edges {
             if e.oneway && e.a == s.node {
                 continue; // personne n'arrive au nœud par ce bras
             }
@@ -607,7 +606,7 @@ pub fn build(map: &MapFile) -> Props {
                 pos: [front[0], SIGNAL_POLE_H - 0.45, front[1]],
                 yaw: lens_dir(t),
                 node: s.node,
-                group: (i % 2) as u8,
+                group: crate::traffic::rules::signal_group(&angles, angle(pts)),
             });
         }
     }

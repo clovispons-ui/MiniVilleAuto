@@ -131,9 +131,25 @@ pub fn choose_turn(incoming: Vec2, outs: &[Vec2], roll: f32) -> Option<usize> {
     Some(outs.len() - 1)
 }
 
-/// Groupe de feux (0 ou 1) du bras `edge` au carrefour `node` : les bras sont rangés par angle
-/// et le groupe est la parité du rang, comme pour la pose des feux dans `map/props.rs` (deux
-/// bras opposés ont le même groupe, deux bras qui se croisent des groupes différents).
+/// Groupe de feux (0 ou 1) d'un bras d'angle `angle` parmi ceux du carrefour (`arms`, angles en
+/// radians). Les deux bras les plus opposés donnent l'axe de la rue principale : tout ce qui suit
+/// cet axe passe ensemble, tout ce qui le croise attend. La pose des feux (`map/props.rs`) et la
+/// circulation lisent la même règle.
+pub fn signal_group(arms: &[f32], angle: f32) -> u8 {
+    let mut axis = (f32::MAX, angle);
+    for (i, &a) in arms.iter().enumerate() {
+        for &b in &arms[i + 1..] {
+            // `cos` vaut -1 pour deux bras exactement opposés.
+            let c = (a - b).cos();
+            if c < axis.0 - 1e-4 {
+                axis = (c, a);
+            }
+        }
+    }
+    u8::from((angle - axis.1).sin().abs() > std::f32::consts::FRAC_1_SQRT_2)
+}
+
+/// Groupe de feux (0 ou 1) du bras `edge` au carrefour `node` (voir `signal_group`).
 pub fn arm_group(graph: &RoadGraph, node: u32, edge: usize) -> u8 {
     let angle = |e: &RoadEdge| {
         let mut p = e.points.clone();
@@ -142,18 +158,18 @@ pub fn arm_group(graph: &RoadGraph, node: u32, edge: usize) -> u8 {
         }
         (p[1][1] - p[0][1]).atan2(p[1][0] - p[0][0])
     };
-    let mut edges: Vec<(usize, f32)> = graph
+    let edges: Vec<(usize, f32)> = graph
         .edges
         .iter()
         .enumerate()
         .filter(|(_, e)| (e.a == node || e.b == node) && e.points.len() >= 2)
         .map(|(i, e)| (i, angle(e)))
         .collect();
-    edges.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let angles: Vec<f32> = edges.iter().map(|e| e.1).collect();
     edges
         .iter()
-        .position(|&(i, _)| i == edge)
-        .map_or(0, |rank| (rank % 2) as u8)
+        .find(|(i, _)| *i == edge)
+        .map_or(0, |&(_, a)| signal_group(&angles, a))
 }
 
 /// Vitesse (m/s) à ne pas dépasser pour pouvoir s'arrêter en `dist` mètres à `COMFORT_DECEL`.
@@ -179,6 +195,18 @@ pub fn must_stop(phase: SignalPhase, dist: f32, speed: f32) -> bool {
 /// `MIN_GAP`, sinon celle qui permet de s'arrêter avant.
 pub fn follow_speed(gap: f32) -> f32 {
     stop_speed(gap - MIN_GAP)
+}
+
+/// Distance (m) à la personne la plus proche dans le couloir devant une voiture en `pos` qui
+/// regarde vers `fwd` (portée `range`, demi-largeur `side`).
+pub fn person_ahead(pos: Vec2, fwd: Vec2, people: &[Vec2], range: f32, side: f32) -> Option<f32> {
+    people
+        .iter()
+        .map(|p| *p - pos)
+        .filter(|d| d.dot(fwd.perp()).abs() <= side)
+        .map(|d| d.dot(fwd))
+        .filter(|along| (0.0..=range).contains(along))
+        .min_by(f32::total_cmp)
 }
 
 /// Longueur (m) de la polyligne `path` restant à parcourir à partir de la projection de `pos`.
@@ -407,6 +435,41 @@ mod tests {
 
     fn v(x: f32, y: f32) -> Vec2 {
         Vec2::new(x, y)
+    }
+
+    #[test]
+    fn drivers_see_people_in_front_of_them_only() {
+        let look = |p: [f32; 2]| person_ahead(Vec2::ZERO, Vec2::X, &[Vec2::from(p)], 14.0, 1.15);
+        assert_eq!(look([6.0, 0.8]), Some(6.0));
+        assert_eq!(look([6.0, 2.0]), None, "sur le trottoir");
+        assert_eq!(look([-3.0, 0.0]), None, "derrière");
+        assert_eq!(look([30.0, 0.0]), None, "loin");
+        let two = [Vec2::new(9.0, 0.0), Vec2::new(5.0, -0.5)];
+        assert_eq!(
+            person_ahead(Vec2::ZERO, Vec2::X, &two, 14.0, 1.15),
+            Some(5.0)
+        );
+    }
+
+    /// Deux rues qui se croisent n'ont jamais le vert ensemble, même au carrefour en T.
+    #[test]
+    fn crossing_streets_never_share_a_green_light() {
+        let deg = |a: f32| a.to_radians();
+        for arms in [
+            vec![0.0, 90.0, 180.0, -90.0],
+            vec![-104.0, 74.0, 169.0],
+            vec![10.0, -80.0, 185.0],
+            vec![0.0, 175.0],
+        ] {
+            let rad: Vec<f32> = arms.iter().map(|a| deg(*a)).collect();
+            for (i, a) in arms.iter().enumerate() {
+                for b in &arms[i + 1..] {
+                    let gap = deg(a - b).sin().abs();
+                    let same = signal_group(&rad, deg(*a)) == signal_group(&rad, deg(*b));
+                    assert_eq!(same, gap < 0.7, "bras {a}° et {b}° de {arms:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -263,6 +263,7 @@ fn spawn_puff(
         Transform::from_translation(at).with_scale(Vec3::splat(puff.from)),
         NotShadowCaster,
         puff,
+        DespawnOnExit(crate::core::AppState::Playing),
     ));
 }
 
@@ -316,13 +317,14 @@ pub(super) fn emit_fx(
                         MeshMaterial3d(fx.mark_material.clone()),
                         Transform::from_translation(p).with_rotation(yaw),
                         NotShadowCaster,
+                        DespawnOnExit(crate::core::AppState::Playing),
                     ))
                     .id();
                 fx.marks.push_back(mark);
                 if fx.marks.len() > MAX_MARKS
                     && let Some(old) = fx.marks.pop_front()
                 {
-                    commands.entity(old).despawn();
+                    commands.entity(old).try_despawn(); // déjà retirée si on est repassé par le menu
                 }
             }
             if rig.smoke <= 0.0 && puffs < MAX_PUFFS {

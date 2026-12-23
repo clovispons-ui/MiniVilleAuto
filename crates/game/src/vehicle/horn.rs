@@ -16,6 +16,13 @@ const NOTE_SECS: f32 = 1.0;
 #[derive(Component)]
 pub(super) struct Horn;
 
+/// Pause ou menu : plus personne n'appuie, le klaxon se tait.
+pub(super) fn hush(mut commands: Commands, horns: Query<Entity, With<Horn>>) {
+    for e in &horns {
+        commands.entity(e).despawn();
+    }
+}
+
 /// Démarre le klaxon à l'appui sur H dans une voiture, l'arrête au relâchement ou en descendant.
 pub(super) fn honk(
     mut commands: Commands,

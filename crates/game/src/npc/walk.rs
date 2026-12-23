@@ -5,7 +5,7 @@ use bevy::math::Vec2;
 use bevy::prelude::Resource;
 use mapgen::rng::XorShift64;
 
-use super::rules::{EndIndex, LINK_RADIUS, length, route_onto};
+use super::rules::{Crossing, EndIndex, LINK_RADIUS, length, route_onto};
 use crate::traffic::rules::{WallGrid, closest, path_clearance};
 
 /// Pas d'échantillonnage (m) d'une ligne droite : plus fin que deux fois `BODY_MARGIN`, donc un
@@ -31,12 +31,12 @@ pub struct WalkMap {
     cum: Vec<f32>,
     ends: EndIndex,
     walls: WallGrid,
-    /// Passages piétons équipés de feux : position et nœud du graphe.
-    pub signals: Vec<(Vec2, u32)>,
+    /// Passages piétons équipés de feux.
+    pub signals: Vec<Crossing>,
 }
 
 impl WalkMap {
-    pub fn new(strips: Vec<Strip>, walls: WallGrid, signals: Vec<(Vec2, u32)>) -> Self {
+    pub fn new(strips: Vec<Strip>, walls: WallGrid, signals: Vec<Crossing>) -> Self {
         let (segs, room): (Vec<_>, Vec<_>) = strips.into_iter().map(|s| (s.points, s.room)).unzip();
         let mut total = 0.0;
         let cum = segs

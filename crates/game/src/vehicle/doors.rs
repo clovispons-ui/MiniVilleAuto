@@ -22,6 +22,7 @@ pub(super) fn animate(
     mut pivots: Query<(&DoorPivot, &mut Transform)>,
 ) {
     for (pivot, mut transform) in &mut pivots {
+        // Lire sans écrire : `Transform` modifié à chaque image coûterait pour toutes les voitures.
         let open = intents
             .get(pivot.car)
             .is_ok_and(|intent| intent.open && intent.side == pivot.side);
@@ -29,6 +30,9 @@ pub(super) fn animate(
         let current = transform.rotation.to_euler(EulerRot::YXZ).0;
         let target = -pivot.side * target;
         let step = DOOR_SPEED * time.delta_secs();
+        if (target - current).abs() < 1e-4 {
+            continue;
+        }
         let angle = current + (target - current).clamp(-step, step);
         transform.rotation = Quat::from_rotation_y(angle);
     }

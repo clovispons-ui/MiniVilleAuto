@@ -21,8 +21,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use crate::core::{
-    AppState, GameSet, MapData, Money, Player, PlayerAction, PlayerMode, TimeOfDay, Vehicle,
-    WantedLevel,
+    AppState, DrivenBy, GameSet, MapData, Money, Player, PlayerAction, PlayerMode, TimeOfDay,
+    Vehicle, WantedLevel,
 };
 use crate::input::Action;
 use crate::map::shops::{self, Icon, SIGNS, SignType};
@@ -74,7 +74,22 @@ pub struct Site {
 }
 
 #[derive(Resource, Default)]
-struct Doors(Vec<Site>);
+pub struct Doors(Vec<Site>);
+
+impl Doors {
+    /// Une porte où l'on entre à pied est-elle à portée de `me`, et plus proche que `other` (m) ?
+    /// La touche E est alors pour elle, pas pour une voiture.
+    pub fn closer_than(&self, me: Vec2, other: f32) -> bool {
+        nearest_door(&self.0, me).is_some_and(|(i, d)| d <= other && !self.0[i].by_car())
+    }
+}
+
+impl Site {
+    /// La carrosserie se visite en voiture (voir `shop::bodyshop_open`).
+    fn by_car(&self) -> bool {
+        self.venue.is_some_and(|v| VENUES[v].stock == Stock::Paint)
+    }
+}
 
 /// Icônes de la minimap : planques (à vendre ou achetées) et lieux spéciaux.
 #[derive(Resource, Default)]
@@ -128,6 +143,31 @@ impl Presence {
 /// `return_pos` pour ne jamais enregistrer une position hors de la carte.
 #[derive(Resource, Default)]
 pub struct Inside(pub Option<Presence>);
+
+/// Où se trouve le joueur dans la ville. Son propre `Transform` ne suffit pas : il reste figé là
+/// où il est monté en voiture, et il est hors de la carte dans un intérieur.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct InTown<'w, 's> {
+    inside: Option<Res<'w, Inside>>,
+    player: Query<'w, 's, (Entity, &'static Transform), With<Player>>,
+    driven: Query<'w, 's, (&'static DrivenBy, &'static Transform), Without<Player>>,
+}
+
+impl InTown<'_, '_> {
+    /// Sa voiture s'il conduit, la porte par où il est entré s'il est à l'intérieur, sinon lui.
+    pub fn pos(&self) -> Option<Vec2> {
+        if let Some(p) = self.inside.as_ref().and_then(|i| i.0) {
+            return Some(p.return_pos);
+        }
+        let (me, on_foot) = self.player.single().ok()?;
+        let car = self.driven.iter().find(|(d, _)| d.0 == me);
+        Some(car.map_or(on_foot, |(_, t)| t).translation.xz())
+    }
+
+    pub fn indoors(&self) -> bool {
+        self.inside.as_ref().is_some_and(|i| i.0.is_some())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Goal {
@@ -651,8 +691,8 @@ fn interact(
         return;
     }
     let site = doors.0[i];
-    if site.venue.is_some_and(|v| VENUES[v].stock == Stock::Paint) {
-        return; // la carrosserie se visite en voiture (voir `shop::bodyshop_open`)
+    if site.by_car() {
+        return;
     }
     let Some(def) = site.prop.map(|p| &PROPERTIES[p]) else {
         prompt.0 = Some(format!("E : entrer · {}", site.label));
@@ -890,7 +930,7 @@ mod tests {
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
     use super::*;
-    use crate::core::{DrivenBy, Model};
+    use crate::core::Model;
     use crate::player::rig::RigCache;
 
     #[test]

@@ -417,7 +417,7 @@ pub(crate) fn steer(
 }
 
 /// Peut-on faire disparaître ce qui est en `at` sans que le joueur le voie ?
-fn unseen(cam: &Transform, spatial: &SpatialQuery, at: Vec3) -> bool {
+pub(super) fn unseen(cam: &Transform, spatial: &SpatialQuery, at: Vec3) -> bool {
     let to = xz(at - cam.translation);
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     view.angle_to(to).abs() > 1.05 || !line_clear(spatial, cam.translation, at)

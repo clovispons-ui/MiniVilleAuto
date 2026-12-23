@@ -28,10 +28,38 @@ pub fn flee_duration(roll: f32) -> f32 {
     FLEE_DURATION_MIN + (FLEE_DURATION_MAX - FLEE_DURATION_MIN) * roll.clamp(0.0, 1.0)
 }
 
-/// Un piéton ne s'engage que lorsque les deux groupes de circulation sont rouges.
-pub fn should_wait_at_crossing(group0: SignalPhase, group1: SignalPhase) -> bool {
-    group0 != SignalPhase::Red || group1 != SignalPhase::Red
+/// Un passage piéton à feux : point sur l'axe de la rue, direction et demi-largeur de cette rue,
+/// nœud du graphe et groupe de feux des voitures qui arrivent dessus.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crossing {
+    pub at: Vec2,
+    pub dir: Vec2,
+    pub half: f32,
+    pub node: u32,
+    pub group: u8,
 }
+
+/// Portée d'un passage le long de la rue, et place où l'on attend sur le trottoir (m).
+const CROSSING_ALONG: f32 = 4.5;
+const CROSSING_KERB: f32 = 2.5;
+
+/// Un piéton en `pos` est-il au bord du passage `c`, sur le point de s'engager vers `target` ?
+/// Faux dès qu'il a posé le pied sur la chaussée : on ne s'arrête jamais au milieu.
+pub fn about_to_cross(c: &Crossing, pos: Vec2, target: Vec2) -> bool {
+    let (p, t) = (pos - c.at, target - c.at);
+    let (from, to) = (p.dot(c.dir.perp()), t.dot(c.dir.perp()));
+    p.dot(c.dir).abs() <= CROSSING_ALONG
+        && (c.half - 0.3..=c.half + CROSSING_KERB).contains(&from.abs())
+        && (from * to <= 0.0 || to.abs() < c.half - 0.6)
+}
+
+/// On traverse quand les voitures ont le rouge, et l'auront encore dans `CROSSING_SECS`.
+pub fn must_wait(now: SignalPhase, later: SignalPhase) -> bool {
+    now != SignalPhase::Red || later != SignalPhase::Red
+}
+
+/// Temps gardé pour finir de traverser (s).
+pub const CROSSING_SECS: f32 = 8.0;
 
 /// Décalage du trottoir par rapport à l'axe d'une route de largeur `width`.
 pub fn sidewalk_offset(width: f32) -> f32 {
@@ -241,16 +269,32 @@ mod tests {
     }
 
     #[test]
-    fn pedestrians_wait_for_both_traffic_groups_and_flee_for_a_few_seconds() {
-        assert!(should_wait_at_crossing(
-            SignalPhase::Green,
-            SignalPhase::Red
-        ));
-        assert!(should_wait_at_crossing(
-            SignalPhase::Red,
-            SignalPhase::Orange
-        ));
-        assert!(!should_wait_at_crossing(SignalPhase::Red, SignalPhase::Red));
+    fn pedestrians_wait_on_the_kerb_never_on_the_road() {
+        let c = Crossing {
+            at: v(100.0, 0.0),
+            dir: v(1.0, 0.0),
+            half: 4.0,
+            node: 0,
+            group: 0,
+        };
+        let far_side = v(100.0, -5.0);
+        assert!(about_to_cross(&c, v(100.0, 4.8), far_side));
+        assert!(about_to_cross(&c, v(101.0, 4.8), v(100.0, 0.0)), "îlot");
+        for y in [3.0, 0.5, -2.0, -4.8] {
+            assert!(!about_to_cross(&c, v(100.0, y), far_side), "engagé à {y}");
+        }
+        assert!(
+            !about_to_cross(&c, v(97.0, 4.8), v(130.0, 4.8)),
+            "il longe la rue"
+        );
+        assert!(!about_to_cross(&c, v(80.0, 4.8), v(80.0, -4.8)), "ailleurs");
+        assert!(must_wait(SignalPhase::Green, SignalPhase::Red));
+        assert!(must_wait(SignalPhase::Red, SignalPhase::Green), "trop tard");
+        assert!(!must_wait(SignalPhase::Red, SignalPhase::Red));
+    }
+
+    #[test]
+    fn panic_lasts_a_few_seconds() {
         assert_eq!(flee_duration(0.0), FLEE_DURATION_MIN);
         assert_eq!(flee_duration(1.0), FLEE_DURATION_MAX);
         assert_eq!(flee_duration(2.0), FLEE_DURATION_MAX);

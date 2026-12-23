@@ -23,9 +23,10 @@ use crate::combat::guns::{Equipped, Fire};
 use crate::core::{
     AppState, Damage, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet,
     MapData, Player, PlayerAction, PlayerBusted, PlayerMode, Pose, PulledOut, RoadGraph, Stolen,
-    Traffic, Vehicle,
+    Traffic, Vehicle, VehicleHealth,
 };
 use crate::input::{Action, Axes};
+use crate::interior::Doors;
 use crate::session::estate::Gear;
 use crate::traffic::CarJackRequest;
 use crate::vehicle::doors::DoorIntent;
@@ -53,6 +54,10 @@ pub(crate) const EXIT_MAX_SPEED: f32 = 3.0;
 /// Écart latéral du joueur au centre du véhicule à la sortie (demi-largeur 0,9 + rayon + marge).
 const EXIT_SIDE: f32 = 1.6;
 const ENTRY_WALK_SPEED: f32 = 3.4;
+/// Le joueur est à la portière à moins de cette distance (m), et demi-dimensions d'une voiture
+/// sans collider connu.
+const ARRIVED: f32 = 0.25;
+const FALLBACK_HALF: Vec3 = Vec3::new(0.9, 0.7, 2.25);
 // Caméra.
 const CAM_DIST_FOOT: f32 = 4.0;
 const CAM_DIST_CAR: f32 = 7.0;
@@ -63,6 +68,17 @@ const CAM_DIST_BRAKE: f32 = 0.5;
 #[derive(Resource, Default)]
 struct VehicleTransition {
     active: Option<ActiveTransition>,
+}
+
+/// Une nouvelle partie commence sans montée en cours ni allure gardée de la précédente.
+fn forget_last_session(
+    mut transition: ResMut<VehicleTransition>,
+    mut intent: ResMut<GaitIntent>,
+    mut shake: ResMut<feel::CameraShake>,
+) {
+    *transition = VehicleTransition::default();
+    *intent = GaitIntent::default();
+    *shake = feel::CameraShake::default();
 }
 
 #[derive(Clone, Copy)]
@@ -257,7 +273,7 @@ impl Plugin for PlayerPlugin {
             .add_systems(Update, title_camera)
             .add_systems(
                 OnEnter(AppState::Playing),
-                (spawn_player, capture_cursor).chain(),
+                (forget_last_session, spawn_player, capture_cursor).chain(),
             )
             .add_systems(
                 Update,
@@ -610,8 +626,12 @@ fn walk(
     intent: Res<GaitIntent>,
     cam: Res<OrbitCamera>,
     action: Res<PlayerAction>,
+    transition: Res<VehicleTransition>,
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
+    if transition.active.is_some() {
+        return; // `advance_vehicle_transition` le mène à la portière
+    }
     if action.pose.incapacitated() {
         player.0 = Vec3::ZERO; // à terre ou menotté : on ne bouge plus
         return;
@@ -642,8 +662,10 @@ fn driver_door_point(car: &Transform, seat: Option<&DriverSeat>, dist: f32) -> V
 fn request_enter(
     keys: Res<ButtonInput<Action>>,
     player: Single<(Entity, &Transform), With<Player>>,
-    cars: Query<(Entity, &Transform, &LinearVelocity, Has<Traffic>), With<Vehicle>>,
+    cars: Query<Enterable, With<Vehicle>>,
     seats: Query<&DriverSeat>,
+    bodies: Query<&Collider>,
+    doors: Option<Res<Doors>>,
     action: Res<PlayerAction>,
     mut transition: ResMut<VehicleTransition>,
     mut carjack: MessageWriter<CarJackRequest>,
@@ -658,12 +680,23 @@ fn request_enter(
     let Some(vehicle) = nearest_enterable(player.1.translation, cars.iter()) else {
         return;
     };
-    let Ok((_, car_transform, _, is_traffic)) = cars.get(vehicle) else {
+    let Ok((_, car_transform, _, is_traffic, _)) = cars.get(vehicle) else {
         return;
     };
+    // Une porte plus proche que la voiture garde la touche E.
+    let me = player.1.translation.xz();
+    let car_dist = car_transform.translation.xz().distance(me);
+    if doors.is_some_and(|d| d.closer_than(me, car_dist)) {
+        return;
+    }
     // côté +1 = gauche, celui du conducteur (voir `vehicle::body::loft::Door`)
     let side = 1.0;
-    let approach = driver_door_point(car_transform, seats.get(vehicle).ok(), EXIT_SIDE - 0.3);
+    let half = half_size(bodies.get(vehicle).ok());
+    let approach = driver_door_point(
+        car_transform,
+        seats.get(vehicle).ok(),
+        half.x + RADIUS + 0.06,
+    );
     transition.active = Some(ActiveTransition {
         vehicle,
         kind: TransitionKind::Enter,
@@ -685,16 +718,35 @@ fn request_enter(
     }
 }
 
-/// La voiture la plus proche où le joueur peut monter (à moins de `ENTER_RANGE`). Une voiture du
-/// trafic ne se vole qu'à l'arrêt (car-jacking, P34). Sert aussi à allumer « Monter » sur le
-/// téléphone.
+/// Ce qu'on lit d'une voiture pour savoir si le joueur peut y monter : entité, position, vitesse,
+/// voiture du trafic ?, santé.
+pub(crate) type Enterable = (
+    Entity,
+    &'static Transform,
+    &'static LinearVelocity,
+    Has<Traffic>,
+    Option<&'static VehicleHealth>,
+);
+
+/// La voiture la plus proche où le joueur peut monter (à moins de `ENTER_RANGE`) : pas une épave,
+/// et une voiture du trafic ne se vole qu'à l'arrêt (car-jacking, P34). Sert aussi à allumer
+/// « Monter » sur le téléphone.
 pub(crate) fn nearest_enterable<'a>(
     player: Vec3,
-    cars: impl Iterator<Item = (Entity, &'a Transform, &'a LinearVelocity, bool)>,
+    cars: impl Iterator<
+        Item = (
+            Entity,
+            &'a Transform,
+            &'a LinearVelocity,
+            bool,
+            Option<&'a VehicleHealth>,
+        ),
+    >,
 ) -> Option<Entity> {
     let flat = |p: Vec3| p.with_y(0.0);
-    cars.filter(|(_, _, v, traffic)| !traffic || v.length() < crate::traffic::JACK_MAX_SPEED)
-        .map(|(e, t, _, _)| (e, flat(t.translation).distance(flat(player))))
+    cars.filter(|(_, _, v, traffic, _)| !traffic || v.length() < crate::traffic::JACK_MAX_SPEED)
+        .filter(|(.., hp)| hp.is_none_or(|h| h.hp > 0.0))
+        .map(|(e, t, ..)| (e, flat(t.translation).distance(flat(player))))
         .filter(|(_, d)| *d <= ENTER_RANGE)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(e, _)| e)
@@ -704,7 +756,16 @@ pub(crate) fn nearest_enterable<'a>(
 fn request_exit(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
-    cars: Query<(Entity, &DrivenBy, &Transform, &LinearVelocity), Without<Player>>,
+    cars: Query<
+        (
+            Entity,
+            &DrivenBy,
+            &Transform,
+            &LinearVelocity,
+            Option<&Collider>,
+        ),
+        Without<Player>,
+    >,
     seats: Query<&DriverSeat>,
     player: Single<(Entity, &Transform), With<Player>>,
     spatial: SpatialQuery,
@@ -720,7 +781,7 @@ fn request_exit(
     {
         return;
     }
-    let Some((car, _, tf, vel)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) else {
+    let Some((car, _, tf, vel, body)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) else {
         return;
     };
     if !forced && vel.length() >= EXIT_MAX_SPEED {
@@ -733,7 +794,8 @@ fn request_exit(
             .with_excluded_entities([car]);
     // portière conducteur (gauche) d'abord ; à droite seulement si un mur bloque la gauche
     let seat = seats.get(car).ok();
-    for (dist, side) in [(EXIT_SIDE, 1.0), (-EXIT_SIDE, -1.0)] {
+    let reach = EXIT_SIDE.max(half_size(body).x + RADIUS + 0.2);
+    for (dist, side) in [(reach, 1.0), (-reach, -1.0)] {
         let pos = driver_door_point(tf, seat, dist).with_y(HEIGHT / 2.0);
         if spatial
             .shape_intersections(&capsule, pos, Quat::IDENTITY, &filter)
@@ -756,6 +818,31 @@ fn request_exit(
         }
     }
     info!("Sortie refusée : pas de place libre à gauche ni à droite");
+}
+
+/// Demi-dimensions d'une voiture, lues sur son collider.
+fn half_size(body: Option<&Collider>) -> Vec3 {
+    body.map_or(FALLBACK_HALF, |b| {
+        b.aabb(Vec3::ZERO, Quat::IDENTITY, 0.0).size() / 2.0
+    })
+}
+
+/// Prochain point à rejoindre pour aller de `from` à `to` sans traverser la voiture, dans son
+/// repère (x : droite, y : arrière ; `half` : demi-dimensions, rayon du corps compris). S'il faut
+/// en faire le tour, on passe par le coin de l'extrémité la plus proche.
+fn around_car(from: Vec2, to: Vec2, half: Vec2) -> Vec2 {
+    let side = to.x.signum();
+    if from.x * side >= half.x - 0.05 {
+        return to; // déjà du bon côté
+    }
+    let end = if from.y >= 0.0 { 1.0 } else { -1.0 };
+    let corner = half + Vec2::splat(0.12);
+    if from.y.abs() < half.y {
+        // De l'autre côté : d'abord longer la voiture jusqu'au bout.
+        Vec2::new(from.x.signum() * corner.x.max(from.x.abs()), end * corner.y)
+    } else {
+        Vec2::new(side * corner.x, end * corner.y)
+    }
 }
 
 /// `world` exprimé dans le repère de la voiture `car` (à l'échelle 1).
@@ -783,7 +870,7 @@ fn advance_vehicle_transition(
         (Entity, &mut PlayerModel, &GlobalTransform, &Transform),
         (Without<Player>, Without<Vehicle>),
     >,
-    cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
+    cars: Query<(&Transform, Option<&Collider>), (With<Vehicle>, Without<Player>)>,
     seats: Query<&DriverSeat>,
     mut doors: Query<&mut DoorIntent>,
     mut enter: MessageWriter<EnterVehicleRequest>,
@@ -794,8 +881,10 @@ fn advance_vehicle_transition(
     };
     // Tué, sonné ou menotté pendant la montée (ou tué pendant la descente) : la séquence s'arrête
     // là, `rejoin_body` ramène le modèle sur le corps.
+    // Même chose si la voiture a disparu entre-temps.
     let entering = matches!(active.kind, TransitionKind::Enter);
-    if action.pose == Pose::Down || (entering && action.pose.incapacitated()) {
+    let car = cars.get(active.vehicle).ok();
+    if car.is_none() || action.pose == Pose::Down || (entering && action.pose.incapacitated()) {
         if let Ok(mut door) = doors.get_mut(active.vehicle) {
             door.open = false;
             door.busy = false;
@@ -806,13 +895,31 @@ fn advance_vehicle_transition(
     let previous = active.timeline.phase();
     let shorten = active.skip_armed && keys.just_pressed(Action::Interact);
     active.skip_armed = true;
-    let finished = active.timeline.advance(time.delta_secs(), shorten);
+    // Il marche jusqu'à la portière, en contournant la voiture s'il est du mauvais côté.
+    let mut walk_to = Vec3::ZERO;
+    if let (true, EntryPhase::Approach, Some((car, body))) = (entering, previous, car) {
+        let half = half_size(body);
+        let flat = |world: Vec3| (car.rotation.inverse() * (world - car.translation)).xz();
+        let next = around_car(
+            flat(player.1.translation),
+            flat(active.approach),
+            half.xz() + Vec2::splat(RADIUS),
+        );
+        walk_to = (car.rotation * Vec3::new(next.x, 0.0, next.y) + car.translation
+            - player.1.translation)
+            .with_y(0.0);
+    }
+    let arrived = !entering || {
+        let left = active.approach - player.1.translation;
+        left.with_y(0.0).length() < ARRIVED
+    };
+    let finished = active.timeline.advance(time.delta_secs(), shorten, arrived);
     let phase = active.timeline.phase();
 
-    if matches!(active.kind, TransitionKind::Enter) && phase == EntryPhase::Approach {
-        let delta = active.approach - player.1.translation;
+    if entering && phase == EntryPhase::Approach {
         if let Some(velocity) = player.2.as_deref_mut() {
-            velocity.0 = delta.with_y(0.0).normalize_or_zero() * ENTRY_WALK_SPEED;
+            // Ralentit sur la fin au lieu d'osciller autour du but.
+            velocity.0 = (walk_to * 8.0).clamp_length_max(ENTRY_WALK_SPEED);
         }
     } else if let Some(velocity) = player.2.as_deref_mut() {
         velocity.0 = Vec3::ZERO;
@@ -826,8 +933,8 @@ fn advance_vehicle_transition(
     if phase != previous {
         match (active.kind, phase) {
             (TransitionKind::Enter, EntryPhase::Sit) => {
-                if let (Ok((model, mut state, global, _)), Ok(car)) =
-                    (models.single_mut(), cars.get(active.vehicle))
+                if let (Ok((model, mut state, global, _)), Some((car, _))) =
+                    (models.single_mut(), car)
                 {
                     let from = local_to(car, &global.compute_transform());
                     state.slide = Some(Slide {
@@ -842,8 +949,7 @@ fn advance_vehicle_transition(
                 }
             }
             (TransitionKind::Exit, EntryPhase::Sit) => {
-                if let (Ok((_, mut state, _, seated)), Ok(car)) =
-                    (models.single_mut(), cars.get(active.vehicle))
+                if let (Ok((_, mut state, _, seated)), Some((car, _))) = (models.single_mut(), car)
                 {
                     // Debout à côté de la voiture, tourné comme elle.
                     let forward = car.forward();
@@ -883,6 +989,37 @@ fn advance_vehicle_transition(
             }
         }
         transition.active = None;
+    }
+}
+
+/// Fait descendre le joueur sans séquence, à `pos` : voiture livrée, rangée au garage, arrestation,
+/// mort au volant. À appeler AVANT de supprimer la voiture : le modèle du joueur en est l'enfant
+/// et disparaîtrait avec elle.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct StepOut<'w, 's> {
+    pub player:
+        Single<'w, 's, (Entity, &'static mut Transform, &'static mut Position), With<Player>>,
+    model: Query<'w, 's, (Entity, &'static mut PlayerModel)>,
+    mode: ResMut<'w, NextState<PlayerMode>>,
+}
+
+impl StepOut<'_, '_> {
+    pub fn to(&mut self, commands: &mut Commands, pos: Vec3) {
+        // Corps désactivé au volant : on écrit aussi la Position avian (voir `on_exit_request`).
+        self.player.1.translation = pos;
+        self.player.2.0 = pos;
+        let player = self.player.0;
+        for (model, mut state) in &mut self.model {
+            state.slide = None;
+            commands
+                .entity(model)
+                .insert((ChildOf(player), model_transform(state.yaw)));
+        }
+        commands
+            .entity(player)
+            .remove::<RigidBodyDisabled>()
+            .insert((Visibility::Inherited, LinearVelocity::ZERO));
+        self.mode.set(PlayerMode::OnFoot);
     }
 }
 
@@ -939,22 +1076,11 @@ fn on_busted(
     map: Res<MapData>,
     graph: Res<RoadGraph>,
     cars: Query<(Entity, Option<&DrivenBy>, Has<Stolen>)>,
-    mut player: Single<(Entity, &mut Transform, &mut Position), With<Player>>,
-    mut model: Single<(Entity, &mut PlayerModel)>,
+    mut step_out: StepOut,
     mut cam: ResMut<OrbitCamera>,
-    mut next: ResMut<NextState<PlayerMode>>,
 ) {
     if busted.read().count() == 0 {
         return;
-    }
-    model.1.slide = None;
-    commands
-        .entity(model.0)
-        .insert((ChildOf(player.0), model_transform(model.1.yaw)));
-    for (car, driver, stolen) in &cars {
-        if stolen || driver.is_some_and(|d| d.0 == player.0) {
-            commands.entity(car).despawn();
-        }
     }
     let station = Vec2::from(map.police_station);
     let at = graph
@@ -962,14 +1088,13 @@ fn on_busted(
         .and_then(|n| graph.nodes.get(n as usize))
         .map_or(station, |&p| Vec2::from(p));
     let pos = Vec3::new(at.x, HEIGHT / 2.0, at.y);
-    // Corps désactivé s'il conduisait : on écrit aussi la Position avian (voir `on_exit_request`).
-    player.1.translation = pos;
-    player.2.0 = pos;
-    commands
-        .entity(player.0)
-        .remove::<RigidBodyDisabled>()
-        .insert((Visibility::Inherited, LinearVelocity::ZERO));
-    next.set(PlayerMode::OnFoot);
+    step_out.to(&mut commands, pos);
+    let player = step_out.player.0;
+    for (car, driver, stolen) in &cars {
+        if stolen || driver.is_some_and(|d| d.0 == player) {
+            commands.entity(car).despawn();
+        }
+    }
     let look = (station - at).normalize_or(Vec2::NEG_Y);
     cam.yaw = (-look.x).atan2(-look.y);
     cam.dist = CAM_DIST_FOOT;
@@ -1091,6 +1216,28 @@ fn orbit_camera(
             )
         }
     };
+    // Contre un mur, l'épaule tomberait derrière lui et la caméra verrait à travers : on la
+    // rapproche du joueur d'autant.
+    let filter = SpatialQueryFilter::from_mask(GameLayer::Building)
+        .with_excluded_entities(boundaries.iter());
+    let probe = Collider::sphere(CAM_PROBE_RADIUS);
+    let shoulder = match Dir3::new(shoulder) {
+        Ok(side) => {
+            let max = shoulder.length();
+            let free = spatial
+                .cast_shape(
+                    &probe,
+                    target_focus,
+                    Quat::IDENTITY,
+                    side,
+                    &ShapeCastConfig::from_max_distance(max),
+                    &filter,
+                )
+                .map_or(max, |hit| (hit.distance - 0.02).max(0.0));
+            side * free
+        }
+        Err(_) => shoulder,
+    };
     (orbit.focus, orbit.focus_velocity) = critically_damped_vec3(
         orbit.focus,
         orbit.focus_velocity,
@@ -1119,15 +1266,13 @@ fn orbit_camera(
     // Anti-murs : une petite sphère part du point visé vers la position voulue ; seuls les
     // bâtiments l'arrêtent (pas les murs invisibles des bords). Cinq rayons permettent de
     // chercher une sortie latérale jusqu'à ±0,8 rad sans faire tourner la caméra brutalement.
-    let filter = SpatialQueryFilter::from_mask(GameLayer::Building)
-        .with_excluded_entities(boundaries.iter());
     let focus = orbit.focus;
     let distance = orbit.dist;
     let clear_distance = |yaw: f32| {
         let direction = orbit_position(Vec3::ZERO, yaw, pitch, 1.0);
         spatial
             .cast_shape(
-                &Collider::sphere(CAM_PROBE_RADIUS),
+                &probe,
                 focus,
                 Quat::IDENTITY,
                 Dir3::new(direction).unwrap_or(Dir3::Z),
@@ -1186,9 +1331,96 @@ mod tests {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
         keys.release(Action::Interact);
         keys.clear();
-        for _ in 0..(3 * 64) {
+        for _ in 0..(5 * 64) {
             app.update();
         }
+    }
+
+    /// Le tour de la voiture passe par un bout, jamais au travers.
+    #[test]
+    fn walking_to_the_door_goes_around_the_car() {
+        let half = Vec2::new(1.25, 2.6);
+        let door = Vec2::new(-1.3, -0.3);
+        assert_eq!(around_car(Vec2::new(-2.0, 1.0), door, half), door);
+        for start in [
+            Vec2::new(2.0, 1.0),
+            Vec2::new(1.4, -1.5),
+            Vec2::new(0.2, 3.0),
+            Vec2::new(-0.5, -3.1),
+        ] {
+            let mut at = start;
+            for _ in 0..2000 {
+                let to = around_car(at, door, half);
+                at += (to - at).clamp_length_max(0.01);
+                assert!(
+                    at.x.abs() > half.x - 0.1 || at.y.abs() > half.y - 0.1,
+                    "dans la voiture en {at} depuis {start}"
+                );
+            }
+            assert!(at.distance(door) < 0.05, "arrivé en {at} depuis {start}");
+        }
+    }
+
+    #[test]
+    fn wrecks_and_moving_traffic_cannot_be_entered() {
+        let tf = Transform::from_xyz(1.0, 0.7, 0.0);
+        let (still, fast) = (LinearVelocity::ZERO, LinearVelocity(Vec3::X * 9.0));
+        let (ok, wreck) = (VehicleHealth { hp: 40.0 }, VehicleHealth { hp: 0.0 });
+        let e = Entity::PLACEHOLDER;
+        let near = |v, traffic, hp| {
+            nearest_enterable(Vec3::ZERO, [(e, &tf, v, traffic, hp)].into_iter()).is_some()
+        };
+        assert!(near(&still, true, Some(&ok)));
+        assert!(near(&still, false, None));
+        assert!(!near(&fast, true, Some(&ok)), "elle roule");
+        assert!(!near(&still, false, Some(&wreck)), "épave");
+    }
+
+    /// Une voiture conduite qu'on supprime (livrée, rangée) ne doit pas emporter le modèle du
+    /// joueur, qui est assis dedans.
+    #[test]
+    fn stepping_out_saves_the_model_from_a_removed_car() {
+        fn sell(mut commands: Commands, mut out: StepOut, car: Single<Entity, With<Vehicle>>) {
+            out.to(&mut commands, Vec3::new(3.0, 0.9, 1.0));
+            commands.entity(*car).despawn();
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<PlayerMode>()
+            .add_systems(Update, sell.run_if(run_once));
+        let player = app
+            .world_mut()
+            .spawn((
+                Player,
+                Transform::default(),
+                Position::default(),
+                RigidBodyDisabled,
+                Visibility::Hidden,
+            ))
+            .id();
+        let car = app
+            .world_mut()
+            .spawn((
+                Vehicle {
+                    kind: crate::core::VehicleKind::Sedan,
+                    value: 1,
+                },
+                DrivenBy(player),
+            ))
+            .id();
+        let model = app
+            .world_mut()
+            .spawn((PlayerModel::default(), Transform::default(), ChildOf(car)))
+            .id();
+        app.update();
+        assert!(app.world().get_entity(car).is_err());
+        assert_eq!(
+            app.world().get::<ChildOf>(model).map(ChildOf::parent),
+            Some(player)
+        );
+        let body = app.world().entity(player);
+        assert!(!body.contains::<RigidBodyDisabled>());
+        assert_eq!(body.get::<Position>().map(|p| p.x), Some(3.0));
     }
 
     /// À pied près d'une voiture : E monte ; en voiture, E refuse si les deux côtés sont murés,

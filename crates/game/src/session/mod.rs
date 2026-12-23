@@ -19,6 +19,7 @@ use crate::core::{
     PlayerMode, SessionScore, Stolen, TimeOfDay, Vehicle, WantedLevel,
 };
 use crate::interior::Inside;
+use crate::player::StepOut;
 use crate::police::Arrest;
 use estate::{Estate, Gear};
 use logic::{GARAGE_RADIUS, Order, after_fine, escaped, in_garage, payout, pick_order};
@@ -195,14 +196,13 @@ fn deliver(
         (Entity, &Vehicle, &DrivenBy, &Transform, &LinearVelocity),
         (With<Stolen>, Without<Player>),
     >,
-    mut player: Single<(Entity, &mut Transform, &mut Position), With<Player>>,
-    mut mode: ResMut<NextState<PlayerMode>>,
+    mut step_out: StepOut,
     mut delivered: MessageWriter<CarDelivered>,
     mut refused: MessageWriter<DeliveryRefused>,
 ) {
     let garage = Vec2::from(map.garage);
     let Some((car, vehicle, _, tf, _)) = cars.iter().find(|(_, _, d, tf, v)| {
-        d.0 == player.0 && in_garage(tf.translation.xz(), garage, v.length())
+        d.0 == step_out.player.0 && in_garage(tf.translation.xz(), garage, v.length())
     }) else {
         tracker.refused = false;
         return;
@@ -214,15 +214,9 @@ fn deliver(
         tracker.refused = true;
         return;
     }
-    let pos = tf.translation.with_y(player.1.translation.y);
+    let pos = tf.translation.with_y(step_out.player.1.translation.y);
+    step_out.to(&mut commands, pos);
     commands.entity(car).despawn();
-    player.1.translation = pos;
-    player.2.0 = pos;
-    commands
-        .entity(player.0)
-        .remove::<RigidBodyDisabled>()
-        .insert((Visibility::Inherited, LinearVelocity::ZERO));
-    mode.set(PlayerMode::OnFoot);
     let (total, bonus) = payout(vehicle.value, order.0, vehicle.kind);
     money.0 = money.0.saturating_add(total).min(save::MAX_MONEY);
     score.deliveries += 1;

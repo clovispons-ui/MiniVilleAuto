@@ -20,7 +20,7 @@ use crate::combat::rules::WEAPONS;
 use crate::combat::{LifeCinematic, rules::LifeOutcome};
 use crate::core::{
     AppState, Damage, DrivenBy, Health, Pause, Player, PlayerAction, PlayerMode, Pose, Traffic,
-    Vehicle, VehicleCrash, WantedLevel,
+    Vehicle, VehicleCrash, VehicleHealth, WantedLevel,
 };
 use crate::session::estate::Gear;
 
@@ -249,13 +249,14 @@ pub fn link_notices(mut remote: ResMut<Remote>, mut notices: MessageWriter<Notic
     }
 }
 
-/// Une voiture : entité, position, vitesse, conducteur, voiture du trafic ?
+/// Une voiture : entité, position, vitesse, conducteur, voiture du trafic ?, santé.
 type CarRow = (
     Entity,
     &'static Transform,
     &'static LinearVelocity,
     Option<&'static DrivenBy>,
     Has<Traffic>,
+    Option<&'static VehicleHealth>,
 );
 
 /// Ce qui est lu pour fabriquer l'état envoyé.
@@ -313,7 +314,7 @@ impl Snapshot<'_, '_> {
                 .map(|i| self.gear.ammo[i].saturating_sub(self.gear.loaded[i]));
             let near = crate::player::nearest_enterable(
                 at.translation,
-                self.cars.iter().map(|c| (c.0, c.1, c.2, c.4)),
+                self.cars.iter().map(|c| (c.0, c.1, c.2, c.4, c.5)),
             );
             s.enter = Some(near.is_some());
         }

@@ -1310,6 +1310,7 @@ fn spawn_fx(
             .looking_to(dir, Vec3::Y)
             .with_scale(scale),
         bevy::light::NotShadowCaster,
+        DespawnOnExit(AppState::Playing),
     ));
 }
 

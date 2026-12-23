@@ -296,6 +296,7 @@ pub(crate) fn light(
             ..default()
         },
         Transform::from_translation(at),
+        DespawnOnExit(crate::core::AppState::Playing),
     ));
 }
 

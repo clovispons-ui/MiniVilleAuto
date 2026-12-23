@@ -12,10 +12,12 @@ use bevy::prelude::*;
 use mapgen::types::RoadGraph as Graph;
 
 use crate::core::{
-    AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Parked,
-    Player, Police, RoadGraph, Stolen, Traffic, TrafficLights, Vehicle, VehicleInput, WantedLevel,
+    AppState, CrimeCommitted, CrimeKind, GameLayer, GameRng, GameSet, Health, MapData, Model,
+    Parked, Police, RoadGraph, Stolen, Traffic, TrafficLights, Vehicle, VehicleInput, WantedLevel,
 };
+use crate::interior::InTown;
 use crate::police::ai::{Stuck, aim_point, steer_throttle, unstick};
+use crate::vehicle::catalog::SPECS;
 use crate::vehicle::civilian;
 use rules::{
     JUNCTION_SPEED, LaneRule, STOP_BEFORE_NODE, TWO_WAY_CLEAR, WallGrid, arm_group, arms,
@@ -57,6 +59,15 @@ const JUNCTION_APPROACH: f32 = 28.0;
 const LOOK_AHEAD: f32 = 24.0;
 /// Une voiture qui n'avance plus depuis ce temps (s) disparaît : pas de bouchon permanent.
 const BLOCKED_DESPAWN: f32 = 30.0;
+/// ... si on ne la voit pas, ou si elle est plus loin que ça (m).
+const BLOCKED_FAR: f32 = 120.0;
+/// Couloir devant la voiture où une personne la fait freiner : portée et demi-largeur (m), et
+/// distance (m) entre le centre de la voiture et son pare-chocs.
+const PERSON_AHEAD: f32 = 14.0;
+const PERSON_SIDE: f32 = 1.15;
+const HALF_CAR: f32 = 2.2;
+/// Distance (m) laissée entre le pare-chocs et la personne.
+const PERSON_GAP: f32 = 1.6;
 /// Vitesse (m/s) en dessous de laquelle une voiture civile peut être volée.
 pub const JACK_MAX_SPEED: f32 = 2.5;
 
@@ -254,26 +265,6 @@ fn build_net(mut commands: Commands, graph: Res<RoadGraph>, map: Res<MapData>) {
 
 // --- Systèmes -------------------------------------------------------------------------------
 
-type PlayerQuery<'w, 's> = Query<'w, 's, (Entity, &'static Transform), With<Player>>;
-
-/// Position du joueur (celle de sa voiture quand il conduit) et direction de sa caméra.
-fn viewer(
-    player: &PlayerQuery,
-    cars: &Query<(&DrivenBy, &Transform), Without<Player>>,
-    cam: &Query<&Transform, With<Camera3d>>,
-) -> Option<(Vec2, Vec2)> {
-    let (me, on_foot) = player.single().ok()?;
-    let tf = cars
-        .iter()
-        .find(|(d, _)| d.0 == me)
-        .map_or(on_foot, |(_, t)| t);
-    let f = cam.single().map_or(Vec3::NEG_Z, |c| *c.forward());
-    Some((
-        Vec2::new(tf.translation.x, tf.translation.z),
-        Vec2::new(f.x, f.z).normalize_or(Vec2::NEG_Y),
-    ))
-}
-
 /// Fait apparaître des voitures dans l'anneau (hors de vue) et retire celles qui s'éloignent
 /// ou qui ne bougent plus depuis trop longtemps.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
@@ -286,8 +277,7 @@ fn manage_traffic(
     map: Res<MapData>,
     fleet: Res<crate::vehicle::fleet::Fleet>,
     mut rng: ResMut<GameRng>,
-    player: PlayerQuery,
-    driven: Query<(&DrivenBy, &Transform), Without<Player>>,
+    town: InTown,
     cam: Query<&Transform, With<Camera3d>>,
     traffic: Query<(Entity, &Transform, &TrafficAi), With<Traffic>>,
     vehicles: Query<&Transform, With<Vehicle>>,
@@ -296,9 +286,12 @@ fn manage_traffic(
     if !timer.0.tick(time.delta()).just_finished() {
         return;
     }
-    let Some((me, view)) = viewer(&player, &driven, &cam) else {
+    let Some(me) = town.pos() else {
         return;
     };
+    let view = cam
+        .single()
+        .map_or(Vec2::NEG_Y, |c| c.forward().xz().normalize_or(Vec2::NEG_Y));
     let mut count = 0;
     let (mut slow, mut blocked) = (0, 0);
     for (e, tf, ai) in &traffic {
@@ -320,8 +313,11 @@ fn manage_traffic(
         }
         slow += usize::from(ai.stuck.blocked > 25.0);
         let to = Vec2::new(tf.translation.x, tf.translation.z) - me;
-        let far = to.length() > DESPAWN_DIST && view.angle_to(to).abs() > DESPAWN_VIEW_ANGLE;
-        if far || ai.stuck.blocked > BLOCKED_DESPAWN {
+        // Hors de vue seulement : une voiture bloquée ne s'efface pas sous les yeux du joueur.
+        let behind = town.indoors() || view.angle_to(to).abs() > DESPAWN_VIEW_ANGLE;
+        let far = to.length() > DESPAWN_DIST;
+        let stuck = ai.stuck.blocked > BLOCKED_DESPAWN;
+        if (behind && (far || stuck)) || (stuck && to.length() > BLOCKED_FAR) {
             commands.entity(e).despawn();
         } else {
             count += 1;
@@ -336,7 +332,9 @@ fn manage_traffic(
         let edge = net.spawnable
             [(rng.next_f32() * net.spawnable.len() as f32) as usize % net.spawnable.len()];
         let e = &graph.edges[edge];
-        let forward = e.oneway || rng.next_f32() < 0.5;
+        // Une rue trop étroite pour deux voies n'a qu'un sens permis (`lane_rule`).
+        let coin = rng.next_f32() < 0.5;
+        let forward = net.lanes[edge].only.unwrap_or(e.oneway || coin);
         let first = leg(&graph, &net.lanes, edge, forward);
         let total: f32 = first.path.windows(2).map(|w| w[0].distance(w[1])).sum();
         let Some((pos, dir)) = point_along(&first.path, rng.next_f32() * total) else {
@@ -371,6 +369,7 @@ fn manage_traffic(
                 honk: HONK_EVERY,
                 pull_over: None,
             },
+            CollisionEventsEnabled, // pour les feux de détresse après un choc
         ));
         return; // une voiture par décision : l'anneau se remplit en quelques secondes
     }
@@ -381,7 +380,8 @@ fn update_warning_lights(
     time: Res<Time>,
     mut hits: MessageReader<CollisionStart>,
     assets: Res<WarningAssets>,
-    mut cars: Query<(Entity, Option<&mut WarningState>), With<Traffic>>,
+    fleet: Res<crate::vehicle::fleet::Fleet>,
+    mut cars: Query<(Entity, &Model, Option<&mut WarningState>), With<Traffic>>,
     lamps: Query<(Entity, &WarningLamp)>,
     mut visibility: Query<&mut Visibility, With<WarningLamp>>,
 ) {
@@ -397,7 +397,7 @@ fn update_warning_lights(
         .flatten()
         .find(|candidate| cars.get_mut(*candidate).is_ok());
         let Some(car) = car else { continue };
-        let Ok((_, warning)) = cars.get_mut(car) else {
+        let Ok((_, model, warning)) = cars.get_mut(car) else {
             continue;
         };
         if let Some(mut warning) = warning {
@@ -410,13 +410,16 @@ fn update_warning_lights(
         commands.entity(car).insert(WarningState {
             remaining: WARNING_DURATION,
         });
-        for x in [-0.62, 0.62] {
-            for z in [-1.85, 1.85] {
+        // Aux quatre coins, à hauteur des phares, au ras de la carrosserie.
+        let size = fleet.size(SPECS[model.spec].body());
+        let (x, z) = (size.x * 0.36, size.z / 2.0 + 0.02);
+        for x in [-x, x] {
+            for z in [-z, z] {
                 commands.spawn((
                     WarningLamp(car),
                     Mesh3d(assets.mesh.clone()),
                     MeshMaterial3d(assets.material.clone()),
-                    Transform::from_xyz(x, 1.15, z),
+                    Transform::from_xyz(x, -0.05 * size.y, z),
                     Visibility::Hidden,
                     ChildOf(car),
                 ));
@@ -425,7 +428,7 @@ fn update_warning_lights(
     }
 
     let dt = time.delta_secs();
-    for (car, warning) in &mut cars {
+    for (car, _, warning) in &mut cars {
         let Some(mut warning) = warning else { continue };
         warning.remaining -= dt;
         if warning.remaining <= 0.0 {
@@ -437,7 +440,7 @@ fn update_warning_lights(
     for (lamp_entity, lamp) in &lamps {
         let active = cars
             .get_mut(lamp.0)
-            .is_ok_and(|(_, warning)| warning.is_some_and(|warning| warning.remaining > 0.0));
+            .is_ok_and(|(.., warning)| warning.is_some_and(|warning| warning.remaining > 0.0));
         if active {
             if let Ok(mut visible) = visibility.get_mut(lamp_entity) {
                 visible.set_if_neq(if blink_on {
@@ -451,6 +454,13 @@ fn update_warning_lights(
         }
     }
 }
+
+/// Les personnes à pied : ni voiture, ni joueur au volant (son corps est désactivé).
+type Walking = (
+    Without<Vehicle>,
+    Without<Police>,
+    Without<RigidBodyDisabled>,
+);
 
 /// Conduite des voitures civiles : suit sa voie, ralentit selon les feux, les carrefours et la
 /// voiture de devant, puis écrit ses ordres dans `VehicleInput`.
@@ -466,6 +476,7 @@ fn drive_traffic(
     mut honks: MessageWriter<Honk>,
     police: Query<&Transform, With<Police>>,
     parked: Query<Entity, With<Parked>>,
+    walkers: Query<(&Transform, &Health), Walking>,
     mut cars: Query<
         (
             Entity,
@@ -480,6 +491,11 @@ fn drive_traffic(
     let dt = time.delta_secs();
     let ignored: Vec<Entity> = parked.iter().collect();
     let probe = Collider::cuboid(1.5, 0.7, 0.3);
+    let people: Vec<Vec2> = walkers
+        .iter()
+        .filter(|(_, h)| h.hp > 0.0)
+        .map(|(t, _)| t.translation.xz())
+        .collect();
     for (car, tf, lin, mut input, mut ai) in &mut cars {
         let pos = Vec2::new(tf.translation.x, tf.translation.z);
         let fwd3 = *tf.forward();
@@ -561,9 +577,17 @@ fn drive_traffic(
             }
             cap = cap.min(follow);
         }
+        // Les passants et les agents n'ont pas de collider : on les cherche dans le couloir.
+        if let Some(gap) = rules::person_ahead(pos, fwd, &people, PERSON_AHEAD, PERSON_SIDE) {
+            let stop = stop_speed(gap - HALF_CAR - PERSON_GAP);
+            if stop < cap {
+                why = "piéton";
+            }
+            cap = cap.min(stop);
+        }
         ai.why = why;
         ai.honk -= dt;
-        if why == "devant" && ai.stuck.blocked > HONK_AFTER && ai.honk <= 0.0 {
+        if matches!(why, "devant" | "piéton") && ai.stuck.blocked > HONK_AFTER && ai.honk <= 0.0 {
             honks.write(Honk(tf.translation));
             ai.honk = HONK_EVERY * (1.0 + rng.next_f32());
         }

@@ -17,8 +17,9 @@ use crate::combat::GunShot;
 use crate::combat::rules::{PED_HP, after_hit};
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
-    Player, PlayerAction, PlayerMode, RoadGraph, TrafficLights,
+    Player, PlayerAction, PlayerMode, Police, RoadGraph, TrafficLights, Vehicle,
 };
+use crate::interior::InTown;
 use crate::player::OrbitCamera;
 use crate::player::character::MODEL_FACING;
 use crate::player::logic::ease_angle;
@@ -99,8 +100,6 @@ const KNOCK_BACK: f32 = 0.6;
 /// Vivacité de la rotation du corps et des pas de côté (1/s).
 const TURN_RATE: f32 = 8.0;
 const SIDE_RATE: f32 = 2.5;
-/// Distance (m) au feu : on attend au bord du passage, pas au milieu.
-const CROSSING_REACH: f32 = 5.5;
 
 // --- Données --------------------------------------------------------------------------------
 
@@ -330,7 +329,7 @@ fn build_sidewalks(
         .crossings
         .iter()
         .filter(|c| map.traffic_signals.iter().any(|s| s.node == c.node))
-        .map(|c| (v2(c.pos), c.node))
+        .filter_map(|c| crossing(&graph, v2(c.pos), c.node))
         .collect();
     info!("piétons : {} tronçons de trottoir", strips.len());
     commands.insert_resource(WalkMap::new(strips, walls, signals));
@@ -531,6 +530,30 @@ fn spawn_carjack_drivers(
     }
 }
 
+/// Le passage à feux posé en `at` sur une des rues qui arrivent au nœud `node`.
+fn crossing(graph: &RoadGraph, at: Vec2, node: u32) -> Option<rules::Crossing> {
+    let (edge, a, b, _) = graph
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.a == node || e.b == node)
+        .flat_map(|(i, e)| {
+            e.points.windows(2).map(move |w| {
+                let (a, b) = (v2(w[0]), v2(w[1]));
+                let d = crate::traffic::rules::closest(a, b, at).distance(at);
+                (i, a, b, d)
+            })
+        })
+        .min_by(|x, y| x.3.total_cmp(&y.3))?;
+    Some(rules::Crossing {
+        at,
+        dir: (b - a).normalize_or(Vec2::X),
+        half: graph.edges[edge].width / 2.0,
+        node,
+        group: crate::traffic::rules::arm_group(graph, node, edge),
+    })
+}
+
 /// Fait apparaître des piétons hors de vue et retire ceux qui s'éloignent.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn manage_peds(
@@ -542,19 +565,23 @@ fn manage_peds(
     crowd: Option<Res<CrowdAssets>>,
     weather: Res<Weather>,
     mut rng: ResMut<GameRng>,
-    player: Query<&Transform, With<Player>>,
+    town: InTown,
     cam: Query<&Transform, With<Camera3d>>,
     mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
     models: Query<&Humanoid>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
 ) {
-    let (Some(walks), Some(crowd), Ok(me)) = (walks, crowd, player.single()) else {
+    let (Some(walks), Some(crowd), Some(me)) = (walks, crowd, town.pos()) else {
         return;
     };
-    let me = me.translation.xz();
     let (eye, view) = cam.single().map_or((me, Vec2::NEG_Y), |c| {
         (
-            c.translation.xz(),
+            // Dans un intérieur, la caméra est hors de la carte.
+            if town.indoors() {
+                me
+            } else {
+                c.translation.xz()
+            },
             c.forward().xz().normalize_or(Vec2::NEG_Y),
         )
     });
@@ -714,7 +741,13 @@ fn spawn_group(
 // --- Ce qui fait peur -----------------------------------------------------------------------
 
 /// Véhicules en mouvement : position, avant, vitesse vectorielle, et conduit par le joueur.
-type Movers<'w, 's> = Query<'w, 's, (&'static Transform, &'static LinearVelocity, Has<DrivenBy>)>;
+/// Seulement des voitures : le joueur à pied a aussi une vitesse, mais il ne renverse personne.
+type Movers<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Transform, &'static LinearVelocity, Has<DrivenBy>),
+    Or<(With<Vehicle>, With<Police>)>,
+>;
 
 /// Un piéton s'écarte du véhicule qui va lui passer dessus, et il est renversé s'il se fait
 /// toucher (crime si c'est le joueur qui conduit). La circulation normale le laisse indifférent.
@@ -946,17 +979,23 @@ fn follow_path(ped: &mut Ped, dist: f32) -> Vec2 {
     dir
 }
 
+/// Le joueur à pied : au volant, son corps est désactivé et reste là où il est monté.
+type OnFoot = (With<Player>, Without<Ped>, Without<RigidBodyDisabled>);
+
 /// Marche, pauses, esquive, fuite, vol plané et chute.
 fn move_peds(
     time: Res<Time>,
     walks: Option<Res<WalkMap>>,
     lights: Res<TrafficLights>,
     mut rng: ResMut<GameRng>,
-    player: Query<&Transform, (With<Player>, Without<Ped>)>,
+    player: Query<&Transform, OnFoot>,
     mut peds: Query<(Entity, &mut Transform, &mut Ped, &mut Health)>,
 ) {
     let Some(walks) = walks else { return };
     let dt = time.delta_secs();
+    let later = TrafficLights {
+        time: lights.time + rules::CROSSING_SECS,
+    };
     // Positions de tout le monde, pour s'éviter.
     let mut bodies: Vec<(Entity, Vec2)> = peds
         .iter()
@@ -980,12 +1019,11 @@ fn move_peds(
                     continue;
                 };
                 if threat.is_none() {
-                    let waiting = walks.signals.iter().any(|&(at, node)| {
-                        at.distance(pos) <= CROSSING_REACH
-                            && at.distance(target) <= CROSSING_REACH
-                            && rules::should_wait_at_crossing(
-                                lights.phase(node, 0),
-                                lights.phase(node, 1),
+                    let waiting = walks.signals.iter().any(|c| {
+                        rules::about_to_cross(c, pos, target)
+                            && rules::must_wait(
+                                lights.phase(c.node, c.group),
+                                later.phase(c.node, c.group),
                             )
                     });
                     if waiting {
@@ -1169,6 +1207,11 @@ mod tests {
         }
     }
 
+    const SOME_CAR: Vehicle = Vehicle {
+        kind: crate::core::VehicleKind::Sedan,
+        value: 1,
+    };
+
     fn visual() -> PedVisual {
         PedVisual {
             model: Entity::PLACEHOLDER,
@@ -1197,6 +1240,7 @@ mod tests {
                 Transform::from_xyz(car[0], 0.0, car[1])
                     .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
                 LinearVelocity(Vec3::new(speed, 0.0, 0.0)),
+                SOME_CAR,
             ))
             .id();
         if driven {
@@ -1247,6 +1291,19 @@ mod tests {
         assert!(matches!(state(&app, ped), State::Flying { .. }));
         assert_eq!(app.world().get::<Health>(ped).map(|h| h.hp), Some(0.0));
         assert_eq!(crimes(&mut app), 1);
+    }
+
+    /// Le joueur qui court a une vitesse, comme une voiture : il ne doit renverser personne.
+    #[test]
+    fn a_running_player_does_not_knock_pedestrians_over() {
+        let (mut app, ped) = world([200.0, 0.0], 0.0, false);
+        app.world_mut().spawn((
+            Player,
+            Transform::from_xyz(8.5, 0.9, 0.0),
+            LinearVelocity(Vec3::new(6.0, 0.0, 0.0)),
+        ));
+        app.update();
+        assert_eq!(state(&app, ped), State::Walk);
     }
 
     #[test]
@@ -1362,7 +1419,7 @@ mod tests {
         // Une voiture folle fait des allers-retours dans la rue.
         let car = app
             .world_mut()
-            .spawn((Transform::default(), LinearVelocity::ZERO))
+            .spawn((Transform::default(), LinearVelocity::ZERO, SOME_CAR))
             .id();
         let dt = 1.0 / 60.0;
         for frame in 0..3600 {

@@ -202,11 +202,17 @@ type DrivenCar = (
 );
 
 /// Ce que la police cherche, position et vitesse : la voiture conduite par le joueur, sinon le
-/// joueur à pied (caché dans sa voiture, son `Transform` reste figé là où il est monté).
+/// joueur à pied (caché dans sa voiture, son `Transform` reste figé là où il est monté). Entré
+/// dans un bâtiment, il est hors de la carte : la police se poste devant la porte.
 fn target_state(
     player: (Entity, &Transform, &LinearVelocity),
     cars: &Query<DrivenCar>,
+    inside: &Inside,
 ) -> (Vec3, Vec3) {
+    if let Some(room) = inside.0 {
+        let door = Vec3::new(room.return_pos.x, player.1.translation.y, room.return_pos.y);
+        return (door, Vec3::ZERO);
+    }
     cars.iter()
         .find(|(d, ..)| d.0 == player.0)
         .map_or((player.1.translation, player.2.0), |(_, t, v)| {
@@ -230,16 +236,12 @@ impl Situation<'_, '_> {
     }
 
     fn target(&self) -> Target {
-        let car = self.car();
-        let (pos, velocity) = car.map_or(
-            (self.player.1.translation, self.player.2.0),
-            |(_, tf, v)| (tf.translation, v.0),
-        );
+        let (pos, velocity) = target_state(*self.player, &self.driven, &self.inside);
         Target {
             entity: self.player.0,
             pos,
             velocity,
-            in_car: car.is_some(),
+            in_car: self.car().is_some(),
         }
     }
 
@@ -261,7 +263,11 @@ fn start_fresh(
     mut arrest: ResMut<Arrest>,
     mut custody: ResMut<custody::Custody>,
     mut zone: ResMut<SearchZone>,
+    mut decay: ResMut<WantedDecay>,
+    mut trail: ResMut<officers::Trail>,
 ) {
+    *decay = WantedDecay::default();
+    *trail = officers::Trail::default();
     *arrest = Arrest::default();
     *custody = custody::Custody::default();
     *zone = SearchZone::default();
@@ -392,6 +398,7 @@ fn update_wanted(
     time: Res<Time>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
+    inside: Res<Inside>,
     cops: Query<&Transform, Or<(With<Police>, With<officers::Officer>)>>,
     helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
@@ -406,12 +413,13 @@ fn update_wanted(
         *zone = SearchZone::default();
         return;
     }
-    let (target, _) = target_state(*player, &cars);
+    let (target, _) = target_state(*player, &cars, &inside);
     // L'hélicoptère voit à travers les bâtiments, mais pas loin.
-    let seen = cops.iter().any(|t| sees(&spatial, t.translation, target))
-        || helis
-            .iter()
-            .any(|t| xz(t.translation).distance(xz(target)) <= air::SIGHT);
+    let seen = inside.0.is_none()
+        && (cops.iter().any(|t| sees(&spatial, t.translation, target))
+            || helis
+                .iter()
+                .any(|t| xz(t.translation).distance(xz(target)) <= air::SIGHT));
     let before = wanted.stars;
     *wanted = rules::tick(*wanted, time.delta_secs(), seen, &mut decay.0);
     let last = *zone.last_seen.get_or_insert(xz(target));
@@ -467,6 +475,7 @@ fn spawn_police(
     mut rng: ResMut<GameRng>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
+    inside: Res<Inside>,
     cam: Single<&Transform, With<Camera3d>>,
     cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
     mut wait: Local<f32>,
@@ -482,7 +491,7 @@ fn spawn_police(
         return;
     }
     *wait = plan.car_every;
-    let target = xz(target_state(*player, &cars).0);
+    let target = xz(target_state(*player, &cars, &inside).0);
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let nodes: Vec<Vec2> = graph.nodes.iter().map(|&p| Vec2::from(p)).collect();
     let usable = |i: &usize| {
@@ -560,6 +569,7 @@ fn despawn_police(
     wanted: Res<WantedLevel>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
+    inside: Res<Inside>,
     cam: Single<&Transform, With<Camera3d>>,
     spatial: SpatialQuery,
     mut cops: Query<(
@@ -570,7 +580,7 @@ fn despawn_police(
         &mut VehicleInput,
     )>,
 ) {
-    let target = target_state(*player, &cars).0;
+    let target = target_state(*player, &cars, &inside).0;
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     for (cop, tf, hp, brain, mut input) in &mut cops {
         let useless = hp.hp <= 0.0 || brain.abandoned();
@@ -605,6 +615,7 @@ fn chase(
     spatial: SpatialQuery,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
+    inside: Res<Inside>,
     cam: Single<&Transform, With<Camera3d>>,
     mut cops: Query<(
         Entity,
@@ -620,7 +631,7 @@ fn chase(
     if wanted.stars == 0 {
         return;
     }
-    let (target3, vel) = target_state(*player, &cars);
+    let (target3, vel) = target_state(*player, &cars, &inside);
     let target = xz(target3);
     let driving = cars.iter().any(|(d, ..)| d.0 == player.0);
     // À pied ou arrêté au volant : on vient à lui sans l'écraser. Arrêté ou mort : on se fige.
@@ -870,6 +881,7 @@ fn spawn_test_police(
     mut commands: Commands,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
+    inside: Res<Inside>,
     cam: Single<&Transform, With<Camera3d>>,
     fleet: Res<Fleet>,
 ) {
@@ -879,7 +891,7 @@ fn spawn_test_police(
         return;
     }
     let fwd = cam.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
-    let pos = target_state(*player, &cars).0.with_y(SIZE.y / 2.0) + fwd * AHEAD;
+    let pos = target_state(*player, &cars, &inside).0.with_y(SIZE.y / 2.0) + fwd * AHEAD;
     let car = commands
         .spawn((
             Name::new("Police"),

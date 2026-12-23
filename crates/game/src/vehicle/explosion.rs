@@ -135,6 +135,7 @@ pub(super) fn explode_wrecks(
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(at + Vec3::Y).with_scale(Vec3::splat(0.5)),
             bevy::light::NotShadowCaster,
+            DespawnOnExit(crate::core::AppState::Playing),
         ));
         commands.spawn((
             AudioPlayer::new(assets.load("sounds/crash.ogg")),

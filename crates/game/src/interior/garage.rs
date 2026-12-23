@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use super::{Doors, Flash, Inside, Prompt};
 use crate::core::{DrivenBy, Model, Player, PlayerMode, Vehicle, WantedLevel};
 use crate::input::Action;
+use crate::player::StepOut;
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
 use crate::vehicle::catalog::SPECS;
@@ -29,7 +30,6 @@ pub(super) fn garage_keys(
     fleet: Res<crate::vehicle::fleet::Fleet>,
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
-    mut next_mode: ResMut<NextState<PlayerMode>>,
     doors: Res<Doors>,
     inside: Res<Inside>,
     wanted: Res<WantedLevel>,
@@ -37,7 +37,7 @@ pub(super) fn garage_keys(
     mut flash: ResMut<Flash>,
     mut save: MessageWriter<SaveNow>,
     mut prompt: ResMut<Prompt>,
-    mut player: Single<(Entity, &mut Transform, &mut Position), With<Player>>,
+    mut step_out: StepOut,
     driven: Query<(Entity, &DrivenBy, &Model, &Transform, &LinearVelocity), Without<Player>>,
     vehicles: Query<&Transform, (With<Vehicle>, Without<Player>)>,
 ) {
@@ -45,11 +45,11 @@ pub(super) fn garage_keys(
         return;
     }
     let go = keys.just_pressed(Action::Garage);
-    let car = driven.iter().find(|(_, d, ..)| d.0 == player.0);
+    let car = driven.iter().find(|(_, d, ..)| d.0 == step_out.player.0);
     let me = match (mode.get(), car) {
         (PlayerMode::Driving, Some((.., tf, _))) => tf.translation,
         (PlayerMode::Driving, None) => return,
-        (PlayerMode::OnFoot, _) => player.1.translation,
+        (PlayerMode::OnFoot, _) => step_out.player.1.translation,
     };
     let me = Vec2::new(me.x, me.z);
     // Planque achetée la plus proche, à portée.
@@ -82,15 +82,9 @@ pub(super) fn garage_keys(
             .get_or_insert_with(|| format!("G : ranger · {name}"));
         if go && estate.store(def.id, model.spec, model.paint) {
             // Même sortie de voiture que chez le receleur : le joueur reprend la place de la voiture.
-            let pos = tf.translation.with_y(player.1.translation.y);
+            let pos = tf.translation.with_y(step_out.player.1.translation.y);
+            step_out.to(&mut commands, pos);
             commands.entity(entity).despawn();
-            player.1.translation = pos;
-            player.2.0 = pos;
-            commands
-                .entity(player.0)
-                .remove::<RigidBodyDisabled>()
-                .insert((Visibility::Inherited, LinearVelocity::ZERO));
-            next_mode.set(PlayerMode::OnFoot);
             flash.say(format!("{name} rangée : {}", def.name));
             save.write(SaveNow);
         }

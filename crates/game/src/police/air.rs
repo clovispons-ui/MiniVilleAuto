@@ -156,6 +156,7 @@ fn fly(
     mut rng: ResMut<GameRng>,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     driven: Query<DrivenCar>,
+    inside: Res<crate::interior::Inside>,
     mut helis: Query<
         (Entity, &mut Transform, &mut Helicopter),
         (Without<Player>, Without<DrivenBy>),
@@ -172,7 +173,7 @@ fn fly(
 ) {
     let Some(assets) = assets else { return };
     let want = response(wanted.stars).helicopter;
-    let (target3, _) = target_state(*player, &driven);
+    let (target3, _) = target_state(*player, &driven, &inside);
     let target = xz(target3);
     if helis.is_empty() {
         if want {
@@ -190,7 +191,15 @@ fn fly(
     let dt = time.delta_secs();
     for (e, mut tf, mut heli) in &mut helis {
         if !want {
-            commands.entity(e).despawn();
+            // Recherche finie : il s'éloigne tout droit et disparaît au loin.
+            let pos = xz(tf.translation);
+            let away = (pos - target).normalize_or(Vec2::X);
+            if pos.distance(target) > ARRIVAL_DIST {
+                commands.entity(e).despawn();
+                continue;
+            }
+            tf.translation += Vec3::new(away.x, 0.0, away.y) * SPEED * dt;
+            tf.look_to(Vec3::new(away.x, 0.0, away.y), Vec3::Y);
             continue;
         }
         heli.angle = (heli.angle + ORBIT_RATE * dt) % std::f32::consts::TAU;

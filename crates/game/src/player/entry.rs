@@ -14,7 +14,10 @@ pub(super) struct Timeline {
     elapsed: f32,
 }
 
-const APPROACH: f32 = 0.9;
+/// L'approche dure le temps de marcher jusqu'à la portière, entre ces deux bornes (s). Bloqué en
+/// route, il s'assoit quand même au bout du temps maximal.
+const APPROACH_MIN: f32 = 0.25;
+const APPROACH_MAX: f32 = 2.6;
 const OPEN: f32 = 0.45;
 const SIT: f32 = 0.6;
 const CLOSE: f32 = 0.7;
@@ -25,7 +28,8 @@ impl Timeline {
         self.phase
     }
 
-    pub(super) fn advance(&mut self, dt: f32, shorten: bool) -> bool {
+    /// Avance de `dt` ; `arrived` : le joueur est à la portière. Vrai quand tout est fini.
+    pub(super) fn advance(&mut self, dt: f32, shorten: bool, arrived: bool) -> bool {
         if self.phase == Phase::Finished {
             return true;
         }
@@ -35,7 +39,8 @@ impl Timeline {
         }
         self.elapsed += dt.max(0.0);
         let duration = match self.phase {
-            Phase::Approach => APPROACH,
+            Phase::Approach if arrived => APPROACH_MIN,
+            Phase::Approach => APPROACH_MAX,
             Phase::Open => OPEN,
             Phase::Sit => SIT,
             Phase::Close => CLOSE,
@@ -59,15 +64,25 @@ impl Timeline {
 mod tests {
     use super::*;
 
-    #[test]
-    fn normal_transition_takes_between_2_6_and_2_9_seconds() {
+    /// Durée totale quand le joueur atteint la portière au bout de `walk` secondes.
+    fn duration(walk: f32) -> f32 {
+        let dt = 1.0 / 120.0;
         let mut timeline = Timeline::default();
         let mut elapsed = 0.0;
-        while !timeline.advance(1.0 / 120.0, false) {
-            elapsed += 1.0 / 120.0;
+        loop {
+            elapsed += dt;
+            if timeline.advance(dt, false, elapsed >= walk) {
+                return elapsed;
+            }
         }
-        elapsed += 1.0 / 120.0;
-        assert!((2.6..=2.9).contains(&elapsed), "durée : {elapsed}");
+    }
+
+    #[test]
+    fn the_approach_lasts_as_long_as_the_walk_but_never_forever() {
+        let rest = OPEN + SIT + CLOSE;
+        assert!((duration(0.0) - APPROACH_MIN - rest).abs() < 0.05);
+        assert!((duration(1.5) - 1.5 - rest).abs() < 0.05);
+        assert!((duration(60.0) - APPROACH_MAX - rest).abs() < 0.05);
     }
 
     #[test]
@@ -75,12 +90,12 @@ mod tests {
         let mut timeline = Timeline::default();
         let mut elapsed = 0.0;
         while timeline.phase() == Phase::Approach {
-            timeline.advance(0.01, false);
+            timeline.advance(0.01, false, elapsed > 0.8);
             elapsed += 0.01;
         }
-        assert!(!timeline.advance(0.01, true));
+        assert!(!timeline.advance(0.01, true, true));
         elapsed += 0.01;
-        while !timeline.advance(0.01, false) {
+        while !timeline.advance(0.01, false, true) {
             elapsed += 0.01;
         }
         elapsed += 0.01;
