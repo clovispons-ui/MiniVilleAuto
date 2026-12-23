@@ -606,7 +606,9 @@ fn spawn_police(
             .filter(usable)
             .collect()
     } else {
-        let area = (believed, rules::search_radius(wanted.stars));
+        // Autour de la zone aussi : à 1 étoile, elle est plus petite que la distance minimale
+        // d'apparition, et les renforts y entrent par les rues.
+        let area = (believed, rules::search_radius(wanted.stars) + SPAWN_RANGE.0);
         ai::search_spawn_candidates(
             &nodes,
             target,

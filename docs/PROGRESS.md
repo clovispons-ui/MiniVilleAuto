@@ -2709,7 +2709,7 @@ Demande de l'humain : « avec une étoile pour un vol, si la police arrive derri
 - **Semer la police, comme dans GTA** : caché, le joueur perd **toutes** ses étoiles d'un coup au bout de 15, 22, 32, 45 ou 60 s (1 à 5 étoiles). Hors de la zone de recherche, ce temps passe trois fois plus vite. Être revu remet le compte à zéro. Changer de véhicule (ou en descendre) hors de vue, après les 3 premières secondes, offre 35 % du temps, une fois par recherche.
 - **Ce que sait la police** (`police/mod.rs`, `SearchZone`) : une voiture voit devant elle (cône de ±65°, 60 m), un agent là où il regarde, et tous voient à 15 m autour d'eux. Ce qu'une police voit, toutes le savent (radio). Perdu de vue, elle le suit encore 1,5 s (il vient de tourner au coin), puis ne connaît plus que sa dernière position.
 - **Zone de recherche** : cercle de rayon fixe (80, 110, 150, 200, 260 m selon les étoiles) autour de la dernière position connue. Un crime signalé sans police sur place (alarme, témoin) la centre sur le lieu du crime.
-- **Fouille** : caché, chaque voiture va d'abord à la dernière position connue, puis à des carrefours tirés au hasard dans la zone, à 60 % de sa vitesse. Les renforts apparaissent dans la zone, loin du joueur et hors de sa vue. Les agents à pied vont au dernier point vu, regardent autour d'eux, puis regagnent leur voiture au bout de 15 s (25 avant). L'hélicoptère tourne au-dessus du dernier point vu, sur une orbite de 55 m. Ni tir depuis les voitures, ni tireur d'hélicoptère, ni nouveau barrage, ni descente de voiture tant que la police ne sait pas où est le joueur.
+- **Fouille** : caché, chaque voiture va d'abord à la dernière position connue, puis à des carrefours tirés au hasard dans la zone, à 60 % de sa vitesse. Les renforts apparaissent dans la zone ou jusqu'à 95 m au-delà, loin du joueur et hors de sa vue. Les agents à pied vont au dernier point vu, regardent autour d'eux, puis regagnent leur voiture au bout de 15 s (25 avant). L'hélicoptère tourne au-dessus du dernier point vu, sur une orbite de 55 m. Ni tir depuis les voitures, ni tireur d'hélicoptère, ni nouveau barrage, ni descente de voiture tant que la police ne sait pas où est le joueur.
 - **Poursuite** : à 1 étoile, les voitures suivent en file (sirène, sans encadrer) ; à 2, une seule vient à sa hauteur ; percussion à partir de 3 étoiles, comme avant. Choc avec la police compté seulement si le joueur fonce dessus à plus de 8 m/s (29 km/h ; 6 m/s avant), 25 points au lieu de 40. Sortir le joueur d'une voiture arrêtée prend 3 s pour un agent seul (2,4 s avant).
 - **Riposte** (renforts plus lents, moins de voitures à 3 étoiles et plus) :
 
@@ -2727,6 +2727,14 @@ Demande de l'humain : « avec une étoile pour un vol, si la police arrive derri
 
 ### Réglages (en haut de `police/rules.rs` et `police/mod.rs`)
 `EVADE_SECS`, `OUTSIDE_RATE` (3), `SEARCH_RADIUS`, `TRACK_GRACE` (1,5 s), `SWAP_BONUS` (35 %), `NEAR_SIGHT` (15 m), `SIGHT_HALF_ANGLE_DEG` (65°), `SEARCH_SPEED` (60 %), `HEAT_COOL_SEEN` (1/s), `RAM_MIN_SPEED` (8 m/s), `SEARCH_REACHED` (14 m), `SWAP_SETTLE` (3 s).
+
+### Contrôles
+- `cargo test --workspace` : 594 tests du jeu (1 ignoré) et 63 de mapgen, verts. Nouveaux tests : poursuite de 10 min sans crime qui reste à 1 étoile, chocs répétés, points qui s'effacent, escalade contre les agents, évasion d'un coup à chaque niveau, sortie de zone, recherche relancée, étoile en attente, cône de vue, apparition des renforts et points de fouille.
+- `cargo clippy --workspace --all-targets -- -D warnings` propre ; grep des noms de ville propre (seul `DEFAULT_CITY`).
+- Scénarios en rendu logiciel (lavapipe, 1280×720) :
+  - `arrest:1` : une voiture part tout de suite de l'anneau autour de la zone, fouille, repère le joueur à 60 m au bout de 14 s, deux agents descendent et le menottent à 20 s.
+  - `drive:1` et `drive:2` : personne ne voit le joueur qui s'éloigne ; la recherche passe « hors zone » et les étoiles tombent à 12 s (1 étoile) et 18 s (2 étoiles).
+- Bug trouvé par `arrest:1` et corrigé : à 1 étoile la zone (80 m) est plus petite que la distance minimale d'apparition (95 m), aucun renfort ne venait tant que le joueur restait sur place. Les renforts apparaissent maintenant jusqu'à 95 m au-delà du bord de la zone.
 
 ### Limites
 - GTA VI est plus récent que les connaissances de l'assistant : le modèle suit GTA V et ce que la presse décrit de GTA VI (zone de recherche, étoiles rouges, changer de véhicule). Les détails exacts de GTA VI ne sont pas vérifiés. Pas de profil du joueur (visage, vêtements), pas de traces de crime qui restent sur place, pas de 6e étoile.
