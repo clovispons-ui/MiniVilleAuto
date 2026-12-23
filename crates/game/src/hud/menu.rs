@@ -293,7 +293,9 @@ impl Options<'_> {
     /// Règle une option : `dir` = ±1 (gauche/droite) ; `wrap` pour Entrée et clic (on boucle).
     fn adjust(&mut self, a: Action, dir: i32, wrap: bool) {
         match a {
-            Action::Quality => *self.quality = self.quality.step(dir),
+            Action::Quality => {
+                *self.quality = self.quality.step(dir, crate::map::city_has_cinema())
+            }
             Action::Volume => {
                 self.audio.master =
                     settings::step(self.audio.master, dir, VOLUME_STEP, 0.0, 1.0, wrap)

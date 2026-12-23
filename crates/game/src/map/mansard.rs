@@ -28,7 +28,7 @@ const PARTY_GAP: f32 = 0.45;
 /// Balcon filant : saillie, épaisseur de la dalle, longueur de mur minimale (m).
 const BALCONY_OUT: f32 = 0.72;
 const SLAB: f32 = 0.16;
-const BALCONY_MIN_WALL: f32 = 5.0;
+pub const BALCONY_MIN_WALL: f32 = 5.0;
 /// Lucarnes : largeur, hauteur, recul de la face, marge au bout du mur (m).
 const DORMER_W: f32 = 1.42;
 const DORMER_H: f32 = 2.15;
@@ -275,6 +275,17 @@ pub fn add_cornice(
     }
 }
 
+/// Étages (indices de `grand_bands`, 0 = rez-de-chaussée) des balcons filants d'un mur de
+/// hauteur `wall_h` : le deuxième, et le dernier si l'immeuble a au moins cinq étages.
+pub fn long_balcony_floors(wall_h: f32) -> Vec<usize> {
+    let storeys = grand_bands(wall_h).iter().filter(|b| !b.cornice).count() - 1;
+    [Some(2), (storeys >= 5).then_some(storeys)]
+        .into_iter()
+        .flatten()
+        .filter(|&k| k <= storeys)
+        .collect()
+}
+
 /// Balcons filants : au deuxième étage, et au dernier si l'immeuble a au moins cinq étages. La
 /// dalle est en pierre (`walls`), le garde-corps en fonte (`rails`, texture à barreaux répétée).
 pub fn add_long_balconies(
@@ -285,8 +296,7 @@ pub fn add_long_balconies(
     c: Colors,
 ) {
     let bands = grand_bands(b.wall_h);
-    let storeys = bands.iter().filter(|b| !b.cornice).count() - 1;
-    let floors = [Some(2), (storeys >= 5).then_some(storeys)];
+    let floors = long_balcony_floors(b.wall_h);
     for (i, shared) in party.iter().enumerate() {
         let (Some(e), None) = (Edge::of(&b.outer, i), shared) else {
             continue;
@@ -294,7 +304,7 @@ pub fn add_long_balconies(
         if e.len < BALCONY_MIN_WALL {
             continue;
         }
-        for k in floors.into_iter().flatten().filter(|&k| k <= storeys) {
+        for &k in &floors {
             let top = bands[k].y0 + 0.10;
             let (s0, s1, o) = (0.25, e.len - 0.25, BALCONY_OUT);
             let y0 = top - SLAB;

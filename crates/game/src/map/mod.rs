@@ -3,6 +3,7 @@
 
 mod balcony;
 mod bounds;
+mod clutter;
 #[cfg(feature = "dev")]
 mod debug;
 mod decals;
@@ -17,14 +18,17 @@ mod neon;
 pub(crate) mod props;
 mod puddles;
 mod quality;
+mod relief;
 mod roads;
 mod roof;
 pub(crate) mod shopfront;
 pub(crate) mod shops;
 
 pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, update_lod_cells};
-pub use quality::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, ViewReach, fog_start, hdr_on};
-use quality::{apply_quality, follow_camera, spawn_lights, sync_life_grading};
+pub use quality::{
+    Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, ViewReach, city_has_cinema, fog_start, hdr_on,
+};
+use quality::{apply_quality, clamp_to_city, follow_camera, spawn_lights, sync_life_grading};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -90,6 +94,11 @@ const FACADE_TINTS: [Color; 5] = [
 ];
 /// Part de blanc mélangée à la teinte pour le bandeau de corniche.
 const CORNICE_LIGHTEN: f32 = 0.45;
+/// Moulures des fenêtres en relief (Cinéma) : un peu plus claires que le mur, moins que la corniche.
+const TRIM_LIGHTEN: f32 = 0.18;
+/// Feuillage des platanes (Cinéma) : seuil de transparence et part de lumière qui traverse.
+const LEAF_ALPHA_CUTOFF: f32 = 0.4;
+const LEAF_TRANSMISSION: f32 = 0.35;
 /// Filtrage anisotrope de l'atlas (façades vues en biais depuis la rue).
 const FACADE_ANISOTROPY: u16 = 4;
 /// Tuiles des toits à deux pans : une nuance par bâtiment (hash de l'id).
@@ -119,7 +128,7 @@ impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Quality>()
             .init_resource::<ViewReach>()
-            .add_systems(Startup, (load_map, spawn_lights))
+            .add_systems(Startup, (load_map, spawn_lights, clamp_to_city))
             .register_type::<Quality>()
             .add_systems(
                 Update,
@@ -441,6 +450,66 @@ fn repeat_mask_image((data, levels): (Vec<u8>, u32), size: u32) -> Image {
 }
 
 /// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
+/// Rue dense de la qualité Cinéma (`clutter.rs`) : le solide avec le matériau du décor, le
+/// feuillage avec des cartes de feuilles à transparence, qui laissent un peu passer le soleil.
+fn spawn_clutter(
+    map: &MapData,
+    trees: bool,
+    decor: &Handle<StandardMaterial>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    spawn_lod: &mut impl FnMut(
+        &str,
+        MeshData,
+        &dyn Paint,
+        bool,
+        Option<((i32, i32), f32, horizon::LodKind)>,
+    ),
+) {
+    let started = std::time::Instant::now();
+    let clutter = clutter::build(map, trees);
+    let leaf_material = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(repeat_mask_image(
+            clutter::leaf_atlas(),
+            clutter::LEAF_ATLAS as u32,
+        ))),
+        alpha_mode: AlphaMode::Mask(LEAF_ALPHA_CUTOFF),
+        // Vues des deux faces, sans retourner la normale : le houppier s'éclaire comme un volume.
+        cull_mode: None,
+        double_sided: false,
+        perceptual_roughness: 0.7,
+        diffuse_transmission: LEAF_TRANSMISSION,
+        ..default()
+    });
+    let count = |m: &HashMap<(i32, i32), MeshData>| -> usize {
+        m.values().map(|d| d.indices.len() / 3).sum()
+    };
+    let (solid_tris, leaf_tris) = (count(&clutter.solid), count(&clutter.leaves));
+    for ((cx, cz), d) in clutter.solid {
+        spawn_lod(
+            &format!("Clutter {cx},{cz}"),
+            d,
+            decor,
+            true,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
+    }
+    for ((cx, cz), d) in clutter.leaves {
+        spawn_lod(
+            &format!("Leaves {cx},{cz}"),
+            d,
+            &leaf_material,
+            true,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
+    }
+    info!(
+        "rue dense (Cinéma) : {:?}, {solid_tris} triangles pleins, {leaf_tris} de feuillage, {:.0} ms",
+        clutter.counts,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
 fn wall_collider(d: &MeshData) -> Option<Collider> {
     let vertices = d.positions.iter().map(|&p| Vec3::from(p)).collect();
     let triangles = d.indices.as_chunks::<3>().0.to_vec();
@@ -500,11 +569,18 @@ fn spawn_map(
     mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut facade_materials: ResMut<Assets<FacadeMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    quality: Res<Quality>,
 ) {
     // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche. Le style des façades
     // (volets, pièces derrière les vitres) vient du profil de ville. Sans fenêtres en profondeur,
     // les vitres s'allument par l'atlas émissif, comme avant P65.
     let style = &crate::city::profile().facade_style;
+    // Cinéma : façades en relief et rue dense, si la ville les demande (lu une fois au chargement).
+    let cinema = crate::city::profile()
+        .cinema
+        .as_ref()
+        .filter(|_| quality::cinema_on(*quality));
+    let relief_on = style.haussmann && cinema.is_some_and(|c| c.facade_relief);
     let wall = facade_materials.add(FacadeMaterial {
         base: StandardMaterial {
             base_color_texture: Some(images.add(facade_image())),
@@ -517,6 +593,7 @@ fn spawn_map(
         extension: facade_mat::FacadeExt::from_style(
             style,
             Some(images.add(tiled_texture("textures/stone_nrm.png", false))),
+            relief_on,
         ),
     });
     // Balcons : fer forgé, barreaux découpés par la transparence de la texture.
@@ -744,20 +821,51 @@ fn spawn_map(
         // L'alpha de la couleur de sommet porte le choix de volets au shader des façades.
         let mut wall_tint = tint;
         wall_tint[3] = facade::style_alpha(option.shutters);
-        let holes = recesses.get(&bi).map_or(&[][..], Vec::as_slice);
+        let tall = b.wall_h >= mansard::MIN_WALL_H;
         for (k, ring) in std::iter::once(&b.outer).chain(&b.holes).enumerate() {
+            let seed = (h >> 24) as u32 % 16 + k as u32;
+            // Façade en relief (Cinéma) : la rue seulement, ni les murs mitoyens ni les cours.
+            let relief_party: Option<Vec<bool>> =
+                (relief_on && k == 0).then(|| party[bi][0].iter().map(Option::is_some).collect());
+            let mut holes: Vec<geometry::Recess> = if k == 0 {
+                recesses.get(&bi).cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if let Some(flags) = &relief_party {
+                holes.extend(relief::window_recesses(ring, b.wall_h, flags));
+            }
             walls.add_facade(
                 ring,
                 b.wall_h,
                 geometry::WallLayout {
                     offset,
                     grand: style.haussmann,
-                    seed: (h >> 24) as u32 % 16 + k as u32,
+                    seed,
                 },
                 wall_tint,
                 cornice,
-                if k == 0 { holes } else { &[] },
+                &holes,
             );
+            if let Some(flags) = &relief_party {
+                let rails = balconies
+                    .entry(chunk_of(ring_centroid(&b.outer)))
+                    .or_default();
+                let trim = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * TRIM_LIGHTEN);
+                relief::add_relief(
+                    walls,
+                    rails,
+                    ring,
+                    b.wall_h,
+                    flags,
+                    &relief::Dressing {
+                        seed,
+                        tint: wall_tint,
+                        trim,
+                        long_balconies: option.balcony && tall,
+                    },
+                );
+            }
             plain.add_walls(ring, b.wall_h);
         }
         if !style.haussmann && option.balcony && b.wall_h >= balcony::MIN_WALL_H {
@@ -779,7 +887,6 @@ fn spawn_map(
             tile,
             flat: linear(city_roof.unwrap_or(FLAT_ROOF_COLOR)),
         };
-        let tall = b.wall_h >= mansard::MIN_WALL_H;
         let relief = mansard::Colors {
             stone: cornice,
             window: wall_tint,
@@ -973,7 +1080,11 @@ fn spawn_map(
 
     // Décor (P28) : arbres, lampadaires, bancs, abribus, mâts de feux, fusionnés par chunk
     // (couleurs de sommet, un seul matériau). Les lentilles des feux sont des entités à part.
-    let props = props::build(&map);
+    // Cinéma (rue dense) : les platanes à vrai feuillage de `clutter.rs` remplacent les arbres du
+    // décor de base, si la ville a des arbres à couronne ronde.
+    let clutter_on = cinema.is_some_and(|c| c.street_clutter);
+    let round = crate::city::profile().round_trees;
+    let props = props::build(&map, !(clutter_on && round));
     let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();
     for ((cx, cz), d) in props.chunks {
         spawn_lod(
@@ -982,6 +1093,16 @@ fn spawn_map(
             &decor,
             true,
             Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+        );
+    }
+    if clutter_on {
+        spawn_clutter(
+            &map,
+            round,
+            &decor,
+            &mut materials,
+            &mut images,
+            &mut spawn_lod,
         );
     }
     let lamp_material = materials.add(StandardMaterial {

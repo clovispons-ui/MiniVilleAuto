@@ -893,5 +893,9 @@
     ]
    ]
   }
+ },
+ "cinema": {
+  "facade_relief": true,
+  "street_clutter": true
  }
 }

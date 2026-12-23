@@ -6,6 +6,9 @@
 // (cellule de 4 m × 3 m) : toute modification de l'atlas doit être refaite ici.
 // Le choix de volets du bâtiment arrive dans l'alpha de la couleur de sommet : `1 - L / 8`,
 // L = 0 pas une façade, 1 sans volets, 2 à 5 volets de couleur d'indice L - 2.
+// Façades en relief (qualité Cinéma, `crates/game/src/map/relief.rs`) : chambranles, appuis,
+// corniches et bandeaux sont de la géométrie, les fenêtres sont creusées dans le mur. Le fond de
+// chaque fenêtre porte `v + 2` : on y dessine la fenêtre sans refaire l'embrasure.
 // Base : exemple `extended_material` de Bevy 0.20.1 (MIT / Apache-2.0).
 
 import bevy_pbr::render::{
@@ -24,7 +27,8 @@ struct Facade {
     shares: vec4<f32>,
     shutters: array<vec4<f32>, 4>,
     rooms: array<vec4<f32>, 6>,
-    // x = façades haussmanniennes (0 ou 1), y = largeur d'une travée d'étage (m).
+    // x = façades haussmanniennes (0 ou 1), y = largeur d'une travée d'étage (m), z = façades en
+    // relief (0 ou 1).
     style: vec4<f32>,
     // Direction vers le soleil ou la lune.
     sun: vec4<f32>,
@@ -290,7 +294,9 @@ fn ashlar(p: vec2<f32>, tint: vec3<f32>, w: f32, course: f32, joint: f32) -> Sur
 // Étage haussmannien. `p` : x depuis le milieu de la travée, y depuis le plancher (étage de 3 m).
 // `wall` : mètres le long du mur et en hauteur. `ld` : regard dans le repère du mur (x à droite,
 // y en haut, z vers l'intérieur). `sun` : direction du soleil dans ce repère (z vers l'extérieur).
-fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, tint: vec3<f32>, w: f32, floor_index: i32, shutters: i32, closed: bool, blank: bool) -> Surface {
+// `relief` : les moulures sont de la géométrie (pas d'ombre dessinée) ; `recessed` : ce fragment
+// est au fond d'une fenêtre creusée (pas d'embrasure dessinée, garde-corps posé devant).
+fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, tint: vec3<f32>, w: f32, floor_index: i32, shutters: i32, closed: bool, blank: bool, relief: bool, recessed: bool) -> Surface {
     var s = ashlar(wall, tint, w, 0.38, 0.006);
     let trim = tint * 1.07;
 
@@ -298,7 +304,9 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
     let band = cover(p.y - 0.13, w);
     s.colour = mix(s.colour, trim, band);
     s.tilt = mix(s.tilt, vec2<f32>(0.0, 0.8 * smoothstep(0.08, 0.13, p.y) - 0.6 * smoothstep(0.04, 0.0, p.y)), band);
-    s.colour *= 1.0 - 0.35 * smoothstep(2.88, 3.0, p.y);
+    if !relief {
+        s.colour *= 1.0 - 0.35 * smoothstep(2.88, 3.0, p.y);
+    }
     if blank {
         return s;
     }
@@ -319,7 +327,9 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
     if floor_index <= 3 {
         let hood = box_sd(p, vec2<f32>(0.0, 2.80), vec2<f32>(0.86, 0.07));
         let under = box_sd(p, vec2<f32>(0.0, 2.64), vec2<f32>(0.82, 0.10));
-        s.colour *= 1.0 - 0.45 * cover(under, max(w, 0.05));
+        if !relief {
+            s.colour *= 1.0 - 0.45 * cover(under, max(w, 0.05));
+        }
         let h = cover(hood, w);
         s.colour = mix(s.colour, trim * 1.03, h);
         s.tilt = mix(s.tilt, vec2<f32>(0.0, select(-0.5, 0.7, p.y > 2.82)), h);
@@ -330,7 +340,9 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
         let paint = facade.shutters[shutters].rgb;
         let lame = fract(p.y / 0.055);
         let slat = mix(mix(0.62, 1.05, lame), 0.85, clamp(w / 0.04, 0.0, 1.0));
-        let leaf = box_sd(vec2<f32>(abs(p.x), p.y), vec2<f32>(0.87, 1.40), vec2<f32>(0.28, 1.12));
+        // En relief, le chambranle saillant cacherait le bord des vantaux : on les écarte un peu.
+        let leaf_x = select(vec2<f32>(0.87, 0.28), vec2<f32>(0.96, 0.22), relief);
+        let leaf = box_sd(vec2<f32>(abs(p.x), p.y), vec2<f32>(leaf_x.x, 1.40), vec2<f32>(leaf_x.y, 1.12));
         let rail = step(-0.045, leaf);
         let c = cover(leaf, w);
         s.colour *= 1.0 - 0.3 * cover(leaf - 0.05, 0.06) * (1.0 - c);
@@ -346,13 +358,14 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
     }
 
     // Embrasure de 24 cm : on suit le regard jusqu'au plan de la fenêtre.
-    let o = cover(opening, w);
+    let o = select(cover(opening, w), 1.0, recessed);
     if o > 0.0 && ld.z > 0.02 {
-        let q = p + ld.xy / ld.z * 0.24;
+        // Au fond d'une fenêtre creusée, on y est déjà ; sinon on suit le regard sur 24 cm.
+        let q = select(p + ld.xy / ld.z * 0.24, p, recessed);
         let inner = box_sd(q, centre, half);
-        // Ombre du soleil dans l'embrasure.
+        // Ombre du soleil dans l'embrasure (la vraie ombre suffit au fond d'une fenêtre creusée).
         var shade = 0.0;
-        if sun.z > 0.02 {
+        if sun.z > 0.02 && !recessed {
             shade = cover(-box_sd(q + sun.xy / sun.z * 0.24, centre, half), max(w, 0.02));
         }
         var c = tint * 0.62;
@@ -381,9 +394,9 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
         s.glass_at = vec2<f32>(q.x + 2.0, q.y);
     }
 
-    // Garde-corps en fonte devant la fenêtre.
+    // Garde-corps en fonte devant la fenêtre (en relief, c'est un vrai garde-corps posé devant).
     let area = box_sd(p, vec2<f32>(0.0, 0.70), vec2<f32>(0.60, 0.44));
-    if area < 0.0 {
+    if area < 0.0 && !recessed {
         let bar = abs(fract(p.x / 0.10) - 0.5) * 0.10 - 0.007;
         let rails = min(abs(p.y - 1.11) - 0.022, min(abs(p.y - 0.97) - 0.009, abs(p.y - 0.30) - 0.012));
         let motif = vec2<f32>((fract(p.x / 0.20) - 0.5) * 0.20, p.y - 0.63);
@@ -435,7 +448,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let ux = in.uv.x * 4.0;
         let cell = i32(floor(ux)) & 3;
         let x = fract(ux) * 4.0;
-        let v = in.uv.y;
+        var v = in.uv.y;
+        // Fond d'une fenêtre creusée : v + 2 (voir l'en-tête).
+        let recessed = v > 1.5;
+        if recessed {
+            v -= 2.0;
+        }
+        let relief = facade.style.z > 0.5;
         let tint = in.color.rgb;
         var base = pbr_input.material.base_color;
         if grand && v >= 0.5 && v < 0.985 {
@@ -450,7 +469,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let sun = vec3<f32>(dot(sun_dir, tangent), sun_dir.y, dot(sun_dir, n));
             let closed = hash13(key + vec3<f32>(2.2, 8.4, 1.9)) < 0.14;
             let blank = fract(u) < 0.03 && abs(dpdx(in.uv.x)) + abs(dpdy(in.uv.x)) < 1.0e-6;
-            let s = upper_storey(p, wall, local, sun, tint, pixel, storey, level - 2, closed, blank);
+            let s = upper_storey(p, wall, local, sun, tint, pixel, storey, level - 2, closed, blank, relief, recessed);
             base = vec4<f32>(s.colour, base.a);
             pbr_input.material.perceptual_roughness = s.rough;
             let relief = s.tilt * (1.0 - smoothstep(0.03, 0.12, pixel));

@@ -28,7 +28,9 @@ pub struct FacadeParams {
     pub shutters: [Vec4; MAX_SHUTTER_COLORS],
     /// Couleurs des murs des pièces (sRGB : le shader les convertit).
     pub rooms: [Vec4; MAX_ROOM_COLORS],
-    /// x : façades haussmanniennes (0 ou 1) ; y : largeur d'une travée d'étage (m).
+    /// x : façades haussmanniennes (0 ou 1) ; y : largeur d'une travée d'étage (m) ; z : façades en
+    /// relief (Cinéma, 0 ou 1) : moulures et embrasures sont de la géométrie, le shader ne dessine
+    /// plus leurs ombres.
     pub style: Vec4,
     /// Direction vers le soleil ou la lune (ombre dans les embrasures).
     pub sun: Vec4,
@@ -55,8 +57,9 @@ impl MaterialExtension for FacadeExt {
 }
 
 impl FacadeExt {
-    /// Extension réglée d'après le style de la ville ; de jour, lampes éteintes.
-    pub fn from_style(style: &FacadeStyle, stone: Option<Handle<Image>>) -> Self {
+    /// Extension réglée d'après le style de la ville ; de jour, lampes éteintes. `relief` : les
+    /// façades sont en relief (`map/relief.rs`).
+    pub fn from_style(style: &FacadeStyle, stone: Option<Handle<Image>>, relief: bool) -> Self {
         let mut p = FacadeParams {
             light: Vec4::new(
                 0.0,
@@ -70,7 +73,12 @@ impl FacadeExt {
                 style.room_colors.len() as f32,
                 style.shutter_colors.len() as f32,
             ),
-            style: Vec4::new(f32::from(u8::from(style.haussmann)), UPPER_BAY_W, 0.0, 0.0),
+            style: Vec4::new(
+                f32::from(u8::from(style.haussmann)),
+                UPPER_BAY_W,
+                f32::from(u8::from(relief)),
+                0.0,
+            ),
             ..default()
         };
         for (slot, c) in p.shutters.iter_mut().zip(&style.shutter_colors) {
@@ -101,9 +109,14 @@ mod tests {
             room_colors: vec![[0.5, 0.25, 0.1]],
             ..default()
         };
-        let ext = FacadeExt::from_style(&style, None);
+        let ext = FacadeExt::from_style(&style, None, false);
         let p = ext.params;
         assert_eq!(p.light.z, 1.0);
+        assert_eq!(p.style.z, 0.0);
+        assert_eq!(
+            FacadeExt::from_style(&style, None, true).params.style.z,
+            1.0
+        );
         assert_eq!((p.shares.z, p.shares.w), (1.0, 2.0));
         assert!((p.shutters[0].x - 1.0).abs() < 1e-5 && p.shutters[1].x == 0.0);
         assert_eq!(p.rooms[0].truncate(), Vec3::new(0.5, 0.25, 0.1));
@@ -113,6 +126,7 @@ mod tests {
                 ..default()
             },
             None,
+            false,
         );
         assert_eq!(off.params.light.z, 0.0);
     }

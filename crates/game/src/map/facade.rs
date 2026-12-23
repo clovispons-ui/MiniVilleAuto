@@ -70,7 +70,7 @@ pub fn shop_window_uv(index: usize) -> [[f32; 2]; 4] {
 pub fn grand_bands(h: f32) -> Vec<Band> {
     let top = h - CORNICE_H;
     let storeys = ((top - STOREY_H) / STOREY_H).round();
-    if storeys < 1.0 {
+    if !has_grand_storeys(h) {
         return facade_bands(h);
     }
     let sh = (top - STOREY_H) / storeys;
@@ -99,6 +99,12 @@ pub fn grand_bands(h: f32) -> Vec<Band> {
         cornice: true,
     });
     bands
+}
+
+/// Vrai si un mur de hauteur `h` a au moins un étage haussmannien au-dessus du rez-de-chaussée ;
+/// sinon `grand_bands` retombe sur `facade_bands`.
+pub fn has_grand_storeys(h: f32) -> bool {
+    ((h - CORNICE_H - STOREY_H) / STOREY_H).round() >= 1.0
 }
 
 /// Morceau horizontal d'un mur, de `y0` à `y1`, avec le v de la texture à ces deux hauteurs.

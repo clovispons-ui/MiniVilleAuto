@@ -84,6 +84,28 @@ pub struct Signs {
     pub banks: [String; 3],
 }
 
+/// Rendu réaliste d'une ville (qualité Cinéma) : ce que la ville gagne en plus d'Ultra. Chaque
+/// option se coupe à part, pour comparer ou alléger.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct CinemaStyle {
+    /// Façades en relief : fenêtres creusées dans le mur, chambranles, appuis, corniches de
+    /// fenêtre, bandeaux d'étage et garde-corps en vraie géométrie.
+    pub facade_relief: bool,
+    /// Rue dense : potelets, corbeilles, deux-roues garés, panneaux, horodateurs, plaques
+    /// d'égout, feuilles mortes, arbres à vrai feuillage, terrasses plus garnies.
+    pub street_clutter: bool,
+}
+
+impl Default for CinemaStyle {
+    fn default() -> Self {
+        Self {
+            facade_relief: true,
+            street_clutter: true,
+        }
+    }
+}
+
 /// Nombre maximal de couleurs de volets et de pièces : le shader des façades les reçoit dans
 /// des tableaux de taille fixe.
 pub const MAX_SHUTTER_COLORS: usize = 4;
@@ -348,6 +370,9 @@ pub struct CityProfile {
     /// Aéroport et base militaire hors de la ville (facultatif, voir `airfield`).
     #[serde(default)]
     pub airfield: Option<AirfieldProfile>,
+    /// Rendu réaliste (qualité Cinéma, `./start.sh --realiste`). Absent : Cinéma retombe sur Ultra.
+    #[serde(default)]
+    pub cinema: Option<CinemaStyle>,
     // Champ réservé, vide pour l'instant : plans de l'écran titre (P77).
     #[serde(default)]
     pub title_shots: Vec<serde_json::Value>,

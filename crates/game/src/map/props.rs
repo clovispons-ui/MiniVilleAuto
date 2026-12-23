@@ -17,13 +17,13 @@ use super::shopfront::has_awning;
 use super::shops::{CAFE, Placed, RESTAURANT};
 
 /// Distance entre deux lampadaires d'une même rue, et décalage du pied depuis le bord (m).
-const LAMP_STEP: f32 = 25.0;
-const LAMP_SETBACK: f32 = 1.0;
+pub(super) const LAMP_STEP: f32 = 25.0;
+pub(super) const LAMP_SETBACK: f32 = 1.0;
 const LAMP_H: f32 = 6.0;
 /// Pas des arbres d'un alignement (m).
 const TREE_ROW_STEP: f32 = 8.0;
 /// Classes de rue sans lampadaire.
-const NO_LAMPS: [&str; 1] = ["service"];
+pub(super) const NO_LAMPS: [&str; 1] = ["service"];
 /// Marge autour d'un carrefour sans lampadaire, en plus de sa demi-largeur (m).
 const LAMP_JUNCTION_MARGIN: f32 = 3.0;
 /// Un banc ou un abribus s'oriente sur la rue la plus proche si elle est à moins de (m).
@@ -70,14 +70,14 @@ pub struct Props {
 
 /// Repère local d'un objet : `x` le long de la rue, `z` vers l'avant (vers la rue).
 #[derive(Clone, Copy)]
-struct Frame {
-    origin: [f32; 2],
-    x: [f32; 2],
-    z: [f32; 2],
+pub(super) struct Frame {
+    pub(super) origin: [f32; 2],
+    pub(super) x: [f32; 2],
+    pub(super) z: [f32; 2],
 }
 
 impl Frame {
-    fn at(&self, lx: f32, lz: f32) -> [f32; 2] {
+    pub(super) fn at(&self, lx: f32, lz: f32) -> [f32; 2] {
         [
             self.origin[0] + self.x[0] * lx + self.z[0] * lz,
             self.origin[1] + self.x[1] * lx + self.z[1] * lz,
@@ -92,7 +92,7 @@ fn paint(d: &mut MeshData, from: usize, color: [f32; 4]) {
 }
 
 /// Boîte dans un repère : centre `(cx, cz)` local, base à `y0`, taille `(w, h, l)`.
-fn add_box(
+pub(super) fn add_box(
     d: &mut MeshData,
     f: Frame,
     (cx, cz): (f32, f32),
@@ -162,7 +162,7 @@ fn add_box(
 }
 
 /// Tronc de cône vertical (cône si `r_top` ≈ 0), `sides` côtés, avec un couvercle plat dessus.
-fn add_frustum(
+pub(super) fn add_frustum(
     d: &mut MeshData,
     base: [f32; 2],
     y0: f32,
@@ -272,13 +272,13 @@ pub fn point_in_ring(p: [f32; 2], ring: &[[f32; 2]]) -> bool {
 }
 
 /// Bâtiments rangés par chunk (centroïde), pour savoir vite si un point est dans l'un d'eux.
-struct Blocked<'a> {
+pub(super) struct Blocked<'a> {
     buildings: HashMap<(i32, i32), Vec<&'a [[f32; 2]]>>,
     roads: &'a [Road],
 }
 
 impl<'a> Blocked<'a> {
-    fn new(map: &'a MapFile) -> Self {
+    pub(super) fn new(map: &'a MapFile) -> Self {
         let mut buildings: HashMap<(i32, i32), Vec<&[[f32; 2]]>> = HashMap::new();
         for b in &map.buildings {
             buildings
@@ -293,7 +293,7 @@ impl<'a> Blocked<'a> {
     }
 
     /// Dans un bâtiment (chunk voisin compris : un grand bâtiment déborde de son chunk).
-    fn in_building(&self, p: [f32; 2]) -> bool {
+    pub(super) fn in_building(&self, p: [f32; 2]) -> bool {
         let (cx, cz) = chunk_of(p);
         (cx - 1..=cx + 1).any(|x| {
             (cz - 1..=cz + 1).any(|z| {
@@ -305,7 +305,7 @@ impl<'a> Blocked<'a> {
     }
 
     /// Sur la chaussée d'une route.
-    fn on_road(&self, p: [f32; 2]) -> bool {
+    pub(super) fn on_road(&self, p: [f32; 2]) -> bool {
         self.roads.iter().any(|r| {
             r.points
                 .windows(2)
@@ -382,7 +382,7 @@ fn frame_facing_road(roads: &[Road], p: [f32; 2]) -> Frame {
 }
 
 /// Hash stable d'une position (teinte et taille d'un arbre).
-fn spot_hash(p: [f32; 2]) -> u64 {
+pub(super) fn spot_hash(p: [f32; 2]) -> u64 {
     let (x, z) = (p[0].to_bits() as u64, p[1].to_bits() as u64);
     (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ z.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 7
 }
@@ -510,21 +510,28 @@ pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
     out
 }
 
-/// Construit tout le décor de la map.
-pub fn build(map: &MapFile) -> Props {
+/// Pieds des arbres : points OSM et alignements, hors des bâtiments et des chaussées.
+pub(super) fn tree_spots(map: &MapFile, blocked: &Blocked) -> Vec<[f32; 2]> {
+    let mut trees: Vec<[f32; 2]> = map.trees.clone();
+    for row in &map.tree_rows {
+        trees.extend(along(row, TREE_ROW_STEP).into_iter().map(|(p, _)| p));
+    }
+    trees.retain(|&p| !blocked.in_building(p) && !blocked.on_road(p));
+    trees
+}
+
+/// Construit tout le décor de la map. `trees` : faux si les arbres viennent d'ailleurs (Cinéma :
+/// vrais feuillages de `clutter.rs`).
+pub fn build(map: &MapFile, trees: bool) -> Props {
     let blocked = Blocked::new(map);
     let mut props = Props::default();
     let mut put = |p: [f32; 2], f: &dyn Fn(&mut MeshData)| {
         f(props.chunks.entry(road_chunk_of(p)).or_default());
     };
 
-    let mut trees: Vec<[f32; 2]> = map.trees.clone();
-    for row in &map.tree_rows {
-        trees.extend(along(row, TREE_ROW_STEP).into_iter().map(|(p, _)| p));
-    }
     let round = crate::city::profile().round_trees;
-    for p in trees {
-        if !blocked.in_building(p) && !blocked.on_road(p) {
+    if trees {
+        for p in tree_spots(map, &blocked) {
             put(p, &|d| add_tree(d, p, spot_hash(p), round));
         }
     }
@@ -765,7 +772,7 @@ mod tests {
             graph: map_graph,
             ..test_map()
         };
-        let p = build(&map);
+        let p = build(&map, true);
         assert_eq!(p.lenses.len(), 4);
         let groups: Vec<u8> = {
             let mut v: Vec<_> = p.lenses.iter().map(|l| (l.group, l.yaw)).collect();
@@ -799,7 +806,7 @@ mod tests {
     fn real_map_is_dressed() {
         let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
-        let p = build(&map);
+        let p = build(&map, true);
         let tris: usize = p.chunks.values().map(|d| d.indices.len() / 3).sum();
         assert!(tris > 20_000 && tris < 400_000, "{tris} triangles");
         assert!(!p.lenses.is_empty() && !p.heads.is_empty());
