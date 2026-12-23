@@ -4,7 +4,8 @@
 //! Points 2D `[x, z]`. Anneaux ouverts ; « droite » d'une arête = extérieur d'un anneau
 //! anti-horaire vu de dessus (convention de `mapgen`), donc la terre ferme pour l'eau.
 
-use mapgen::types::{Area, Rect, Road};
+use mapgen::airfield::segment_distance;
+use mapgen::types::{Area, Road};
 
 /// Normale unitaire à droite de l'arête `a → b` (zéro si l'arête est nulle).
 fn right_normal(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
@@ -37,20 +38,10 @@ pub fn offset_ring(ring: &[[f32; 2]], d: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// Anneau d'un rectangle, anti-horaire vu de dessus (« droite » = extérieur).
-pub fn rect_ring(r: &Rect) -> Vec<[f32; 2]> {
-    vec![
-        [r.min[0], r.max[1]],
-        [r.max[0], r.max[1]],
-        [r.max[0], r.min[1]],
-        [r.min[0], r.min[1]],
-    ]
-}
-
 /// Anneaux des murs invisibles : le bord de `play`, puis chaque bord d'eau décalé de
 /// `setback` vers la terre (les îles sont des trous : elles rétrécissent).
-pub fn boundary_rings(play: &Rect, water: &[Area], setback: f32) -> Vec<Vec<[f32; 2]>> {
-    let mut rings = vec![rect_ring(play)];
+pub fn boundary_rings(play: &[[f32; 2]], water: &[Area], setback: f32) -> Vec<Vec<[f32; 2]>> {
+    let mut rings = vec![play.to_vec()];
     for a in water {
         rings.push(offset_ring(&a.outer, setback));
         rings.extend(a.holes.iter().map(|h| offset_ring(h, setback)));
@@ -142,13 +133,22 @@ pub(super) fn in_ring(ring: &[[f32; 2]], p: [f32; 2]) -> bool {
     inside
 }
 
-/// Vrai si `p` est jouable : dans `play` à plus de `margin` du bord, et à plus de
+/// Vrai si `p` est jouable : dans l'anneau `play` à plus de `margin` du bord, et à plus de
 /// `margin` du mur d'eau (lui-même à `setback` du quai).
-pub fn is_playable(play: &Rect, water: &[Area], setback: f32, margin: f32, p: [f32; 2]) -> bool {
-    let in_play = p[0] >= play.min[0] + margin
-        && p[0] <= play.max[0] - margin
-        && p[1] >= play.min[1] + margin
-        && p[1] <= play.max[1] - margin;
+pub fn is_playable(
+    play: &[[f32; 2]],
+    water: &[Area],
+    setback: f32,
+    margin: f32,
+    p: [f32; 2],
+) -> bool {
+    let near_edge = || {
+        (0..play.len()).any(|i| {
+            let (a, b) = (play[i], play[(i + 1) % play.len()]);
+            segment_distance(p, a, b) < margin
+        })
+    };
+    let in_play = in_ring(play, p) && !near_edge();
     let wet = |a: &Area| {
         in_ring(&offset_ring(&a.outer, setback + margin), p)
             && !a
@@ -162,6 +162,17 @@ pub fn is_playable(play: &Rect, water: &[Area], setback: f32, margin: f32, p: [f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mapgen::types::Rect;
+
+    /// Anneau d'un rectangle, anti-horaire vu de dessus (« droite » = extérieur).
+    fn rect_ring(r: &Rect) -> Vec<[f32; 2]> {
+        vec![
+            [r.min[0], r.max[1]],
+            [r.max[0], r.max[1]],
+            [r.max[0], r.min[1]],
+            [r.min[0], r.min[1]],
+        ]
+    }
 
     /// Carré anti-horaire vu de dessus (même exemple que `mapgen`), x 0..10, z -10..0.
     fn square() -> Vec<[f32; 2]> {
@@ -220,7 +231,7 @@ mod tests {
             oneway: false,
             width: 6.0,
         };
-        let play = rect([-100.0, -100.0], [100.0, 100.0]);
+        let play = rect_ring(&rect([-100.0, -100.0], [100.0, 100.0]));
         let rings = boundary_rings(&play, &[lake], 0.5);
         let b = barriers(&[road], &rings);
         assert_eq!(b.len(), 2);
@@ -251,7 +262,7 @@ mod tests {
             holes: vec![vec![[2.0, -2.0], [2.0, -8.0], [8.0, -8.0], [8.0, -2.0]]], // île horaire
         };
         let water = [lake];
-        let play = rect([-50.0, -50.0], [50.0, 50.0]);
+        let play = rect_ring(&rect([-50.0, -50.0], [50.0, 50.0]));
         let ok = |p| is_playable(&play, &water, 0.5, 2.0, p);
         assert!(ok([20.0, 20.0]));
         assert!(!ok([5.0, -1.0])); // dans l'eau

@@ -14,7 +14,7 @@ mod horizon;
 mod landmarks;
 mod mansard;
 mod neon;
-mod props;
+pub(crate) mod props;
 mod puddles;
 mod quality;
 mod roads;
@@ -22,8 +22,8 @@ mod roof;
 pub(crate) mod shopfront;
 pub(crate) mod shops;
 
-pub use horizon::{DistantLights, HorizonVisuals, update_lod_cells};
-pub use quality::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, fog_end, fog_start, hdr_on};
+pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, update_lod_cells};
+pub use quality::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, ViewReach, fog_start, hdr_on};
 use quality::{apply_quality, follow_camera, spawn_lights, sync_life_grading};
 
 use std::collections::HashMap;
@@ -74,6 +74,9 @@ const GRASS_Y: f32 = 0.01;
 const WORN_TILE: f32 = 3.0;
 const ASPHALT_TINT: Color = Color::srgb(0.70, 0.70, 0.70);
 const SIDEWALK_TINT: Color = Color::srgb(0.93, 0.92, 0.90);
+/// Dalles de béton des aires d'avions : l'enrobé, éclairci.
+const CONCRETE_TINT: Color = Color::srgb(1.08, 1.08, 1.06);
+const CONCRETE_TILE: f32 = 4.5;
 const CURB_TINT: Color = Color::srgb(1.0, 0.99, 0.97);
 const MARKING_COLOR: Color = Color::srgb(0.92, 0.92, 0.90);
 const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
@@ -107,7 +110,7 @@ const BARRIER_WHITE: Color = Color::srgb(0.92, 0.92, 0.92);
 /// Vrai si `p` est un endroit sûr pour poser le joueur ou une voiture : dans la zone jouable,
 /// hors de l'eau, à plus de `margin` m des murs invisibles.
 pub fn is_playable(map: &MapData, p: [f32; 2], margin: f32) -> bool {
-    bounds::is_playable(&map.play_bbox, &map.water, WATER_SETBACK, margin, p)
+    bounds::is_playable(&map.play_ring(), &map.water, WATER_SETBACK, margin, p)
 }
 
 pub struct MapPlugin;
@@ -115,6 +118,7 @@ pub struct MapPlugin;
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Quality>()
+            .init_resource::<ViewReach>()
             .add_systems(Startup, (load_map, spawn_lights))
             .register_type::<Quality>()
             .add_systems(
@@ -122,6 +126,7 @@ impl Plugin for MapPlugin {
                 (
                     apply_quality,
                     follow_camera,
+                    quality::follow_height,
                     sync_life_grading,
                     update_lenses,
                 ),
@@ -577,6 +582,7 @@ fn spawn_map(
     let ground = ground_material("ground", GROUND_TINT, GROUND_TILE, 0.0, 1.0, 0.35);
     let grass = ground_material("grass", GRASS_TINT, GRASS_TILE, 0.0, 1.0, 0.60);
     let curb = ground_material("sidewalk", CURB_TINT, roads::SIDEWALK_TILE, 0.0, 0.6, 0.30);
+    let concrete = ground_material("asphalt", CONCRETE_TINT, CONCRETE_TILE, 0.7, 0.5, 0.40);
     // Marquages usés (P64) : la peinture blanche est trouée par un masque répété tous les 3 m.
     let marking = images.add(repeat_mask_image(decals::worn_mask(), 128));
     let marking = materials.add(StandardMaterial {
@@ -639,7 +645,7 @@ fn spawn_map(
     spawn("Quays", quays, &quay, false);
 
     // Bords : murs invisibles (zone jouable + eau en retrait), barrières aux routes coupées.
-    let rings = bounds::boundary_rings(&map.play_bbox, &map.water, WATER_SETBACK);
+    let rings = bounds::boundary_rings(&map.play_ring(), &map.water, WATER_SETBACK);
     let (mut reds, mut whites) = (MeshData::default(), MeshData::default());
     for b in bounds::barriers(&map.roads, &rings) {
         for (i, stripe) in bounds::barrier_stripes(&b, BARRIER_STRIPE, BARRIER_THICK)
@@ -1088,7 +1094,7 @@ fn spawn_map(
         walls: wall.clone(),
         shops: shop_material.clone(),
         lamps: lamp_material.clone(),
-        grounds: vec![asphalt, sidewalk, ground, grass, curb],
+        grounds: vec![asphalt, sidewalk, ground, grass, curb, concrete],
     });
     // Horizon (P66) : bâtiments lointains en instances, relief en silhouette, nuage de lumières.
     let horizon_vis = horizon::spawn_horizon(
@@ -1132,6 +1138,13 @@ fn spawn_map(
             ),
         ));
     }
+}
+
+/// La carte de la ville choisie, lue comme le jeu la lit.
+#[cfg(test)]
+pub(crate) fn test_map() -> MapFile {
+    let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
+    serde_json::from_str(&text).expect("map lisible")
 }
 
 #[cfg(test)]

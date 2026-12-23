@@ -72,7 +72,7 @@ impl Default for AudioSettings {
 }
 
 impl AudioSettings {
-    fn volume(&self, base: f32) -> Volume {
+    pub(crate) fn volume(&self, base: f32) -> Volume {
         Volume::Linear(base * self.master.clamp(0.0, 1.0))
     }
 }

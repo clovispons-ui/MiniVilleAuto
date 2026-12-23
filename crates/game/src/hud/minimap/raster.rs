@@ -2,6 +2,7 @@
 //! grille de pixels (1 pixel = `MPP` mètres), puis vues (minimap ronde qui tourne, carte entière)
 //! rendues depuis cette grille. Fonctions pures, sans Bevy.
 
+use mapgen::airfield::{self as plan, AirfieldProfile};
 use mapgen::types::{MapFile, Road};
 
 /// Mètres par pixel de la grille de base.
@@ -22,6 +23,11 @@ pub const GARAGE: Rgba = [40, 200, 90, 255];
 pub const STATION: Rgba = [60, 100, 230, 255];
 const BANK: Rgba = [235, 180, 30, 255];
 const SHOP: Rgba = [226, 120, 150, 255];
+/// Aéroport : herbe, bitume et marquage de la piste. Base militaire : terrain rougi, interdit.
+const AIRFIELD_GRASS: Rgba = [205, 218, 178, 255];
+const AIRFIELD_TARMAC: Rgba = [168, 170, 182, 255];
+const RUNWAY: Rgba = [110, 112, 126, 255];
+const MILITARY: Rgba = [226, 186, 170, 255];
 const DARK: Rgba = [30, 30, 36, 255];
 
 /// Grille de pixels couvrant `[min, min + taille]` (x, z en mètres).
@@ -160,10 +166,14 @@ fn road_style(class: &str) -> (Rgba, f32) {
 
 /// Dessine toute la ville : sol, eau, bâtiments, routes (liseré gris, puis remplissage), puis les
 /// repères fixes (commerces, banques, commissariat, garage).
-pub fn build(map: &MapFile) -> Grid {
-    let lo = [map.play_bbox.min[0] - MARGIN, map.play_bbox.min[1] - MARGIN];
-    let hi = [map.play_bbox.max[0] + MARGIN, map.play_bbox.max[1] + MARGIN];
+pub fn build(map: &MapFile, airfield: Option<&AirfieldProfile>) -> Grid {
+    let area = map.play_extent();
+    let lo = area.min.map(|c| c - MARGIN);
+    let hi = area.max.map(|c| c + MARGIN);
     let mut g = Grid::new(lo, hi, MPP, GROUND);
+    if let Some(p) = airfield {
+        draw_airfield(&mut g, p);
+    }
     for a in &map.water {
         let rings: Vec<&[[f32; 2]]> = std::iter::once(a.outer.as_slice())
             .chain(a.holes.iter().map(Vec::as_slice))
@@ -204,6 +214,29 @@ pub fn build(map: &MapFile) -> Grid {
     g.disc(map.garage, 8.0, DARK);
     g.disc(map.garage, 6.5, GARAGE);
     g
+}
+
+/// Le terrain d'aviation, sous les routes : sols, piste, bâtiments, et la base en rouge pâle.
+fn draw_airfield(g: &mut Grid, p: &AirfieldProfile) {
+    let mut fill = |r: mapgen::types::Rect, c: Rgba| {
+        let (a, b) = (r.min, r.max);
+        g.fill_polygon(&[&[a, [b[0], a[1]], b, [a[0], b[1]]]], c);
+    };
+    fill(p.zone(), AIRFIELD_GRASS);
+    fill(p.rect(plan::BASE), MILITARY);
+    for r in p.pavements() {
+        fill(r, AIRFIELD_TARMAC);
+    }
+    fill(p.rect(plan::RUNWAY), RUNWAY);
+    let [u0, v0, u1, v1] = plan::RUNWAY;
+    let mid = (v0 + v1) / 2.0;
+    fill(
+        p.rect([u0 + 20.0, mid - 1.5, u1 - 20.0, mid + 1.5]),
+        ROAD_MINOR,
+    );
+    for r in p.buildings() {
+        fill(r, BUILDING);
+    }
 }
 
 /// Cadre de dessin RGBA (la sortie d'une vue), avec les primitives des surcouches.
@@ -617,14 +650,20 @@ mod tests {
     fn real_map_has_landmarks_roads_and_buildings() {
         let path = crate::city::map_file();
         let map: MapFile = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let g = build(&map);
+        let airfield = crate::city::profile().airfield.as_ref();
+        let g = build(&map, airfield);
         assert_eq!(g.sample(map.garage), GARAGE);
         assert_eq!(g.sample(map.police_station), STATION);
         let count = |c: Rgba| g.px.iter().filter(|&&p| p == c).count();
         assert!(count(BUILDING) > 20_000, "bâtiments : {}", count(BUILDING));
         assert!(count(WATER) > 20_000, "eau : {}", count(WATER));
         assert!(count(ROAD_MINOR) > 10_000, "rues : {}", count(ROAD_MINOR));
-        assert!(g.w > 1000 && g.w < 1300, "{}", g.w);
+        assert!(g.w > 1000 && g.w < 3200, "{}", g.w);
+        if let Some(p) = airfield {
+            let [u0, v0, _, _] = plan::RUNWAY;
+            assert_eq!(g.sample(p.at([u0 + 300.0, v0 + 8.0])), RUNWAY);
+            assert_eq!(g.sample(p.at([300.0, 900.0])), MILITARY);
+        }
     }
 
     /// La zone de recherche se dessine en cercle de tirets orange autour de son centre.

@@ -63,6 +63,29 @@ pub struct MapFile {
     /// Quartiers OSM (`place=neighbourhood` ou `place=quarter`), ajoutés en P75.
     #[serde(default)]
     pub neighborhoods: Vec<Neighborhood>,
+    /// Bord de la zone jouable quand elle dépasse `play_bbox` (terrain d'aviation), anneau ouvert
+    /// anti-horaire vu de dessus. Vide : c'est `play_bbox`.
+    #[serde(default)]
+    pub outline: Vec<[f32; 2]>,
+}
+
+impl MapFile {
+    /// Bord de la zone jouable, anneau ouvert anti-horaire vu de dessus.
+    pub fn play_ring(&self) -> Vec<[f32; 2]> {
+        if !self.outline.is_empty() {
+            return self.outline.clone();
+        }
+        let Rect { min, max } = self.play_bbox;
+        vec![[min[0], max[1]], max, [max[0], min[1]], min]
+    }
+
+    /// Le plus petit rectangle qui contient toute la zone jouable.
+    pub fn play_extent(&self) -> Rect {
+        self.outline.iter().fold(self.play_bbox, |r, p| Rect {
+            min: [r.min[0].min(p[0]), r.min[1].min(p[1])],
+            max: [r.max[0].max(p[0]), r.max[1].max(p[1])],
+        })
+    }
 }
 
 /// Boîte orientée simplifiée d'un bâtiment lointain (P66).

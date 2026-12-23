@@ -18,6 +18,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use mapgen::parking::{ParkingSpot, overlaps_building};
 
+use crate::airfield::OUT_OF_REACH;
 use crate::combat::LifeCinematic;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Player,
@@ -220,6 +221,9 @@ fn target_state(
         })
 }
 
+/// Vitesse (m/s) prêtée à un joueur en vol, pour les agents au sol.
+const FLYING_SPEED: f32 = 12.0;
+
 /// Ce que la police sait du joueur : regroupé pour les systèmes des agents.
 #[derive(SystemParam)]
 struct Situation<'w, 's> {
@@ -236,7 +240,11 @@ impl Situation<'_, '_> {
     }
 
     fn target(&self) -> Target {
-        let (pos, velocity) = target_state(*self.player, &self.driven, &self.inside);
+        let (pos, mut velocity) = target_state(*self.player, &self.driven, &self.inside);
+        if pos.y > OUT_OF_REACH {
+            // En vol, même en stationnaire : ni à l'arrêt, ni à portée de main.
+            velocity = velocity.normalize_or(Vec3::X) * velocity.length().max(FLYING_SPEED);
+        }
         Target {
             entity: self.player.0,
             pos,

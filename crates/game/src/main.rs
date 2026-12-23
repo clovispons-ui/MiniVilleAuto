@@ -1,6 +1,7 @@
 //! MiniVilleAuto : point d'entrée du jeu.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)] // usuel avec Bevy : les systèmes ont beaucoup de paramètres.
 
+mod airfield;
 mod audio;
 mod city;
 mod combat;
@@ -106,6 +107,7 @@ fn main() {
             interior::InteriorPlugin,
             combat::CombatPlugin,
             mission::MissionPlugin,
+            airfield::AirfieldPlugin,
         ),
     ));
     if has("--low") {

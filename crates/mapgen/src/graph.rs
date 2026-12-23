@@ -85,6 +85,12 @@ pub fn build(roads: &[Road], keep: impl Fn([f32; 2], [f32; 2]) -> bool) -> RoadG
 /// Test « segment praticable » : les deux bouts dans `play` et aucun contact avec l'eau
 /// (les ponts sont fermés depuis P09).
 pub fn playable_segment(play: Rect, water: &[Area]) -> impl Fn([f32; 2], [f32; 2]) -> bool + use<> {
+    let dry = dry_segment(water);
+    move |a, b| play.contains(a) && play.contains(b) && dry(a, b)
+}
+
+/// Test « segment au sec » : aucun contact avec l'eau.
+pub fn dry_segment(water: &[Area]) -> impl Fn([f32; 2], [f32; 2]) -> bool + use<> {
     let ring = |r: &[[f32; 2]]| {
         LineString::from(
             r.iter()
@@ -99,7 +105,7 @@ pub fn playable_segment(play: Rect, water: &[Area]) -> impl Fn([f32; 2], [f32; 2
     move |a, b| {
         let c = |p: [f32; 2]| coord! { x: f64::from(p[0]), y: f64::from(p[1]) };
         let line = Line::new(c(a), c(b));
-        play.contains(a) && play.contains(b) && !polygons.iter().any(|w| w.intersects(&line))
+        !polygons.iter().any(|w| w.intersects(&line))
     }
 }
 

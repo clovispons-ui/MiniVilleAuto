@@ -8,12 +8,14 @@ use std::fs;
 use mapgen::city::{self, DEFAULT_CITY};
 use mapgen::projection::{project, set_origin};
 use mapgen::types::{Landmark, MAP_VERSION, MapFile, Rect};
-use mapgen::{buildings, graph, osm, svg, water};
+use mapgen::{airfield, buildings, graph, osm, svg, water};
 
 /// Distance maximale (m) entre un passage piéton ou un feu et son nœud du graphe.
 const ATTACH_MAX: f32 = 40.0;
 /// Un bâtiment centré à moins de cette distance (m) d'un monument du profil est son socle.
 const MONUMENT_BASE: f32 = 6.0;
+/// Les bâtiments lointains restent à cette distance (m) du terrain d'aviation.
+const HORIZON_CLEARANCE: f32 = 45.0;
 
 fn rect([west, south, east, north]: [f64; 4]) -> Rect {
     let [x0, z0] = project(west, north);
@@ -83,10 +85,28 @@ fn main() {
         !profile.monuments.iter().any(|m| gap(m) < MONUMENT_BASE)
     });
     let elements = osm::load_dir(&raw);
-    let roads = osm::roads(&elements, &data_bbox);
+    let mut roads = osm::roads(&elements, &data_bbox);
     let landmarks = osm::landmarks(&elements, &data_bbox);
     let (water, ground) = water::load_dir(&raw, &data_bbox);
-    let mut graph = graph::build(&roads, graph::playable_segment(play_bbox, &water));
+    // Terrain d'aviation : ses routes prolongent celles de la ville, la zone jouable s'agrandit.
+    let outline = profile.airfield.as_ref().map_or_else(Vec::new, |a| {
+        let plan = a
+            .roads(&roads)
+            .and_then(|extra| Ok((extra, a.outline(&play_bbox, &roads)?)));
+        let (extra, outline) = plan.unwrap_or_else(|e| {
+            eprintln!("ERREUR : {e}");
+            std::process::exit(1);
+        });
+        roads.extend(extra);
+        outline
+    });
+    let dry = graph::dry_segment(&water);
+    let mut graph = if outline.is_empty() {
+        graph::build(&roads, graph::playable_segment(play_bbox, &water))
+    } else {
+        let inside = airfield::inside_outline(&outline);
+        graph::build(&roads, |a, b| inside(a, b) && dry(a, b))
+    };
     let isolated = graph.keep_largest_component();
 
     let spawn = osm::find_spawn(&landmarks, &profile.spawn_square)
@@ -118,10 +138,13 @@ fn main() {
     let police_station = police.pos;
 
     let known_ids: HashSet<String> = buildings.iter().map(|b| b.id.clone()).collect();
-    let horizon_buildings = profile
+    let mut horizon_buildings = profile
         .horizon_bbox
         .map(|hb| buildings::load_horizon_dir(&raw, &data_bbox, &rect(hb.array()), &known_ids))
         .unwrap_or_default();
+    if let Some(a) = &profile.airfield {
+        horizon_buildings.retain(|b| !a.covers(b.center, HORIZON_CLEARANCE));
+    }
 
     let map = MapFile {
         version: MAP_VERSION,
@@ -149,6 +172,7 @@ fn main() {
         green: osm::green_areas(&elements, &data_bbox),
         horizon_buildings,
         neighborhoods: osm::neighborhoods(&elements, &data_bbox),
+        outline,
     };
 
     let json = serde_json::to_vec(&map).expect("sérialisation de la map");

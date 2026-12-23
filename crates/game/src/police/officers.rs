@@ -17,6 +17,7 @@ use super::rules::{
     TASER_STUN, force, hit_chance, officer_hp, response, should_dismount,
 };
 use super::{PoliceAi, Situation, line_clear, xz};
+use crate::airfield::OUT_OF_REACH;
 use crate::combat::model::{WeaponKind, render::spawn_weapon_model};
 use crate::combat::rules::after_hit;
 use crate::core::{
@@ -328,7 +329,8 @@ pub(super) fn officer_damage(
         .collect();
     for (car, vel) in &cars {
         let v = xz(vel.0);
-        if v.length() < 3.0 {
+        // Un appareil qui passe au-dessus ne renverse personne.
+        if v.length() < 3.0 || car.translation.y > OUT_OF_REACH {
             continue;
         }
         let fwd = xz(*car.forward()).normalize_or(Vec2::X);

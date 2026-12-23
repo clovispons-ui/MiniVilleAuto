@@ -10,7 +10,7 @@ use mapgen::city::HorizonConfig;
 use mapgen::types::{HorizonBox, Rect};
 
 use super::geometry::MeshData;
-use super::quality::{Quality, fog_end, hdr_on};
+use super::quality::{Quality, ViewReach, hdr_on};
 
 /// Taille des cellules LOD pour les bâtiments de l'horizon (m).
 pub const HORIZON_CELL_SIZE: f32 = 200.0;
@@ -26,7 +26,7 @@ const RELIEF_SEGMENTS: usize = 180;
 /// Bas du ruban de relief (m, sous le niveau de l'eau).
 const RELIEF_BOTTOM: f32 = -15.0;
 /// Distance du sol extérieur autour de `data_bbox` (m).
-const OUTER_GROUND_EXTENT: f32 = 2200.0;
+const OUTER_GROUND_EXTENT: f32 = 3800.0;
 /// Pas d'échantillonnage des lumières lointaines (1 bâtiment d'horizon sur N).
 const LIGHT_STRIDE: usize = 4;
 /// Demi-largeur d'un croisillon de lumière lointaine (m).
@@ -300,16 +300,16 @@ pub fn spawn_horizon(
     HorizonVisuals { relief, lights }
 }
 
-/// Met à jour la visibilité des cellules LOD d'après la distance à la caméra et la qualité,
+/// Met à jour la visibilité des cellules LOD d'après la distance à la caméra et la portée de vue,
 /// avec 24 m d'hystérésis.
 pub fn update_lod_cells(
-    quality: Res<Quality>,
+    reach: Res<ViewReach>,
     camera: Query<&Transform, With<Camera3d>>,
     mut cells: Query<(&mut LodCell, &mut Visibility)>,
 ) {
     let Ok(cam) = camera.single() else { return };
     let cam_xz = Vec2::new(cam.translation.x, cam.translation.z);
-    let building_dist = fog_end(*quality) + BUILDING_LOD_MARGIN;
+    let building_dist = reach.0 + BUILDING_LOD_MARGIN;
     let detail_dist = DETAIL_LOD_DIST.min(building_dist);
     for (mut cell, mut vis) in &mut cells {
         let limit = match cell.kind {
@@ -331,18 +331,29 @@ pub fn update_lod_cells(
 
 /// Cache le relief lointain en qualité Basse / Moyenne (brouillard plus proche), et le montre
 /// en Haute / Ultra.
+///
+/// Vu d'en haut, son socle dessinerait un trait sombre au-dessus de la brume : il s'enfonce dans le
+/// sol à mesure que la caméra monte, et seules les collines dépassent encore.
 pub fn update_relief_visibility(
     quality: Res<Quality>,
-    mut reliefs: Query<&mut Visibility, With<HorizonReliefTag>>,
+    camera: Query<&Transform, (With<Camera3d>, Without<HorizonReliefTag>)>,
+    mut reliefs: Query<(&mut Visibility, &mut Transform), With<HorizonReliefTag>>,
 ) {
+    let height = camera.single().map_or(0.0, |c| c.translation.y);
+    let base = crate::city::profile()
+        .horizon
+        .as_ref()
+        .map_or(0.0, |h| h.base_height);
+    let sunk = ((height - 8.0) / 30.0).clamp(0.0, 1.0) * -base;
     let want = if hdr_on(*quality) {
         Visibility::Visible
     } else {
         Visibility::Hidden
     };
-    for mut v in &mut reliefs {
-        if *v != want {
-            *v = want;
+    for (mut v, mut tf) in &mut reliefs {
+        v.set_if_neq(want);
+        if tf.translation.y != sunk {
+            tf.translation.y = sunk;
         }
     }
 }

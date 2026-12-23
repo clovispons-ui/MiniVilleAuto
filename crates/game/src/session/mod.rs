@@ -177,9 +177,16 @@ fn resume_position(
         return;
     };
     tracker.resume = None;
-    let bbox = map.play_bbox;
-    let x = x.clamp(bbox.min[0], bbox.max[0]);
-    let z = z.clamp(bbox.min[1], bbox.max[1]);
+    // Sauvegarde d'une carte plus grande : ramené dans la ville.
+    let (x, z) = if crate::map::is_playable(&map, [x, z], 0.0) {
+        (x, z)
+    } else {
+        let bbox = map.play_bbox;
+        (
+            x.clamp(bbox.min[0], bbox.max[0]),
+            z.clamp(bbox.min[1], bbox.max[1]),
+        )
+    };
     tf.translation.x = x;
     tf.translation.z = z;
     pos.0.x = x;

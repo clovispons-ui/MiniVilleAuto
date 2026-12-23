@@ -5,6 +5,7 @@
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
+use crate::airfield::OUT_OF_REACH;
 use crate::combat::model::WeaponKind;
 use crate::combat::rules::after_hit;
 use crate::core::{AppState, Damage, DrivenBy, GameSet, Health, Player};
@@ -107,7 +108,7 @@ fn thug_damage(
         .collect();
     for (car, vel) in &cars {
         let v = vel.0.xz();
-        if v.length() < 3.0 {
+        if v.length() < 3.0 || car.translation.y > OUT_OF_REACH {
             continue;
         }
         let fwd = car.forward().xz().normalize_or(Vec2::X);

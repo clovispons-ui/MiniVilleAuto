@@ -15,6 +15,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
+use crate::airfield::Aircraft;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameSet, Health, MapData, Money, Pause,
     Player, PlayerAction, PlayerBusted, PlayerMode, Police, Pose, Vehicle, VehicleCrash,
@@ -365,7 +366,10 @@ fn check_death(
     mut swing: ResMut<Swing>,
     mut mode: ResMut<NextState<PlayerMode>>,
     mut player: Single<(Entity, &Health, &mut Transform, &mut Position), With<Player>>,
-    cars: Query<(Entity, &DrivenBy, &Transform), (With<Vehicle>, Without<Player>)>,
+    cars: Query<
+        (Entity, &DrivenBy, &Transform),
+        (Or<(With<Vehicle>, With<Aircraft>)>, Without<Player>),
+    >,
 ) {
     if death.0.is_some() || player.1.hp > 0.0 {
         return;

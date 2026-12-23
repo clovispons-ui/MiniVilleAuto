@@ -14,17 +14,24 @@
 //! | `shop`, `bank`, `house`, `garage`, `dealer`, `bodyshop`, `armory` | entre dans ce lieu |
 //! | `tour:N` | visite tous les intérieurs à partir du N-ième, quatre par lancement |
 //! | `fronts:N` | pareil, vus de la rue |
+//! | `airfield:N` | vues fixes de l'aéroport et de la base, à partir de la N-ième |
+//! | `fly:N` | aux commandes de l'appareil de la place N, décollage plein gaz |
+//! | `fly:20+N` | pareil, puis piqué jusqu'à l'écrasement |
+//! | `fly:40+N` | pareil (hélicoptère), puis il se pose et le joueur descend |
+//! | `tank` | au volant d'un char, qui avance et tire |
+//! | `base` | à pied, le joueur entre dans la base et attend |
 
 use avian3d::prelude::{LinearVelocity, Position};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
+use crate::airfield::{Aircraft, Tank};
 use crate::combat::GunShot;
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, Health, Parked, Player, PlayerAction, Police,
     WantedLevel,
 };
-use crate::input::Axes;
+use crate::input::{Action, Axes};
 use crate::player::OrbitCamera;
 
 /// Durée d'un scénario, temps entre deux captures, mise en place (s de jeu).
@@ -104,9 +111,15 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, report)
+            (play, tour, airfield, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
+                .run_if(in_state(AppState::Playing)),
+        )
+        .add_systems(
+            PostUpdate,
+            hold_view
+                .before(TransformSystems::Propagate)
                 .run_if(in_state(AppState::Playing)),
         );
     }
@@ -131,7 +144,9 @@ fn play(
     let driving = matches!(script.name.as_str(), "drive" | "sit");
     if !script.ready && script.t > SETUP {
         script.ready = true;
-        if !matches!(script.name.as_str(), "tour" | "fronts") {
+        if !matches!(script.name.as_str(), "tour" | "fronts")
+            && !AIRFIELD.contains(&script.name.as_str())
+        {
             wanted.stars = script.stars;
         }
         if driving {
@@ -148,7 +163,8 @@ fn play(
         if !matches!(
             script.name.as_str(),
             "arrest" | "run" | "drive" | "sit" | "street" | "scare" | "tour" | "fronts"
-        ) {
+        ) && !AIRFIELD.contains(&script.name.as_str())
+        {
             visit.write(crate::interior::VisitRequest {
                 place: script.name.clone(),
                 outside: false,
@@ -171,7 +187,9 @@ fn play(
         }
     }
     // La caméra tourne doucement autour du joueur, pour voir la scène de partout.
-    if !matches!(script.name.as_str(), "run" | "drive" | "tour" | "fronts") {
+    if !matches!(script.name.as_str(), "run" | "drive" | "tour" | "fronts")
+        && !AIRFIELD.contains(&script.name.as_str())
+    {
         if script.name == "sit" {
             // au volant, la caméra se recentre toute seule : on lui impose un tour, au ras du toit
             cam.yaw = script.t * 0.5;
@@ -180,6 +198,148 @@ fn play(
             cam.yaw += dt * 0.25;
         }
     }
+}
+
+/// Scénarios joués par `airfield`.
+const AIRFIELD: [&str; 4] = ["airfield", "fly", "tank", "base"];
+/// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
+const VIEWS: [([f32; 3], [f32; 3]); 16] = [
+    ([1390.0, 170.0, 900.0], [700.0, 0.0, 350.0]),
+    ([20.0, 150.0, 960.0], [380.0, 0.0, 450.0]),
+    ([910.0, 14.0, 610.0], [910.0, 8.0, 470.0]),
+    ([1150.0, 26.0, 250.0], [860.0, 4.0, 420.0]),
+    ([700.0, 40.0, 60.0], [900.0, 4.0, 400.0]),
+    ([600.0, 6.0, 702.0], [520.0, 4.0, 698.0]),
+    ([330.0, 26.0, 250.0], [160.0, 3.0, 380.0]),
+    ([480.0, 14.0, 250.0], [460.0, 1.0, 330.0]),
+    ([100.0, 10.0, 620.0], [180.0, 1.0, 520.0]),
+    ([330.0, 16.0, 640.0], [430.0, 3.0, 540.0]),
+    ([1110.0, 6.0, 360.0], [1160.0, 2.0, 410.0]),
+    ([560.0, 5.0, 112.0], [900.0, 3.0, 112.0]),
+    ([860.0, 2.2, 520.0], [960.0, 6.0, 470.0]),
+    ([240.0, 9.0, 860.0], [150.0, 2.0, 800.0]),
+    ([1180.0, 20.0, 720.0], [1260.0, 6.0, 560.0]),
+    ([1300.0, 60.0, 760.0], [1100.0, 0.0, 620.0]),
+];
+
+/// Aéroport et base : vues fixes, vol, char, intrusion.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+fn airfield(
+    script: Res<Script>,
+    time: Res<Time>,
+    mut axes: ResMut<Axes>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut cam: ResMut<OrbitCamera>,
+    mut enter: MessageWriter<EnterVehicleRequest>,
+    mut player: Single<(&mut Position, &mut Transform), With<Player>>,
+    mut planes: Query<(Entity, &mut Position, &mut Aircraft), Without<Player>>,
+    tanks: Query<(Entity, &Transform), (With<Tank>, Without<Player>)>,
+    mut grab: Single<&mut bevy::window::CursorOptions>,
+) {
+    let (Some(p), true) = (
+        crate::airfield::profile(),
+        AIRFIELD.contains(&script.name.as_str()),
+    ) else {
+        return;
+    };
+    let t = script.t - SETUP;
+    let now = |at: f32| t >= at && t - time.delta_secs() < at;
+    let mut put = |uv: [f32; 2]| {
+        let [x, z] = p.at(uv);
+        player.0.0.x = x;
+        player.0.0.z = z;
+        player.1.translation.x = x;
+        player.1.translation.z = z;
+    };
+    let n = script.stars as usize;
+    match script.name.as_str() {
+        "airfield" => put([600.0, 660.0]),
+        "fly" => {
+            let Some(stand) = crate::airfield::stand(n % 20) else {
+                return;
+            };
+            if now(0.0) {
+                let near = |q: &Position| q.0.xz().distance(stand);
+                let plane = planes
+                    .iter_mut()
+                    .min_by(|a, b| near(&a.1).total_cmp(&near(&b.1)));
+                if let Some((e, mut pos, mut plane)) = plane {
+                    // Les avions partent alignés au début de la piste, vers l'est.
+                    if !plane.hovers() {
+                        let [x, z] = p.at([110.0, 112.0]);
+                        pos.0 = Vec3::new(x, 0.0, z);
+                        plane.face(-std::f32::consts::FRAC_PI_2);
+                    }
+                    enter.write(EnterVehicleRequest { vehicle: e });
+                }
+            }
+            if t > 1.0 {
+                axes.throttle = 1.0;
+                axes.steer = if t > 16.0 { 0.6 } else { 0.0 };
+                let up = [14.0, 9.0, 4.0][(n / 20).min(2)];
+                if t < up {
+                    keys.press(Action::Handbrake);
+                } else if n >= 20 {
+                    keys.release(Action::Handbrake);
+                    keys.press(Action::Sprint);
+                    axes.steer = 0.0;
+                }
+                if n >= 40 {
+                    axes.throttle = 0.0;
+                    keys.release(Action::Interact);
+                    if now(16.0) {
+                        keys.press(Action::Interact);
+                    }
+                }
+                if t > 18.0 && n < 20 {
+                    grab.grab_mode = bevy::window::CursorGrabMode::Locked;
+                    keys.press(Action::Fire);
+                }
+            }
+        }
+        "tank" => {
+            if now(0.0)
+                && let Some((e, _)) = tanks.iter().next()
+            {
+                enter.write(EnterVehicleRequest { vehicle: e });
+            }
+            if t > 1.0 {
+                axes.throttle = if t < 9.0 { 0.0 } else { 0.6 };
+                axes.steer = if t > 14.0 { 0.4 } else { 0.0 };
+                cam.yaw += time.delta_secs() * 0.3;
+                grab.grab_mode = bevy::window::CursorGrabMode::Locked;
+                if t > 4.0 {
+                    keys.press(Action::Fire);
+                }
+            }
+        }
+        _ => {
+            if now(0.0) {
+                put([566.0, 700.0]);
+                cam.yaw = std::f32::consts::FRAC_PI_2;
+            }
+            if (1.0..8.0).contains(&t) {
+                axes.movement = Vec2::Y;
+            }
+            if t > 9.0 {
+                cam.yaw += time.delta_secs() * 0.25;
+            }
+        }
+    }
+}
+
+/// Pose la caméra des vues fixes, après la caméra du jeu.
+fn hold_view(script: Res<Script>, mut cam: Single<&mut Transform, With<Camera3d>>) {
+    let Some(p) = crate::airfield::profile().filter(|_| script.name == "airfield") else {
+        return;
+    };
+    let i = script.stars as usize + (script.t / (SHOT_EVERY * 2.0)) as usize;
+    let (eye, to) = VIEWS[i % VIEWS.len()];
+    let world = |q: [f32; 3]| {
+        let [x, z] = p.at([q[0], q[2]]);
+        Vec3::new(x, q[1], z)
+    };
+    **cam = Transform::from_translation(world(eye)).looking_at(world(to), Vec3::Y);
 }
 
 /// Visite guidée : une vue depuis l'entrée, puis une vue de l'entrée depuis le comptoir.
@@ -276,12 +436,15 @@ fn report(
         cars.sort_unstable();
         info!(
             "SCENARIO {second:2} s : {}★ {:.0} pts, {:?} tenu {:.2}, pv {:.0}, {speed:.1} m/s, \
+             haut {:.1} m, au volant {}, \
              agents {officers:?} m, voitures (m, m/s) {cars:?}",
             wanted.stars,
             wanted.heat,
             action.pose,
             action.held,
             player.2.map_or(0.0, |h| h.hp),
+            me.y,
+            car.is_some(),
         );
     }
     if matches!(script.name.as_str(), "tour" | "fronts") {
@@ -290,7 +453,12 @@ fn report(
     if script.t > SHOT_EVERY * (script.shots + 1) as f32 {
         script.shots += 1;
         if std::fs::create_dir_all(SHOTS_DIR).is_ok() {
-            let file = format!("{SHOTS_DIR}/{}_{:02}.png", script.name, script.shots);
+            let n = if AIRFIELD.contains(&script.name.as_str()) {
+                format!("{}", script.stars)
+            } else {
+                String::new()
+            };
+            let file = format!("{SHOTS_DIR}/{}{n}_{:02}.png", script.name, script.shots);
             commands
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(file));

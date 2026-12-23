@@ -118,7 +118,7 @@ pub fn road_dir_near(map: &MapData, p: [f32; 2]) -> [f32; 2] {
 
 /// Corps rigide d'une voiture de dimensions `size` (largeur × hauteur × longueur, avant vers -Z) :
 /// dynamique, collisions, axes verrouillés, CCD.
-fn car_physics(size: Vec3) -> impl Bundle {
+pub(crate) fn car_physics(size: Vec3) -> impl Bundle {
     (
         RigidBody::Dynamic,
         Collider::cuboid(size.x, size.y, size.z),
@@ -190,6 +190,7 @@ fn rescue(
     inside: Res<Inside>,
     hands: Occupied,
     player: Single<Entity, With<Player>>,
+    aircraft: Query<(), With<crate::airfield::Aircraft>>,
     mut bodies: Query<RescueBody>,
 ) {
     // Dans une pièce, elle bloquerait la partie : dehors, mais toujours « à l'intérieur ».
@@ -201,6 +202,9 @@ fn rescue(
         .iter()
         .find(|b| b.1.is_some_and(|d| d.0 == *player))
         .map_or(*player, |b| b.0);
+    if aircraft.contains(target) {
+        return; // on ne pose pas un avion sur une rue
+    }
     let Ok((_, driven, mut tf, mut pos, mut rot, mut lin, mut ang)) = bodies.get_mut(target) else {
         return;
     };

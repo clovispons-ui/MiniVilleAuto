@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::airfield::AirfieldProfile;
+
 /// La ville choisie quand on ne passe pas `--city=<id>`. Seul endroit du code qui la nomme.
 pub const DEFAULT_CITY: &str = "paris";
 
@@ -343,6 +345,9 @@ pub struct CityProfile {
     /// Zone élargie (≈ +1 km autour de `data_bbox`) pour les bâtiments lointains (P66).
     #[serde(default)]
     pub horizon_bbox: Option<BBox>,
+    /// Aéroport et base militaire hors de la ville (facultatif, voir `airfield`).
+    #[serde(default)]
+    pub airfield: Option<AirfieldProfile>,
     // Champ réservé, vide pour l'instant : plans de l'écran titre (P77).
     #[serde(default)]
     pub title_shots: Vec<serde_json::Value>,
@@ -460,6 +465,9 @@ impl CityProfile {
         self.monuments.iter().try_for_each(Monument::validate)?;
         if let Some(h) = &self.horizon {
             h.validate()?;
+        }
+        if let Some(a) = &self.airfield {
+            a.validate()?;
         }
         if !matches!(self.buildings_source.as_str(), "bdtopo") {
             return Err(format!(

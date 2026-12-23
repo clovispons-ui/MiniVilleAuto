@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 
+pub mod airfield;
 pub mod buildings;
 pub mod city;
 pub mod graph;

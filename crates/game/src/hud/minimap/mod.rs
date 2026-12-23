@@ -23,11 +23,14 @@ use route::Route;
 const MINI_WIDTH_PX: usize = 320;
 const MINI_HEIGHT_PX: usize = 200;
 const MINI_MPP: f32 = 1.1;
-/// Carte entière : côté de l'image (px) et de son affichage (% du plus petit côté de la fenêtre).
-const FULL_PX: usize = 768;
+/// Carte entière : image (px, 16:9 comme la ville et son aéroport) et place dans la fenêtre : hauteur
+/// (% de la hauteur), largeur au plus (% de la largeur).
+const FULL_W: usize = 1360;
+const FULL_H: usize = 765;
 /// Intervalle (s) entre deux redessins de la carte entière.
 const FULL_MAP_PERIOD: f32 = 0.1;
-const FULL_VMIN: f32 = 86.0;
+const FULL_VH: f32 = 86.0;
+const FULL_MAX_VW: f32 = 96.0;
 const MARGIN_VH: f32 = 1.8;
 /// Gyrophares : alternance rouge / bleu (Hz).
 const BLINK_HZ: f32 = 3.0;
@@ -114,7 +117,7 @@ fn blank_image(width: usize, height: usize) -> Image {
 fn setup_images(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(MapImages {
         mini: images.add(blank_image(MINI_WIDTH_PX, MINI_HEIGHT_PX)),
-        full: images.add(blank_image(FULL_PX, FULL_PX)),
+        full: images.add(blank_image(FULL_W, FULL_H)),
     });
 }
 
@@ -124,7 +127,7 @@ fn build_grid(mut commands: Commands, map: Res<MapData>, grid: Option<Res<CityGr
         return;
     }
     let start = std::time::Instant::now();
-    let grid = raster::build(&map.0);
+    let grid = raster::build(&map.0, crate::airfield::profile());
     info!(
         "minimap : carte {}×{} dessinée en {} ms",
         grid.w,
@@ -210,9 +213,10 @@ fn full_view(grid: &Grid) -> View {
             (grid.min[1] + extent[1]) / 2.0,
         ],
         up: [0.0, -1.0],
-        mpp: (extent[0] - grid.min[0]).max(extent[1] - grid.min[1]) / FULL_PX as f32,
-        width: FULL_PX,
-        height: FULL_PX,
+        mpp: ((extent[0] - grid.min[0]) / FULL_W as f32)
+            .max((extent[1] - grid.min[1]) / FULL_H as f32),
+        width: FULL_W,
+        height: FULL_H,
     }
 }
 
@@ -311,8 +315,9 @@ pub(super) fn toggle_map(
                     RelativeCursorPosition::default(),
                     ImageNode::new(images.full.clone()),
                     Node {
-                        width: Val::VMin(FULL_VMIN),
-                        height: Val::VMin(FULL_VMIN),
+                        width: Val::Vh(FULL_VH * FULL_W as f32 / FULL_H as f32),
+                        max_width: Val::Vw(FULL_MAX_VW),
+                        aspect_ratio: Some(FULL_W as f32 / FULL_H as f32),
                         ..default()
                     },
                 ));
@@ -501,13 +506,13 @@ fn draw_full_map(
         // La carte seule est rendue une fois par ouverture ; chaque image n'ajoute que les surcouches.
         let view = full_view(&grid.0);
         let base = base.get_or_insert_with(|| {
-            let mut px = vec![0u8; FULL_PX * FULL_PX * 4];
+            let mut px = vec![0u8; FULL_W * FULL_H * 4];
             raster::render_view(&grid.0, &view, false, &mut px);
             px
         });
         data.copy_from_slice(base);
         let mut canvas = Canvas {
-            w: FULL_PX,
+            w: FULL_W,
             px: data,
         };
         raster::draw_overlay(&mut canvas, &view, false, &overlay);
@@ -589,14 +594,16 @@ mod tests {
         let v = full_view(&g);
         let c = click_to_world(&v, Vec2::ZERO);
         assert!((c[0] - 100.0).abs() < 0.5 && c[1].abs() < 0.5, "{c:?}");
+        // Grille carrée dans une image 16:9 : elle touche le haut et le bas, centrée en largeur.
+        let half = 200.0 * FULL_W as f32 / FULL_H as f32;
         let tl = click_to_world(&v, Vec2::splat(-0.5));
         assert!(
-            (tl[0] + 100.0).abs() < 0.5 && (tl[1] + 200.0).abs() < 0.5,
+            (tl[0] - 100.0 + half).abs() < 0.5 && (tl[1] + 200.0).abs() < 0.5,
             "{tl:?}"
         );
         let br = click_to_world(&v, Vec2::splat(0.5));
         assert!(
-            (br[0] - 300.0).abs() < 0.5 && (br[1] - 200.0).abs() < 0.5,
+            (br[0] - 100.0 - half).abs() < 0.5 && (br[1] - 200.0).abs() < 0.5,
             "{br:?}"
         );
     }

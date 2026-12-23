@@ -20,7 +20,7 @@ use bevy::prelude::*;
 
 use crate::core::{Pause, TimeOfDay};
 use crate::map::{
-    DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, fog_end, fog_start,
+    DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, ViewReach, fog_start,
     hdr_on,
 };
 pub use look::{LookSettings, ScreenBlur, vignette};
@@ -125,7 +125,7 @@ fn advance_weather(
 fn apply_sky(
     tod: Res<TimeOfDay>,
     weather: Res<Weather>,
-    quality: Res<Quality>,
+    (quality, reach): (Res<Quality>, Res<ViewReach>),
     mut ambience: ResMut<Ambience>,
     sun: Single<(&mut Transform, &mut DirectionalLight), With<Sun>>,
     mut ambient: ResMut<GlobalAmbientLight>,
@@ -148,7 +148,7 @@ fn apply_sky(
             1.0
         };
     clear.0 = rgb(s.sky);
-    let end = fog_end(*quality) * s.fog_scale;
+    let end = reach.0 * s.fog_scale;
     for mut fog in &mut fogs {
         fog.color = rgb(s.sky);
         fog.falloff = FogFalloff::Linear {

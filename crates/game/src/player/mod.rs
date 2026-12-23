@@ -19,6 +19,7 @@ use logic::{
 };
 use serde::Deserialize;
 
+use crate::airfield::{Aircraft, Tank};
 use crate::combat::guns::{Equipped, Fire};
 use crate::core::{
     AppState, Damage, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet,
@@ -38,7 +39,7 @@ use rig::{Humanoid, RigFactory, look::Look, pose::Act};
 
 // --- Réglages ---
 const RADIUS: f32 = 0.35;
-const HEIGHT: f32 = 1.8;
+pub(crate) const HEIGHT: f32 = 1.8;
 /// Taille maximale du conducteur ; plus petit si le toit de la voiture est bas (`fit_driver`).
 const DRIVER_SCALE: f32 = 0.92;
 /// Place de secours (berline) si la voiture n'a pas de `DriverSeat`.
@@ -63,6 +64,9 @@ const FALLBACK_HALF: Vec3 = Vec3::new(0.9, 0.7, 2.25);
 // Caméra.
 const CAM_DIST_FOOT: f32 = 4.0;
 const CAM_DIST_CAR: f32 = 7.0;
+/// Char : plus gros, et sa tourelle ne doit pas cacher ce qu'il vise.
+const CAM_DIST_TANK: f32 = 11.0;
+const CAM_FOCUS_UP_TANK: f32 = 2.4;
 /// Écart de distance sous accélération ou freinage (m).
 const CAM_DIST_ACCEL: f32 = 0.3;
 const CAM_DIST_BRAKE: f32 = 0.5;
@@ -131,6 +135,8 @@ const CAM_DIST_AIM: f32 = 2.3;
 const FOOT_SHIFT: f32 = 0.55;
 const AIM_SHIFT: f32 = 0.9;
 const CAM_FOCUS_UP: f32 = 1.2;
+/// Au-dessus des roues d'un avion ou d'un hélicoptère.
+const CAM_FOCUS_UP_PLANE: f32 = 3.0;
 const CAM_SENSITIVITY: f32 = 0.0025;
 const PITCH_MIN: f32 = -0.1;
 const PITCH_MAX: f32 = 1.2;
@@ -809,7 +815,7 @@ fn request_exit(
             &LinearVelocity,
             Option<&Collider>,
         ),
-        Without<Player>,
+        (Without<Player>, Without<Aircraft>),
     >,
     seats: Query<&DriverSeat>,
     player: Single<(Entity, &Transform), With<Player>>,
@@ -1169,7 +1175,15 @@ fn orbit_camera(
     action: Res<PlayerAction>,
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
     mut avatar: Single<&mut Visibility, With<PlayerModel>>,
-    car: Query<(&Transform, Option<&DriverSeat>), DrivenCar>,
+    car: Query<
+        (
+            &Transform,
+            Option<&DriverSeat>,
+            Option<&Aircraft>,
+            Has<Tank>,
+        ),
+        DrivenCar,
+    >,
     mut cam: Single<&mut Transform, With<Camera3d>>,
     spatial: SpatialQuery,
     boundaries: Query<Entity, With<crate::map::Boundary>>,
@@ -1213,7 +1227,11 @@ fn orbit_camera(
     orbit.pitch = (orbit.pitch + delta.y * k).clamp(PITCH_MIN, PITCH_MAX);
     let pitch = (orbit.pitch + recoil.kick).clamp(PITCH_MIN, PITCH_MAX);
 
-    let (driving, seat) = car.single().ok().unzip();
+    let driven = car.single().ok();
+    let driving = driven.map(|(tf, ..)| tf);
+    let seat = driven.map(|(_, seat, ..)| seat);
+    let plane = driven.and_then(|(_, _, plane, _)| plane);
+    let tank = driven.is_some_and(|(.., tank)| tank);
     let recenter_rear = orbit.view == CameraView::Rear && delta == Vec2::ZERO;
     if let Some(car_tf) = driving
         && (recenter_rear || orbit.look_idle >= CAM_RECENTER_DELAY)
@@ -1242,9 +1260,15 @@ fn orbit_camera(
             } else {
                 -CAM_DIST_BRAKE * axes.brake
             };
+            let ground = if tank {
+                (CAM_FOCUS_UP_TANK, CAM_DIST_TANK)
+            } else {
+                (CAM_FOCUS_UP, CAM_DIST_CAR)
+            };
+            let (up, dist) = plane.map_or(ground, |a| (CAM_FOCUS_UP_PLANE, a.craft.camera()));
             (
-                car_tf.translation + Vec3::Y * CAM_FOCUS_UP,
-                CAM_DIST_CAR + adjustment,
+                car_tf.translation + Vec3::Y * up,
+                dist + adjustment,
                 Vec3::ZERO,
             )
         }
@@ -1290,6 +1314,11 @@ fn orbit_camera(
         CAM_SPRING_OMEGA,
         dt,
     );
+    if plane.is_some() {
+        // À 100 m/s, le ressort traînerait 20 m derrière l'appareil : la caméra y reste fixée.
+        orbit.focus = target_focus;
+        orbit.focus_velocity = Vec3::ZERO;
+    }
     (orbit.dist, orbit.dist_velocity) = critically_damped(
         orbit.dist,
         orbit.dist_velocity,

@@ -694,7 +694,12 @@ fn fire_weapon(
     >,
     cars: Query<
         (Entity, &DrivenBy, &Transform),
-        (With<Vehicle>, Without<Player>, Without<ParticleSlot>),
+        (
+            With<Vehicle>,
+            Without<Player>,
+            Without<ParticleSlot>,
+            Without<crate::airfield::Tank>,
+        ),
     >,
     targets: Query<
         (Entity, &Transform, &Health),
@@ -750,7 +755,8 @@ fn fire_weapon(
             fire.reload_t = 0.0;
         }
     }
-    let driving = *mode.get() == PlayerMode::Driving;
+    // Aux commandes d'un char ou d'un appareil, la détente sert à son armement (`airfield`).
+    let driving = *mode.get() == PlayerMode::Driving && !cars.is_empty();
     // On peut viser dans un intérieur (braquage, P45) mais pas y tirer.
     let on_foot = *mode.get() == PlayerMode::OnFoot
         && !action.pose.incapacitated()
@@ -1085,6 +1091,49 @@ fn fire_weapon(
         ));
     }
 }
+
+/// Lanceur de roquettes des engins (char, avions, hélicoptères) : même projectile que l'arme.
+#[derive(SystemParam)]
+pub(crate) struct Rockets<'w, 's> {
+    commands: Commands<'w, 's>,
+    fx: Option<Res<'w, FxAssets>>,
+    assets: Res<'w, AssetServer>,
+    shots: MessageWriter<'w, GunShot>,
+}
+
+impl Rockets<'_, '_> {
+    /// Tire depuis `muzzle` vers `dir` (unitaire). `owner` et `from` ne sont pas touchés.
+    pub fn launch(&mut self, owner: Entity, from: Entity, muzzle: Vec3, dir: Vec3, speed: f32) {
+        let Some(fx) = &self.fx else { return };
+        self.commands.spawn((
+            Name::new("Roquette en vol"),
+            Projectile {
+                mode: WeaponMode::Rocket,
+                owner,
+                car: Some(from),
+                velocity: dir * speed,
+                left: ENGINE_ROCKET_SECS,
+                trail_t: 0.0,
+                bounces: 0,
+            },
+            Mesh3d(fx.cube.clone()),
+            MeshMaterial3d(fx.flash.clone()),
+            Transform::from_translation(muzzle)
+                .looking_to(dir, Vec3::Y)
+                .with_scale(Vec3::new(0.14, 0.14, 0.7)),
+            DespawnOnExit(AppState::Playing),
+            bevy::light::NotShadowCaster,
+        ));
+        self.shots.write(GunShot { pos: muzzle });
+        self.commands.spawn((
+            AudioPlayer::new(self.assets.load("sounds/shot_shotgun.ogg")),
+            PlaybackSettings::DESPAWN.with_speed(0.6),
+        ));
+    }
+}
+
+/// Durée de vol d'une roquette d'engin (s) avant qu'elle explose toute seule.
+const ENGINE_ROCKET_SECS: f32 = 5.0;
 
 fn weapon_muzzle(
     index: usize,

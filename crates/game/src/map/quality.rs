@@ -104,6 +104,44 @@ pub fn fog_end(q: Quality) -> f32 {
     }
 }
 
+/// En altitude (avion, hélicoptère), on voit plus loin : la vue s'allonge entre ces deux hauteurs (m).
+const RISE_FROM: f32 = 12.0;
+const RISE_TO: f32 = 90.0;
+
+/// Portée de vue à `height` m du sol. Les qualités à brouillard court gagnent le plus : à 200 km/h,
+/// 150 m de visibilité ne laissent pas le temps d'éviter un immeuble.
+pub fn view_reach(q: Quality, height: f32) -> f32 {
+    let gain = if hdr_on(q) { 0.8 } else { 2.0 };
+    let t = ((height - RISE_FROM) / (RISE_TO - RISE_FROM)).clamp(0.0, 1.0);
+    fog_end(q) * (1.0 + gain * t * t * (3.0 - 2.0 * t))
+}
+
+/// Portée de vue du moment (m) : fin du brouillard et limite d'affichage des cellules.
+#[derive(Resource)]
+pub struct ViewReach(pub f32);
+
+impl Default for ViewReach {
+    fn default() -> Self {
+        Self(fog_end(Quality::default()))
+    }
+}
+
+/// Suit la hauteur de la caméra : portée de vue, et plan lointain qui reste derrière le brouillard.
+pub fn follow_height(
+    quality: Res<Quality>,
+    mut reach: ResMut<ViewReach>,
+    mut camera: Single<(&Transform, &mut Projection), With<Camera3d>>,
+) {
+    let now = view_reach(*quality, camera.0.translation.y);
+    if (now - reach.0).abs() < 0.5 {
+        return;
+    }
+    reach.0 = now;
+    if let Projection::Perspective(p) = camera.1.as_mut() {
+        p.far = far_plane(*quality).max(now + FAR_MARGIN);
+    }
+}
+
 /// Toutes les qualités sauf Basse projettent des ombres.
 pub fn shadows_on(q: Quality) -> bool {
     q != Quality::Low
@@ -164,11 +202,11 @@ const VOLUMETRIC_BOX: Vec3 = Vec3::new(400.0, 60.0, 400.0);
 #[derive(Component)]
 pub struct SunFogVolume;
 
-/// Plan lointain : juste après le brouillard en Basse/Moyenne ; repoussé à 2,4 km en
+/// Plan lointain : juste après le brouillard en Basse/Moyenne ; repoussé à 6 km en
 /// Haute/Ultra pour inclure le relief de l'horizon (les bâtiments restent bornés par les cellules LOD).
 pub fn far_plane(q: Quality) -> f32 {
     if hdr_on(q) {
-        2400.0
+        6000.0
     } else {
         fog_end(q) + FAR_MARGIN
     }
@@ -412,6 +450,16 @@ mod tests {
         assert_eq!(Quality::from_name("nope"), None);
         assert_eq!(Quality::Ultra.step(1), Quality::Low);
         assert_eq!(Quality::Low.step(-1), Quality::Ultra);
+    }
+
+    #[test]
+    fn the_view_opens_up_with_height_only() {
+        for q in Quality::ALL {
+            assert_eq!(view_reach(q, 1.8), fog_end(q), "au sol, rien ne change");
+            assert!(view_reach(q, 40.0) > fog_end(q));
+            assert_eq!(view_reach(q, 90.0), view_reach(q, 400.0));
+        }
+        assert!(view_reach(Quality::Low, 100.0) >= 450.0);
     }
 
     #[test]
