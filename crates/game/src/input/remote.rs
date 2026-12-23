@@ -20,6 +20,8 @@ pub const RELAY_PORT: u16 = 47822;
 pub const TIMEOUT_S: f32 = 0.45;
 /// Sans paquet pendant ce délai, le téléphone est considéré comme déconnecté.
 pub const DISCONNECT_S: f32 = 2.0;
+/// Sans annonce du relais (une toutes les 5 s) pendant ce délai, il est considéré comme arrêté.
+const PAIR_TIMEOUT_S: f32 = 12.0;
 /// Taille maximale d'un paquet accepté.
 const MAX_PACKET: usize = 2048;
 /// Regard : pixels de souris par paquet, au plus.
@@ -128,16 +130,25 @@ pub struct Remote {
     online: bool,
     link: Option<Link>,
     pub pair: Option<PairInfo>,
+    /// Date de la dernière annonce du relais.
+    pair_rx: f32,
     pub state: RemoteState,
+    /// Boutons vus dans un paquet depuis la dernière lecture : un appui plus court qu'une image
+    /// du jeu (deux paquets d'un coup) compte quand même.
+    tapped: HashSet<Action>,
 }
 
 impl Remote {
     /// Prend un paquet décodé, sauf s'il est plus vieux (ou égal) au dernier reçu : deux POST du
     /// téléphone peuvent se croiser. Rend `true` s'il est accepté.
-    pub fn accept(&mut self, seq: u64, state: RemoteState, now: f32) -> bool {
+    pub fn accept(&mut self, seq: u64, mut state: RemoteState, now: f32) -> bool {
         if seq <= self.last_seq {
             return false;
         }
+        // Regard et molette sont des déplacements : ceux que le jeu n'a pas encore lus s'ajoutent.
+        state.look += self.state.look;
+        state.scroll += self.state.scroll;
+        self.tapped.extend(state.buttons.iter().copied());
         self.last_seq = seq;
         self.last_rx = now;
         self.state = state;
@@ -157,14 +168,27 @@ impl Remote {
         )
     }
 
+    /// Boutons à considérer comme tenus pour cette image : tenus, ou tapés depuis la dernière.
+    pub fn take_buttons(&mut self) -> HashSet<Action> {
+        let mut out = std::mem::take(&mut self.tapped);
+        out.extend(self.state.buttons.iter().copied());
+        out
+    }
+
     /// Relâche tout si le téléphone se tait depuis `TIMEOUT_S`.
     pub fn expire(&mut self, now: f32) {
         if now - self.last_rx > TIMEOUT_S && self.state != RemoteState::default() {
             self.state = RemoteState::default();
+            self.tapped.clear();
         }
         if self.online && now - self.last_rx > DISCONNECT_S {
             self.online = false;
             self.link = Some(Link::Disconnected);
+            // Un relais relancé recompte depuis 1 : sans cela, il serait ignoré comme « vieux ».
+            self.last_seq = 0;
+        }
+        if now - self.pair_rx > PAIR_TIMEOUT_S {
+            self.pair = None; // relais arrêté : l'adresse ne mène plus nulle part
         }
     }
 
@@ -206,6 +230,7 @@ pub fn poll(time: Res<Time<Real>>, mut remote: ResMut<Remote>) {
         }
         if let Some(pair) = decode_pair(&buf[..n]) {
             remote.pair = Some(pair);
+            remote.pair_rx = now;
         } else if let Some((seq, state)) = decode(&buf[..n]) {
             remote.accept(seq, state, now);
         }
@@ -271,6 +296,38 @@ mod tests {
         assert_eq!(decode_pair(ok).map(|p| p.code), Some("ABCD2345".into()));
         assert!(decode_pair(br#"{"pair":{"url":"x\u0000","code":"y"}}"#).is_none());
         assert!(decode_pair(b"{}").is_none());
+    }
+
+    #[test]
+    fn packets_received_in_one_frame_add_up() {
+        let mut r = Remote::default();
+        let first = RemoteState {
+            look: Vec2::new(10.0, 1.0),
+            scroll: 1.0,
+            buttons: HashSet::from([Action::Interact]),
+            ..default()
+        };
+        let second = RemoteState {
+            look: Vec2::new(5.0, 0.0),
+            ..default()
+        };
+        r.accept(1, first, 0.0);
+        r.accept(2, second, 0.01);
+        assert_eq!(r.take_deltas(), (Vec2::new(15.0, 1.0), 1.0));
+        assert_eq!(r.take_buttons(), HashSet::from([Action::Interact]), "tapé");
+        assert!(r.take_buttons().is_empty(), "une seule fois");
+    }
+
+    #[test]
+    fn a_restarted_relay_is_heard_again() {
+        let mut r = Remote::default();
+        r.accept(900, RemoteState::default(), 0.0);
+        r.pair = Some(PairInfo::default());
+        r.expire(DISCONNECT_S + 0.1);
+        assert!(r.pair.is_some(), "l'annonce ne vient que toutes les 5 s");
+        assert!(r.accept(1, RemoteState::default(), 5.0), "il recompte de 1");
+        r.expire(PAIR_TIMEOUT_S + 0.1);
+        assert!(r.pair.is_none(), "relais arrêté");
     }
 
     #[test]

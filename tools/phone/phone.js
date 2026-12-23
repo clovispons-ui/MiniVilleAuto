@@ -85,12 +85,12 @@ $('#mode').addEventListener('click', () => { manual = true; setMode(MODES[(MODES
 // ---- Ce qui est tenu ---------------------------------------------------------------------------
 const held = new Set();
 const P = { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, touchSteer: null };
-let weaponWheelTimer = 0, weaponWheelHeld = false;
+let weaponWheelTimer = 0, weaponWheelHeld = false, weaponPending = false;
 let started = false;
 const buzz = (p) => { if (S.buzz && started && navigator.vibrate) { try { navigator.vibrate(p); } catch { /* refusé */ } } };
 
 function releaseAll() {
-  clearTimeout(weaponWheelTimer); weaponWheelTimer = 0; weaponWheelHeld = false;
+  clearTimeout(weaponWheelTimer); weaponWheelTimer = 0; weaponWheelHeld = false; weaponPending = false;
   ui.classList.remove('wheel-open');
   held.clear(); Object.assign(P, { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, touchSteer: null });
   document.querySelectorAll('.btn.on').forEach((b) => b.classList.remove('on'));
@@ -114,9 +114,10 @@ async function send() {
     steer: r3(steerNow()), throttle: P.throttle, brake: P.brake, btn: [...held],
   });
   P.lx = P.ly = 0; P.scroll = 0; inflight++;
+  // Sans délai, trois requêtes perdues (Wi-Fi coupé) bloqueraient la manette pour de bon.
   const t0 = performance.now();
   try {
-    const r = await fetch('/s?c=' + encodeURIComponent(CODE), { method: 'POST', body });
+    const r = await fetch('/s?c=' + encodeURIComponent(CODE), { method: 'POST', body, signal: AbortSignal.timeout(1500) });
     if (r.status === 409) { stopped = true; statusEl.textContent = 'Remplacé par un autre téléphone. Recharge la page pour reprendre.'; }
     else if (r.status === 403) statusEl.textContent = 'Code d’appairage refusé. Rouvre l’adresse affichée sur le PC.';
     else if (!r.ok) statusEl.textContent = 'Erreur ' + r.status;
@@ -170,7 +171,7 @@ for (const b of document.querySelectorAll('.btn[data-b], .btn[data-axis], .btn[d
     e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch { /* pointeur déjà fini */ } buzz(10);
     last = [e.clientX, e.clientY, e.timeStamp];
     if (b.id === 'b-weapon') {
-      weaponWheelHeld = false;
+      weaponWheelHeld = false; weaponPending = true;
       clearTimeout(weaponWheelTimer);
       b.classList.add('on');
       weaponWheelTimer = setTimeout(() => {
@@ -185,7 +186,9 @@ for (const b of document.querySelectorAll('.btn[data-b], .btn[data-axis], .btn[d
       if (weaponWheelHeld) {
         weaponWheelHeld = false; held.delete('weapon_wheel'); ui.classList.remove('wheel-open'); b.classList.remove('on'); send();
       } else {
-        if (!cancelled) P.scroll += 1;
+        // Tout relâché entre-temps (changement de mode) : ce doigt ne change plus d'arme.
+        if (!cancelled && weaponPending) P.scroll += 1;
+        weaponPending = false;
         b.classList.remove('on'); send();
       }
       return;

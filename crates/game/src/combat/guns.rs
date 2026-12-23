@@ -21,7 +21,6 @@ use super::model::{
 };
 use super::particles::{self, ParticleEmitter, ParticleKind, ParticleSlot};
 use super::rules::{self, WEAPONS, Weapon, WeaponMode};
-use crate::audio::AudioSettings;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameRng, GameSet, Health,
     Player, PlayerAction, PlayerMode, Police, Pose, Vehicle, VehicleHealth,
@@ -673,7 +672,6 @@ struct Output<'w, 's> {
     names: Query<'w, 's, &'static Name>,
     particles: ParticleEmitter<'w, 's>,
     assets: Res<'w, AssetServer>,
-    settings: Option<Res<'w, AudioSettings>>,
     damage: MessageWriter<'w, Damage>,
     crimes: MessageWriter<'w, CrimeCommitted>,
     shots: MessageWriter<'w, GunShot>,
@@ -729,7 +727,6 @@ fn fire_weapon(
         names,
         particles: particle_fx,
         assets,
-        settings,
         damage,
         crimes,
         shots,
@@ -1074,7 +1071,6 @@ fn fire_weapon(
             Vec3::splat(0.2),
             0.05,
         );
-        let master = settings.as_ref().map_or(0.8, |s| s.master);
         commands.spawn((
             AudioPlayer::new(
                 assets.load(if weapon.mode == WeaponMode::Hitscan && w == 2 {
@@ -1084,7 +1080,7 @@ fn fire_weapon(
                 }),
             ),
             PlaybackSettings::DESPAWN
-                .with_volume(Volume::Linear(SHOT_VOLUME * master))
+                .with_volume(Volume::Linear(SHOT_VOLUME))
                 .with_speed(weapon.pitch * (0.95 + 0.1 * rng.next_f32())),
         ));
     }

@@ -86,7 +86,8 @@ fn main() {
     let roads = osm::roads(&elements, &data_bbox);
     let landmarks = osm::landmarks(&elements, &data_bbox);
     let (water, ground) = water::load_dir(&raw, &data_bbox);
-    let graph = graph::build(&roads, graph::playable_segment(play_bbox, &water));
+    let mut graph = graph::build(&roads, graph::playable_segment(play_bbox, &water));
+    let isolated = graph.keep_largest_component();
 
     let spawn = osm::find_spawn(&landmarks, &profile.spawn_square)
         .expect("ni la place d'apparition du profil ni l'hôtel de ville");
@@ -240,12 +241,11 @@ fn main() {
     );
     let g = &map.graph;
     println!(
-        "Graphe : {} nœuds, {} arêtes ({} à sens unique), {:.1} km ; plus grande composante : {:.1} % des nœuds",
+        "Graphe : {} nœuds, {} arêtes ({} à sens unique), {:.1} km ; {isolated} nœuds isolés retirés",
         g.nodes.len(),
         g.edges.len(),
         g.edges.iter().filter(|e| e.oneway).count(),
-        g.edges.iter().map(|e| e.length).sum::<f32>() / 1000.0,
-        100.0 * g.largest_component() as f32 / g.nodes.len() as f32
+        g.edges.iter().map(|e| e.length).sum::<f32>() / 1000.0
     );
     let mut kinds = BTreeMap::new();
     for l in &map.landmarks {

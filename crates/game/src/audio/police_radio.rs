@@ -1,9 +1,8 @@
 use avian3d::prelude::LinearVelocity;
-use bevy::audio::SpatialScale;
+use bevy::audio::{SpatialScale, Volume};
 use bevy::prelude::*;
 
-use super::{AudioSettings, SPATIAL_SCALE};
-use crate::combat::LifeCinematic;
+use super::SPATIAL_SCALE;
 use crate::core::{AppState, GameRng, GameSet, Police};
 
 const RADIO_RANGE: f32 = 55.0;
@@ -36,8 +35,6 @@ fn police_radio(
     time: Res<Time>,
     state: Res<State<AppState>>,
     camera: Query<&Transform, With<Camera3d>>,
-    settings: Res<AudioSettings>,
-    cinematic: Res<LifeCinematic>,
     signal: Res<RadioSignal>,
     mut rng: ResMut<GameRng>,
     mut police: Query<(Entity, &Transform, &LinearVelocity, Option<&mut RadioTimer>), With<Police>>,
@@ -66,7 +63,7 @@ fn police_radio(
         if !timer.0.tick(time.delta()).is_finished() {
             continue;
         }
-        let volume = settings.volume(RADIO_VOLUME * cinematic.0.audio_gain());
+        let volume = Volume::Linear(RADIO_VOLUME);
         commands.spawn((
             Name::new("Signal radio police"),
             AudioPlayer::new(signal.0.clone()),

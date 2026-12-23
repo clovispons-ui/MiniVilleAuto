@@ -10,7 +10,6 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::rules::{BankHeist, Event, Phase, SECURE_SECS, SWAT_FINE, SWAT_SECS};
-use crate::audio::AudioSettings;
 use crate::combat::guns::Equipped;
 use crate::core::{
     AppState, GameRng, GameSet, Health, Money, Player, PlayerAction, PlayerMode, TimeOfDay,
@@ -181,7 +180,6 @@ fn run_bank(
     mut exit: MessageWriter<ForceExit>,
     player: Single<(&Transform, &Health), With<Player>>,
     assets: Res<AssetServer>,
-    settings: Option<Res<AudioSettings>>,
 ) {
     let dt = time.delta_secs();
     if let Some((_, left)) = &mut hud.result {
@@ -204,11 +202,9 @@ fn run_bank(
         for event in run.heist.step(dt, aiming, at_vault) {
             match event {
                 Event::Alarm => {
-                    let master = settings.as_ref().map_or(0.8, |s| s.master);
                     commands.spawn((
                         AudioPlayer::new(assets.load("sounds/car_alarm.ogg")),
-                        PlaybackSettings::DESPAWN
-                            .with_volume(Volume::Linear(ALARM_VOLUME * master)),
+                        PlaybackSettings::DESPAWN.with_volume(Volume::Linear(ALARM_VOLUME)),
                     ));
                     info!("braquage de banque : l'alarme sonne");
                 }

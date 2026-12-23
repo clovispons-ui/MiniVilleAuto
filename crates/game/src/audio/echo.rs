@@ -1,10 +1,9 @@
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
-use bevy::audio::SpatialScale;
+use bevy::audio::{SpatialScale, Volume};
 use bevy::prelude::*;
 
-use super::{AudioSettings, SPATIAL_SCALE};
+use super::SPATIAL_SCALE;
 use crate::combat::GunShot;
-use crate::combat::LifeCinematic;
 use crate::core::{GameLayer, GameSet};
 
 const ECHO_RAY_RANGE: f32 = 420.0;
@@ -93,8 +92,6 @@ fn schedule_echoes(
 fn play_echoes(
     mut commands: Commands,
     time: Res<Time>,
-    settings: Res<AudioSettings>,
-    cinematic: Res<LifeCinematic>,
     mut echoes: Query<(Entity, &mut PendingEcho)>,
 ) {
     for (entity, mut echo) in &mut echoes {
@@ -103,7 +100,7 @@ fn play_echoes(
         }
         let sound = echo.sound.clone();
         let position = echo.position;
-        let volume = settings.volume(ECHO_VOLUME * echo.gain * cinematic.0.audio_gain());
+        let volume = Volume::Linear(ECHO_VOLUME * echo.gain);
         commands.entity(entity).despawn();
         commands.spawn((
             Name::new("Écho de tir"),

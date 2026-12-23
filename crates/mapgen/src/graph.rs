@@ -3,7 +3,8 @@
 //! Nœuds = extrémités des routes et nœuds OSM partagés (carrefours). Arêtes = morceaux de
 //! polyligne entre deux nœuds. A* ignore les sens uniques : la police roule sirène allumée.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 
 use geo::{Intersects, Line, LineString, Polygon, coord};
 use petgraph::graph::{NodeIndex, UnGraph};
@@ -177,17 +178,42 @@ impl RoadGraph {
         out
     }
 
-    /// Nombre de nœuds de la plus grande composante connexe.
-    pub fn largest_component(&self) -> usize {
+    /// Garde la plus grande composante connexe (les nœuds sont renumérotés) et rend le nombre de
+    /// nœuds retirés. Une rue sans lien avec le reste piège ce qui y apparaît : ni la police ni le
+    /// GPS n'y trouvent de chemin.
+    pub fn keep_largest_component(&mut self) -> usize {
         let mut sets = UnionFind::<usize>::new(self.nodes.len());
         for e in &self.edges {
             sets.union(e.a as usize, e.b as usize);
         }
-        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        // (taille, premier nœud) par composante : à taille égale, la première gagne, pour que la
+        // carte soit la même à chaque génération.
+        let mut sizes: BTreeMap<usize, (usize, Reverse<usize>)> = BTreeMap::new();
         for i in 0..self.nodes.len() {
-            *sizes.entry(sets.find(i)).or_default() += 1;
+            let entry = sizes.entry(sets.find(i)).or_insert((0, Reverse(i)));
+            entry.0 += 1;
         }
-        sizes.into_values().max().unwrap_or(0)
+        let Some((&root, _)) = sizes.iter().max_by_key(|(_, size)| **size) else {
+            return 0;
+        };
+        let before = self.nodes.len();
+        let mut remap = vec![None; before];
+        let mut nodes = Vec::new();
+        for (i, &p) in self.nodes.iter().enumerate() {
+            if sets.find(i) == root {
+                remap[i] = Some(nodes.len() as u32);
+                nodes.push(p);
+            }
+        }
+        self.nodes = nodes;
+        self.edges.retain_mut(|e| {
+            let (Some(a), Some(b)) = (remap[e.a as usize], remap[e.b as usize]) else {
+                return false;
+            };
+            (e.a, e.b) = (a, b);
+            true
+        });
+        before - self.nodes.len()
     }
 }
 
@@ -305,7 +331,23 @@ mod tests {
         assert!(line.iter().all(|p| p[1] >= 0.0), "{line:?}");
         assert_eq!((line[0], line[2]), ([10.0, 10.0], [0.0, 0.0]));
         assert_eq!(g.astar(a, 99), None);
-        assert_eq!(g.largest_component(), 4);
+    }
+
+    /// Une rue isolée disparaît, et les arêtes restantes visent toujours les bons nœuds.
+    #[test]
+    fn isolated_streets_are_dropped() {
+        let far = road(&[90, 91], &[[500.0, 0.0], [510.0, 0.0]]);
+        let main = road(&[1, 2], &[[0.0, 0.0], [10.0, 0.0]]);
+        let side = road(&[2, 3], &[[10.0, 0.0], [10.0, 20.0]]);
+        let mut g = build(&[far, main, side], ALL);
+        assert_eq!(g.keep_largest_component(), 2, "nœuds retirés");
+        assert_eq!(g.nodes, [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0]]);
+        assert_eq!(g.edges.len(), 2);
+        for e in &g.edges {
+            assert_eq!(e.points[0], g.nodes[e.a as usize]);
+            assert_eq!(e.points[e.points.len() - 1], g.nodes[e.b as usize]);
+        }
+        assert_eq!(g.keep_largest_component(), 0, "déjà fait");
     }
 
     #[test]
@@ -320,24 +362,20 @@ mod tests {
         );
     }
 
-    /// Sur la vraie map (`assets/map/<ville>.json`, à régénérer avant) : presque tous les
-    /// nœuds sont reliés entre eux.
+    /// Sur la vraie map (`assets/map/<ville>.json`, à régénérer avant) : tous les nœuds sont
+    /// reliés entre eux.
     #[test]
     fn real_map_is_connected() {
         let path = crate::city::default_map_file();
         let text = std::fs::read_to_string(&path).expect("carte de la ville par défaut absente");
         let map: crate::types::MapFile =
             serde_json::from_str(&text).expect("map illisible : relance mapgen");
-        let g = &map.graph;
-        let share = g.largest_component() as f32 / g.nodes.len() as f32;
-        println!(
-            "Plus grande composante : {:.1} % de {} nœuds",
-            share * 100.0,
-            g.nodes.len()
-        );
-        assert!(share >= 0.9, "seulement {:.1} %", share * 100.0);
+        let mut whole = map.graph.clone();
+        assert!(whole.nodes.len() > 100, "graphe presque vide");
+        assert_eq!(whole.keep_largest_component(), 0, "nœuds isolés");
 
         // Le chemin de F2 (apparition → commissariat) existe et suit à peu près la ligne droite.
+        let g = &map.graph;
         let (from, to) = (
             g.nearest_node(map.spawn),
             g.nearest_node(map.police_station),

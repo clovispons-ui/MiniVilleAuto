@@ -17,6 +17,7 @@ use super::settings::{self, SENSITIVITY_MAX, SENSITIVITY_MIN, SENSITIVITY_STEP, 
 use super::street::fix_glyphs;
 use super::{FpsStats, LoadingProgress};
 use crate::audio::AudioSettings;
+use crate::audio::voices::PausedByVoiceBudget;
 use crate::core::{AppState, Pause, Player, Police, Vehicle};
 use crate::input::actions::{Binding, Context, TABLE};
 use crate::input::{Action as Key, LastDevice};
@@ -387,8 +388,9 @@ fn resume(
     mut menu: ResMut<Menu>,
     mut time: ResMut<Time<Virtual>>,
     mut blur: Option<ResMut<ScreenBlur>>,
-    sinks: Query<&AudioSink>,
-    spatial: Query<&SpatialAudioSink>,
+    // Les voix coupées parce qu'il y en a trop (`audio::voices`) le restent.
+    sinks: Query<&AudioSink, Without<PausedByVoiceBudget>>,
+    spatial: Query<&SpatialAudioSink, Without<PausedByVoiceBudget>>,
 ) {
     if let (Some(blur), Some(previous)) = (&mut blur, menu.pause_blur.take()) {
         blur.0 = previous;

@@ -9,14 +9,14 @@ pub mod feedback;
 pub mod remote;
 pub mod rules;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 
 pub use actions::{Action, Context};
 use actions::{Binding, LETTERS, TABLE};
-use bevy::input::keyboard::Key;
+use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
 use rules::{key_axis, merge_move};
 
 use crate::core::PlayerMode;
@@ -48,6 +48,55 @@ pub enum LastDevice {
     Gamepad,
 }
 
+/// Touches physiques enfoncées qui portaient une lettre suivie (`LETTERS`). On retient la touche et
+/// non la lettre : Maj+M puis relâcher Maj donne « M » à l'appui et « m » au relâchement, et la carte
+/// resterait appuyée pour toujours.
+#[derive(Resource, Default)]
+struct LetterKeys(HashMap<KeyCode, Action>);
+
+/// Tient `LetterKeys` à jour ; tout est relâché quand la fenêtre perd le clavier.
+fn track_letters(
+    mut events: MessageReader<KeyboardInput>,
+    mut lost: MessageReader<KeyboardFocusLost>,
+    mut down: ResMut<LetterKeys>,
+) {
+    for event in events.read() {
+        if !event.state.is_pressed() {
+            down.0.remove(&event.key_code);
+        } else if let Key::Character(c) = &event.logical_key
+            && let Some((action, _)) = LETTERS.iter().find(|(_, l)| c.eq_ignore_ascii_case(l))
+        {
+            down.0.insert(event.key_code, *action);
+        }
+    }
+    if lost.read().count() > 0 {
+        down.0.clear();
+    }
+}
+
+/// Boutons de manette tenus au moment où l'on change de mode (à pied, au volant) : ils ne comptent
+/// plus tant qu'ils ne sont pas relâchés, sinon l'accélérateur tenu en descendant ferait tirer.
+#[derive(Default)]
+struct Stale {
+    mode: Option<PlayerMode>,
+    buttons: HashSet<GamepadButton>,
+}
+
+impl Stale {
+    fn update(&mut self, mode: PlayerMode, pads: &Query<&Gamepad>) {
+        let down = |b: GamepadButton| pads.iter().any(|p| pad_down(p, b));
+        if self.mode.is_some_and(|m| m != mode) {
+            self.buttons = TABLE
+                .iter()
+                .flat_map(|row| row.pad.iter().copied())
+                .filter(|&b| down(b))
+                .collect();
+        }
+        self.mode = Some(mode);
+        self.buttons.retain(|&b| down(b));
+    }
+}
+
 /// Actions tenues à l'image précédente par un vrai appareil. Les appuis injectés à la main
 /// (banc, tests) ne sont ainsi jamais relâchés par erreur.
 #[derive(Resource, Default)]
@@ -61,6 +110,7 @@ impl Plugin for InputPlugin {
             .init_resource::<Axes>()
             .init_resource::<LastDevice>()
             .init_resource::<Held>()
+            .init_resource::<LetterKeys>()
             .init_resource::<remote::Remote>()
             .init_resource::<feedback::Haptics>()
             .add_message::<feedback::Notice>()
@@ -76,7 +126,7 @@ impl Plugin for InputPlugin {
             )
             .add_systems(
                 PreUpdate,
-                (remote::poll, read_devices)
+                (remote::poll, track_letters, read_devices)
                     .chain()
                     .after(bevy::input::InputSystems),
             );
@@ -99,6 +149,7 @@ fn binding_down(
     mouse: &ButtonInput<MouseButton>,
     pads: &Query<&Gamepad>,
     mode: PlayerMode,
+    stale: &HashSet<GamepadButton>,
 ) -> bool {
     let pad_active = match row.context {
         Context::Foot => mode == PlayerMode::OnFoot,
@@ -107,14 +158,19 @@ fn binding_down(
     };
     keys.any_pressed(row.keys.iter().copied())
         || mouse.any_pressed(row.mouse.iter().copied())
-        || (pad_active && pads.iter().any(|p| row.pad.iter().any(|&b| pad_down(p, b))))
+        || (pad_active
+            && pads.iter().any(|p| {
+                row.pad
+                    .iter()
+                    .any(|&b| !stale.contains(&b) && pad_down(p, b))
+            }))
 }
 
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par appareil
 fn read_devices(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    letters: Res<ButtonInput<Key>>,
+    letters: Res<LetterKeys>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     wheel: Res<AccumulatedMouseScroll>,
@@ -125,9 +181,11 @@ fn read_devices(
     mut axes: ResMut<Axes>,
     mut last: ResMut<LastDevice>,
     mut remote: ResMut<remote::Remote>,
+    mut stale: Local<Stale>,
 ) {
     let mode = *mode.get();
     actions.clear();
+    stale.update(mode, &pads);
 
     // Stick gauche (le premier qui bouge) et gâchettes, zones mortes appliquées.
     let (mut stick, mut right_stick, mut rt, mut lt) = (Vec2::ZERO, Vec2::ZERO, 0.0_f32, 0.0_f32);
@@ -150,6 +208,7 @@ fn read_devices(
 
     // Le téléphone se comporte comme une manette de plus (paquets UDP, voir `remote`).
     let (phone_look, phone_scroll) = remote.take_deltas();
+    let phone_buttons = remote.take_buttons();
     let phone = &remote.state;
     if phone.movement.length() > stick.length() {
         stick = phone.movement;
@@ -160,18 +219,11 @@ fn read_devices(
     // Actions : les appareils d'abord, puis le stick gauche vu comme quatre flèches (menus).
     let mut now: HashSet<Action> = TABLE
         .iter()
-        .filter(|row| binding_down(row, &keys, &mouse, &pads, mode))
+        .filter(|row| binding_down(row, &keys, &mouse, &pads, mode, &stale.buttons))
         .map(|row| row.action)
         .collect();
-    now.extend(phone.buttons.iter().copied());
-    for (action, letter) in LETTERS {
-        if letters
-            .get_pressed()
-            .any(|k| matches!(k, Key::Character(c) if c.eq_ignore_ascii_case(letter)))
-        {
-            now.insert(action);
-        }
-    }
+    now.extend(phone_buttons);
+    now.extend(letters.0.values().copied());
     let [up, down, left, right] = rules::stick_arrows(stick);
     for (on, action) in [
         (up, Action::MoveUp),
@@ -243,6 +295,7 @@ fn read_devices(
 
 #[cfg(test)]
 mod tests {
+    use bevy::input::ButtonState;
     use bevy::state::app::StatesPlugin;
 
     use super::*;
@@ -254,7 +307,9 @@ mod tests {
         app.add_plugins((MinimalPlugins, StatesPlugin))
             .init_state::<PlayerMode>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<Key>>()
+            .init_resource::<LetterKeys>()
+            .add_message::<KeyboardInput>()
+            .add_message::<KeyboardFocusLost>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AccumulatedMouseMotion>()
             .init_resource::<AccumulatedMouseScroll>()
@@ -263,7 +318,7 @@ mod tests {
             .init_resource::<LastDevice>()
             .init_resource::<Held>()
             .init_resource::<remote::Remote>()
-            .add_systems(PreUpdate, read_devices);
+            .add_systems(PreUpdate, (track_letters, read_devices).chain());
         let (_, state) = remote::decode(
             br#"{"seq":1,"mx":0.25,"my":1,"steer":-0.5,"throttle":0.8,"lx":12,"scroll":1,"btn":["fire"]}"#,
         )
@@ -303,14 +358,23 @@ mod tests {
         );
 
         // AZERTY : la lettre M (touche physique « ; » en QWERTY) ouvre aussi la carte.
-        app.world_mut()
-            .resource_mut::<ButtonInput<Key>>()
-            .press(Key::Character("m".into()));
-        app.update();
-        assert!(
+        let mut key = |letter: &str, state: ButtonState| {
+            let window = app.world_mut().spawn_empty().id();
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::Semicolon,
+                logical_key: Key::Character(letter.into()),
+                state,
+                text: None,
+                repeat: false,
+                window,
+            });
+            app.update();
             app.world()
                 .resource::<ButtonInput<Action>>()
-                .just_pressed(Action::Map)
-        );
+                .pressed(Action::Map)
+        };
+        // Appuyée avec Maj, relâchée sans : elle est bien relâchée.
+        assert!(key("M", ButtonState::Pressed));
+        assert!(!key("m", ButtonState::Released));
     }
 }

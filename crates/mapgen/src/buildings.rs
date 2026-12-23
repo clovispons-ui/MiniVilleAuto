@@ -79,7 +79,7 @@ pub fn load_dir(dir: &Path) -> (Vec<Building>, Stats) {
             let p = feature.properties;
             stats.features += 1;
             // Statue, bassin ou fontaine : la hauteur par défaut en ferait une maison.
-            if p.nature == "Monument" && p.hauteur.is_none() {
+            if p.nature == "Monument" && p.hauteur.is_none() || flat(p.hauteur) {
                 stats.dropped += 1;
                 continue;
             }
@@ -162,6 +162,9 @@ pub fn load_horizon_dir(
     for collection in read_optional_pages::<FeatureCollection>(dir, "horizon_batiment") {
         for feature in collection.features {
             let p = feature.properties;
+            if flat(p.hauteur) {
+                continue;
+            }
             let (wall_h, roof_h) =
                 heights(p.hauteur, p.altitude_minimale_sol, p.altitude_maximale_toit);
             let h = round1((wall_h + roof_h * 0.5).max(3.0));
@@ -195,6 +198,12 @@ pub fn load_horizon_dir(
         }
     }
     out.into_values().collect()
+}
+
+/// Hauteur renseignée mais nulle : une dalle ou un ouvrage enterré. En jeu, ce serait un toit posé
+/// sur le trottoir.
+fn flat(hauteur: Option<f64>) -> bool {
+    hauteur.is_some_and(|h| h <= 0.0)
 }
 
 /// Renvoie `(wall_h, roof_h)` en mètres.
@@ -352,6 +361,7 @@ mod tests {
 
     #[test]
     fn heights_rules() {
+        assert!(flat(Some(0.0)) && !flat(Some(2.5)) && !flat(None));
         assert_eq!(heights(Some(6.0), Some(10.0), Some(19.0)), (6.0, 3.0));
         assert_eq!(heights(None, Some(10.0), Some(19.0)), (7.0, 2.0));
         assert_eq!(heights(Some(6.0), None, Some(19.0)), (6.0, 2.0));

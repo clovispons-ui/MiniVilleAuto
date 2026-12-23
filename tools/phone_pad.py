@@ -254,6 +254,7 @@ def make_handler(pad, code):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         timeout = 10  # un client qui se tait ne garde pas un fil
+        disable_nagle_algorithm = True  # sinon la réponse (en-têtes puis corps) attend 40 ms
 
         def log_message(self, *args):
             pass

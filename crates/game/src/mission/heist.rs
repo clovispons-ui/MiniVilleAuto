@@ -8,7 +8,6 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::rules::{AIM_HOLD, COOLDOWN_SECS, Heist};
-use crate::audio::AudioSettings;
 use crate::combat::guns::Equipped;
 use crate::core::{
     AppState, GameRng, GameSet, Health, Money, Player, PlayerAction, PlayerMode, WantedLevel,
@@ -179,7 +178,6 @@ fn run_heist(
     mut save: MessageWriter<SaveNow>,
     player: Single<&Health, With<Player>>,
     assets: Res<AssetServer>,
-    settings: Option<Res<AudioSettings>>,
 ) {
     let dt = time.delta_secs();
     for (_, left) in &mut robbed.0 {
@@ -198,10 +196,9 @@ fn run_heist(
         return;
     }
     if run.heist.step(dt) {
-        let master = settings.map_or(0.8, |s| s.master);
         commands.spawn((
             AudioPlayer::new(assets.load("sounds/car_alarm.ogg")),
-            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(ALARM_VOLUME * master)),
+            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(ALARM_VOLUME)),
         ));
         info!("braquage : l'alarme sonne");
     }

@@ -10,7 +10,6 @@ use bevy::prelude::*;
 use super::health::{
     BLAST_DAMAGE_CAR, BLAST_DAMAGE_DRIVER, BLAST_DAMAGE_PEOPLE, BLAST_PUSH, blast_falloff,
 };
-use crate::audio::AudioSettings;
 use crate::combat::{
     GunShot,
     particles::{self, ParticleEmitter, ParticleSlot},
@@ -49,7 +48,6 @@ pub(super) fn explode_wrecks(
     people: Query<(Entity, &Transform), (With<Health>, Without<ParticleSlot>)>,
     player: Single<Entity, With<Player>>,
     assets: Res<AssetServer>,
-    settings: Option<Res<AudioSettings>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut cache: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
@@ -82,7 +80,6 @@ pub(super) fn explode_wrecks(
             }),
         )
     });
-    let master = settings.map_or(0.8, |s| s.master);
     for (car, at, driver) in wrecks {
         commands.entity(car).insert(Exploded);
         for (e, tf) in &people {
@@ -140,7 +137,7 @@ pub(super) fn explode_wrecks(
         commands.spawn((
             AudioPlayer::new(assets.load("sounds/crash.ogg")),
             PlaybackSettings::DESPAWN
-                .with_volume(Volume::Linear(BANG_VOLUME * master))
+                .with_volume(Volume::Linear(BANG_VOLUME))
                 .with_speed(BANG_PITCH),
         ));
     }

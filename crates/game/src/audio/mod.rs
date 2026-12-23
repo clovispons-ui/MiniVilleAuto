@@ -15,7 +15,7 @@ mod echo;
 mod foley;
 mod police_radio;
 mod radio;
-mod voices;
+pub(crate) mod voices;
 
 use avian3d::prelude::{Collisions, ComputedMass, LinearVelocity};
 use bevy::audio::{AudioSinkPlayback, SpatialAudioSink, SpatialScale, Volume};
@@ -23,7 +23,8 @@ use bevy::prelude::*;
 
 use crate::combat::LifeCinematic;
 use crate::core::{
-    AppState, CrimeCommitted, DrivenBy, GameSet, Player, Police, Vehicle, VehicleInput,
+    AppState, CrimeCommitted, DrivenBy, GameSet, Player, Police, Traffic, Vehicle, VehicleHealth,
+    VehicleInput,
 };
 use crate::vehicle::{Handling, VehicleTuning};
 
@@ -148,7 +149,8 @@ fn spatial() -> PlaybackSettings {
         .with_spatial_scale(SpatialScale::new(SPATIAL_SCALE))
 }
 
-/// Les sons ponctuels (chocs, alarmes) prennent le volume général au démarrage.
+/// Les sons ponctuels (chocs, tirs, alarmes) prennent le volume général au démarrage : ne pas le
+/// remultiplier dans leur `PlaybackSettings`, il compterait deux fois.
 fn sync_global_volume(
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
@@ -247,6 +249,8 @@ fn engine(
             Option<&VehicleInput>,
             Option<&DrivenBy>,
             Option<&Handling>,
+            Option<&VehicleHealth>,
+            (Has<Traffic>, Has<Police>),
         ),
         Or<(With<Vehicle>, With<Police>)>,
     >,
@@ -262,12 +266,16 @@ fn engine(
     let cars_snapshot: Vec<_> = cars.iter().collect();
     let listener = cars_snapshot
         .iter()
-        .find(|(_, _, _, _, driver, _)| driver.is_some_and(|driver| driver.0 == player_entity))
+        .find(|(_, _, _, _, driver, ..)| driver.is_some_and(|driver| driver.0 == player_entity))
         .map_or(player_transform.translation, |(_, tf, ..)| tf.translation);
     let mut selected: Vec<_> = if playing {
         cars_snapshot
             .iter()
-            .filter(|(_, _, _, input, _, _)| input.is_some())
+            .filter(|(_, _, _, input, driver, _, health, (traffic, police))| {
+                // Ni les voitures garées, ni les épaves : seulement un moteur qui tourne.
+                let manned = driver.is_some() || *traffic || *police;
+                input.is_some() && manned && health.is_none_or(|h| h.hp > 0.0)
+            })
             .map(|(car, tf, ..)| (tf.translation.distance_squared(listener), *car))
             .collect()
     } else {
@@ -300,7 +308,7 @@ fn engine(
         let Some(mut sink) = sink else {
             continue;
         };
-        let Ok((_, transform, velocity, input, _, handling)) = cars.get(car) else {
+        let Ok((_, transform, velocity, input, _, handling, ..)) = cars.get(car) else {
             sink.set_volume(Volume::SILENT);
             continue;
         };

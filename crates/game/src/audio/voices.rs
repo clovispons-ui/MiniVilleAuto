@@ -6,7 +6,7 @@ use crate::core::GameSet;
 const MAX_VOICES: usize = 28;
 
 #[derive(Component)]
-struct PausedByVoiceBudget;
+pub(crate) struct PausedByVoiceBudget;
 
 pub struct VoiceBudgetPlugin;
 

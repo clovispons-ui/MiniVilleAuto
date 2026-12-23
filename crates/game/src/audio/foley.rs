@@ -4,7 +4,7 @@ use avian3d::prelude::LinearVelocity;
 use bevy::audio::{SpatialScale, Volume};
 use bevy::prelude::*;
 
-use super::{AudioSettings, SPATIAL_SCALE};
+use super::SPATIAL_SCALE;
 use crate::core::{AppState, GameRng, GameSet, Player, PlayerMode};
 use crate::traffic::Honk;
 
@@ -58,7 +58,6 @@ fn footsteps(
     time: Res<Time>,
     state: Res<State<AppState>>,
     mode: Res<State<PlayerMode>>,
-    settings: Res<AudioSettings>,
     foley: Res<Foley>,
     mut rng: ResMut<GameRng>,
     player: Query<&LinearVelocity, With<Player>>,
@@ -81,7 +80,7 @@ fn footsteps(
     commands.spawn((
         AudioPlayer::new(foley.steps[pick].clone()),
         PlaybackSettings::DESPAWN
-            .with_volume(Volume::Linear(STEP_VOLUME * settings.master))
+            .with_volume(Volume::Linear(STEP_VOLUME))
             .with_speed(0.9 + 0.2 * rng.next_f32()),
     ));
 }
@@ -91,7 +90,6 @@ fn honks(
     mut commands: Commands,
     time: Res<Time>,
     mut requests: MessageReader<Honk>,
-    settings: Res<AudioSettings>,
     foley: Res<Foley>,
     mut rng: ResMut<GameRng>,
     cam: Query<&Transform, With<Camera3d>>,
@@ -114,7 +112,7 @@ fn honks(
             PlaybackSettings::DESPAWN
                 .with_spatial(true)
                 .with_spatial_scale(SpatialScale::new(SPATIAL_SCALE))
-                .with_volume(Volume::Linear(HONK_VOLUME * settings.master))
+                .with_volume(Volume::Linear(HONK_VOLUME))
                 .with_speed(0.85 + 0.3 * rng.next_f32()),
             Transform::from_translation(*pos),
         ));

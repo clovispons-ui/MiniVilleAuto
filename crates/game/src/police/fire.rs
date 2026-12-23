@@ -5,7 +5,6 @@ use bevy::audio::Volume;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::audio::AudioSettings;
 use crate::combat::GunShot;
 use crate::combat::guns::{FxAssets, spawn_tracer};
 use crate::core::{Damage, DrivenBy, GameRng, VehicleHealth};
@@ -46,7 +45,6 @@ pub(crate) struct Gunfire<'w, 's> {
     commands: Commands<'w, 's>,
     fx: Option<Res<'w, FxAssets>>,
     assets: Res<'w, AssetServer>,
-    settings: Option<Res<'w, AudioSettings>>,
     pub damage: MessageWriter<'w, Damage>,
     shots: MessageWriter<'w, GunShot>,
     pub rng: ResMut<'w, GameRng>,
@@ -97,8 +95,7 @@ impl Gunfire<'_, '_> {
     }
 
     fn sound(&mut self, path: &'static str, volume: f32, pitch: f32, dist: f32) {
-        let master = self.settings.as_ref().map_or(0.8, |s| s.master);
-        let volume = volume * master * (1.0 - dist / HEAR_DIST).clamp(0.0, 1.0);
+        let volume = volume * (1.0 - dist / HEAR_DIST).clamp(0.0, 1.0);
         if volume <= 0.0 {
             return;
         }
