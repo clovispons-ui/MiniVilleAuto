@@ -292,7 +292,8 @@ fn build_sidewalks(
             .flat_map(|b| std::iter::once(&b.outer).chain(b.holes.iter()))
             .flat_map(|ring| {
                 (0..ring.len()).map(move |i| (v2(ring[i]), v2(ring[(i + 1) % ring.len()])))
-            }),
+            })
+            .chain(crate::airfield::walls()),
         20.0,
     );
     // Place libre au bord d'un chemin, mesurée jusqu'à 1,1 m.

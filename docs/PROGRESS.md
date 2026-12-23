@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 23/12/2026 (hors plan : personnages, boutiques, voitures, piétons, police, puis chasse aux bugs).
+Dernière mise à jour : 23/12/2026 (hors plan : aéroport et base militaire à l'ouest de la ville).
 
 ## Prompts
 
@@ -2509,3 +2509,36 @@ Tout le code a été relu (`crates/`, `tools/`). Les principaux :
 - Un choc frontal à 70 km/h enlève environ la moitié de la vie. Réglage dans `combat/rules.rs` (`CRASH_SAFE_DV`, `CRASH_DAMAGE_PER_MS`).
 - Les missions ne sont vérifiées que par les tests, pas jouées en entier.
 - Les fichiers Quaternius restent dans `assets/models/characters/` sans être utilisés : à supprimer si l'humain est d'accord.
+
+## Hors plan — aéroport et base militaire (23/12/2026)
+
+Demande de l'humain. Choix : **agrandir la carte** plutôt que remplir un vide. Le plus grand espace libre de la ville (les Tuileries) fait environ 300 m de large, une piste en demande plus de 1 000. Un terrain inventé de 1 400 × 950 m est posé au bout des Champs-Élysées, relié par une avenue. Ce n'est pas la géographie réelle de l'ouest de la ville.
+
+`core.rs` n'a pas changé. Modules touchés hors du nouveau dossier : `map` (bords, brouillard, béton, horizon, dynres), `player` (caméra, sortie), `combat` (roquettes d'engins, mort en vol), `police` et `mission/thugs` (joueur en vol), `npc` (murs du terrain), `hud` (carte, scénarios), `session` (reprise), `vehicle` (déblocage), `audio` (volume).
+
+### Fait
+- **Plan partagé** (`mapgen/src/airfield.rs`) : piste, voie de circulation, terminal, base… en mètres. `mapgen` en tire les routes et le contour jouable (`MapFile.outline`), le jeu en tire le décor. Position et noms dans le champ `airfield` du profil de ville ; une ville sans ce champ (Libourne) ne change pas.
+- **Aéroport** (`airfield/site.rs`) : piste 09/27 de 1 240 m balisée, terminal et 4 portes, tour de contrôle, hangars, parkings, entrepôts, dépôt de carburant, hôtel. 183 000 triangles.
+- **Avion de ligne** (`circuit.rs`) : il atterrit, roule jusqu'à sa porte, attend 35 s, recule et redécolle, en boucle. Il fauche ce qui est sur la piste.
+- **Appareils pilotables** (`aircraft.rs`, règles dans `flight.rs`) : avion léger, jet d'affaires, avion de chasse, hélicoptère civil et d'attaque. Onze places, regarnies loin du joueur. Décrochage, écrasement, plafond de 450 m, demi-tour automatique au-delà de 650 m de la carte. On ne descend qu'au sol et à l'arrêt.
+- **Base militaire** (`base.rs`) : 6 s pour faire demi-tour, puis 4 étoiles et tir à vue. 14 soldats, renforts jusqu'à 16. L'alerte retombe 25 s après la sortie. Trois caisses dans les dépôts : fusil d'assaut, lance-roquettes, grenades.
+- **Char** (`tank.rs`) : deux exemplaires, 700 PV, tourelle qui suit la caméra, un obus toutes les 1,5 s, écrase les voitures.
+- **Vue en altitude** : la portée du brouillard passe de 600 à 1 080 m en Haute entre 12 et 90 m de hauteur (de 150 à 450 m en Basse). Rien ne change au sol.
+- **Carte entière** : image 16:9, 2,15 m par pixel au lieu de 1,5.
+
+### Bugs trouvés en chemin
+- **Image figée** (`map/dynres.rs`) : en Haute, dès que la résolution dynamique baissait en cours de partie (moins de 28,5 fps), le monde restait figé et seule l'interface bougeait. L'image affichée était redimensionnée sur place ; une image neuve est maintenant créée. Bug présent avant ce lot.
+- **Murs ignorés** : les agents de police et les passants marchent sans moteur physique et auraient traversé le terminal. Les murs du terrain sont ajoutés à leur carte.
+
+### Réglages
+Vitesses et maniabilité dans `Craft::perf` ; garnison et délais en haut de `base.rs` ; portée de vue dans `map/quality.rs` (`view_reach`).
+
+### Contrôles
+- 543 tests du jeu et 52 de mapgen, clippy et format. Carte régénérée deux fois à l'identique.
+- **Scénarios** ajoutés : `airfield:N` (vues fixes), `fly:N` (décollage de la place N), `fly:20+N` (écrasement), `fly:40+N` (se poser et descendre), `tank`, `base`, `map`. Tous joués, en rendu logiciel.
+
+### Limites
+- Rien n'a été piloté à la main, entendu ni mesuré sur une vraie carte graphique. La vue en altitude affiche beaucoup plus de ville : c'est là que les fps ont le plus de chances de tomber.
+- Pas de son propre : les moteurs d'avion sont la boucle de voiture jouée à une autre hauteur, le canon un tir de fusil ralenti.
+- Le terminal et les hangars n'ont pas d'intérieur visitable. Aucune mission n'utilise l'aéroport ni la base.
+- Hors de la zone, les immeubles lointains sont des boîtes sans façade : cela se voit d'avion.

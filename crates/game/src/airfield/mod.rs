@@ -39,6 +39,22 @@ pub(crate) fn profile() -> Option<&'static AirfieldProfile> {
     crate::city::profile().airfield.as_ref()
 }
 
+/// Murs du terrain vus du dessus, en segments : les passants et les agents, qui marchent sans
+/// moteur physique, les contournent comme ceux de la ville.
+pub(crate) fn walls() -> Vec<(Vec2, Vec2)> {
+    let Some(profile) = profile() else {
+        return Vec::new();
+    };
+    let solids = site::build(profile).solids;
+    let low = solids.iter().filter(|b| b.min.y < 1.5 && b.max.y > 0.4);
+    low.flat_map(|b| {
+        let (a, c) = (b.min.xz(), b.max.xz());
+        let ring = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)];
+        (0..4).map(move |i| (ring[i], ring[(i + 1) % 4]))
+    })
+    .collect()
+}
+
 /// Matériaux communs au décor et aux appareils.
 #[derive(Resource)]
 struct Paints {

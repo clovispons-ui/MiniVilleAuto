@@ -645,6 +645,17 @@ mod tests {
     }
 
     /// Postes et rondes : dans la base, hors des murs.
+    /// Les agents, qui marchent sans physique, butent sur le terminal et passent par le portail.
+    #[test]
+    fn walkers_know_the_walls_of_the_airfield() {
+        let Some(p) = profile() else { return };
+        let walls = crate::traffic::rules::WallGrid::new(super::super::walls(), 20.0);
+        let clear = |uv: [f32; 2]| walls.clearance(p.at(uv).into(), 3.0);
+        let t = plan::TERMINAL;
+        assert!(clear([t[0], (t[1] + t[3]) / 2.0]) < 0.6, "mur du terminal");
+        assert!(clear([plan::BASE[2], plan::GATE_V]) > 2.0, "portail ouvert");
+    }
+
     #[test]
     fn guards_stand_and_walk_on_free_ground() {
         let p = super::super::site::test_profile();

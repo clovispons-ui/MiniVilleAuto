@@ -20,6 +20,7 @@
 //! | `fly:40+N` | pareil (hélicoptère), puis il se pose et le joueur descend |
 //! | `tank` | au volant d'un char, qui avance et tire |
 //! | `base` | à pied, le joueur entre dans la base et attend |
+//! | `map` | la carte entière, ouverte |
 
 use avian3d::prelude::{LinearVelocity, Position};
 use bevy::prelude::*;
@@ -201,7 +202,7 @@ fn play(
 }
 
 /// Scénarios joués par `airfield`.
-const AIRFIELD: [&str; 4] = ["airfield", "fly", "tank", "base"];
+const AIRFIELD: [&str; 5] = ["airfield", "fly", "tank", "base", "map"];
 /// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
 const VIEWS: [([f32; 3], [f32; 3]); 16] = [
     ([1390.0, 170.0, 900.0], [700.0, 0.0, 350.0]),
@@ -254,6 +255,11 @@ fn airfield(
     let n = script.stars as usize;
     match script.name.as_str() {
         "airfield" => put([600.0, 660.0]),
+        "map" => {
+            if now(0.5) {
+                keys.press(Action::Map);
+            }
+        }
         "fly" => {
             let Some(stand) = crate::airfield::stand(n % 20) else {
                 return;
