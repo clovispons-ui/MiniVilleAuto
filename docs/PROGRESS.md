@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 23/12/2026 (hors plan : intérieur de l'aérogare).
+Dernière mise à jour : 23/12/2026 (hors plan : rendu réaliste, qualité Cinéma).
 
 ## Prompts
 
@@ -2568,3 +2568,35 @@ En haut de `terminal.rs` : `SHOW_DIST` (190 m, distance où le mobilier apparaî
 - On ne peut rien acheter dans l'aérogare, ni monter dans les avions de ligne par la passerelle.
 - Un seul niveau : le jeu n'a pas d'escalier.
 - Coût en images par seconde non mesuré sur une vraie carte graphique (environ 250 000 triangles et 14 lampes, dessinés seulement à moins de 190 m).
+
+## Hors plan — rendu réaliste, qualité Cinéma (23/12/2026)
+
+Demande de l'humain : un rendu bien plus réaliste pour Paris seulement, en option de `start.sh`. Ses priorités : façades et matières, densité de la rue. Il vise une vraie carte graphique et n'impose pas de limite de poids. Le niveau de GTA VI n'est pas atteignable ici (équipes d'artistes, photogrammétrie, lancer de rayons) : on réduit l'écart sur ce qui se voit à hauteur d'œil.
+
+### Fait
+- **Qualité « Cinéma »** (`map/quality.rs`), au-dessus d'Ultra : 4 cascades d'ombres jusqu'à 320 m, carte de 4096, première cascade à 9 m, filtrage temporel des ombres, ombres de contact, SSAO Ultra, flou de mouvement léger, brouillard repoussé à 900 m, brouillard volumétrique à 48 pas. Elle n'existe que si le profil de ville a un bloc `cinema` (Paris) ; ailleurs elle retombe sur Ultra et le menu la saute.
+- **Lancement** : `./start.sh --release --realiste` (ou `-- --quality=cinema`). Aussi au menu Options.
+- **Façades en relief** (`map/relief.rs`) : fenêtres creusées de 24 cm, chambranles, appuis, corniches de fenêtre (3 premiers étages), bandeaux d'étage et garde-corps en vraie géométrie, calés sur le dessin du shader. Le shader ne peint plus leurs fausses ombres (`style.z`).
+- **Rue dense** (`map/clutter.rs`) : platanes à vrai feuillage (cartes de feuilles translucides, grille au pied), potelets, corbeilles, horodateurs, deux-roues garés, panneaux, colonnes d'affichage. Sur la carte : 4 769 arbres, 5 172 potelets, 768 corbeilles, 451 horodateurs, 1 290 groupes de deux-roues, 121 panneaux, 27 colonnes ; 1,86 M triangles pleins et 0,69 M de feuillage, construits en 0,5 s.
+- **Matières scannées** (`cinema.materials` du profil, `assets/textures/cinema/`) : textures Poly Haven 2K pour la chaussée (asphalte fissuré), les trottoirs (dalles de granit), les places (pavés de granit) et le grain de la pierre. La pierre gagne une patine à grande échelle (même texture agrandie et tournée), un grain visible jusqu'à 120 m et une rugosité qui suit la texture. Un fichier absent garde la texture normale. `tools/pack_textures.py --cinema <sources>` refait le jeu.
+- **Enseignes fines** (`map/lettering.rs`, `shops::atlas_hd`) : atlas des enseignes 4 fois plus net (2048 px), noms récrits en capitales à empattements dans l'esprit des Didot (pleins et déliés, empattements aux bouts libres), tracées dans le code sans fichier de police ni dépendance.
+
+### Réglages
+- Profil `assets/cities/paris.json`, bloc `cinema` : `facade_relief`, `street_clutter`, `fine_signs`, `materials` (`dir`, côtés réels des textures : asphalte 3 m, trottoir 2 m, pavés 2 m, pierre 1,5 m). Chaque option se coupe à part.
+- En haut de `relief.rs` : profondeur des fenêtres (`DEPTH`, 0,24 m) et saillies. En haut de `clutter.rs` : pas des objets le long des rues. En haut de `lettering.rs` : `THICK` (0,15), `THIN` (0,036), `SERIF`, `SIDE`.
+- `SIGN_ATLAS_SCALE` (4) dans `map/mod.rs`.
+
+### Mesures
+Rendu logiciel seulement (lavapipe, 1280×720) : environ 4,5 fps, sans valeur pour la vitesse réelle. Draw calls en Cinéma : Vendôme 120, Concorde 70, Saint-Honoré 115 à 119. **Pas de mesure sur une vraie carte graphique.**
+
+### Contrôles
+- Tests ajoutés : relief (6), rue dense (7), lettres (5), atlas HD, textures Cinéma (repli et rapport des côtés), profil (`cinema_materials_are_checked_and_shipped`).
+- `cargo test -p game -- --ignored dump_hd_atlas` écrit la planche des enseignes dans `target/sign_atlas_hd.ppm`.
+
+### Limites
+- Poids : +70 Mo de textures dans le dépôt.
+- Intérieurs des vitrines toujours en mosaïque pâle ; pictogrammes des enseignes toujours en pixels (agrandis et lissés).
+- Pas de reflets à l'écran (SSR) : il demande le rendu différé, et nos shaders de façade et de sol sont en rendu direct.
+- Toits : zinc toujours généré par le code, sans texture scannée.
+- La vue « Place Vendôme » du banc montre une tache grise au premier plan : la caméra du banc est posée sur le joueur (déjà le cas avant).
+- Le coût réel en images par seconde est inconnu : à mesurer avec `cargo run -p game --release -- --bench --no-vsync --quality=cinema` sur la machine visée.

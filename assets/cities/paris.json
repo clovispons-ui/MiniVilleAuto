@@ -896,6 +896,14 @@
  },
  "cinema": {
   "facade_relief": true,
-  "street_clutter": true
+  "street_clutter": true,
+  "fine_signs": true,
+  "materials": {
+   "dir": "textures/cinema",
+   "asphalt_tile": 3.0,
+   "sidewalk_tile": 2.0,
+   "ground_tile": 2.0,
+   "stone_tile": 1.5
+  }
  }
 }

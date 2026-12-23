@@ -13,6 +13,7 @@ mod facade_mat;
 mod geometry;
 mod horizon;
 mod landmarks;
+mod lettering;
 mod mansard;
 mod neon;
 pub(crate) mod props;
@@ -45,6 +46,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 pub(crate) use facade::mip_chain;
 pub(crate) use geometry::MeshData;
 use geometry::{chunk_of, ring_centroid};
+use mapgen::city::CinemaMaterials;
 use mapgen::types::MapFile;
 
 use crate::core::{AppState, GameLayer, MapData, RoadGraph, SignalPhase, TrafficLights};
@@ -82,6 +84,10 @@ const SIDEWALK_TINT: Color = Color::srgb(0.93, 0.92, 0.90);
 const CONCRETE_TINT: Color = Color::srgb(1.08, 1.08, 1.06);
 const CONCRETE_TILE: f32 = 4.5;
 const CURB_TINT: Color = Color::srgb(1.0, 0.99, 0.97);
+/// Agrandissement de l'atlas des enseignes en qualité Cinéma (512 px de côté × 4).
+const SIGN_ATLAS_SCALE: usize = 4;
+/// Côté d'une répétition du grain de la pierre des façades (m), texture normale.
+const STONE_TILE: f32 = 2.4;
 const MARKING_COLOR: Color = Color::srgb(0.92, 0.92, 0.90);
 const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
 /// Teintes des façades (une par bâtiment, choisie par hash de l'id) : crème, ocres, gris clair.
@@ -334,6 +340,38 @@ fn facade_image() -> Image {
 /// l'`AssetServer` n'en génère pas, et un asphalte sans mipmaps scintille au loin.
 ///
 /// `srgb` : vrai pour une couleur, faux pour des données (relief, rugosité).
+/// Dossier des textures normales, sous `assets/`.
+const NORMAL_TEXTURES: &str = "textures";
+
+/// Texture d'un sol ou de la pierre (`name` : `asphalt`, `sidewalk`, `ground`, `grass`, `stone`) :
+/// celle du jeu Cinéma si le profil en donne un et que le fichier existe, sinon la normale. Rend
+/// le dossier sous `assets/` et le côté d'une répétition (m), `tile` pour la texture normale.
+fn texture_set(looks: Option<&CinemaMaterials>, name: &str, tile: f32) -> (String, f32) {
+    let Some(m) = looks.filter(|m| asset_file(&format!("{}/{name}_nrm.png", m.dir)).is_file())
+    else {
+        return (NORMAL_TEXTURES.into(), tile);
+    };
+    let (base, real) = match name {
+        "asphalt" => (roads::ASPHALT_TILE, m.asphalt_tile),
+        "sidewalk" => (roads::SIDEWALK_TILE, m.sidewalk_tile),
+        "ground" => (GROUND_TILE, m.ground_tile),
+        "grass" => (GRASS_TILE, m.grass_tile),
+        _ => (STONE_TILE, m.stone_tile),
+    };
+    (m.dir.clone(), scaled_tile(tile, base, real))
+}
+
+/// Côté d'une répétition avec une autre texture : `tile` est réglé pour une texture de côté réel
+/// `base` ; la nouvelle mesure `real` (0 : inconnue, on garde `tile`). Les sols qui partagent une
+/// texture avec un autre réglage (béton, bordures) gardent ainsi leur rapport.
+fn scaled_tile(tile: f32, base: f32, real: f32) -> f32 {
+    if real > 0.0 && base > 0.0 {
+        tile * real / base
+    } else {
+        tile
+    }
+}
+
 fn tiled_texture(rel: &str, srgb: bool) -> Image {
     let path = asset_file(rel);
     let bytes = std::fs::read(&path)
@@ -581,6 +619,17 @@ fn spawn_map(
         .as_ref()
         .filter(|_| quality::cinema_on(*quality));
     let relief_on = style.haussmann && cinema.is_some_and(|c| c.facade_relief);
+    // Matières scannées (Cinéma) : un dossier de textures 2K à la place de `textures/`.
+    let looks = cinema.and_then(|c| c.materials.as_ref());
+    let (stone_dir, stone_tile) = texture_set(looks, "stone", STONE_TILE);
+    let mut facade_ext = facade_mat::FacadeExt::from_style(
+        style,
+        Some(images.add(tiled_texture(&format!("{stone_dir}/stone_nrm.png"), false))),
+        relief_on,
+    );
+    if stone_dir != NORMAL_TEXTURES {
+        facade_ext.params.style.w = stone_tile;
+    }
     let wall = facade_materials.add(FacadeMaterial {
         base: StandardMaterial {
             base_color_texture: Some(images.add(facade_image())),
@@ -590,11 +639,7 @@ fn spawn_map(
             perceptual_roughness: 0.95,
             ..default()
         },
-        extension: facade_mat::FacadeExt::from_style(
-            style,
-            Some(images.add(tiled_texture("textures/stone_nrm.png", false))),
-            relief_on,
-        ),
+        extension: facade_ext,
     });
     // Balcons : fer forgé, barreaux découpés par la transparence de la texture.
     let balcony_material = materials.add(StandardMaterial {
@@ -628,8 +673,9 @@ fn spawn_map(
     });
     // Sols (P84) : un seul shader, une texture de couleur et une de relief par matière.
     let mut ground_material = |name: &str, tint, tile: f32, puddles, relief, stains| {
+        let (dir, tile) = texture_set(looks, name, tile);
         let mut texture = |suffix: &str, srgb| {
-            images.add(tiled_texture(&format!("textures/{name}{suffix}.png"), srgb))
+            images.add(tiled_texture(&format!("{dir}/{name}{suffix}.png"), srgb))
         };
         road_materials.add(RoadMaterial {
             base: StandardMaterial {
@@ -1058,7 +1104,13 @@ fn spawn_map(
         started.elapsed().as_secs_f64() * 1000.0
     );
 
-    let shop_image = images.add(atlas_image(shops::atlas()));
+    // Cinéma : enseignes 4 fois plus fines, noms en capitales à empattements.
+    let fine_signs = cinema.is_some_and(|c| c.fine_signs);
+    let shop_image = images.add(atlas_image(if fine_signs {
+        shops::atlas_hd(SIGN_ATLAS_SCALE)
+    } else {
+        shops::atlas()
+    }));
     let shop_material = materials.add(StandardMaterial {
         base_color_texture: Some(shop_image.clone()),
         emissive_texture: Some(shop_image),
@@ -1295,5 +1347,37 @@ mod mesh_tests {
         assert_eq!(count(Mesh::ATTRIBUTE_UV_0), n);
         assert_eq!(count(Mesh::ATTRIBUTE_COLOR), n);
         assert_eq!(count(Mesh::ATTRIBUTE_NORMAL), n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cinema_tiles_keep_the_ratio_between_grounds() {
+        // Bordure réglée à 1,8 m pour une texture de 1,8 m ; la texture Cinéma mesure 2 m.
+        assert!((scaled_tile(1.8, 1.8, 2.0) - 2.0).abs() < 1e-6);
+        // Béton à 4,5 m sur l'asphalte de 3,2 m : même rapport avec un asphalte de 3 m.
+        assert!((scaled_tile(4.5, 3.2, 3.0) - 4.5 * 3.0 / 3.2).abs() < 1e-6);
+        // Côté inconnu : on garde le réglage.
+        assert_eq!(scaled_tile(2.6, 2.6, 0.0), 2.6);
+    }
+
+    #[test]
+    fn missing_cinema_texture_falls_back_to_the_normal_one() {
+        let m = CinemaMaterials {
+            dir: "textures/absent".into(),
+            asphalt_tile: 3.0,
+            ..default()
+        };
+        assert_eq!(
+            texture_set(Some(&m), "asphalt", 3.2),
+            (NORMAL_TEXTURES.to_string(), 3.2)
+        );
+        assert_eq!(
+            texture_set(None, "stone", STONE_TILE),
+            (NORMAL_TEXTURES.to_string(), STONE_TILE)
+        );
     }
 }

@@ -454,6 +454,10 @@ pub fn atlas() -> (Vec<u8>, u32) {
 
 /// Atlas d'enseignes quelconques (au plus 28), dans l'ordre des cases de `sign_uv`.
 pub fn atlas_of(signs: &[SignType]) -> (Vec<u8>, u32) {
+    mip_chain(atlas_pixels(signs).px, ATLAS_SIZE as usize)
+}
+
+fn atlas_pixels(signs: &[SignType]) -> Canvas {
     let mut c = Canvas::new();
     for (i, s) in signs.iter().enumerate() {
         let (x, y) = slot_origin(i);
@@ -461,7 +465,47 @@ pub fn atlas_of(signs: &[SignType]) -> (Vec<u8>, u32) {
     }
     draw_glass(&mut c, 0, false);
     draw_glass(&mut c, 256, true);
-    mip_chain(c.px, ATLAS_SIZE as usize)
+    c
+}
+
+/// Atlas des enseignes en haute définition (qualité Cinéma) : `k` fois plus de pixels de côté,
+/// même disposition (les UV de `sign_uv` restent justes). Fonds, pictogrammes et vitrines sont
+/// agrandis en lissant, les noms sont récrits en capitales à empattements (`lettering`).
+pub fn atlas_hd(k: usize) -> (Vec<u8>, u32) {
+    let signs = &SIGNS[..];
+    let small = atlas_pixels(signs).px;
+    let n = ATLAS_SIZE as usize;
+    let side = n * k;
+    let mut px = vec![0u8; side * side * 4];
+    let at =
+        |x: usize, y: usize, ch: usize| small[(y.min(n - 1) * n + x.min(n - 1)) * 4 + ch] as f32;
+    for y in 0..side {
+        let sy = ((y as f32 + 0.5) / k as f32 - 0.5).max(0.0);
+        let (y0, ty) = (sy as usize, sy.fract());
+        for x in 0..side {
+            let sx = ((x as f32 + 0.5) / k as f32 - 0.5).max(0.0);
+            let (x0, tx) = (sx as usize, sx.fract());
+            for ch in 0..4 {
+                let top = at(x0, y0, ch) * (1.0 - tx) + at(x0 + 1, y0, ch) * tx;
+                let bottom = at(x0, y0 + 1, ch) * (1.0 - tx) + at(x0 + 1, y0 + 1, ch) * tx;
+                px[(y * side + x) * 4 + ch] = (top * (1.0 - ty) + bottom * ty).round() as u8;
+            }
+        }
+    }
+    let ki = k as i32;
+    for (i, s) in signs.iter().enumerate() {
+        let (x, y) = slot_origin(i);
+        // Zone du texte de `draw_sign` (après le pictogramme), repeinte puis récrite.
+        let frame = [(x as i32 + 34) * ki, (y as i32 + 3) * ki, 218 * ki, 26 * ki];
+        for yy in frame[1]..frame[1] + frame[3] {
+            for xx in frame[0]..frame[0] + frame[2] {
+                let j = (yy as usize * side + xx as usize) * 4;
+                px[j..j + 3].copy_from_slice(&s.bg);
+            }
+        }
+        super::lettering::draw(&mut px, side, frame, s.label, s.fg);
+    }
+    mip_chain(px, side)
 }
 
 /// Une enseigne : fond, filet, pictogramme et nom, dans une case de `SIGN_PX`.
@@ -878,6 +922,29 @@ mod tests {
     }
 
     #[test]
+    fn hd_atlas_keeps_the_layout_and_rewrites_the_names() {
+        let (data, levels) = atlas_hd(4);
+        let side = ATLAS_SIZE as usize * 4;
+        assert_eq!(levels, side.trailing_zeros() + 1);
+        assert!(data.len() > side * side * 4);
+        // Dans chaque case : le fond, et des pixels de la couleur du texte dans la zone du nom.
+        for (i, s) in SIGNS.iter().enumerate() {
+            let (x, y) = slot_origin(i);
+            let (x, y) = (x * 4, y * 4);
+            let px = |xx: usize, yy: usize| {
+                let j = (yy * side + xx) * 4;
+                [data[j], data[j + 1], data[j + 2]]
+            };
+            assert_eq!(px(x + 36 * 4, y + 5 * 4), s.bg, "fond de {}", s.label);
+            let inked = (y + 3 * 4..y + 29 * 4)
+                .flat_map(|yy| (x + 34 * 4..x + 252 * 4).map(move |xx| (xx, yy)))
+                .filter(|&(xx, yy)| px(xx, yy) == s.fg)
+                .count();
+            assert!(inked > 300, "{} : {inked} pixels de texte", s.label);
+        }
+    }
+
+    #[test]
     fn atlas_draws_text_and_glass_with_a_full_mip_chain() {
         let (data, levels) = atlas();
         assert_eq!(levels, 10);
@@ -1021,5 +1088,26 @@ mod tests {
         );
         let p = place(&m);
         assert!(p.len() == 1 && p[0].glass.is_none() && p[0].door_at == 0.0);
+    }
+}
+
+#[cfg(test)]
+mod hd_dump {
+    /// Écrit le haut de l'atlas HD dans `target/sign_atlas_hd.ppm` (planche à regarder) :
+    /// `cargo test -p game -- --ignored dump_hd_atlas`.
+    #[test]
+    #[ignore]
+    fn dump_hd_atlas() {
+        let (data, _) = super::atlas_hd(4);
+        let side = super::ATLAS_SIZE as usize * 4;
+        let mut ppm = format!("P6 {side} {} 255\n", side / 4).into_bytes();
+        for p in data[..side * side * 4].chunks(4).take(side * side / 4) {
+            ppm.extend_from_slice(&p[..3]);
+        }
+        let out = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/sign_atlas_hd.ppm"
+        );
+        std::fs::write(out, ppm).expect("écriture");
     }
 }

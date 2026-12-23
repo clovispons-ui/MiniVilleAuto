@@ -28,7 +28,8 @@ struct Facade {
     shutters: array<vec4<f32>, 4>,
     rooms: array<vec4<f32>, 6>,
     // x = façades haussmanniennes (0 ou 1), y = largeur d'une travée d'étage (m), z = façades en
-    // relief (0 ou 1).
+    // relief (0 ou 1), w = côté d'une répétition de la pierre scannée (Cinéma, m ; 0 : texture
+    // normale de 2,4 m).
     style: vec4<f32>,
     // Direction vers le soleil ou la lune.
     sun: vec4<f32>,
@@ -433,7 +434,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Mètres le long du mur et en hauteur, et taille d'un pixel sur le mur.
     let wall = vec2<f32>(dot(in.world_position.xyz, tangent), in.world_position.y);
     let pixel = max(max(length(dpdx(wall)), length(dpdy(wall))) * 0.7, 0.0015);
-    let grain = textureSample(stone_texture, stone_sampler, wall / 2.4);
+    // Pierre scannée (Cinéma) : son grain se voit plus loin, et la même texture, agrandie et
+    // tournée, donne une patine à grande échelle qui casse la répétition.
+    let scanned = facade.style.w > 0.0;
+    let stone_tile = select(2.4, facade.style.w, scanned);
+    let grain = textureSample(stone_texture, stone_sampler, wall / stone_tile);
+    let patina = textureSample(stone_texture, stone_sampler, vec2<f32>(wall.y, -wall.x) / (stone_tile * 7.3) + 0.37);
     let vertical = abs(in.world_normal.y) < 0.2;
 
     var glass = 0.0;
@@ -543,13 +549,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Matière de la pierre : grain, coulures sous les bandeaux, salissure au pied du mur.
     if vertical {
-        let near = 1.0 - smoothstep(12.0, 45.0, dist);
-        let bump = (grain.rg * 2.0 - 1.0) * 0.45 * near * stone_part;
+        let near = 1.0 - smoothstep(select(12.0, 30.0, scanned), select(45.0, 120.0, scanned), dist);
+        let bump = (grain.rg * 2.0 - 1.0) * select(0.45, 0.6, scanned) * near * stone_part;
         pbr_input.N = normalize(pbr_input.N + tangent * bump.x + vec3<f32>(0.0, bump.y, 0.0));
         let streak = smooth_noise(vec2<f32>(wall.x * 2.6, wall.y * 0.22)) * smooth_noise(vec2<f32>(wall.x * 0.31, wall.y * 0.13 + 9.0));
         let patches = smooth_noise(wall * 0.17 + 40.0);
         let foot = smoothstep(1.4, 0.0, wall.y);
-        var dirt = 1.0 + (grain.a - 0.5) * 0.5 * near;
+        var dirt = 1.0 + (grain.a - 0.5) * select(0.5, 0.65, scanned) * near;
+        if scanned {
+            dirt *= 1.0 + (patina.a - 0.5) * 0.6;
+            // Pierre poreuse : la rugosité suit la texture, un peu plus lisse où l'eau a coulé.
+            let r = mix(0.72, 1.0, grain.b) * (1.0 - 0.12 * streak);
+            pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, r, stone_part * near);
+        }
         dirt *= 1.0 - 0.34 * streak - 0.10 * patches;
         dirt *= 1.0 - 0.30 * foot * (0.5 + 0.5 * smooth_noise(wall * vec2<f32>(1.7, 2.9)));
         let c = pbr_input.material.base_color.rgb;

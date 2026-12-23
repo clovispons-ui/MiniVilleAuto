@@ -95,6 +95,10 @@ pub struct CinemaStyle {
     /// Rue dense : potelets, corbeilles, deux-roues garés, panneaux, horodateurs, plaques
     /// d'égout, feuilles mortes, arbres à vrai feuillage, terrasses plus garnies.
     pub street_clutter: bool,
+    /// Enseignes fines : atlas 4 fois plus net et noms en capitales à empattements.
+    pub fine_signs: bool,
+    /// Matières scannées (textures 2K) des sols et de la pierre. Absent : les textures normales.
+    pub materials: Option<CinemaMaterials>,
 }
 
 impl Default for CinemaStyle {
@@ -102,8 +106,25 @@ impl Default for CinemaStyle {
         Self {
             facade_relief: true,
             street_clutter: true,
+            fine_signs: true,
+            materials: None,
         }
     }
+}
+
+/// Jeu de textures de la qualité Cinéma : un dossier sous `assets/`, avec les mêmes noms que
+/// `assets/textures/` (`asphalt`, `sidewalk`, `ground`, `grass`, `stone`, chacun en `.png` et
+/// `_nrm.png`). Un fichier absent garde la texture normale. Chaque `*_tile` est le côté réel
+/// d'une répétition de la texture, en mètres (0 : celui de la texture normale).
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct CinemaMaterials {
+    pub dir: String,
+    pub asphalt_tile: f32,
+    pub sidewalk_tile: f32,
+    pub ground_tile: f32,
+    pub grass_tile: f32,
+    pub stone_tile: f32,
 }
 
 /// Nombre maximal de couleurs de volets et de pièces : le shader des façades les reçoit dans
@@ -500,6 +521,20 @@ impl CityProfile {
                 self.buildings_source
             ));
         }
+        if let Some(m) = self.cinema.as_ref().and_then(|c| c.materials.as_ref()) {
+            let tiles = [
+                m.asphalt_tile,
+                m.sidewalk_tile,
+                m.ground_tile,
+                m.grass_tile,
+                m.stone_tile,
+            ];
+            if m.dir.is_empty() || tiles.iter().any(|t| !t.is_finite() || *t < 0.0) {
+                return Err(
+                    "cinema.materials : dossier non vide et côtés de texture positifs (m)".into(),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -735,6 +770,30 @@ mod tests {
         j["facade_style"]["roof_colors"] = serde_json::json!([[0.5, 0.5, 2.0]]);
         let err = parse(&j.to_string()).expect_err("couleur de toit");
         assert!(err.contains("roof_colors"), "{err}");
+    }
+
+    #[test]
+    fn cinema_materials_are_checked_and_shipped() {
+        let mut j = json();
+        j["cinema"] = serde_json::json!({"materials": {"dir": "", "asphalt_tile": 3.0}});
+        let err = parse(&j.to_string()).expect_err("dossier vide");
+        assert!(err.contains("cinema.materials"), "{err}");
+        j["cinema"] = serde_json::json!({"materials": {"dir": "x", "stone_tile": -1.0}});
+        assert!(parse(&j.to_string()).is_err());
+        // Chaque ville livrée qui demande des matières a au moins une texture dans le dossier.
+        for file in std::fs::read_dir(repo_root().join("assets/cities")).expect("assets/cities") {
+            let path = file.expect("fichier").path();
+            let id = path.file_stem().and_then(|s| s.to_str()).expect("nom");
+            let p = load_from_repo(id).unwrap_or_else(|e| panic!("{id} : {e}"));
+            let Some(m) = p.cinema.and_then(|c| c.materials) else {
+                continue;
+            };
+            let dir = repo_root().join("assets").join(&m.dir);
+            let found = ["asphalt", "sidewalk", "ground", "grass", "stone"]
+                .iter()
+                .any(|n| dir.join(format!("{n}_nrm.png")).is_file());
+            assert!(found, "{id} : aucune texture dans {}", dir.display());
+        }
     }
 
     #[test]
