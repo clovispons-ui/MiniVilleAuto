@@ -172,7 +172,13 @@ fn play(
     }
     // La caméra tourne doucement autour du joueur, pour voir la scène de partout.
     if !matches!(script.name.as_str(), "run" | "drive" | "tour" | "fronts") {
-        cam.yaw += dt * 0.25;
+        if script.name == "sit" {
+            // au volant, la caméra se recentre toute seule : on lui impose un tour, au ras du toit
+            cam.yaw = script.t * 0.5;
+            cam.pitch = -0.05;
+        } else {
+            cam.yaw += dt * 0.25;
+        }
     }
 }
 

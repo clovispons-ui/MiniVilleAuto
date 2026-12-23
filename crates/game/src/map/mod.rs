@@ -392,7 +392,7 @@ fn facade_emissive_image() -> Image {
 
 /// Image d'un atlas généré dans le code (enseignes, affiches, fer forgé), avec ses mipmaps.
 /// Le côté se déduit des niveaux : une chaîne complète va de `2^(niveaux - 1)` à 1 pixel.
-fn atlas_image((data, levels): (Vec<u8>, u32)) -> Image {
+pub(crate) fn atlas_image((data, levels): (Vec<u8>, u32)) -> Image {
     let side = 1 << (levels - 1);
     let size = Extent3d {
         width: side,

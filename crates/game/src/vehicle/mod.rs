@@ -97,12 +97,13 @@ fn prepare_fleet(
     commands: Commands,
     meshes: ResMut<Assets<Mesh>>,
     materials: ResMut<Assets<StandardMaterial>>,
+    images: ResMut<Assets<Image>>,
     mut loading: ResMut<LoadingProgress>,
 ) {
     if !loading.scene_ready || loading.vehicles_ready {
         return;
     }
-    fleet::setup_fleet(commands, meshes, materials);
+    fleet::setup_fleet(commands, meshes, materials, images);
     loading.vehicles_ready = true;
 }
 

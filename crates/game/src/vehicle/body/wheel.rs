@@ -1,5 +1,5 @@
 //! Roues (P59) : pneu à flanc bombé, jante à 5, 6 ou 10 branches (ou roue en tôle), disque et
-//! étrier de frein. Fonctions pures. Port de `buildWheel` de `src/vehicles/details.js` (dépôt
+//! étrier de frein. Fonctions pures. D'après `buildWheel` de `src/vehicles/details.js` (dépôt
 //! `pattssun/GTA-Times-Square`, MIT, voir `assets/CREDITS.md`).
 //!
 //! Repère d'une roue : l'axe est X, la face extérieure est vers +X, le centre est l'origine. Pour
@@ -7,8 +7,8 @@
 
 use bevy::math::{Mat4, Vec3};
 
-use super::mesh::{append, cuboid, cylinder, lathe_x, torus, xf};
-use super::spec::BodySpec;
+use super::mesh::{Point, append, cylinder, lathe_x, pod, sheet, torus, xf};
+use super::spec::{BodySpec, Face};
 use crate::map::MeshData;
 
 /// Les trois pièces d'une roue, chacune avec son matériau.
@@ -52,6 +52,47 @@ pub fn wheel_mounts(s: &BodySpec) -> [WheelMount; 4] {
     ]
 }
 
+/// Une branche de jante : effilée du moyeu (`y0`) à la jante (`y1`), creusée en son milieu, avec
+/// des chanfreins qui accrochent la lumière. `w0` et `w1` : demi-largeurs aux deux bouts.
+fn spoke((y0, y1): (f32, f32), (w0, w1): (f32, f32), face: f32, lvl: usize) -> MeshData {
+    let n = [1, 2, 5][lvl];
+    // profil en travers : (décalage en largeur, recul, normale)
+    let profile = [
+        (-1.0, 0.034, Vec3::NEG_Z),
+        (-1.0, 0.008, Vec3::NEG_Z),
+        (-1.0, 0.008, Vec3::new(0.7, 0.0, -0.7)),
+        (-0.62, 0.0, Vec3::new(0.7, 0.0, -0.7)),
+        (-0.62, 0.0, Vec3::X),
+        (0.62, 0.0, Vec3::X),
+        (0.62, 0.0, Vec3::new(0.7, 0.0, 0.7)),
+        (1.0, 0.008, Vec3::new(0.7, 0.0, 0.7)),
+        (1.0, 0.008, Vec3::Z),
+        (1.0, 0.034, Vec3::Z),
+    ];
+    let mut m = MeshData::default();
+    for pair in profile.as_chunks::<2>().0 {
+        let rows: Vec<Vec<Point>> = pair
+            .iter()
+            .map(|(k, back, normal)| {
+                (0..=n)
+                    .map(|i| {
+                        let u = i as f32 / n as f32;
+                        let bow = (std::f32::consts::PI * u).sin();
+                        let half = (w0 + (w1 - w0) * u) * (1.0 - 0.18 * bow) + 0.008 * u.powi(6);
+                        let x = face - 0.006 + 0.014 * u - 0.012 * bow - back;
+                        (
+                            Vec3::new(x, y0 + (y1 - y0) * u, k * half),
+                            normal.normalize(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        sheet(&mut m, &rows, false);
+    }
+    m
+}
+
 pub fn build_wheel(s: &BodySpec, lvl: usize) -> WheelMesh {
     let lvl = lvl.min(2);
     let r = s.wheel_radius;
@@ -86,7 +127,21 @@ pub fn build_wheel(s: &BodySpec, lvl: usize) -> WheelMesh {
             ]
         };
         prof.extend(side(-1.0));
-        prof.extend([(r, -(h - 0.03)), (r, h - 0.03)]);
+        if lvl == 2 {
+            // trois rainures autour de la bande de roulement
+            prof.push((r, -(h - 0.03)));
+            for x in [-0.45_f32, 0.0, 0.45].map(|k| k * h) {
+                prof.extend([
+                    (r, x - 0.007),
+                    (r - 0.008, x - 0.005),
+                    (r - 0.008, x + 0.005),
+                    (r, x + 0.007),
+                ]);
+            }
+            prof.push((r, h - 0.03));
+        } else {
+            prof.extend([(r, -(h - 0.03)), (r, h - 0.03)]);
+        }
         let mut back = side(1.0);
         back.reverse();
         prof.extend(back);
@@ -106,7 +161,6 @@ pub fn build_wheel(s: &BodySpec, lvl: usize) -> WheelMesh {
 
     // jante : fût, lèvre, et disque ou branches
     let face = h - 0.035;
-    let to_x = xf([0.0; 3], [0.0, 0.0, -std::f32::consts::FRAC_PI_2], [1.0; 3]);
     let barrel = [
         (rr - 0.004, -h + 0.02),
         (rr - 0.03, -h + 0.03),
@@ -136,11 +190,24 @@ pub fn build_wheel(s: &BodySpec, lvl: usize) -> WheelMesh {
                 } else {
                     0.0
                 };
-            let len = rr - 0.045;
-            let spoke = cuboid(0.022, len, if twin { 0.026 } else { 0.05 });
-            let m = Mat4::from_rotation_x(ang)
-                * Mat4::from_translation(Vec3::new(face - 0.012, 0.035 + len / 2.0, 0.0));
-            append(&mut w.rim, &spoke, m, None);
+            let width = match (twin, n) {
+                (true, _) => (0.016, 0.012),
+                (_, 5) => (0.036, 0.026),
+                _ => (0.030, 0.020),
+            };
+            let blade = spoke((0.035, rr - 0.010), width, face, lvl);
+            append(&mut w.rim, &blade, Mat4::from_rotation_x(ang), None);
+        }
+        if lvl == 2 {
+            for k in 0..5 {
+                let (y, z) = (k as f32 / 5.0 * std::f32::consts::TAU).sin_cos();
+                let bolt = pod([0.010, 0.009, 0.009], 0.5, 3);
+                let at = Vec3::new(face + 0.012, y * 0.045, z * 0.045);
+                append(&mut w.rim, &bolt, Mat4::from_translation(at), None);
+            }
+            let cap = pod([0.012, 0.024, 0.024], 0.8, 5);
+            let at = Vec3::new(face + 0.014, 0.0, 0.0);
+            append(&mut w.rim, &cap, Mat4::from_translation(at), None);
         }
         let hub = cylinder(0.062, 0.07, 0.03, [6, 10, 20][lvl]);
         append(
@@ -185,26 +252,40 @@ pub fn build_wheel(s: &BodySpec, lvl: usize) -> WheelMesh {
             None,
         );
     }
-    let _ = to_x;
     // frein : disque derrière la jante, étrier au sommet
     if lvl >= 1 {
-        let disc = cylinder(rr * 0.8, rr * 0.8, 0.024, [14, 28][lvl - 1]);
-        append(
-            &mut w.brake,
-            &disc,
+        let along_x = |x: f32| {
             xf(
-                [face - 0.075, 0.0, 0.0],
+                [x, 0.0, 0.0],
                 [0.0, 0.0, -std::f32::consts::FRAC_PI_2],
                 [1.0; 3],
-            ),
-            None,
-        );
-        let caliper = cuboid(0.05, 0.1, 0.16);
+            )
+        };
+        let seg = [14, 28][lvl - 1];
+        let steel = [0.34, 0.34, 0.36];
         append(
             &mut w.brake,
-            &caliper,
-            Mat4::from_translation(Vec3::new(face - 0.075, rr * 0.62, 0.0)),
-            None,
+            &cylinder(rr * 0.8, rr * 0.8, 0.024, seg),
+            along_x(face - 0.075),
+            Some(steel),
+        );
+        // bol du disque, plus sombre
+        append(
+            &mut w.brake,
+            &cylinder(rr * 0.42, rr * 0.40, 0.034, seg),
+            along_x(face - 0.066),
+            Some([0.12, 0.12, 0.13]),
+        );
+        let caliper = match s.face {
+            Face::Sport => [0.60, 0.02, 0.02],
+            Face::Luxe => [0.62, 0.44, 0.03],
+            _ => [0.20, 0.20, 0.21],
+        };
+        append(
+            &mut w.brake,
+            &pod([0.030, 0.050, 0.095], 0.4, [3, 6][lvl - 1]),
+            Mat4::from_translation(Vec3::new(face - 0.070, rr * 0.64, 0.0)),
+            Some(caliper),
         );
     }
     w

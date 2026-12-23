@@ -17,12 +17,6 @@ pub fn vert_c(m: &mut MeshData, p: [f64; 3], n: [f64; 3], c: [f32; 3]) -> u32 {
     vert(m, p, n)
 }
 
-/// Sommet avec une couleur et une UV.
-pub fn vert_uv(m: &mut MeshData, p: [f64; 3], n: [f64; 3], uv: [f32; 2]) -> u32 {
-    m.uvs.push(uv);
-    vert(m, p, n)
-}
-
 /// Deux triangles (a, b, c) et (a, c, d) ; un triangle d'aire nulle n'est pas émis.
 pub fn quad(m: &mut MeshData, a: u32, b: u32, c: u32, d: u32) {
     for t in [[a, b, c], [a, c, d]] {
@@ -220,4 +214,128 @@ pub fn xf(p: [f32; 3], rot: [f32; 3], scale: [f32; 3]) -> Mat4 {
         bevy::math::Quat::from_euler(bevy::math::EulerRot::YXZ, rot[1], rot[0], rot[2]),
         Vec3::from(p),
     )
+}
+
+/// Un point d'une surface : position et normale sortante.
+pub type Point = (Vec3, Vec3);
+
+/// Nappe : des rangées de points de même longueur, reliées par des quads tournés du côté des
+/// normales. `uv` : U le long d'une rangée, V d'une rangée à l'autre.
+pub fn sheet(m: &mut MeshData, rows: &[Vec<Point>], uv: bool) {
+    let (nr, nc) = (rows.len(), rows.first().map_or(0, Vec::len));
+    if nr < 2 || nc < 2 {
+        return;
+    }
+    let base = m.positions.len() as u32;
+    for (i, row) in rows.iter().enumerate() {
+        for (j, (p, n)) in row.iter().enumerate() {
+            m.positions.push(p.to_array());
+            m.normals.push(n.to_array());
+            if uv {
+                m.uvs
+                    .push([j as f32 / (nc - 1) as f32, i as f32 / (nr - 1) as f32]);
+            }
+        }
+    }
+    let id = |i: usize, j: usize| base + (i * nc + j) as u32;
+    for i in 0..nr - 1 {
+        for j in 0..nc - 1 {
+            let q = [
+                rows[i][j],
+                rows[i][j + 1],
+                rows[i + 1][j + 1],
+                rows[i + 1][j],
+            ];
+            let area = (q[2].0 - q[0].0).cross(q[3].0 - q[1].0);
+            let n = q[0].1 + q[1].1 + q[2].1 + q[3].1;
+            let ids = [id(i, j), id(i, j + 1), id(i + 1, j + 1), id(i + 1, j)];
+            if area.dot(n) >= 0.0 {
+                quad(m, ids[0], ids[1], ids[2], ids[3]);
+            } else {
+                quad(m, ids[0], ids[3], ids[2], ids[1]);
+            }
+        }
+    }
+}
+
+/// Ruban de demi-largeur `hw` qui suit des points d'une surface, décollé de `lift`.
+pub fn strip(m: &mut MeshData, pts: &[Point], hw: f32, lift: f32) {
+    if pts.len() < 2 {
+        return;
+    }
+    let edge = |s: f32| -> Vec<Point> {
+        (0..pts.len())
+            .map(|k| {
+                let ahead = pts[(k + 1).min(pts.len() - 1)].0 - pts[k.saturating_sub(1)].0;
+                let (p, n) = pts[k];
+                let side = n.cross(ahead).normalize_or_zero();
+                (p + side * (s * hw) + n * lift, n)
+            })
+            .collect()
+    };
+    sheet(m, &[edge(-1.0), edge(1.0)], false);
+}
+
+/// Tube de rayon `r` le long d'une ligne brisée, ouvert aux deux bouts.
+pub fn tube(m: &mut MeshData, pts: &[Vec3], r: f32, sides: usize) {
+    if pts.len() < 2 {
+        return;
+    }
+    let rows: Vec<Vec<Point>> = (0..pts.len())
+        .map(|k| {
+            let t =
+                (pts[(k + 1).min(pts.len() - 1)] - pts[k.saturating_sub(1)]).normalize_or_zero();
+            let a = if t.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+            let u = t.cross(a).normalize_or_zero();
+            let v = t.cross(u);
+            (0..=sides)
+                .map(|i| {
+                    let (s, c) = (i as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
+                    let n = u * c + v * s;
+                    (pts[k] + n * r, n)
+                })
+                .collect()
+        })
+        .collect();
+    sheet(m, &rows, false);
+}
+
+/// Coussin aux coins ronds, centré : ellipsoïde plus ou moins carré (`e` = 1 : rond, 0,3 : boîte).
+pub fn pod(r: [f32; 3], e: f32, seg: usize) -> MeshData {
+    let mut m = MeshData::default();
+    let pw = |v: f32, e: f32| v.signum() * v.abs().powf(e);
+    let half = std::f32::consts::FRAC_PI_2;
+    let rows: Vec<Vec<Point>> = (0..=seg)
+        .map(|i| {
+            let (sa, ca) = (-half + std::f32::consts::PI * i as f32 / seg as f32).sin_cos();
+            (0..=2 * seg)
+                .map(|j| {
+                    let (sb, cb) = (std::f32::consts::PI * j as f32 / seg as f32).sin_cos();
+                    let ca = ca.max(0.0);
+                    let at =
+                        |k: f32| Vec3::new(pw(ca, k) * pw(cb, k), pw(sa, k), pw(ca, k) * pw(sb, k));
+                    let n = at(2.0 - e) / Vec3::from(r);
+                    (at(e) * Vec3::from(r), n.normalize_or(Vec3::Y * sa.signum()))
+                })
+                .collect()
+        })
+        .collect();
+    sheet(&mut m, &rows, false);
+    m
+}
+
+/// Pastille elliptique posée sur une surface : `up` et `r` donnent ses axes, `dome` son bombé.
+pub fn disc(m: &mut MeshData, (p, n): Point, up: Vec3, r: [f32; 2], seg: usize, dome: f32) {
+    let x = up.cross(n).normalize_or(Vec3::X);
+    let y = n.cross(x);
+    let ring: Vec<Point> = (0..=seg)
+        .map(|k| {
+            let (s, c) = (k as f32 / seg as f32 * std::f32::consts::TAU).sin_cos();
+            let out = x * (c * r[0]) + y * (s * r[1]);
+            let tilt = out.normalize_or_zero() * (2.0 * dome / r[0].min(r[1]));
+            (p + out, (n + tilt).normalize_or(n))
+        })
+        .collect();
+    let centre = vec![(p + n * dome, n); seg + 1];
+    sheet(m, &[centre, ring], false);
 }

@@ -197,15 +197,33 @@ const FONT: [&str; 26] = [
     "11111/00001/00010/00100/01000/10000/11111",
 ];
 
-/// Rangées d'un glyphe (bit 4 = colonne de gauche). Tout ce qui n'est pas A à Z est un espace.
-pub(super) fn glyph(c: char) -> [u8; 7] {
+/// Chiffres 0 à 9, même police.
+const DIGITS: [&str; 10] = [
+    "01110/10001/10011/10101/11001/10001/01110",
+    "00100/01100/00100/00100/00100/00100/01110",
+    "01110/10001/00001/00110/01000/10000/11111",
+    "11110/00001/00001/01110/00001/00001/11110",
+    "00010/00110/01010/10010/11111/00010/00010",
+    "11111/10000/11110/00001/00001/10001/01110",
+    "00110/01000/10000/11110/10001/10001/01110",
+    "11111/00001/00010/00100/01000/01000/01000",
+    "01110/10001/10001/01110/10001/10001/01110",
+    "01110/10001/10001/01111/00001/00010/01100",
+];
+
+/// Rangées d'un glyphe (bit 4 = colonne de gauche) : A à Z, 0 à 9, tiret. Le reste est un espace.
+pub(crate) fn glyph(c: char) -> [u8; 7] {
+    let text = match c {
+        'A'..='Z' => FONT[(c as u8 - b'A') as usize],
+        '0'..='9' => DIGITS[(c as u8 - b'0') as usize],
+        '-' => "00000/00000/00000/01110/00000/00000/00000",
+        _ => return [0; 7],
+    };
     let mut rows = [0u8; 7];
-    if c.is_ascii_uppercase() {
-        for (r, line) in FONT[(c as u8 - b'A') as usize].split('/').enumerate() {
-            rows[r] = line
-                .bytes()
-                .fold(0, |acc, b| acc << 1 | u8::from(b == b'1'));
-        }
+    for (r, line) in text.split('/').enumerate() {
+        rows[r] = line
+            .bytes()
+            .fold(0, |acc, b| acc << 1 | u8::from(b == b'1'));
     }
     rows
 }
@@ -823,7 +841,7 @@ mod tests {
 
     #[test]
     fn font_is_complete_and_well_formed() {
-        for (i, g) in FONT.iter().enumerate() {
+        for (i, g) in FONT.iter().chain(&DIGITS).enumerate() {
             let rows: Vec<_> = g.split('/').collect();
             assert!(
                 rows.len() == 7 && rows.iter().all(|r| r.len() == 5),

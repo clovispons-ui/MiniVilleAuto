@@ -32,8 +32,10 @@ pub enum Slot {
     Glass,
     /// Garniture noire : bas de caisse, montants, dessous, bandeaux.
     Trim,
-    /// Boîtier des feux et verre rouge arrière (non allumé).
+    /// Verre rouge des feux arrière (non allumé) et catadioptres.
     Lens,
+    /// Noir laqué : boîtier des phares, calandre, montants, antenne.
+    Gloss,
     Head,
     /// Feux de jour (bandeau blanc).
     Drl,
@@ -54,11 +56,12 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 18] = [
+    pub const ALL: [Slot; 19] = [
         Slot::Paint,
         Slot::Glass,
         Slot::Trim,
         Slot::Lens,
+        Slot::Gloss,
         Slot::Head,
         Slot::Drl,
         Slot::Tail,
@@ -134,6 +137,17 @@ fn end_s(d: f64, r: f64, tip: f64, n: f64) -> f64 {
     tip + (1.0 - tip) * (1.0 - tau.powf(n)).powf(1.0 / n)
 }
 
+/// Arête de caractère du flanc, à `t` de sa hauteur (0 bas de caisse, 1 épaule) : la tôle sort
+/// peu à peu, puis rentre net sous l'épaule.
+fn crease(t: f64) -> f64 {
+    0.013 * sstep(0.5, 0.79, t) * sstep(0.88, 0.80, t)
+}
+
+/// Nervures du capot, à la fraction `u` de sa demi-largeur (0 au milieu, 1 au bord).
+fn hood_rib(u: f64) -> f64 {
+    0.009 * (-((u - 0.62) / 0.09).powi(2)).exp()
+}
+
 /// Station : une position z, une priorité, et si elle est dans un passage de roue.
 #[derive(Clone, Copy)]
 struct Pt {
@@ -204,6 +218,13 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn f(&self, v: f32) -> f64 {
         v as f64
+    }
+    /// Bord avant des portes avant, et bord arrière des portes arrière (z).
+    pub(super) fn door_front(&self) -> f64 {
+        self.zfa - self.ra - 0.11
+    }
+    pub(super) fn door_rear(&self) -> f64 {
+        self.zra + self.ra + 0.075
     }
 
     // ---- courbes de profil -----------------------------------------------------------------
@@ -338,12 +359,15 @@ impl<'a> Ctx<'a> {
         let ys = by - 0.11;
         let tw = self.f(s.tyre_width);
         let w2 = self.w2;
+        // l'arête s'efface au-dessus des roues, où les rangées se resserrent
+        let fold = sstep(self.ra * 1.02, self.ra * 1.5, dza.abs());
         let xs = |yy: f64| -> f64 {
             let t = clamp((yy - yb) / (ys - yb), 0.0, 1.0);
             let tr = sstep(0.72, 1.0, t);
             let v = w * (1.0 - 0.11 * (t - 0.42) * (t - 0.42))
                 - 0.012 * tr * tr
                 - 0.013 * sstep(0.4, 0.3, t) * sstep(0.02, 0.12, t)
+                + fold * crease(t)
                 + self.flare(z, yy);
             // la lèvre évasée ne dépasse jamais la largeur de la fiche
             v.min(w2)
@@ -410,11 +434,13 @@ impl<'a> Ctx<'a> {
         let wt = wr - 0.078 * gs;
         x[j_top] = wt;
         y[j_top] = y_edge;
+        let rib = sstep(0.0, 0.12, z - self.f(s.cowl_z)) * sstep(0.02, 0.4, self.zf - z);
         // capot, toit, coffre : une superellipse, le panneau roule dans l'aile ou le rail de toit
         for k in 1..=self.nt {
             let u = 1.0 - (k as f64 / self.nt as f64).powf(1.45);
             x[j_top + k] = wt * u;
-            y[j_top + k] = y_edge + (cy - y_edge) * (1.0 - u.powf(2.5)).powf(0.4);
+            y[j_top + k] =
+                y_edge + (cy - y_edge) * (1.0 - u.powf(2.5)).powf(0.4) + rib * hood_rib(u);
         }
         in_arch
     }
@@ -873,7 +899,7 @@ impl<'a> Kit<'a> {
     }
 
     /// Livrée de la police : noir, avec les portes et le toit blancs.
-    fn paint_color(&self, zm: f64, j: usize) -> Option<[f32; 3]> {
+    pub fn paint_color(&self, zm: f64, j: usize) -> Option<[f32; 3]> {
         if !self.c.s.police() {
             return None;
         }
@@ -1232,28 +1258,15 @@ impl<'a> Kit<'a> {
             let i = if end > 0.0 { g.pz.len() - 1 } else { 0 };
             let (x, y) = (&cap.x, &cap.y);
             let nxs = [4usize, 8, 14][c.lvl];
-            let front = end > 0.0;
-            let y_lo = lerp(y[2], y[c.j_belt], if front { 0.5 } else { 0.55 });
-            let y_hi = lerp(y[2], y[c.j_belt], if front { 0.86 } else { 0.9 });
-            let y_grille_lo = lerp(y[2], y[c.j_belt], 0.1);
             for j in 2..nr - 1 {
                 if (y[j + 1] - y[j]).abs() < 1e-5 {
                     continue;
                 }
-                let yc = (y[j] + y[j + 1]) / 2.0;
                 for k in 0..nxs {
                     let s0 = -1.0 + 2.0 * k as f64 / nxs as f64;
                     let s1 = -1.0 + 2.0 * (k + 1) as f64 / nxs as f64;
-                    let sm = ((s0 + s1) / 2.0).abs();
-                    let slot = if j < 5 {
-                        Slot::Trim
-                    } else if sm > 0.55 && yc > y_lo && yc < y_hi {
-                        Slot::Lens
-                    } else if front && sm < 0.4 && yc > y_grille_lo && yc < y_lo {
-                        Slot::Trim
-                    } else {
-                        Slot::Paint
-                    };
+                    // feux et calandre sont posés dessus (`face`)
+                    let slot = if j < 5 { Slot::Trim } else { Slot::Paint };
                     let color = if slot == Slot::Paint && c.s.police() {
                         Some([0.035, 0.036, 0.04])
                     } else {

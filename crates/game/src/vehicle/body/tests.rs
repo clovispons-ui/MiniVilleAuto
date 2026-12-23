@@ -6,7 +6,7 @@ use std::path::Path;
 use bevy::math::Vec3;
 
 use super::details::{Car, build_car, driver_seat};
-use super::loft::{BodyMesh, Slot};
+use super::loft::{BodyMesh, Kit, Slot};
 use super::spec::{BodySpec, Equipment, KINDS};
 use crate::map::MeshData;
 
@@ -21,12 +21,13 @@ fn all_specs() -> Vec<(&'static str, BodySpec)> {
         .collect()
 }
 
-/// La coque : peinture, vitre, garniture, boîtier des feux (sans les détails posés dessus).
-const SHELL: [Slot; 4] = [Slot::Paint, Slot::Glass, Slot::Trim, Slot::Lens];
+const SHELL: [Slot; 3] = [Slot::Paint, Slot::Glass, Slot::Trim];
 
-fn shell_vertices(car: &Car) -> Vec<[f32; 3]> {
+/// La coque et ses portes, sans les détails posés dessus.
+fn shell_vertices(spec: &BodySpec, lvl: usize) -> Vec<[f32; 3]> {
+    let kit = Kit::build(spec, lvl);
     let mut v = Vec::new();
-    let bodies = std::iter::once(&car.body).chain(car.doors.iter().map(|d| &d.mesh));
+    let bodies = std::iter::once(&kit.body).chain(kit.doors.iter().map(|d| &d.mesh));
     for b in bodies {
         for s in SHELL {
             v.extend(b[s].positions.iter().copied());
@@ -86,7 +87,6 @@ fn every_sheet_loads_and_validates() {
 #[test]
 fn shell_is_mirror_symmetric() {
     for (k, s) in all_specs() {
-        let car = build_car(&s, 2);
         let key = |p: [f32; 3]| {
             (
                 (p[0] * 500.0).round() as i32,
@@ -94,7 +94,7 @@ fn shell_is_mirror_symmetric() {
                 (p[2] * 500.0).round() as i32,
             )
         };
-        let v = shell_vertices(&car);
+        let v = shell_vertices(&s, 2);
         let set: HashSet<_> = v.iter().copied().map(key).collect();
         for p in &v {
             let m = key([-p[0], p[1], p[2]]);
@@ -110,9 +110,12 @@ fn shell_is_mirror_symmetric() {
 fn sheet_dimensions_hold_to_one_centimetre() {
     for (k, s) in all_specs() {
         for lvl in 0..3 {
-            let car = build_car(&s, lvl);
             let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
-            for p in shell_vertices(&car) {
+            let mut all = shell_vertices(&s, lvl);
+            let mut kit = Kit::build(&s, lvl);
+            kit.add_cargo();
+            all.extend(kit.body[Slot::Paint].positions.iter());
+            for p in all {
                 lo = lo.min(p.into());
                 hi = hi.max(p.into());
             }
@@ -142,8 +145,7 @@ fn wheels_fit_in_their_arches_with_clearance() {
         let x_in = s.width / 2.0 - s.tyre_width - 0.04;
         let x_out = s.width / 2.0 - 0.04;
         for lvl in 0..3 {
-            let car = build_car(&s, lvl);
-            for p in shell_vertices(&car) {
+            for p in shell_vertices(&s, lvl) {
                 let x = p[0].abs();
                 if x < x_in || x > x_out {
                     continue;
@@ -267,7 +269,10 @@ fn every_lamp_slot_is_filled_on_every_type() {
                 );
             }
             assert!(!car.body[Slot::Plate].is_empty(), "{k}/{lvl}: plaques");
-            assert!(!car.body[Slot::Chrome].is_empty(), "{k}/{lvl}: chrome");
+            assert!(
+                lvl == 0 || !car.body[Slot::Chrome].is_empty(),
+                "{k}/{lvl}: chrome"
+            );
         }
     }
 }
@@ -404,8 +409,8 @@ fn faces_point_outward() {
 
 #[test]
 fn triangle_counts_are_bounded_per_level() {
-    const BODY_MAX: [usize; 3] = [4_000, 9_500, 26_000];
-    const WHEEL_MAX: [usize; 3] = [500, 2_000, 3_500];
+    const BODY_MAX: [usize; 3] = [4_500, 14_000, 44_000];
+    const WHEEL_MAX: [usize; 3] = [700, 2_600, 5_500];
     for (k, s) in all_specs() {
         let mut totals = Vec::new();
         for lvl in 0..3 {
@@ -442,7 +447,7 @@ fn triangle_counts_are_bounded_per_level() {
 #[test]
 fn a_value_out_of_range_is_refused_with_a_clear_message() {
     let text = std::fs::read_to_string(root().join("vehicles/berline.json")).expect("fiche");
-    let bad = text.replace("\"wheel_radius\": 0.335", "\"wheel_radius\": 0.9");
+    let bad = text.replace("\"wheel_radius\": 0.345", "\"wheel_radius\": 0.9");
     let err = BodySpec::parse(&bad).expect_err("refusée");
     assert!(
         err.contains("wheel_radius") && err.contains("hors de"),

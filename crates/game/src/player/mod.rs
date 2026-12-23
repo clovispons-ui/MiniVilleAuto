@@ -37,10 +37,10 @@ use rig::{Humanoid, RigFactory, look::Look, pose::Act};
 const RADIUS: f32 = 0.35;
 const HEIGHT: f32 = 1.8;
 /// Taille maximale du conducteur ; plus petit si le toit de la voiture est bas (`fit_driver`).
-const DRIVER_SCALE: f32 = 0.72;
+const DRIVER_SCALE: f32 = 0.92;
 /// Place de secours (berline) si la voiture n'a pas de `DriverSeat`.
 const FALLBACK_SEAT: DriverSeat = DriverSeat {
-    hip: Vec3::new(-0.37, -0.07, -0.24),
+    hip: Vec3::new(-0.37, -0.07, -0.05),
     roof: 0.63,
 };
 const WALK_SPEED: f32 = 1.5;
@@ -540,11 +540,15 @@ fn apply_outfit(
 fn rejoin_body(
     mut commands: Commands,
     mode: Res<State<PlayerMode>>,
+    next: Res<NextState<PlayerMode>>,
     transition: Res<VehicleTransition>,
     player: Single<Entity, With<Player>>,
     mut model: Single<(Entity, &mut PlayerModel, Option<&ChildOf>)>,
 ) {
-    if *mode.get() != PlayerMode::OnFoot || transition.active.is_some() {
+    // Changement d'état en attente : `on_enter_request` vient d'asseoir le modèle, mais « au
+    // volant » ne vaudra qu'à l'image suivante.
+    let changing = !matches!(*next, NextState::Unchanged);
+    if *mode.get() != PlayerMode::OnFoot || changing || transition.active.is_some() {
         return;
     }
     if model.2.is_none_or(|p| p.parent() != *player) {
@@ -1221,6 +1225,7 @@ mod tests {
                 advance_vehicle_transition,
                 on_enter_request,
                 on_exit_request,
+                rejoin_body,
             )
                 .chain(),
         );
@@ -1235,11 +1240,14 @@ mod tests {
                 Collider::capsule(RADIUS, HEIGHT - 2.0 * RADIUS),
             ))
             .id();
-        app.world_mut().spawn((
-            PlayerModel::default(),
-            Transform::from_xyz(0.0, -HEIGHT / 2.0, 0.0),
-            ChildOf(player),
-        ));
+        let model = app
+            .world_mut()
+            .spawn((
+                PlayerModel::default(),
+                Transform::from_xyz(0.0, -HEIGHT / 2.0, 0.0),
+                ChildOf(player),
+            ))
+            .id();
         let car = app
             .world_mut()
             .spawn((
@@ -1274,6 +1282,11 @@ mod tests {
             PlayerMode::Driving
         );
         assert!(app.world().entity(player).contains::<RigidBodyDisabled>());
+        assert_eq!(
+            app.world().get::<ChildOf>(model).map(ChildOf::parent),
+            Some(car),
+            "le modèle est assis dans la voiture"
+        );
         // Ce que fait `VehiclePlugin` à la réception du message.
         app.world_mut().entity_mut(car).insert(DrivenBy(player));
 
@@ -1296,6 +1309,11 @@ mod tests {
             PlayerMode::OnFoot
         );
         assert!(!e.contains::<RigidBodyDisabled>());
+        assert_eq!(
+            app.world().get::<ChildOf>(model).map(ChildOf::parent),
+            Some(player),
+            "le modèle est revenu sur le corps"
+        );
         // `left()` d'une voiture non tournée = -X.
         assert!((e.get::<Transform>().map_or(9.0, |t| t.translation.x) + EXIT_SIDE).abs() < 1e-3);
     }

@@ -10,11 +10,13 @@
 
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
+use bevy::math::Affine2;
 use bevy::prelude::*;
 
 use super::body::details::{build_car, driver_seat};
 use super::body::loft::{BodyMesh, Door, Slot};
 use super::body::mesh::append;
+use super::body::plate;
 use super::body::spec::{BodySpec, KINDS};
 use super::body::wheel::{WheelMount, wheel_mounts};
 use super::catalog;
@@ -22,8 +24,7 @@ use super::doors::DoorPivot;
 use super::lamps::{self, LampPoints};
 use super::visual::{CarScene, Rig, Wheel};
 use crate::core::VehicleKind;
-use crate::map::MeshData;
-use crate::map::to_mesh;
+use crate::map::{MeshData, atlas_image, to_mesh};
 
 // --- Réglages -------------------------------------------------------------------------------
 
@@ -104,7 +105,11 @@ pub fn slot_material(slot: Slot) -> StandardMaterial {
             ..default()
         },
         Slot::Trim => plain([0.035, 0.035, 0.04], 0.8),
-        Slot::Lens => plain([0.1, 0.02, 0.02], 0.12),
+        Slot::Lens => plain([0.30, 0.012, 0.018], 0.10),
+        Slot::Gloss => StandardMaterial {
+            reflectance: 0.7,
+            ..plain([0.012, 0.012, 0.014], 0.12)
+        },
         Slot::Head => plain([0.9, 0.9, 0.85], 0.1),
         Slot::Drl => plain([0.9, 0.9, 0.9], 0.2),
         Slot::Tail => plain([0.45, 0.03, 0.03], 0.2),
@@ -117,8 +122,8 @@ pub fn slot_material(slot: Slot) -> StandardMaterial {
         },
         Slot::Matte => plain([0.02, 0.02, 0.022], 0.7),
         Slot::Plate => plain([0.9, 0.88, 0.8], 0.5),
-        Slot::Decal => plain([0.92, 0.92, 0.95], 0.6),
-        // Habitacle : la couleur vient des sommets.
+        // Livrée et habitacle : la couleur vient des sommets.
+        Slot::Decal => plain([1.0, 1.0, 1.0], 0.6),
         Slot::Interior => plain([1.0, 1.0, 1.0], 0.85),
         Slot::SirenRed => plain([0.8, 0.05, 0.05], 0.2),
         Slot::SirenBlue => plain([0.05, 0.1, 0.9], 0.2),
@@ -137,6 +142,50 @@ pub fn paint_material(rgb: [u8; 3], metallic: bool) -> StandardMaterial {
         clearcoat_perceptual_roughness: CLEARCOAT_ROUGHNESS,
         ..default()
     }
+}
+
+/// Matériaux d'une roue : pneu, jante, frein (le frein a ses couleurs dans les sommets).
+pub fn wheel_materials() -> [StandardMaterial; 3] {
+    [
+        StandardMaterial {
+            base_color: Color::srgb(0.03, 0.03, 0.03),
+            perceptual_roughness: 0.9,
+            ..default()
+        },
+        StandardMaterial {
+            base_color: Color::srgb(0.7, 0.72, 0.75),
+            metallic: 0.9,
+            perceptual_roughness: 0.3,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        StandardMaterial {
+            metallic: 0.6,
+            perceptual_roughness: 0.45,
+            ..default()
+        },
+    ]
+}
+
+/// Matériaux des plaques d'immatriculation : une seule image, une case par matériau.
+pub fn plate_materials(images: &mut Assets<Image>) -> Vec<StandardMaterial> {
+    let atlas = images.add(atlas_image(plate::atlas()));
+    (0..plate::COUNT)
+        .map(|i| {
+            let [u, v, w, h] = plate::cell(i);
+            StandardMaterial {
+                base_color_texture: Some(atlas.clone()),
+                uv_transform: Affine2::from_scale_angle_translation(
+                    Vec2::new(w, h),
+                    0.0,
+                    Vec2::new(u, v),
+                ),
+                perceptual_roughness: 0.4,
+                ..default()
+            }
+        })
+        .collect()
 }
 
 // --- Le parc --------------------------------------------------------------------------------
@@ -206,6 +255,8 @@ pub struct Fleet {
     taxi_paint: Handle<StandardMaterial>,
     /// Pneu, jante, frein (niveau détaillé).
     wheel_mats: [Handle<StandardMaterial>; 3],
+    /// Plaques d'immatriculation (niveau détaillé) : une par matériau, tirée au sort par voiture.
+    plates: Vec<Handle<StandardMaterial>>,
     /// Matériau des pièces fondues aux niveaux simple et moyen (couleurs de sommet).
     detail: Handle<StandardMaterial>,
     /// Feux du gyrophare, allumés tour à tour par la police.
@@ -225,6 +276,8 @@ pub(super) struct SceneInfo {
     pub(super) metallic: bool,
     /// Peinture courante (change à la repeinture).
     pub(super) paint: Handle<StandardMaterial>,
+    /// Numéro de la plaque d'immatriculation, dans `Fleet::plates`.
+    plate: usize,
     /// Entité qui porte le niveau détaillé, tant qu'il existe.
     detail: Option<Entity>,
 }
@@ -349,6 +402,7 @@ pub(crate) fn setup_fleet(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let kinds = SHEETS
         .iter()
@@ -369,28 +423,11 @@ pub(crate) fn setup_fleet(
     let to_u8 = |c: [f32; 3]| c.map(|v| (v * 255.0).round() as u8);
     let police_paint = materials.add(paint_material([255, 255, 255], false));
     let taxi_paint = materials.add(paint_material(to_u8(TAXI_YELLOW), false));
-    let wheel_mats = [
-        StandardMaterial {
-            base_color: Color::srgb(0.03, 0.03, 0.03),
-            perceptual_roughness: 0.9,
-            ..default()
-        },
-        StandardMaterial {
-            base_color: Color::srgb(0.7, 0.72, 0.75),
-            metallic: 0.9,
-            perceptual_roughness: 0.3,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        },
-        StandardMaterial {
-            base_color: Color::srgb(0.25, 0.25, 0.27),
-            metallic: 0.8,
-            perceptual_roughness: 0.5,
-            ..default()
-        },
-    ]
-    .map(|m| materials.add(m));
+    let wheel_mats = wheel_materials().map(|m| materials.add(m));
+    let plates = plate_materials(&mut images)
+        .into_iter()
+        .map(|m| materials.add(m))
+        .collect();
     let detail = materials.add(StandardMaterial {
         perceptual_roughness: 0.6,
         ..default()
@@ -402,6 +439,7 @@ pub(crate) fn setup_fleet(
         police_paint,
         taxi_paint,
         wheel_mats,
+        plates,
         detail,
         siren_red: materials.add(slot_material(Slot::SirenRed)),
         siren_blue: materials.add(slot_material(Slot::SirenBlue)),
@@ -486,6 +524,7 @@ impl Fleet {
             paintable: !matches!(body, POLICE | TAXI),
             metallic: spec.metallic,
             paint: self.paint_handle(body, paint),
+            plate: car.to_bits() as usize % self.plates.len(),
             detail: None,
         };
         // Points de contact des roues arrière avec le sol et capot, dans le repère de la voiture.
@@ -530,6 +569,7 @@ impl Fleet {
                 Part::Slot(Slot::Paint) => info.paint.clone(),
                 Part::Slot(Slot::SirenRed) => self.siren_red.clone(),
                 Part::Slot(Slot::SirenBlue) => self.siren_blue.clone(),
+                Part::Slot(Slot::Plate) => self.plates[info.plate].clone(),
                 Part::Slot(s) => self.slots[*s as usize].clone(),
             };
             let mut e = scene.spawn((

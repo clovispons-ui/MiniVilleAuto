@@ -2,7 +2,8 @@
 //! pour les juger à l'œil. Pas de monde, pas de physique : une application Bevy à part.
 //!
 //! Touches : ← → choisit une voiture ou une arme, W passe du parc auto au râtelier, Échap revient
-//! à la vue d'ensemble. 1 2 3 changent le niveau de détail. `--shot=<dossier>` capture les voitures.
+//! à la vue d'ensemble. 1 2 3 changent le niveau de détail. `--shot=<dossier>` capture les voitures
+//! (toutes, ou `--only=berline,suv`).
 
 use std::path::PathBuf;
 
@@ -14,6 +15,7 @@ use super::loft::{BodyMesh, Slot};
 use super::spec::{BodySpec, KINDS};
 use crate::combat::model::{WeaponKind, render::spawn_weapon_model};
 use crate::map::to_mesh;
+use crate::vehicle::fleet::{paint_material, plate_materials, slot_material, wheel_materials};
 
 /// Distance entre deux plateaux (m), et rayon d'un plateau.
 const SPACING_X: f32 = 9.5;
@@ -23,7 +25,7 @@ const PLATE_SPEED: f32 = 0.35;
 /// Angle d'ouverture des portes (rad).
 const DOOR_OPEN: f32 = 1.1;
 /// Voiture choisie : la caméra se place à cette distance, en trois-quarts avant.
-const FOCUS_OFFSET: Vec3 = Vec3::new(5.6, 2.3, 8.2);
+const FOCUS_OFFSET: Vec3 = Vec3::new(3.9, 1.55, 5.6);
 const OVERVIEW: Vec3 = Vec3::new(0.0, 15.0, 27.0);
 const WEAPON_RACK_CENTER: Vec3 = Vec3::new(0.0, 0.0, 43.0);
 const WEAPON_OVERVIEW: Vec3 = Vec3::new(0.0, 8.0, 62.0);
@@ -99,13 +101,19 @@ pub fn run(args: &[String], asset_root: String) {
         .find_map(|a| a.strip_prefix("--shot="))
         .map(|dir| {
             let mut queue = Vec::new();
+            let only = args.iter().find_map(|a| a.strip_prefix("--only="));
             for (i, (id, _)) in specs.iter().enumerate() {
+                if only.is_some_and(|list| !list.split(',').any(|k| k == id)) {
+                    continue;
+                }
                 // trois-quarts avant, profil, trois-quarts arrière
                 for (tag, a) in [("avant", 0.0), ("profil", 1.35), ("arriere", 2.5)] {
                     queue.push((Some(i), a, format!("{id}_{tag}")));
                 }
             }
-            queue.push((None, 0.0, "overview".to_string()));
+            if only.is_none() {
+                queue.push((None, 0.0, "overview".to_string()));
+            }
             Shots {
                 dir: PathBuf::from(dir),
                 queue,
@@ -318,92 +326,29 @@ fn input(keys: Res<ButtonInput<KeyCode>>, mut room: ResMut<Showroom>) {
     }
 }
 
-/// Matériau de chaque emplacement (P60 en fera de vrais matériaux ; ici, de quoi juger les formes).
+/// Matériau de chaque emplacement : ceux du jeu, feux allumés pour juger leur dessin.
 fn slot_materials(
     mats: &mut Assets<StandardMaterial>,
-    paint: Color,
+    paint: [f32; 3],
+    metallic: bool,
+    plate: &StandardMaterial,
 ) -> Vec<Handle<StandardMaterial>> {
-    let lit = |c: Color, e: LinearRgba, rough: f32| StandardMaterial {
-        base_color: c,
-        emissive: e,
-        perceptual_roughness: rough,
-        ..default()
-    };
     Slot::ALL
         .iter()
         .map(|slot| {
-            mats.add(match slot {
-                Slot::Paint => StandardMaterial {
-                    base_color: paint,
-                    metallic: 0.45,
-                    perceptual_roughness: 0.32,
-                    clearcoat: 1.0,
-                    clearcoat_perceptual_roughness: 0.08,
-                    ..default()
-                },
-                Slot::Glass => StandardMaterial {
-                    base_color: Color::srgba(0.05, 0.07, 0.1, 0.42),
-                    perceptual_roughness: 0.05,
-                    reflectance: 0.9,
-                    alpha_mode: AlphaMode::Blend,
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                },
-                Slot::Trim => lit(Color::srgb(0.035, 0.035, 0.04), LinearRgba::BLACK, 0.8),
-                Slot::Lens => lit(Color::srgb(0.1, 0.02, 0.02), LinearRgba::BLACK, 0.12),
-                Slot::Head => lit(
-                    Color::srgb(0.95, 0.93, 0.85),
-                    LinearRgba::new(0.9, 0.85, 0.7, 1.0),
-                    0.1,
-                ),
-                Slot::Drl => lit(Color::WHITE, LinearRgba::new(0.8, 0.8, 0.8, 1.0), 0.2),
-                Slot::Tail => lit(
-                    Color::srgb(0.7, 0.03, 0.03),
-                    LinearRgba::new(0.7, 0.02, 0.02, 1.0),
-                    0.2,
-                ),
-                Slot::Brake => lit(
-                    Color::srgb(0.8, 0.05, 0.05),
-                    LinearRgba::new(0.9, 0.03, 0.03, 1.0),
-                    0.2,
-                ),
-                Slot::Reverse => lit(
-                    Color::srgb(0.9, 0.9, 0.9),
-                    LinearRgba::new(0.4, 0.4, 0.4, 1.0),
-                    0.2,
-                ),
-                Slot::Indicator => lit(
-                    Color::srgb(0.9, 0.5, 0.05),
-                    LinearRgba::new(0.6, 0.3, 0.02, 1.0),
-                    0.2,
-                ),
-                Slot::Chrome => StandardMaterial {
-                    base_color: Color::srgb(0.8, 0.82, 0.85),
-                    metallic: 0.9,
-                    perceptual_roughness: 0.2,
-                    ..default()
-                },
-                Slot::Matte => lit(Color::srgb(0.02, 0.02, 0.022), LinearRgba::BLACK, 0.7),
-                Slot::Plate => lit(Color::srgb(0.9, 0.88, 0.8), LinearRgba::BLACK, 0.5),
-                Slot::Decal => lit(Color::srgb(0.92, 0.92, 0.95), LinearRgba::BLACK, 0.6),
-                Slot::Interior => lit(Color::WHITE, LinearRgba::BLACK, 0.85),
-                Slot::SirenRed => lit(
-                    Color::srgb(0.8, 0.05, 0.05),
-                    LinearRgba::new(1.2, 0.05, 0.05, 1.0),
-                    0.2,
-                ),
-                Slot::SirenBlue => lit(
-                    Color::srgb(0.05, 0.1, 0.9),
-                    LinearRgba::new(0.05, 0.15, 1.3, 1.0),
-                    0.2,
-                ),
-                Slot::TaxiSign => lit(
-                    Color::srgb(0.95, 0.85, 0.5),
-                    LinearRgba::new(1.0, 0.85, 0.4, 1.0),
-                    0.3,
-                ),
-            })
+            let mut m = match slot {
+                Slot::Paint => paint_material(paint.map(|v| (v * 255.0) as u8), metallic),
+                Slot::Plate => plate.clone(),
+                s => slot_material(*s),
+            };
+            let glow = match slot {
+                Slot::Head | Slot::Drl => 1.2,
+                Slot::Tail | Slot::Brake => 1.6,
+                Slot::SirenRed | Slot::SirenBlue | Slot::TaxiSign => 1.0,
+                _ => 0.0,
+            };
+            m.emissive = m.base_color.to_linear() * glow;
+            mats.add(m)
         })
         .collect()
 }
@@ -420,6 +365,7 @@ fn rebuild(
     mut room: ResMut<Showroom>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     plates: Query<(Entity, &Plate)>,
     old: Query<Entity, With<CarBody>>,
     mut built_lod: Local<Option<usize>>,
@@ -431,25 +377,8 @@ fn rebuild(
     for e in &old {
         commands.entity(e).despawn();
     }
-    let tyre = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.03, 0.03, 0.03),
-        perceptual_roughness: 0.9,
-        ..default()
-    });
-    let rim = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.7, 0.72, 0.75),
-        metallic: 0.9,
-        perceptual_roughness: 0.3,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
-    });
-    let brake = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.25, 0.25, 0.27),
-        metallic: 0.8,
-        perceptual_roughness: 0.5,
-        ..default()
-    });
+    let [tyre, rim, brake] = wheel_materials().map(|m| mats.add(m));
+    let numbers = plate_materials(&mut images);
     room.tris = vec![0; room.specs.len()];
     for (plate, Plate(i)) in &plates {
         let spec = room.specs[*i].1.clone();
@@ -461,7 +390,7 @@ fn rebuild(
                 .map(|d| d.mesh.triangle_count())
                 .sum::<usize>();
         let p = PAINT[*i % PAINT.len()];
-        let slot_mats = slot_materials(&mut mats, Color::srgb(p[0], p[1], p[2]));
+        let slot_mats = slot_materials(&mut mats, p, spec.metallic, &numbers[*i % numbers.len()]);
         let mut kids = Vec::new();
         let mut spawn_body =
             |commands: &mut Commands, body: BodyMesh, offset: Vec3| -> Vec<Entity> {
@@ -584,7 +513,9 @@ fn camera(time: Res<Time>, room: Res<Showroom>, mut cam: Single<&mut Transform, 
         match room.focus {
             Some(i) => {
                 let c = plate_pos(i);
-                (c + FOCUS_OFFSET, c + Vec3::new(0.0, 0.7, 0.0))
+                // les longs véhicules se regardent de plus loin
+                let back = (room.specs[i].1.length / 4.8).max(1.0);
+                (c + FOCUS_OFFSET * back, c + Vec3::new(0.0, 0.7 * back, 0.0))
             }
             None => (OVERVIEW, Vec3::new(0.0, 0.0, 1.0)),
         }

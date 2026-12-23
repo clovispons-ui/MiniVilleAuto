@@ -1,6 +1,6 @@
-//! Tout ce qui se pose sur la coque (P59) : feux, calandre, plaques, échappements, rétroviseurs,
-//! poignées, essuie-glaces, habitacle, gyrophare de la police, enseigne du taxi, caisse du
-//! camion. `build_car` assemble un type de voiture à un niveau de détail.
+//! Assemblage d'une voiture à un niveau de détail (`build_car`) : coque, faces avant et arrière
+//! (`face`), flancs et toit (`trim`), puis ici l'habitacle, l'équipement de la police et du taxi,
+//! et la caisse du camion.
 //!
 //! Port, très simplifié, de `src/vehicles/details.js` (`buildCar`, `addLamps`, `addFascia`,
 //! habitacle) du dépôt `pattssun/GTA-Times-Square` (MIT, voir `assets/CREDITS.md`).
@@ -8,10 +8,11 @@
 use bevy::math::{Mat4, Vec3};
 
 use super::loft::{BodyMesh, Door, Kit, Slot};
-use super::mesh::{append, cuboid, cylinder, quad, torus, vert, vert_uv};
-use super::spec::{BodySpec, Equipment, Style};
+use super::mesh::{Point, append, cuboid, cylinder, pod, quad, sheet, torus, tube, vert};
+use super::spec::{BodySpec, Equipment, Face, Style};
 use super::wheel::{WheelMesh, WheelMount, build_wheel, wheel_mounts};
 use crate::map::MeshData;
+use crate::map::shops::glyph;
 
 /// Une voiture complète, prête à devenir des entités.
 pub struct Car {
@@ -22,17 +23,14 @@ pub struct Car {
     pub mounts: [WheelMount; 4],
 }
 
-fn lerp(a: f64, b: f64, t: f64) -> f64 {
-    a + (b - a) * t
-}
-
 /// Côté du volant et du siège conducteur (x > 0 dans la fiche = gauche une fois la voiture
 /// retournée vers -Z).
 const DRIVER_X: f32 = 0.37;
 
-/// Milieu des sièges avant, le long de la voiture.
+/// Milieu des sièges avant, le long de la voiture : à portée de bras du volant, qui est à 62 cm
+/// derrière le bas du pare-brise.
 fn front_seat_z(s: &BodySpec) -> f64 {
-    lerp(s.b_pillar_z as f64, s.cowl_z as f64, 0.38)
+    s.cowl_z as f64 - 0.83
 }
 
 /// Hauteur du centre de l'assise des sièges avant.
@@ -56,636 +54,213 @@ pub fn driver_seat(spec: &BodySpec) -> (Vec3, f32) {
     (hip, roof)
 }
 
-const FELT: [f32; 3] = [0.2, 0.165, 0.13];
 const DASH: [f32; 3] = [0.075, 0.075, 0.08];
 const FLOOR: [f32; 3] = [0.07, 0.065, 0.06];
+const BLACK: [f32; 3] = [0.03, 0.03, 0.033];
+const SCREEN: [f32; 3] = [0.10, 0.26, 0.38];
+/// Lettres de la livrée de police : foncées sur les portes blanches, claires sur le capot noir.
+const NAVY: [f32; 3] = [0.02, 0.05, 0.20];
+const WHITE: [f32; 3] = [0.92, 0.92, 0.95];
 
-impl<'a> Kit<'a> {
-    /// Une plaque posée sur la coque : `z0 < z1`, rangées fractionnaires `r0` à `r1`, décollée de
-    /// `off` le long de la normale.
-    #[allow(clippy::too_many_arguments)]
-    fn patch(
-        &self,
-        m: &mut MeshData,
-        z0: f64,
-        z1: f64,
-        r0: f64,
-        r1: f64,
-        nz: usize,
-        nr: usize,
-        off: f64,
-        side: f64,
-    ) {
-        let mut ids = Vec::new();
-        for a in 0..=nz {
-            let z = lerp(z0, z1, a as f64 / nz as f64);
-            for b in 0..=nr {
-                let r = lerp(r0, r1, b as f64 / nr as f64);
-                let p = self.surf(z, r, side);
-                let n = self.surf_n(z, r, side);
-                let q = p + n * off as f32;
-                ids.push(vert(
-                    m,
-                    [q.x as f64, q.y as f64, q.z as f64],
-                    [n.x as f64, n.y as f64, n.z as f64],
-                ));
-            }
-        }
-        for a in 0..nz {
-            for b in 0..nr {
-                let i0 = a * (nr + 1) + b;
-                let (i1, i2, i3) = (i0 + 1, i0 + nr + 1, i0 + nr + 2);
-                if side > 0.0 {
-                    quad(m, ids[i0], ids[i1], ids[i3], ids[i2]);
-                } else {
-                    quad(m, ids[i0], ids[i2], ids[i3], ids[i1]);
+/// Couleurs des sièges : assise et dossier, puis bourrelets.
+fn upholstery(face: Face) -> [[f32; 3]; 2] {
+    match face {
+        Face::Classic => [[0.20, 0.165, 0.13], [0.13, 0.105, 0.085]],
+        Face::Small => [[0.13, 0.15, 0.18], [0.07, 0.075, 0.085]],
+        Face::Luxe => [[0.36, 0.23, 0.13], [0.27, 0.165, 0.09]],
+        Face::Sport => [[0.05, 0.05, 0.055], [0.42, 0.03, 0.03]],
+        Face::Work => [[0.09, 0.095, 0.10], [0.06, 0.06, 0.065]],
+    }
+}
+
+/// Dessine `text` en police pixel sur une surface : `at(u, v)` donne le point à `u` m à droite et
+/// `v` m au-dessus du milieu du texte, vu par le lecteur.
+fn letters(
+    m: &mut MeshData,
+    text: &str,
+    cell: f32,
+    color: [f32; 3],
+    at: impl Fn(f32, f32) -> Point,
+) {
+    let n = text.chars().count() as f32;
+    let left = -(n * 6.0 - 1.0) * cell / 2.0;
+    for (i, c) in text.chars().enumerate() {
+        for (row, bits) in glyph(c).into_iter().enumerate() {
+            let lit = |col: u32| col < 5 && bits >> (4 - col) & 1 == 1;
+            let mut col = 0;
+            while col < 5 {
+                if !lit(col) {
+                    col += 1;
+                    continue;
                 }
-            }
-        }
-    }
-
-    /// Une plaque sur la façade (`end` = +1 avant, -1 arrière), `x0 < x1`, `y0 < y1`.
-    #[allow(clippy::too_many_arguments)]
-    fn cap_patch(
-        &self,
-        m: &mut MeshData,
-        end: f64,
-        x0: f64,
-        x1: f64,
-        y0: f64,
-        y1: f64,
-        nx: usize,
-        ny: usize,
-        off: f64,
-        uv: bool,
-    ) {
-        let cap = self.cap(end);
-        let lvl = self.c.lvl;
-        let nx = nx.max(((x1 - x0) / [0.3, 0.16, 0.085][lvl]).ceil() as usize);
-        let ny = ny.max(((y1 - y0) / [0.12, 0.06, 0.035][lvl]).ceil() as usize);
-        let off = off * [3.0, 2.0, 1.4][lvl];
-        let mut ids = Vec::new();
-        for a in 0..=nx {
-            for b in 0..=ny {
-                let x = lerp(x0, x1, a as f64 / nx as f64);
-                let y = lerp(y0, y1, b as f64 / ny as f64);
-                let n = cap.n_at(x, y);
-                let p = [x, y, cap.z_at(x, y) + end * off];
-                let (u, w) = (a as f32 / nx as f32, b as f32 / ny as f32);
-                let uvs = [if end > 0.0 { u } else { 1.0 - u }, w];
-                ids.push(if uv {
-                    vert_uv(m, p, n, uvs)
-                } else {
-                    vert(m, p, n)
-                });
-            }
-        }
-        for a in 0..nx {
-            for b in 0..ny {
-                let i0 = a * (ny + 1) + b;
-                let (i1, i2, i3) = (i0 + 1, i0 + ny + 1, i0 + ny + 2);
-                if end > 0.0 {
-                    quad(m, ids[i0], ids[i2], ids[i3], ids[i1]);
-                } else {
-                    quad(m, ids[i0], ids[i1], ids[i3], ids[i2]);
+                // une suite de pixels allumés fait une seule plaque
+                let from = col;
+                while lit(col) {
+                    col += 1;
                 }
+                let u = |k: u32| left + (i as f32 * 6.0 + k as f32) * cell;
+                let top = (3.5 - row as f32) * cell;
+                let line = |v: f32| (from..=col).map(|k| at(u(k), v)).collect::<Vec<_>>();
+                sheet(m, &[line(top), line(top - cell)], false);
             }
         }
     }
+    m.colors
+        .resize(m.positions.len(), [color[0], color[1], color[2], 1.0]);
+}
 
-    /// Un disque légèrement bombé sur la façade, en éventail.
-    #[allow(clippy::too_many_arguments)]
-    fn cap_disc(
-        &self,
-        m: &mut MeshData,
-        end: f64,
-        cx: f64,
-        cy: f64,
-        r: f64,
-        seg: usize,
-        off: f64,
-        dome: f64,
-    ) {
-        let cap = self.cap(end);
-        let off = off * [3.0, 2.0, 1.4][self.c.lvl];
-        let n0 = cap.n_at(cx, cy);
-        let centre = vert(m, [cx, cy, cap.z_at(cx, cy) + end * (off + dome)], n0);
-        let mut ring = Vec::new();
-        for b in 0..seg {
-            let a = b as f64 / seg as f64 * std::f64::consts::TAU;
-            let (ca, sa) = (a.cos(), a.sin());
-            let (x, y) = (cx + ca * r, cy + sa * r);
-            let mut n = Vec3::new(
-                cap.n_at(x, y)[0] as f32,
-                cap.n_at(x, y)[1] as f32,
-                cap.n_at(x, y)[2] as f32,
-            );
-            n += Vec3::new(
-                (ca * 2.0 * dome / r) as f32,
-                (sa * 2.0 * dome / r) as f32,
-                0.0,
-            );
-            let n = n.normalize();
-            ring.push(vert(
-                m,
-                [x, y, cap.z_at(x, y) + end * off],
-                [n.x as f64, n.y as f64, n.z as f64],
-            ));
-        }
-        for b in 0..seg {
-            let (p0, p1) = (ring[b], ring[(b + 1) % seg]);
-            if end > 0.0 {
-                quad(m, centre, p1, p0, p0);
-            } else {
-                quad(m, centre, p0, p1, p1);
-            }
-        }
-    }
-
-    /// Ruban qui suit la surface entre deux points (traits de porte, essuie-glaces).
-    #[allow(clippy::too_many_arguments)]
-    fn ribbon(
-        &self,
-        m: &mut MeshData,
-        a: (f64, f64),
-        b: (f64, f64),
-        n: usize,
-        side: f64,
-        hw: f64,
-        lift: f64,
-    ) {
-        let pts: Vec<(Vec3, Vec3)> = (0..=n)
-            .map(|k| {
-                let t = k as f64 / n as f64;
-                let (z, r) = (lerp(a.0, b.0, t), lerp(a.1, b.1, t));
-                (self.surf(z, r, side), self.surf_n(z, r, side))
-            })
-            .collect();
-        let mut ids = Vec::new();
-        for k in 0..pts.len() {
-            let p0 = pts[k.saturating_sub(1)].0;
-            let p1 = pts[(k + 1).min(pts.len() - 1)].0;
-            let (p, nn) = pts[k];
-            let t = (p1 - p0).normalize_or_zero();
-            let bn = nn.cross(t).normalize_or_zero();
-            for sgn in [-1.0_f32, 1.0] {
-                let q = p + bn * (sgn * hw as f32) + nn * lift as f32;
-                ids.push(vert(
-                    m,
-                    [q.x as f64, q.y as f64, q.z as f64],
-                    [nn.x as f64, nn.y as f64, nn.z as f64],
-                ));
-            }
-        }
-        for k in 0..pts.len() - 1 {
-            quad(
-                m,
-                ids[k * 2],
-                ids[k * 2 + 2],
-                ids[k * 2 + 3],
-                ids[k * 2 + 1],
-            );
-        }
-    }
-
-    // ---- feux ---------------------------------------------------------------------------------
-    fn add_lamps(&mut self) {
-        let lvl = self.c.lvl;
-        let seg = [6, 10, 20][lvl];
-        let (zf, zr) = (self.c.s.z_front() as f64, self.c.s.z_rear() as f64);
-        // avant
-        for sx in [1.0_f64, -1.0] {
-            let cap = self.cap(1.0);
-            let y0 = lerp(cap.y_bot, cap.y_belt, 0.5);
-            let y1 = lerp(cap.y_bot, cap.y_belt, 0.86);
-            let xo = cap.xe(lerp(y0, y1, 0.5)) - 0.03;
-            let xi = xo - 0.3;
-            let (a, b) = if sx > 0.0 { (xi, xo) } else { (-xo, -xi) };
-            let er = (0.056_f64).min((y1 - y0) * 0.37);
-            let cy = lerp(y0, y1, 0.46);
-            let mut head = MeshData::default();
-            let mut chrome = MeshData::default();
-            for cx in [xo - er - 0.016, xo - er * 3.25 - 0.016] {
-                self.cap_disc(&mut chrome, 1.0, sx * cx, cy, er, seg, 0.0054, 0.0);
-                self.cap_disc(&mut head, 1.0, sx * cx, cy, er * 0.86, seg, 0.006, er * 0.3);
-            }
-            let mut drl = MeshData::default();
-            self.cap_patch(
-                &mut drl,
-                1.0,
-                a + 0.012 * sx.signum().abs() * 0.0 + if sx > 0.0 { 0.012 } else { 0.0 },
-                b - if sx > 0.0 { 0.0 } else { 0.012 },
-                lerp(y0, y1, 0.84),
-                lerp(y0, y1, 0.94),
-                3,
-                1,
-                0.0055,
-                false,
-            );
-            let mut ind = MeshData::default();
-            let (ia, ib) = if sx > 0.0 {
-                (xo - 0.09, xo - 0.01)
-            } else {
-                (-(xo - 0.01), -(xo - 0.09))
-            };
-            self.cap_patch(
-                &mut ind,
-                1.0,
-                ia,
-                ib,
-                lerp(y0, y1, 0.08),
-                lerp(y0, y1, 0.26),
-                2,
-                1,
-                0.0055,
-                false,
-            );
-            for (slot, m) in [
-                (Slot::Head, head),
-                (Slot::Chrome, chrome),
-                (Slot::Drl, drl),
-                (Slot::Indicator, ind),
-            ] {
-                append(&mut self.body[slot], &m, Mat4::IDENTITY, None);
-            }
-            // arrière
-            let cap = self.cap(-1.0);
-            let ty0 = lerp(cap.y_bot, cap.y_belt, 0.55);
-            let ty1 = lerp(cap.y_bot, cap.y_belt, 0.9);
-            let rxo = cap.xe(lerp(ty0, ty1, 0.5)) - 0.03;
-            let rxi = rxo - 0.3;
-            let rw = rxo - rxi;
-            let ty = |f: f64| lerp(ty0, ty1, f);
-            let sxr = |p: f64, q: f64| if sx > 0.0 { (p, q) } else { (-q, -p) };
-            let mut tail = MeshData::default();
-            let (p, q) = sxr(rxi + 0.01, rxo);
-            self.cap_patch(
-                &mut tail,
-                -1.0,
-                p,
-                q,
-                ty(0.74),
-                ty(0.9),
-                3,
-                1,
-                0.0055,
-                false,
-            );
-            self.cap_patch(
-                &mut tail,
-                -1.0,
-                p,
-                q,
-                ty(0.1),
-                ty(0.25),
-                3,
-                1,
-                0.0055,
-                false,
-            );
-            let mut brake = MeshData::default();
-            let (p, q) = sxr(rxi + rw * 0.36, rxo - 0.014);
-            self.cap_patch(
-                &mut brake,
-                -1.0,
-                p,
-                q,
-                ty(0.36),
-                ty(0.63),
-                2,
-                1,
-                0.0055,
-                false,
-            );
-            let mut ind = MeshData::default();
-            let (p, q) = sxr(rxi + rw * 0.17, rxi + rw * 0.32);
-            self.cap_patch(
-                &mut ind,
-                -1.0,
-                p,
-                q,
-                ty(0.36),
-                ty(0.63),
-                1,
-                1,
-                0.0055,
-                false,
-            );
-            let mut rev = MeshData::default();
-            let (p, q) = sxr(rxi + 0.012, rxi + rw * 0.13);
-            self.cap_patch(
-                &mut rev,
-                -1.0,
-                p,
-                q,
-                ty(0.36),
-                ty(0.63),
-                1,
-                1,
-                0.0055,
-                false,
-            );
-            for (slot, m) in [
-                (Slot::Tail, tail),
-                (Slot::Brake, brake),
-                (Slot::Indicator, ind),
-                (Slot::Reverse, rev),
-            ] {
-                append(&mut self.body[slot], &m, Mat4::IDENTITY, None);
-            }
-        }
-        // troisième feu stop, en haut de la lunette
-        let s = self.c.s;
-        if s.rear_glass && s.style != Style::Truck {
-            let z = s.roof_end_z as f64 - 0.07;
-            let y = self.c.centre(s.roof_end_z as f64 - 0.06) - 0.012;
-            let m = cuboid(0.26, 0.016, 0.022);
-            append(
-                &mut self.body[Slot::Brake],
-                &m,
-                Mat4::from_rotation_translation(
-                    bevy::math::Quat::from_rotation_x(-0.5),
-                    Vec3::new(0.0, y as f32, z as f32),
-                ),
-                None,
-            );
-        }
-        let _ = (zf, zr);
-    }
-
-    // ---- façades : calandre, plaques, échappements ---------------------------------------------
-    fn add_fascia(&mut self) {
-        let hi = self.c.lvl == 2;
-        let f = self.cap(1.0);
-        let (yb, ybelt) = (f.y_bot, f.y_belt);
-        let gx = f.xe(lerp(yb, ybelt, 0.3)) * 0.38;
-        if hi {
-            let mut bars = MeshData::default();
-            for k in 0..4 {
-                let y = lerp(yb, ybelt, 0.16 + 0.1 * k as f64);
-                self.cap_patch(
-                    &mut bars,
-                    1.0,
-                    -gx,
-                    gx,
-                    y - 0.007,
-                    y + 0.007,
-                    6,
-                    1,
-                    0.012,
-                    false,
-                );
-            }
-            append(&mut self.body[Slot::Chrome], &bars, Mat4::IDENTITY, None);
-        }
-        // plaques au format inventé (30 × 15 cm)
-        let mut plates = MeshData::default();
-        self.cap_patch(
-            &mut plates,
-            1.0,
-            -0.152,
-            0.152,
-            lerp(yb, ybelt, 0.16) - 0.076,
-            lerp(yb, ybelt, 0.16) + 0.076,
-            2,
-            1,
-            0.014,
-            true,
-        );
-        let (r_bot, r_belt) = (self.cap(-1.0).y_bot, self.cap(-1.0).y_belt);
-        let py = if self.c.bed {
-            r_bot + 0.2
-        } else {
-            lerp(r_bot, r_belt, 0.3)
-        };
-        self.cap_patch(
-            &mut plates,
-            -1.0,
-            -0.152,
-            0.152,
-            py - 0.076,
-            py + 0.076,
-            2,
-            1,
-            0.014,
-            true,
-        );
-        append(&mut self.body[Slot::Plate], &plates, Mat4::IDENTITY, None);
-        // échappements
-        let zr = self.cap(-1.0).z0 - 0.02;
-        let tube = cylinder(0.035, 0.035, 0.16, [8, 10, 16][self.c.lvl]);
-        for x in [-0.55_f32, 0.55] {
-            let m = Mat4::from_translation(Vec3::new(x, (r_bot + 0.07) as f32, zr as f32))
-                * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
-            append(&mut self.body[Slot::Chrome], &tube, m, None);
-        }
-    }
-
-    // ---- rétroviseurs, poignées, traits de porte, essuie-glaces ---------------------------------
-    fn add_side_details(&mut self) {
-        if self.c.lvl < 1 {
-            return;
-        }
-        let c = &self.c;
-        let s = c.s;
-        let z_d0 = c.zfa - c.ra - 0.11;
-        let z_d2 = c.zra + c.ra + 0.075;
-        let z_bp = s.b_pillar_z as f64;
-        let hi = c.lvl == 2;
-        let j_belt = c.j_belt as f64;
-        let mirror = cuboid(0.1, 0.075, 0.16);
-        let stalk = cuboid(0.09, 0.02, 0.03);
-        let handle = cuboid(0.014, 0.02, 0.14);
-        for (si, side) in [1.0_f64, -1.0].into_iter().enumerate() {
-            let zm = z_d0 - 0.16;
-            let p = self.surf(zm, j_belt, side);
-            let mut matte = MeshData::default();
-            append(
-                &mut matte,
-                &stalk,
-                Mat4::from_translation(p + Vec3::new(side as f32 * 0.04, 0.02, 0.0)),
-                None,
-            );
-            append(
-                &mut matte,
-                &mirror,
-                Mat4::from_translation(p + Vec3::new(side as f32 * 0.1, 0.05, 0.0)),
-                None,
-            );
-            let hz = z_bp + 0.22;
-            let hp = self.surf(hz, j_belt - 1.2, side);
-            let mut chrome = MeshData::default();
-            append(
-                &mut chrome,
-                &handle,
-                Mat4::from_translation(hp + Vec3::new(side as f32 * 0.008, 0.0, 0.0)),
-                None,
-            );
-            // 4 portes : une poignée sur la porte arrière aussi
-            let mut rear = MeshData::default();
-            if matches!(s.style, Style::Sedan | Style::Hatch | Style::Suv) {
-                let rp = self.surf(z_bp - 0.55, j_belt - 1.2, side);
-                append(
-                    &mut rear,
-                    &handle,
-                    Mat4::from_translation(rp + Vec3::new(side as f32 * 0.008, 0.0, 0.0)),
-                    None,
-                );
-            }
-            if hi && !self.doors.is_empty() {
-                let d = &mut self.doors[si].mesh;
-                append(&mut d[Slot::Matte], &matte, Mat4::IDENTITY, None);
-                append(&mut d[Slot::Chrome], &chrome, Mat4::IDENTITY, None);
-            } else {
-                append(&mut self.body[Slot::Matte], &matte, Mat4::IDENTITY, None);
-                append(&mut self.body[Slot::Chrome], &chrome, Mat4::IDENTITY, None);
-            }
-            append(&mut self.body[Slot::Chrome], &rear, Mat4::IDENTITY, None);
-            if hi {
-                // trait de la porte arrière, et essuie-glaces
-                let mut line = MeshData::default();
-                if matches!(s.style, Style::Sedan | Style::Hatch | Style::Suv) {
-                    self.ribbon(
-                        &mut line,
-                        (z_d2, c.j_c0 as f64 + 1.0),
-                        (z_d2, c.j_rail as f64),
-                        6,
-                        side,
-                        0.004,
-                        0.001,
-                    );
-                }
-                let (cowl, nt) = (s.cowl_z as f64, c.nt as f64);
-                let jt = c.j_top as f64;
-                self.ribbon(
-                    &mut line,
-                    (cowl - 0.08, jt + 0.6),
-                    (cowl - 0.1, jt + nt * 0.78),
-                    5,
-                    side,
-                    0.009,
-                    0.004,
-                );
-                append(&mut self.body[Slot::Matte], &line, Mat4::IDENTITY, None);
-            }
-        }
-    }
-
-    // ---- police et taxi -------------------------------------------------------------------------
+impl Kit<'_> {
     fn add_equipment(&mut self) {
         let s = self.c.s;
-        let z_mid = (s.windscreen_top_z as f64 + s.roof_end_z as f64) / 2.0;
-        let y = self.c.centre(z_mid) as f32;
+        let z_mid = (s.windscreen_top_z + s.roof_end_z) / 2.0;
+        let y = self.c.centre(z_mid as f64) as f32;
+        let on_roof = |x: f32, h: f32| Mat4::from_translation(Vec3::new(x, y + h, z_mid));
         match s.equipment {
             Equipment::Police => {
-                let base = cuboid(1.0, 0.03, 0.3);
-                append(
-                    &mut self.body[Slot::Matte],
-                    &base,
-                    Mat4::from_translation(Vec3::new(0.0, y + 0.015, z_mid as f32)),
-                    None,
-                );
-                let half = cuboid(0.46, 0.09, 0.26);
-                append(
-                    &mut self.body[Slot::SirenRed],
-                    &half,
-                    Mat4::from_translation(Vec3::new(0.25, y + 0.075, z_mid as f32)),
-                    None,
-                );
-                append(
-                    &mut self.body[Slot::SirenBlue],
-                    &half,
-                    Mat4::from_translation(Vec3::new(-0.25, y + 0.075, z_mid as f32)),
-                    None,
-                );
+                self.add_light_bar(on_roof);
                 self.add_police_text();
+                self.add_push_bar();
             }
             Equipment::Taxi => {
-                let base = cuboid(0.3, 0.03, 0.14);
+                let base = cuboid(0.34, 0.03, 0.16);
                 append(
                     &mut self.body[Slot::Matte],
                     &base,
-                    Mat4::from_translation(Vec3::new(0.0, y + 0.015, z_mid as f32)),
+                    on_roof(0.0, 0.015),
                     None,
                 );
-                let sign = cuboid(0.5, 0.13, 0.2);
+                let sign = match self.c.lvl {
+                    0 => cuboid(0.54, 0.15, 0.19),
+                    lvl => pod([0.27, 0.075, 0.095], 0.3, 4 * lvl),
+                };
                 append(
                     &mut self.body[Slot::TaxiSign],
                     &sign,
-                    Mat4::from_translation(Vec3::new(0.0, y + 0.095, z_mid as f32)),
+                    on_roof(0.0, 0.10),
                     None,
                 );
+                if self.c.lvl > 0 {
+                    for dir in [1.0_f32, -1.0] {
+                        let at = |u: f32, v: f32| {
+                            let p = Vec3::new(u * dir, y + 0.10 + v, z_mid + dir * 0.097);
+                            (p, Vec3::Z * dir)
+                        };
+                        let mut text = MeshData::default();
+                        letters(&mut text, "TAXI", 0.0145, BLACK, at);
+                        text.colors.clear();
+                        append(&mut self.body[Slot::Matte], &text, Mat4::IDENTITY, None);
+                    }
+                }
             }
             Equipment::None => {}
         }
     }
 
-    /// « POLICE » en petits blocs sur chaque porte avant (livrée générique, sans logo).
-    fn add_police_text(&mut self) {
-        const GLYPHS: [[u8; 7]; 6] = [
-            [
-                0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
-            ], // P
-            [
-                0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
-            ], // O
-            [
-                0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
-            ], // L
-            [
-                0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-            ], // I
-            [
-                0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
-            ], // C
-            [
-                0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
-            ], // E
-        ];
-        let c = &self.c;
-        let cell = 0.014_f64;
-        let (z_bp, z_d0) = (c.s.b_pillar_z as f64, c.zfa - c.ra - 0.11);
-        let zc = (z_bp + z_d0) / 2.0;
-        let total = (6.0 * 5.0 + 5.0 * 1.0) * cell;
-        let ym = {
-            let p = self.surf(zc, c.j_c0 as f64 + c.ns as f64 * 0.5, 1.0);
-            p.y as f64
+    /// Rampe de toit : socle, deux coques colorées, projecteur au milieu, pieds.
+    fn add_light_bar(&mut self, on_roof: impl Fn(f32, f32) -> Mat4) {
+        // de loin, de simples boîtes
+        let block = |r: [f32; 3], e: f32| match self.c.lvl {
+            0 => cuboid(r[0] * 2.0, r[1] * 2.0, r[2] * 2.0),
+            lvl => pod(r, e, 4 * lvl),
         };
-        let hi = c.lvl == 2 && !self.doors.is_empty();
+        let base = block([0.60, 0.022, 0.16], 0.3);
+        append(
+            &mut self.body[Slot::Matte],
+            &base,
+            on_roof(0.0, 0.035),
+            None,
+        );
+        let half = block([0.255, 0.055, 0.14], 0.35);
+        append(
+            &mut self.body[Slot::SirenRed],
+            &half,
+            on_roof(0.33, 0.095),
+            None,
+        );
+        append(
+            &mut self.body[Slot::SirenBlue],
+            &half,
+            on_roof(-0.33, 0.095),
+            None,
+        );
+        let middle = block([0.07, 0.048, 0.12], 0.35);
+        append(
+            &mut self.body[Slot::Chrome],
+            &middle,
+            on_roof(0.0, 0.092),
+            None,
+        );
+        for x in [-0.52, 0.52] {
+            let foot = cuboid(0.05, 0.05, 0.12);
+            append(&mut self.body[Slot::Matte], &foot, on_roof(x, 0.01), None);
+        }
+    }
+
+    /// « POLICE » sur les portes avant, le capot et le coffre (livrée générique, sans logo).
+    fn add_police_text(&mut self) {
+        let c = &self.c;
+        let s = c.s;
+        let zc = (s.b_pillar_z as f64 + c.door_front()) / 2.0;
+        let ym = self.surf(zc, c.j_c0 as f64 + c.ns as f64 * 0.42, 1.0).y;
+        let lift = [0.012, 0.006, 0.0025][c.lvl];
+        let apart = !self.doors.is_empty();
         for (si, side) in [1.0_f64, -1.0].into_iter().enumerate() {
-            let mut deco = MeshData::default();
-            for (gi, g) in GLYPHS.iter().enumerate() {
-                // la gauche de la voiture (x > 0) se lit vers -z : P devant ; la droite l'inverse
-                let off = gi as f64 * 6.0 * cell;
-                for (row, bits) in g.iter().enumerate() {
-                    for col in 0..5 {
-                        if bits >> (4 - col) & 1 == 0 {
-                            continue;
-                        }
-                        let u = off + col as f64 * cell;
-                        let (za, zb) = if side > 0.0 {
-                            (zc + total / 2.0 - u - cell, zc + total / 2.0 - u)
-                        } else {
-                            (zc - total / 2.0 + u, zc - total / 2.0 + u + cell)
-                        };
-                        let y1 = ym + (7.0 - row as f64) * cell - 3.5 * cell;
-                        let y0 = y1 - cell;
-                        let zq = (za + zb) / 2.0;
-                        let (r0, r1) = (self.row_at_y(zq, y0), self.row_at_y(zq, y1));
-                        self.patch(&mut deco, za, zb, r0, r1, 1, 1, 0.002, side);
-                    }
-                }
-            }
-            if hi {
-                append(
-                    &mut self.doors[si].mesh[Slot::Decal],
-                    &deco,
-                    Mat4::IDENTITY,
-                    None,
-                );
+            let mut text = MeshData::default();
+            // vu de l'extérieur, la droite est vers l'arrière à gauche de la voiture, et inversement
+            letters(&mut text, "POLICE", 0.0245, NAVY, |u, v| {
+                let z = zc - side * f64::from(u);
+                let row = self.row_at_y(z, f64::from(ym + v));
+                let (p, n) = (self.surf(z, row, side), self.surf_n(z, row, side));
+                (p + n * lift, n)
+            });
+            let to = if apart {
+                &mut self.doors[si].mesh[Slot::Decal]
             } else {
-                append(&mut self.body[Slot::Decal], &deco, Mat4::IDENTITY, None);
-            }
+                &mut self.body[Slot::Decal]
+            };
+            append(to, &text, Mat4::IDENTITY, None);
+        }
+        let hood = (s.cowl_z as f64 + self.c.zf) / 2.0 + 0.10;
+        let deck = (s.rear_window_base_z as f64 + self.c.zr) / 2.0;
+        for (z0, dir) in [(hood, 1.0), (deck, -1.0)] {
+            let mut text = MeshData::default();
+            letters(&mut text, "POLICE", 0.026, WHITE, |u, v| {
+                let (p, n) = self.above(z0 - dir * f64::from(v), dir * f64::from(u));
+                (p + n * lift, n)
+            });
+            append(&mut self.body[Slot::Decal], &text, Mat4::IDENTITY, None);
+        }
+    }
+
+    /// Pare-buffle devant la calandre et antennes sur le coffre.
+    fn add_push_bar(&mut self) {
+        if self.c.lvl == 0 {
+            return;
+        }
+        let cap = self.cap(1.0);
+        let (y0, y1) = (cap.y_bot as f32 + 0.02, cap.y_belt as f32 - 0.04);
+        let z = self.c.s.z_front();
+        let m = &mut self.body[Slot::Matte];
+        for x in [-0.30_f32, 0.30] {
+            let post = pod([0.022, (y1 - y0) / 2.0, 0.035], 0.4, 4);
+            append(
+                m,
+                &post,
+                Mat4::from_translation(Vec3::new(x, (y0 + y1) / 2.0, z + 0.045)),
+                None,
+            );
+        }
+        for t in [0.15_f32, 0.80] {
+            let y = y0 + (y1 - y0) * t;
+            let bend = [-0.62_f32, -0.44, 0.44, 0.62]
+                .map(|x| Vec3::new(x, y, z + if x.abs() > 0.5 { -0.05 } else { 0.05 }));
+            tube(m, &bend, 0.02, 8);
+        }
+        let z = f64::from(self.c.s.rear_window_base_z) - 0.12;
+        for x in [-0.45, 0.45] {
+            let (p, _) = self.above(z, x);
+            let mast = [p, p + Vec3::new(0.0, 0.55, -0.10)];
+            tube(&mut self.body[Slot::Matte], &mast, 0.004, 4);
         }
     }
 
@@ -696,89 +271,168 @@ impl<'a> Kit<'a> {
         }
         let c = &self.c;
         let s = c.s;
+        let hi = c.lvl == 2;
+        let seg = if hi { 7 } else { 3 };
         let w2 = c.w2 as f32;
-        let (cowl, rw) = (s.cowl_z as f64, s.rear_window_base_z as f64);
+        let (cowl, rw) = (s.cowl_z, s.rear_window_base_z);
         let floor_y = s.ground_clearance + 0.12;
-        let belt = c.belt(cowl) as f32;
+        let belt = c.belt(cowl as f64) as f32;
+        let [seat, bolster] = upholstery(s.face);
         let mut m = MeshData::default();
-        let put = |m: &mut MeshData, mesh: &MeshData, mat: Mat4, col: [f32; 3]| {
-            append(m, mesh, mat, Some(col))
-        };
+        let mut put =
+            |mesh: &MeshData, mat: Mat4, col: [f32; 3]| append(&mut m, mesh, mat, Some(col));
+        let to = |x: f32, y: f32, z: f32| Mat4::from_translation(Vec3::new(x, y, z));
         // plancher, du fond de l'habitacle au tableau de bord
-        let zlen = (cowl - rw) as f32;
         put(
-            &mut m,
-            &cuboid((w2 - 0.2) * 2.0, 0.03, zlen),
-            Mat4::from_translation(Vec3::new(0.0, floor_y, (cowl + rw) as f32 / 2.0)),
+            &cuboid((w2 - 0.2) * 2.0, 0.03, cowl - rw),
+            to(0.0, floor_y, (cowl + rw) / 2.0),
             FLOOR,
         );
-        // tableau de bord
+        // tableau de bord : planche arrondie, bandeau, casquette des compteurs, écran, aérateurs
+        let dash_z = cowl - 0.30;
         put(
-            &mut m,
-            &cuboid((w2 - 0.14) * 2.0, 0.24, 0.42),
-            Mat4::from_translation(Vec3::new(0.0, belt - 0.16, cowl as f32 - 0.3)),
+            &pod([w2 - 0.14, 0.13, 0.22], 0.35, seg + 2),
+            to(0.0, belt - 0.15, dash_z),
             DASH,
         );
-        // volant (côté gauche, x > 0) : un anneau incliné sur sa colonne
-        let (zw, yw) = (cowl as f32 - 0.62, belt + 0.01);
-        let ring = torus(0.17, 0.014, 20, 6);
         put(
-            &mut m,
-            &ring,
-            Mat4::from_translation(Vec3::new(DRIVER_X, yw, zw)) * Mat4::from_rotation_x(-0.55),
-            [0.05, 0.05, 0.055],
+            &cuboid((w2 - 0.2) * 1.9, 0.035, 0.02),
+            to(0.0, belt - 0.16, dash_z - 0.215),
+            bolster,
         );
         put(
-            &mut m,
-            &cylinder(0.02, 0.02, 0.3, 8),
-            Mat4::from_translation(Vec3::new(DRIVER_X, yw - 0.1, zw + 0.12))
-                * Mat4::from_rotation_x(-0.9),
+            &pod([0.17, 0.06, 0.10], 0.6, seg),
+            to(DRIVER_X, belt + 0.0, dash_z - 0.10),
+            BLACK,
+        );
+        put(
+            &cuboid(0.24, 0.07, 0.01),
+            to(DRIVER_X, belt - 0.015, dash_z - 0.205),
+            SCREEN,
+        );
+        put(
+            &cuboid(0.27, 0.16, 0.02),
+            to(0.0, belt - 0.02, dash_z - 0.215),
+            BLACK,
+        );
+        put(
+            &cuboid(0.245, 0.135, 0.006),
+            to(0.0, belt - 0.02, dash_z - 0.229),
+            SCREEN,
+        );
+        if hi {
+            for x in [-0.62_f32, -0.20, 0.20, 0.62] {
+                put(
+                    &cuboid(0.12, 0.05, 0.012),
+                    to(x, belt - 0.12, dash_z - 0.222),
+                    BLACK,
+                );
+            }
+        }
+        // volant (côté gauche, x > 0) : jante, moyeu, trois branches, colonne
+        let (zw, yw) = (cowl - 0.62, belt + 0.01);
+        let wheel = to(DRIVER_X, yw, zw) * Mat4::from_rotation_x(-0.55);
+        let ring = torus(
+            0.175,
+            0.015,
+            if hi { 28 } else { 14 },
+            if hi { 8 } else { 5 },
+        );
+        put(&ring, wheel, BLACK);
+        put(
+            &pod([0.058, 0.052, 0.024], 0.6, seg),
+            wheel,
             [0.05, 0.05, 0.055],
         );
-        // sièges avant
-        let zs = front_seat_z(s) as f32;
-        let seat_y = seat_y(s);
-        let base = cuboid(0.5, 0.14, 0.5);
-        let back = cuboid(0.5, 0.56, 0.12);
-        for x in [DRIVER_X, -DRIVER_X] {
+        for a in [0.0_f32, std::f32::consts::PI, -std::f32::consts::FRAC_PI_2] {
+            let arm = Mat4::from_rotation_z(a) * to(0.11, 0.0, 0.0);
             put(
-                &mut m,
-                &base,
-                Mat4::from_translation(Vec3::new(x, seat_y, zs)),
-                FELT,
-            );
-            put(
-                &mut m,
-                &back,
-                Mat4::from_translation(Vec3::new(x, seat_y + 0.33, zs - 0.27))
-                    * Mat4::from_rotation_x(0.18),
-                FELT,
+                &cuboid(0.12, 0.028, 0.012),
+                wheel * arm,
+                [0.09, 0.09, 0.095],
             );
         }
-        // banquette arrière
+        let column = to(DRIVER_X, yw - 0.1, zw + 0.12) * Mat4::from_rotation_x(-0.9);
+        put(&cylinder(0.025, 0.025, 0.3, 8), column, BLACK);
+        // sièges avant : coussin, dossier, bourrelets, appuie-tête
+        let zs = front_seat_z(s) as f32;
+        let y = seat_y(s);
+        let lean = Mat4::from_rotation_x(0.18);
+        let cushion = pod([0.245, 0.075, 0.26], 0.45, seg);
+        let back = pod([0.235, 0.31, 0.065], 0.45, seg);
+        let rest = pod([0.125, 0.085, 0.05], 0.55, seg);
+        let side = pod([0.04, 0.27, 0.075], 0.5, seg.min(5));
+        let wing = pod([0.04, 0.06, 0.24], 0.5, seg.min(5));
+        // un dossier tient sous le toit : on le tasse dans les voitures basses
+        let squash = |z: f32| ((c.centre(z as f64) as f32 - 0.05 - y) / 0.86).clamp(0.5, 1.0);
+        let k = squash(zs - 0.40);
+        let short = Mat4::from_scale(Vec3::new(1.0, k, 1.0));
+        for x in [DRIVER_X, -DRIVER_X] {
+            put(&cushion, to(x, y, zs), seat);
+            let back_at = to(x, y + 0.33 * k, zs - 0.27) * short * lean;
+            put(&back, back_at, seat);
+            put(&rest, back_at * to(0.0, 0.42, -0.005), bolster);
+            for dx in [-0.225_f32, 0.225] {
+                put(&side, back_at * to(dx, -0.03, 0.03), bolster);
+                put(&wing, to(x + dx, y + 0.045, zs), bolster);
+            }
+            if hi {
+                for dx in [-0.05_f32, 0.05] {
+                    put(
+                        &cuboid(0.012, 0.12, 0.012),
+                        back_at * to(dx, 0.33, 0.0),
+                        [0.5, 0.5, 0.52],
+                    );
+                }
+            }
+        }
+        // console centrale, levier de vitesses et frein à main
+        put(
+            &cuboid(0.20, 0.24, 0.95),
+            to(0.0, floor_y + 0.13, zs + 0.18),
+            DASH,
+        );
+        put(
+            &pod([0.09, 0.05, 0.17], 0.45, seg),
+            to(0.0, floor_y + 0.29, zs - 0.12),
+            bolster,
+        );
+        put(
+            &cylinder(0.010, 0.008, 0.13, 6),
+            to(0.0, floor_y + 0.31, zs + 0.32),
+            [0.4, 0.4, 0.42],
+        );
+        put(
+            &pod([0.024, 0.026, 0.024], 1.0, 4),
+            to(0.0, floor_y + 0.385, zs + 0.32),
+            BLACK,
+        );
+        // rétroviseur intérieur, pendu au pavillon
+        let top = c.centre(s.windscreen_top_z as f64 + 0.08) as f32;
+        put(
+            &pod([0.12, 0.036, 0.018], 0.5, seg),
+            to(0.0, top - 0.12, s.windscreen_top_z + 0.04),
+            BLACK,
+        );
+        // banquette arrière et ses appuie-tête
         if !matches!(s.style, Style::Truck | Style::Van) {
-            let zb = (zs - 0.85).max(rw as f32 + 0.35);
-            put(
-                &mut m,
-                &cuboid((w2 - 0.2) * 2.0, 0.14, 0.5),
-                Mat4::from_translation(Vec3::new(0.0, seat_y, zb)),
-                FELT,
-            );
-            put(
-                &mut m,
-                &cuboid((w2 - 0.2) * 2.0, 0.5, 0.12),
-                Mat4::from_translation(Vec3::new(0.0, seat_y + 0.3, zb - 0.27))
-                    * Mat4::from_rotation_x(0.18),
-                FELT,
-            );
+            let zb = (zs - 0.85).max(rw + 0.35);
+            let half = w2 - 0.2;
+            put(&pod([half, 0.075, 0.26], 0.3, seg), to(0.0, y, zb), seat);
+            let k = squash(zb - 0.36);
+            let short = Mat4::from_scale(Vec3::new(1.0, k, 1.0));
+            let back_at = to(0.0, y + 0.30 * k, zb - 0.27) * short * lean;
+            put(&pod([half, 0.27, 0.065], 0.3, seg), back_at, seat);
+            for x in [-0.40_f32, 0.40] {
+                put(&rest, back_at * to(x, 0.32, -0.01), bolster);
+            }
         }
         // le maillage a ses couleurs par sommet : on le joint à celui de la coque
-        let dst = &mut self.body[Slot::Interior];
-        append(dst, &m, Mat4::IDENTITY, None);
+        append(&mut self.body[Slot::Interior], &m, Mat4::IDENTITY, None);
     }
 
     // ---- caisse du camion -----------------------------------------------------------------------
-    fn add_cargo(&mut self) {
+    pub(super) fn add_cargo(&mut self) {
         let s = self.c.s;
         let Some(cargo) = s.cargo else {
             return;
@@ -862,16 +516,160 @@ impl<'a> Kit<'a> {
     }
 }
 
+impl Kit<'_> {
+    /// Équipement du camion : cornières et portes de la caisse, réservoir, barres latérales,
+    /// bavettes, déflecteur de cabine.
+    fn add_truck_gear(&mut self) {
+        let s = self.c.s;
+        let Some(cargo) = s.cargo else { return };
+        let zr = s.z_rear();
+        let z1 = zr + cargo.length;
+        let hw = cargo.width / 2.0;
+        let (y0, y1) = (cargo.floor, cargo.top);
+        // déflecteur, du toit de la cabine au haut de la caisse
+        let roof = self.c.centre(s.roof_peak_z as f64) as f32;
+        let (za, zb) = (s.windscreen_top_z - 0.15, z1 + 0.05);
+        if y1 > roof + 0.1 && za > zb {
+            let half = s.width / 2.0 * 0.78;
+            let curve = |k: usize| {
+                let u = k as f32 / 8.0;
+                (
+                    za + (zb - za) * u,
+                    roof - 0.03 + (y1 - roof) * (u * (2.0 - u)),
+                )
+            };
+            let row = |x: f32| -> Vec<Point> {
+                (0..=8)
+                    .map(|k| {
+                        let (z, y) = curve(k);
+                        (Vec3::new(x, y, z), Vec3::new(0.0, 0.8, 0.6))
+                    })
+                    .collect()
+            };
+            sheet(&mut self.body[Slot::Paint], &[row(-half), row(half)], false);
+            for x in [-half, half] {
+                let n = Vec3::X * x.signum();
+                let up: Vec<Point> = row(x).into_iter().map(|(p, _)| (p, n)).collect();
+                let low = up
+                    .iter()
+                    .map(|(p, _)| (Vec3::new(p.x, roof - 0.08, p.z), n))
+                    .collect();
+                sheet(&mut self.body[Slot::Paint], &[up, low], false);
+            }
+        }
+        if self.c.lvl == 0 {
+            return;
+        }
+        let (ym, zm) = ((y0 + y1) / 2.0, (zr + z1) / 2.0);
+        let hi = self.c.lvl == 2;
+        let to = |x: f32, y: f32, z: f32| Mat4::from_translation(Vec3::new(x, y, z));
+        let chrome = &mut self.body[Slot::Chrome];
+        for x in [-hw, hw] {
+            // cornières verticales et longerons
+            for z in [zr + 0.03, z1 - 0.03] {
+                append(chrome, &cuboid(0.03, y1 - y0, 0.07), to(x, ym, z), None);
+            }
+            for y in [y0 + 0.04, y1 - 0.03] {
+                append(
+                    chrome,
+                    &cuboid(0.03, 0.07, cargo.length),
+                    to(x, y, zm),
+                    None,
+                );
+            }
+            // nervures des flancs
+            let n = if hi { (cargo.length / 0.5) as usize } else { 0 };
+            for k in 1..n {
+                let z = zr + cargo.length * k as f32 / n as f32;
+                append(
+                    chrome,
+                    &cuboid(0.018, y1 - y0 - 0.16, 0.035),
+                    to(x, ym, z),
+                    None,
+                );
+            }
+        }
+        // portes arrière : barres de verrouillage et charnières
+        for x in [-0.42_f32, -0.10, 0.10, 0.42] {
+            append(
+                chrome,
+                &cuboid(0.025, y1 - y0 - 0.12, 0.025),
+                to(x, ym, zr - 0.02),
+                None,
+            );
+        }
+        for (x, k) in [-1.0_f32, 1.0]
+            .into_iter()
+            .flat_map(|x| [0.2, 0.5, 0.8].map(|k| (x, k)))
+        {
+            let at = to(x * (hw - 0.07), y0 + (y1 - y0) * k, zr - 0.012);
+            append(chrome, &cuboid(0.14, 0.05, 0.02), at, None);
+        }
+        // réservoir sous la caisse, à gauche
+        let (zfa, zra) = s.axles();
+        let r = s.wheel_radius;
+        let (from, end) = (zra + r + 0.35, zfa - r - 0.35);
+        let tank = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let at = to(hw - 0.36, r + 0.15, end - 0.55);
+        append(
+            chrome,
+            &cylinder(0.26, 0.26, 0.95, if hi { 20 } else { 10 }),
+            at * tank,
+            None,
+        );
+        let matte = &mut self.body[Slot::Matte];
+        append(
+            matte,
+            &cuboid(0.012, y1 - y0 - 0.04, 0.012),
+            to(0.0, ym, zr - 0.006),
+            None,
+        );
+        for x in [-hw + 0.03, hw - 0.03] {
+            // barres anti-encastrement
+            for y in [r, r + 0.24] {
+                append(
+                    matte,
+                    &cuboid(0.03, 0.08, end - from),
+                    to(x, y, (from + end) / 2.0),
+                    None,
+                );
+            }
+            append(
+                matte,
+                &cuboid(0.34, 0.46, 0.015),
+                to(x * 0.86, r + 0.10, zra - r - 0.16),
+                None,
+            );
+        }
+        append(
+            matte,
+            &cuboid(hw * 1.8, 0.10, 0.06),
+            to(0.0, r + 0.02, zr + 0.06),
+            None,
+        );
+        // feux de gabarit, éteints
+        for x in [-hw + 0.12, 0.0, hw - 0.12] {
+            append(
+                &mut self.body[Slot::Lens],
+                &cuboid(0.09, 0.03, 0.02),
+                to(x, y1 - 0.05, zr - 0.012),
+                None,
+            );
+        }
+    }
+}
+
 /// Assemble une voiture : coque, portes, détails, habitacle, roues.
 pub fn build_car(spec: &BodySpec, lvl: usize) -> Car {
     let lvl = lvl.min(2);
     let mut kit = Kit::build(spec, lvl);
-    kit.add_lamps();
-    kit.add_fascia();
-    kit.add_side_details();
+    kit.add_front();
+    kit.add_rear();
+    kit.add_sides();
     kit.add_equipment();
     kit.add_interior();
     kit.add_cargo();
+    kit.add_truck_gear();
     let Kit { body, doors, .. } = kit;
     Car {
         body,

@@ -26,7 +26,7 @@ use crate::core::{
 };
 use crate::input::Action;
 use crate::map::shops::{self, Icon, SIGNS, SignType};
-use crate::map::{MeshData, shopfront, to_mesh};
+use crate::map::{MeshData, atlas_image, shopfront, to_mesh};
 use crate::player::OrbitCamera;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::police::officers::facing;
@@ -273,7 +273,7 @@ fn build_doors(
     });
     let signs = venue_signs();
     let sign_mat = materials.add(StandardMaterial {
-        base_color_texture: Some(images.add(build::atlas_image(shops::atlas_of(&signs)))),
+        base_color_texture: Some(images.add(atlas_image(shops::atlas_of(&signs)))),
         perceptual_roughness: 0.6,
         ..default()
     });

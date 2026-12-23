@@ -35,7 +35,23 @@ pub enum Style {
     Truck,
 }
 
-/// Caisse en boîte d'un camion, derrière la cabine.
+/// Dessin de la face avant et des feux.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Face {
+    /// Calandre chromée à barres entre deux phares étirés.
+    #[default]
+    Classic,
+    /// Petite voiture : grands phares, fente en haut, large prise d'air en bas.
+    Small,
+    /// Calandre haute à barres verticales, bandeau de feux arrière.
+    Luxe,
+    /// Phares effilés, prise d'air large, aileron et diffuseur.
+    Sport,
+    /// Utilitaire : pare-chocs en plastique noir, phares hauts.
+    Work,
+}
+
 /// Équipement propre à un usage : livrée et gyrophare de la police, enseigne du taxi.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +62,7 @@ pub enum Equipment {
     Taxi,
 }
 
+/// Caisse en boîte d'un camion, derrière la cabine.
 #[derive(Deserialize, Clone, Copy, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Cargo {
@@ -123,6 +140,8 @@ pub struct BodySpec {
     pub spokes: u8,
     #[serde(default)]
     pub equipment: Equipment,
+    #[serde(default)]
+    pub face: Face,
 }
 
 fn default_spokes() -> u8 {

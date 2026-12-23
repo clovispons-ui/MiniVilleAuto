@@ -78,11 +78,6 @@ fn image((data, levels): (Vec<u8>, u32), side: usize, repeat: bool) -> Image {
     image
 }
 
-/// Image d'un atlas d'enseignes (`shops::atlas_of`).
-pub fn atlas_image(data: (Vec<u8>, u32)) -> Image {
-    image(data, crate::map::shops::ATLAS_SIZE as usize, false)
-}
-
 /// Matériau d'une matière ; la couleur vient des sommets.
 fn skin_material(skin: Skin, atlas: &Handle<Image>) -> StandardMaterial {
     let plain = |metallic: f32, rough: f32| StandardMaterial {
@@ -133,7 +128,7 @@ fn floor_roughness(floor: Floor) -> f32 {
 impl Decorator<'_> {
     fn skins(&mut self, materials: &mut Assets<StandardMaterial>) -> Vec<Handle<StandardMaterial>> {
         if self.cache.skins.is_empty() {
-            let atlas = self.images.add(atlas_image(print::atlas()));
+            let atlas = self.images.add(crate::map::atlas_image(print::atlas()));
             self.cache.skins = Skin::ALL
                 .into_iter()
                 .map(|s| materials.add(skin_material(s, &atlas)))
