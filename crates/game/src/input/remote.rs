@@ -1,7 +1,8 @@
 //! Manette téléphone (P52) : le jeu reçoit des paquets JSON en UDP, sur `127.0.0.1` seulement.
 //! Le relais `tools/phone_pad.py` est le seul à parler au téléphone (HTTPS + code d'appairage).
 //!
-//! Paquet : `{"seq":12,"mx":0.4,"my":-1,"lx":0,"ly":0,"steer":0,"throttle":0,"brake":0,"btn":["fire"]}`.
+//! Paquet : `{"seq":12,"mx":0.4,"my":-1,"lx":0,"ly":0,"steer":0,"throttle":0,"brake":0,"btn":["fire"]}`,
+//! plus `"pt":[0.3,0.6]` carte ouverte : le point touché sur la carte (0 à 1, origine en haut à gauche).
 
 use std::collections::HashSet;
 use std::net::UdpSocket;
@@ -45,6 +46,7 @@ struct Packet {
     throttle: f32,
     brake: f32,
     btn: Vec<String>,
+    pt: Option<[f32; 2]>,
 }
 
 /// Ce que le téléphone demande, valeurs bornées.
@@ -60,6 +62,9 @@ pub struct RemoteState {
     pub throttle: f32,
     pub brake: f32,
     pub buttons: HashSet<Action>,
+    /// Carte ouverte : point touché sur la carte du téléphone, de 0 à 1 (x vers la droite, y vers
+    /// le bas). Absent hors de la carte.
+    pub point: Option<Vec2>,
 }
 
 fn finite(v: f32) -> f32 {
@@ -117,6 +122,9 @@ pub fn decode(bytes: &[u8]) -> Option<(u64, RemoteState)> {
         throttle: finite(p.throttle).clamp(0.0, 1.0),
         brake: finite(p.brake).clamp(0.0, 1.0),
         buttons,
+        point: p
+            .pt
+            .map(|[x, y]| Vec2::new(finite(x), finite(y)).clamp(Vec2::ZERO, Vec2::ONE)),
     };
     Some((p.seq, state))
 }
@@ -244,7 +252,7 @@ mod tests {
 
     #[test]
     fn decodes_and_clamps() {
-        let json = br#"{"seq":3,"mx":3,"my":4,"lx":9999,"ly":-7,"steer":-2,"throttle":5,"brake":-1,"btn":["fire","hack","slot1"]}"#;
+        let json = br#"{"seq":3,"mx":3,"my":4,"lx":9999,"ly":-7,"steer":-2,"throttle":5,"brake":-1,"btn":["fire","hack","slot1"],"pt":[1.5,0.25]}"#;
         let (seq, s) = decode(json).expect("paquet valide");
         assert_eq!(seq, 3);
         assert!((s.movement.length() - 1.0).abs() < 1e-5, "stick borné à 1");
@@ -254,6 +262,16 @@ mod tests {
             s.buttons,
             HashSet::from([Action::Fire, Action::Slot1]),
             "« hack » ignoré"
+        );
+        assert_eq!(
+            s.point,
+            Some(Vec2::new(1.0, 0.25)),
+            "point borné à la carte"
+        );
+        assert_eq!(
+            decode(br#"{"pt":[0.5]}"#),
+            None,
+            "point mal formé : paquet refusé"
         );
     }
 

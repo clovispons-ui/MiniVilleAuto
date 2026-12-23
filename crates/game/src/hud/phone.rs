@@ -58,6 +58,18 @@ pub(super) fn lines(info: &PhoneInfo) -> Vec<String> {
     out
 }
 
+/// Les choix numérotés, pour la manette téléphone : (action du chiffre, texte sans le chiffre).
+pub(crate) fn choices(info: &PhoneInfo) -> Vec<(Action, String)> {
+    lines(info)
+        .into_iter()
+        .filter_map(|line| {
+            let (digit, text) = line.split_once("  ")?;
+            let (key, _) = DIGITS.iter().find(|(_, d)| d.to_string() == digit)?;
+            Some((*key, text.to_owned()))
+        })
+        .collect()
+}
+
 /// Ce que déclenche le chiffre `digit` (1 à 5), ou `None` s'il est sans effet à cet instant.
 pub(super) fn choice(info: &PhoneInfo, digit: u8) -> Option<Choice> {
     let free = !info.mission_busy && !info.job_running;
@@ -244,6 +256,20 @@ mod tests {
             ..info()
         };
         assert_eq!(choice(&none, 1), None);
+    }
+
+    #[test]
+    fn the_phone_pad_gets_the_numbered_choices_only() {
+        let c = choices(&info());
+        assert_eq!(c.len(), 4, "1 à 4, sans titre ni « Fermer »");
+        assert_eq!(c[0].0, Action::Slot1);
+        assert!(c[0].1.starts_with("Mission : Le colis du quai"));
+        assert_eq!(c[3], (Action::Slot4, "Taxi".to_owned()));
+        let running = choices(&PhoneInfo {
+            job_running: true,
+            ..info()
+        });
+        assert_eq!(running.last().map(|c| c.0), Some(Action::Slot5));
     }
 
     #[test]

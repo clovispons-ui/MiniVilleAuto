@@ -119,7 +119,7 @@ Branche-la, elle marche tout de suite. Les liaisons sont dans `crates/game/src/i
 | Pause / carte | Start / Select |
 | Menus | stick gauche ou croix pour choisir, A pour valider, B pour revenir |
 
-Pas encore sur la manette : téléphone (touche P), choix des armes, radio, garage (clavier seulement).
+Pas encore sur la manette physique : téléphone (touche P), choix des armes, radio, garage (clavier seulement). La manette sur téléphone, elle, fait tout (voir plus bas).
 
 ## Manette sur téléphone
 
@@ -136,13 +136,21 @@ Ensuite, à chaque partie :
 1. Lance `python3 tools/phone_pad.py`. Il affiche un **code d'appairage** de 8 caractères (gardé d'un lancement à l'autre) et une adresse `https://192.168.1.82:8765/?c=CODE`, avec un QR code si `qrencode` est installé.
 2. Ouvre cette adresse sur le téléphone. Le navigateur dit que le certificat n'est pas reconnu : c'est normal (il est auto-signé, créé par `openssl` et refait si l'adresse IP du PC change). Accepte, puis tourne le téléphone en paysage.
 3. Touche « Commencer » : ce geste autorise l'inclinaison (iPhone), le plein écran, l'écran allumé et la vibration. Lance le jeu.
-4. La barre du haut montre le ping, le mode, la vie, les étoiles et les km/h. **Le téléphone suit le jeu** : il passe seul en mode volant quand tu montes dans une voiture, en menu quand tu mets en pause, etc. « Monter » et « Sortir » s'allument quand c'est possible. Si besoin, toucher le mode le change à la main (jusqu'au prochain changement du jeu).
+4. La barre du haut montre le ping, le mode, la vie, les étoiles, les km/h, la **Carte**, **⋯** (autres actions) et la pause. **Le téléphone suit le jeu** : il passe seul en mode volant quand tu montes dans une voiture, en vol dans un avion, en menu quand tu mets en pause, etc. Si besoin, toucher le mode le change à la main (jusqu'au prochain changement du jeu).
+5. **Boutons du moment** : quand une action est possible, un gros bouton ambre apparaît en bas au centre, avec ce qu'il fait (« Entrer · PHARMACIE », « Acheter », « Dormir jusqu'à 8 h », « Parler à … », « Monter · Hélicoptère », « Monter · Vedette », « Ranger · … » au garage, « Repeindre la voiture », « Passer » une scène). Le téléphone vibre brièvement quand il apparaît. Tout se fait ainsi sans toucher le clavier.
 
 | Mode | Ce qu'on a sous les doigts |
 |---|---|
-| À pied | joystick flottant à gauche (très loin de l'anneau : courir), glisser à droite pour regarder, Tir (glisser dessus vise aussi), Viser, Sauter, Monter, Frapper, Recharger, Soins ; pastille d'arme : un appui passe à la suivante, un appui long ouvre la roue des armes |
-| Voiture | incliner le téléphone comme un volant (zone morte 2,5°, braquage complet à 34, 25 ou 17° selon Calme, Normal, Vif), ou glisser sur le volant dessiné ; Gaz à droite ; Frein (puis marche arrière) et Frein à main à gauche ; Sortir ; Klaxon ; Recentrer |
-| Menu, Titre, Mort | croix, Valider, Retour |
+| À pied | joystick flottant à gauche (très loin de l'anneau : courir), glisser à droite pour regarder, Tir (glisser dessus vise aussi), Viser, Sauter, Agir, Frapper, Recharger, Soins ; pastille d'arme : un appui passe à la suivante, un appui long ouvre la roue des armes |
+| Voiture | incliner le téléphone comme un volant (zone morte 2,5°, braquage complet à 34, 25 ou 17° selon Calme, Normal, Vif), ou glisser sur le volant dessiné ; Gaz à droite ; Frein (puis marche arrière) et Frein à main à gauche ; Sortir ; Klaxon ; Recentrer ; Tir au volant du char |
+| Bateau | volant, Gaz, Arrière, Sortir (à quai, à l'arrêt) |
+| Vol | volant (virer), Sortir ; avion : Gaz, Frein, ▲ Monter (tirer sur le manche, aussi pour décoller), ▼ Piquer ; hélicoptère : Monter, Descendre, ▲ Avancer, ▼ Reculer ; Tir sur les appareils militaires |
+| Carte | un cadre aux proportions de la carte : glisse le doigt, une croix jaune le suit sur la carte du PC ; lève-le pour poser la destination. Effacer la destination, Fermer la carte |
+| Comptoir (boutique, armurerie, carrosserie) | croix pour choisir, Acheter, Fermer |
+| Menu, Titre | croix, Valider, Retour |
+| Mort | Valider |
+
+**⋯** ouvre les autres actions : Téléphone du jeu, Changer de vue, Coup de pied, Manger, Radio (en voiture), Garage, Se replacer sur la route. Quand le téléphone du jeu est ouvert, ses choix (mission, course, livraison, taxi, annuler) s'affichent en boutons sur le téléphone.
 
 La roue dentée ouvre les réglages, gardés dans le téléphone : vitesse du regard, braquage, inclinaison ou glissé, braquage inversé, vibration, page à l'envers. Si le téléphone est verrouillé en portrait, la page se tourne toute seule d'un quart de tour (case « Page à l'envers » si c'est le mauvais sens).
 

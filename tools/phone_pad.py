@@ -49,9 +49,9 @@ CONTENT_TYPES = {
 
 # Noms d'actions acceptés (liste blanche, voir Action::from_name côté jeu).
 BUTTONS = frozenset(
-    "move_up move_down move_left move_right sprint interact confirm pause back map phone "
-    "fire aim melee kick medkit snack jump reload weapon_wheel slot0 slot1 slot2 slot3 slot4 slot5 "
-    "slot6 slot7 slot8 handbrake horn rescue garage radio".split()
+    "move_up move_down move_left move_right sprint jump view interact confirm pause back map phone "
+    "fire aim pick clear melee kick medkit snack reload weapon_wheel slot0 slot1 slot2 slot3 slot4 "
+    "slot5 slot6 slot7 slot8 handbrake horn rescue garage radio".split()
 )
 
 
@@ -71,7 +71,7 @@ def build_packet(data, seq):
     buttons = data.get("btn", [])
     if not isinstance(buttons, list):
         buttons = []
-    return {
+    packet = {
         "seq": seq,
         "mx": round(mx, 3),
         "my": round(my, 3),
@@ -83,12 +83,36 @@ def build_packet(data, seq):
         "brake": round(clamp(data.get("brake"), 0, 1), 3),
         "btn": sorted({b for b in buttons[:MAX_BUTTONS] if isinstance(b, str) and b in BUTTONS}),
     }
+    # Carte ouverte : point touché, de 0 à 1 (absent sinon).
+    point = data.get("pt")
+    if isinstance(point, list) and len(point) == 2:
+        packet["pt"] = [round(clamp(v, 0, 1), 4) for v in point]
+    return packet
 
 
-MODES = frozenset(["title", "menu", "foot", "car", "dead"])
-STATE_INTS = {"hp": 9999, "hpmax": 9999, "stars": 9, "kmh": 999, "ammo": 99999, "reserve": 99999}
-STATE_BOOLS = ("exit", "enter")
+MODES = frozenset(["title", "menu", "shop", "map", "foot", "car", "boat", "air", "dead"])
+STATE_INTS = {"hp": 9999, "hpmax": 9999, "stars": 9, "kmh": 9999, "ammo": 99999, "reserve": 99999}
+STATE_BOOLS = ("exit", "enter", "heli", "guns")
 STATE_TEXTS = ("weapon", "word")
+MAX_ACTS = 3  # boutons d'action proposés par le jeu (MAX_OFFERS côté Rust)
+MAX_LIST = 8  # choix du téléphone du jeu
+MAX_LABEL = 48
+
+
+def clean_pairs(raw, limit):
+    """[[action, libellé], …] -> liste sûre : actions de la liste blanche, libellés imprimables."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[:limit]:
+        if (
+            isinstance(item, list)
+            and len(item) == 2
+            and item[0] in BUTTONS
+            and isinstance(item[1], str)
+        ):
+            out.append([item[0], "".join(c for c in item[1] if c.isprintable())[:MAX_LABEL]])
+    return out
 
 
 def clean_state(raw):
@@ -107,6 +131,15 @@ def clean_state(raw):
         v = raw.get(key)
         if isinstance(v, str):
             out[key] = "".join(c for c in v if c.isprintable())[:40]
+    aspect = raw.get("aspect")
+    if isinstance(aspect, (int, float)) and not isinstance(aspect, bool) and 0.2 <= aspect <= 5:
+        out["aspect"] = float(aspect)
+    if raw.get("close") in ("map", "back"):
+        out["close"] = raw["close"]
+    for key, limit in (("acts", MAX_ACTS), ("list", MAX_LIST)):
+        pairs = clean_pairs(raw.get(key), limit)
+        if pairs:
+            out[key] = pairs
     return out
 
 

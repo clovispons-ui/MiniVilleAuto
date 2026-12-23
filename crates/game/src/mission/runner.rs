@@ -18,7 +18,8 @@ use crate::core::{
     PlayerAction, PlayerBusted, PlayerMode, VehicleHealth, WantedLevel,
 };
 use crate::hud::minimap::{MissionMarks, Waypoint};
-use crate::input::Action;
+use crate::input::offers::PRIORITY_PLACE;
+use crate::input::{Action, Offers};
 use crate::interior::{Inside, InteractSet};
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::player::{Cutscene, Shot, VehicleTransition};
@@ -129,6 +130,7 @@ struct BannerText;
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Defs>()
+        .init_resource::<Offers>()
         .init_resource::<Done>()
         .init_resource::<Points>()
         .init_resource::<Current>()
@@ -329,6 +331,7 @@ fn talk(
     mut pending: ResMut<Pending>,
     mut cutscene: ResMut<Cutscene>,
     mut screen: ResMut<Screen>,
+    mut offers: ResMut<Offers>,
 ) {
     screen.prompt = None;
     if current.0.is_some()
@@ -364,6 +367,11 @@ fn talk(
         "E : parler à {} ({})",
         def.giver.name, def.giver.role
     ));
+    offers.offer(
+        Action::Interact,
+        PRIORITY_PLACE,
+        format!("Parler à {}", def.giver.name),
+    );
     if keys.just_pressed(Action::Interact) {
         keys.clear_just_pressed(Action::Interact);
         screen.prompt = None;

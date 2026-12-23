@@ -9,9 +9,10 @@ svg{width:calc(var(--u)*5);height:calc(var(--u)*5);fill:currentColor;flex:none}
 button{font:inherit;color:inherit;border:0;touch-action:none}
 small{font-weight:500;color:var(--dim);font-size:.7em}
 
-/* Modes : chaque élément déclare ses modes avec m-foot, m-car, m-menu, m-title, m-dead. */
-#ui .m-foot,#ui .m-car,#ui .m-menu,#ui .m-title,#ui .m-dead{display:none}
-#ui[data-mode=foot] .m-foot,#ui[data-mode=car] .m-car,#ui[data-mode=menu] .m-menu,#ui[data-mode=title] .m-title,#ui[data-mode=dead] .m-dead{display:var(--show,flex)}
+/* Modes : chaque élément déclare ses modes avec m-foot, m-car, m-boat, m-air, m-map, m-shop,
+   m-menu, m-title, m-dead. */
+#ui .m-foot,#ui .m-car,#ui .m-boat,#ui .m-air,#ui .m-map,#ui .m-shop,#ui .m-menu,#ui .m-title,#ui .m-dead{display:none}
+#ui[data-mode=foot] .m-foot,#ui[data-mode=car] .m-car,#ui[data-mode=boat] .m-boat,#ui[data-mode=air] .m-air,#ui[data-mode=map] .m-map,#ui[data-mode=shop] .m-shop,#ui[data-mode=menu] .m-menu,#ui[data-mode=title] .m-title,#ui[data-mode=dead] .m-dead{display:var(--show,flex)}
 
 /* Barre du haut */
 #bar{position:absolute;left:var(--sl,0);right:var(--sr,0);top:var(--st,0);height:calc(var(--u)*10);display:flex;align-items:center;gap:calc(var(--u)*1.5);padding:0 calc(var(--u)*2);z-index:5}
@@ -67,6 +68,30 @@ small{font-weight:500;color:var(--dim);font-size:.7em}
 #b-horn{right:calc(var(--sr,0px) + var(--u)*22);bottom:calc(var(--sb,0px) + var(--u)*48);height:calc(var(--u)*14)}
 #b-centre{left:50%;bottom:calc(var(--sb,0px) + var(--u)*3);transform:translateX(-50%)}
 #b-gas.on,#b-brake.on{transform:none}
+/* Engin armé (char, appareil militaire) : tir au-dessus de « Sortir ». */
+#b-gun{right:calc(var(--sr,0px) + var(--u)*4);bottom:calc(var(--sb,0px) + var(--u)*65);width:calc(var(--u)*18);height:calc(var(--u)*14)}
+#ui:not(.guns) #b-gun{display:none}
+/* En vol : deux boutons au-dessus du frein (monter / descendre en avion, avancer / reculer en hélicoptère). */
+#b-up,#b-down{left:calc(var(--sl,0px) + var(--u)*4);width:calc(var(--u)*26);height:calc(var(--u)*13);border-radius:calc(var(--u)*4)}
+#b-up{bottom:calc(var(--sb,0px) + var(--u)*63)}
+#b-down{bottom:calc(var(--sb,0px) + var(--u)*48)}
+
+/* Boutons proposés par le jeu : au centre, en bas, entre les deux pouces. */
+#acts{position:absolute;left:50%;bottom:calc(var(--sb,0px) + var(--u)*14);transform:translateX(-50%);max-width:calc(var(--W) - var(--u)*64);flex-wrap:wrap-reverse;justify-content:center;gap:calc(var(--u)*2);z-index:6;pointer-events:none}
+#acts .act{position:static;pointer-events:auto;width:auto;max-width:calc(var(--u)*72);height:calc(var(--u)*14);padding:0 calc(var(--u)*5);border-radius:calc(var(--u)*7);background:var(--amber);color:#1b1206;border-color:var(--amber);font-size:1.05em;flex-direction:row;gap:calc(var(--u)*1.5);animation:pop .18s ease-out;box-shadow:0 0 0 calc(var(--u)*.8) #f2a93b40,0 calc(var(--u)*.6) 0 #0007}
+#acts .act span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#acts .act.on{background:#ffd08a}
+@keyframes pop{from{transform:scale(.7);opacity:0}to{transform:none;opacity:1}}
+
+/* Carte : un cadre aux proportions de la carte du PC, et deux boutons à droite. */
+#mappad{position:absolute;left:calc(var(--sl,0px) + var(--u)*4);top:calc(var(--st,0px) + var(--u)*12);width:var(--mapw,140px);height:var(--maph,80px);border:2px solid var(--amber-d);border-radius:calc(var(--u)*2);background:repeating-linear-gradient(90deg,#0000 0 calc(12.5% - 1px),#4a3d2b80 0 12.5%),repeating-linear-gradient(0deg,#0000 0 calc(12.5% - 1px),#4a3d2b80 0 12.5%),var(--panel);--show:block;overflow:hidden}
+#mappad p{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);text-align:center;color:var(--dim);font-weight:500;pointer-events:none;padding:0 calc(var(--u)*4)}
+#mappad.live p{display:none}
+#mapdot{position:absolute;width:calc(var(--u)*7);height:calc(var(--u)*7);margin:calc(var(--u)*-3.5) 0 0 calc(var(--u)*-3.5);border-radius:50%;border:3px solid var(--amber);display:none;pointer-events:none}
+#mappad.dot #mapdot{display:block}
+#b-clear,#b-mapclose{right:calc(var(--sr,0px) + var(--u)*4);width:calc(var(--u)*26);height:calc(var(--u)*18)}
+#b-clear{top:calc(var(--st,0px) + var(--u)*14)}
+#b-mapclose{bottom:calc(var(--sb,0px) + var(--u)*6);background:#3a2a10;border-color:var(--amber-d)}
 
 /* Menu, titre, mort */
 #cross{position:absolute;left:calc(var(--sl,0px) + var(--u)*8);bottom:calc(var(--sb,0px) + var(--u)*6);width:calc(var(--u)*50);height:calc(var(--u)*36);--show:block}
@@ -75,10 +100,28 @@ small{font-weight:500;color:var(--dim);font-size:.7em}
 #cross [data-b=move_left]{left:0;top:calc(var(--u)*18)}
 #cross [data-b=move_right]{left:calc(var(--u)*34);top:calc(var(--u)*18)}
 #cross [data-b=move_down]{left:calc(var(--u)*17);top:calc(var(--u)*18)}
-[data-mode=menu] #b-ok{right:calc(var(--sr,0px) + var(--u)*8);bottom:calc(var(--sb,0px) + var(--u)*8)}
-[data-mode=menu] #b-back{right:calc(var(--sr,0px) + var(--u)*36);bottom:calc(var(--sb,0px) + var(--u)*12)}
-[data-mode=title] #b-ok,[data-mode=dead] #b-ok{left:50%;bottom:calc(var(--sb,0px) + var(--u)*8);transform:translateX(-50%);width:calc(var(--u)*34);height:calc(var(--u)*17);border-radius:calc(var(--u)*8.5)}
+#b-ok{right:calc(var(--sr,0px) + var(--u)*8);bottom:calc(var(--sb,0px) + var(--u)*8)}
+#b-back{right:calc(var(--sr,0px) + var(--u)*36);bottom:calc(var(--sb,0px) + var(--u)*12)}
+[data-mode=dead] #b-ok{left:50%;right:auto;bottom:calc(var(--sb,0px) + var(--u)*8);transform:translateX(-50%);width:calc(var(--u)*34);height:calc(var(--u)*17);border-radius:calc(var(--u)*8.5)}
 #banner{position:absolute;left:0;right:0;top:calc(var(--u)*22);flex-direction:column;align-items:center;text-align:center;gap:calc(var(--u)*2);--show:flex}
+[data-mode=title] #banner{top:calc(var(--st,0px) + var(--u)*13)}
+
+/* Téléphone du jeu : ses choix au centre, par-dessus le reste. */
+#list{display:none;position:absolute;z-index:16;left:50%;top:calc(var(--st,0px) + var(--u)*11);transform:translateX(-50%);width:min(calc(var(--W) - var(--u)*70),calc(var(--u)*96));flex-direction:column;gap:calc(var(--u)*1.4);padding:calc(var(--u)*2.4);border:1px solid var(--line);border-radius:calc(var(--u)*4);background:#14110df2;box-shadow:0 0 calc(var(--u)*6) #000b}
+#ui.listing #list{display:flex}
+#list h2{color:var(--amber);font-size:1em}
+#list-rows{display:flex;flex-direction:column;gap:calc(var(--u)*1.4)}
+#list .btn{position:static;width:auto;height:calc(var(--u)*10);flex-direction:row;justify-content:flex-start;padding:0 calc(var(--u)*3);font-size:.9em;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#list .btn b{color:var(--amber);margin-right:calc(var(--u)*2)}
+#b-list-close{justify-content:center !important;background:#3a2a10;border-color:var(--amber-d)}
+
+/* Autres actions (⋯) */
+#more{position:absolute;inset:calc(var(--st,0px) + var(--u)*11) calc(var(--sr,0px) + var(--u)*8) calc(var(--sb,0px) + var(--u)*4) calc(var(--sl,0px) + var(--u)*8);background:var(--panel);border:1px solid var(--line);border-radius:calc(var(--u)*3);padding:calc(var(--u)*3);display:flex;flex-direction:column;gap:calc(var(--u)*2);z-index:20;overflow:auto;touch-action:pan-y}
+#more[hidden]{display:none}
+#more h2{color:var(--amber);font-size:1.2em}
+#more .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--u)*34),1fr));gap:calc(var(--u)*2)}
+#more .grid .btn{position:static;width:auto;height:calc(var(--u)*16)}
+#close-more{position:static;width:auto;height:calc(var(--u)*9);padding:0 calc(var(--u)*6);align-self:flex-end}
 #banner h1{font-size:2.2em;letter-spacing:.06em;color:var(--amber)}
 [data-mode=dead] #banner h1{color:var(--red)}
 #banner p{color:var(--dim)}

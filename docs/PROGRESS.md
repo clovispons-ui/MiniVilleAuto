@@ -2693,3 +2693,44 @@ Demande de l'humain : des bateaux qu'on peut conduire sur la Seine, puis tout me
 - La police ne suit pas sur l'eau : elle attend sur les quais. Le vol d'un bateau ne déclenche pas d'alarme.
 - Pas de pontons ni d'escaliers de quai : on saute du quai au pont, et inversement.
 - Le pilote ne s'incline pas avec la coque (il est attaché au corps, qui reste à plat).
+
+## Hors plan — manette sur téléphone : tout faire sans le clavier (23/12/2026)
+
+Demande de l'humain : depuis le téléphone, impossible d'ouvrir la porte d'un magasin ou de monter dans l'avion. Il veut tout faire sans toucher le PC, quitte à voir un bouton apparaître au moment où l'action est possible.
+
+### Ce qui manquait (constaté dans le code)
+- Le bouton « Monter » envoyait bien E, mais il était grisé dès qu'aucune voiture n'était proche : devant une porte ou un avion, il avait l'air désactivé.
+- Au comptoir d'une boutique, le menu demande Entrée et Retour : le téléphone, resté en mode « à pied », n'avait ni l'un ni l'autre. Acheter était impossible.
+- En avion, le téléphone affichait le mode voiture, sans joystick : impossible de décoller (le jeu lit « stick en arrière ») ; en hélicoptère, impossible d'avancer.
+- Au volant du char, pas de bouton de tir.
+- Sur l'écran titre, Valider seul : pas moyen de choisir « Nouvelle partie » ou « Réglages ».
+- Clavier seulement : carte (M) et destination (clic), téléphone du jeu (P puis 1 à 5), vue (V), coup de pied (X), manger (J), radio (Q), garage (G), se replacer (U).
+
+### Fait
+- **Boutons du moment** (`input/offers.rs`, nouveau) : le module qui prendra la touche propose l'action à chaque image (`Offers::offer`, avec une priorité : portes et donneurs de mission, puis voiture, puis avion et bateau, comme l'ordre réel de la touche E). Le téléphone affiche un gros bouton ambre en bas au centre, avec le libellé, et vibre quand il apparaît. Un appui suffit (touche brève) : un bouton qui disparaît sous le doigt ne laisse rien d'enfoncé.
+  - `interior` : chaque invite « E : … » ou « G : … » devient un bouton (`offer_prompt`) : entrer, sortir, acheter, voir les armes, dormir, acheter une planque, repeindre, ranger ou sortir une voiture du garage.
+  - `mission/runner.rs` : « Parler à … ». `airfield/aircraft.rs`, `boat/mod.rs` : « Monter · Hélicoptère », « Monter · Vedette »… (la portée est calculée à chaque image, plus seulement à l'appui). Voiture et « Passer » une scène : calculés dans `feedback.rs`.
+- **Nouveaux modes du téléphone** (`input/feedback.rs`, `mode_name` testée) : `boat`, `air` (avec `heli`), `map` (avec les proportions de la carte et l'action qui la ferme : `map`, ou `back` depuis le menu pause), `shop` (comptoir et carrosserie). Champ `guns` pour le char et les appareils militaires, `list` pour les choix du téléphone du jeu (`hud/phone.rs`, `choices`).
+- **Carte au doigt** (`input/remote.rs` champ `pt`, `Axes::point`, `hud/minimap`) : le téléphone montre un cadre aux proportions de la carte ; le doigt promène une croix jaune sur la carte du PC ; le lever pose la destination (action `pick`), « Effacer » l'enlève (`clear`).
+- **Page** (`tools/phone/`) : barre avec Carte et ⋯ (autres actions : téléphone du jeu, vue, coup de pied, manger, radio, garage, se replacer) ; « Monter » devient « Agir » et n'est plus grisé ; vol : Gaz/Frein et ▲ Monter / ▼ Piquer en avion, Monter/Descendre et ▲ Avancer / ▼ Reculer en hélicoptère ; bateau : Gaz, Arrière, Sortir ; titre : croix, Valider, Retour ; comptoir : croix, Acheter, Fermer. Règles pures dans `pad.js` (testées).
+- **Relais** (`tools/phone_pad.py`) : liste blanche avec `view`, `pick`, `clear` ; point `pt` borné de 0 à 1 ; nouveaux modes ; `acts` (3 au plus) et `list` (8 au plus) nettoyés : actions de la liste blanche, libellés imprimables de 48 caractères au plus.
+- Côté Rust, une seule table des noms d'actions (`PHONE_NAMES`), lue dans les deux sens.
+- Hors périmètre, signalé : deux avertissements clippy déjà présents sur `main` corrigés sans changer le calcul (`map/decals.rs`, `world/env.rs`, boucles indexées), sinon `clippy -D warnings` échouait. `core.rs` n'est pas modifié.
+
+### Réglages
+- Au plus 3 boutons du moment, libellés coupés à 48 caractères.
+- Croix de la carte : 3,2 % de la hauteur de la fenêtre, trait de 0,35 %.
+- Vibration à l'apparition d'un bouton : 15 ms ; appui sur un bouton bref : 12 ms.
+
+### Contrôles
+- Tests ajoutés : offres (priorité, une par action, 3 au plus, libellés), invites devenues boutons, aller-retour des noms d'actions, modes du téléphone, JSON de l'état (`acts`, `list`), choix du téléphone du jeu, point de la carte (décodage, `Axes`), porte de la pharmacie qui donne « Entrer · PHARMACIE » puis « Sortir · PHARMACIE » ; Python : point de carte, nouveaux modes, `acts` et `list` ; JS : `pad.test.mjs` (5 tests).
+- Page essayée dans Chromium sans écran (844×390, tactile) avec le relais en `--dry-run` et un faux jeu en UDP : 15 écrans relus, aucune erreur JavaScript, et le relais a bien reçu `interact`, `slot2`, `view`, `pick` avec son point, `map`, ainsi que `my = -1` pour « ▲ Monter » en avion.
+- Vrai jeu (Vulkan logiciel sous Xvfb, 960×540, qualité basse), état écouté sur UDP 47822 : `--scenario=gate` envoie `acts: [["interact","Monter · Avion de ligne"]]` devant la porte de l'avion, puis le mode `air` (`heli: false`) ; `--scenario=shop` envoie « Sortir · BAR » une fois dedans.
+- `cargo test --workspace` : 594 + 63 tests verts ; `clippy -D warnings`, `fmt` et le grep des noms de ville propres ; Python 18 tests, JS 11 tests.
+
+### Limites
+- Pas essayé sur un vrai téléphone ni dans le vrai jeu avec le relais : à faire par l'humain (voir « À tester »).
+- La carte du téléphone n'affiche pas le plan de la ville : on regarde l'écran du PC pendant que le doigt bouge.
+- Le comptoir se parcourt à la croix (▲ ▼), pas en touchant directement un article.
+- Au volant du char, la tourelle suit la caméra : sans zone de regard en mode voiture, on tire vers l'avant.
+- Les choix 1 à 3 du téléphone du jeu changent aussi d'arme (limite déjà connue de P49).

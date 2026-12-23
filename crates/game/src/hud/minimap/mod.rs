@@ -2,6 +2,8 @@
 //! (`raster::build`) ; chaque image de la minimap est rendue sur CPU depuis cette grille dans une
 //! `Image` affichée par un `ImageNode` (pas de seconde caméra). Touche M : carte entière, clic
 //! gauche pour poser une destination, clic droit pour l'effacer. L'itinéraire suit les rues (A*).
+//! Avec la manette téléphone, le doigt sur la carte du téléphone promène une croix sur la carte
+//! entière, et lever le doigt pose la destination (`Axes::point`, action `Pick`).
 
 pub mod raster;
 pub mod route;
@@ -14,7 +16,7 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::core::{AppState, DrivenBy, GameSet, MapData, Pause, Player, Police, RoadGraph, Stolen};
-use crate::input::Action;
+use crate::input::{Action, Axes};
 use crate::interior::{Inside, Mark, PropertyMarks};
 use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
@@ -27,6 +29,11 @@ const MINI_MPP: f32 = 1.1;
 /// (% de la hauteur), largeur au plus (% de la largeur).
 const FULL_W: usize = 1360;
 const FULL_H: usize = 765;
+/// Largeur / hauteur de la carte entière : le téléphone dessine un cadre de mêmes proportions.
+pub(crate) const MAP_ASPECT: f32 = FULL_W as f32 / FULL_H as f32;
+/// Croix du téléphone sur la carte entière : taille et épaisseur (% de la hauteur de la fenêtre).
+const CURSOR_VH: f32 = 3.2;
+const CURSOR_LINE_VH: f32 = 0.35;
 /// Intervalle (s) entre deux redessins de la carte entière.
 const FULL_MAP_PERIOD: f32 = 0.1;
 const FULL_VH: f32 = 86.0;
@@ -80,6 +87,10 @@ pub(super) struct FullMapRoot;
 #[derive(Component)]
 struct FullMapImage;
 
+/// Croix qui suit le doigt sur la carte du téléphone.
+#[derive(Component)]
+struct PhoneCursor;
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<Waypoint>()
         .init_resource::<MissionMarks>()
@@ -90,7 +101,14 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnEnter(AppState::Playing), spawn_minimap)
         .add_systems(
             Update,
-            (toggle_map, navigate, click_map, draw_minimap, draw_full_map)
+            (
+                toggle_map,
+                navigate,
+                click_map,
+                phone_cursor,
+                draw_minimap,
+                draw_full_map,
+            )
                 .chain()
                 .in_set(GameSet::Ui)
                 .run_if(in_state(AppState::Playing)),
@@ -320,7 +338,35 @@ pub(super) fn toggle_map(
                         aspect_ratio: Some(FULL_W as f32 / FULL_H as f32),
                         ..default()
                     },
-                ));
+                ))
+                .with_children(|image| {
+                    // Un point sans taille placé au doigt, et deux traits centrés dessus.
+                    let line = |w: f32, h: f32| {
+                        (
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Vh(-w / 2.0),
+                                top: Val::Vh(-h / 2.0),
+                                width: Val::Vh(w),
+                                height: Val::Vh(h),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(1.0, 0.85, 0.1)),
+                        )
+                    };
+                    image.spawn((
+                        PhoneCursor,
+                        Visibility::Hidden,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            ..default()
+                        },
+                        children![
+                            line(CURSOR_VH, CURSOR_LINE_VH),
+                            line(CURSOR_LINE_VH, CURSOR_VH)
+                        ],
+                    ));
+                });
                 p.spawn((
                     Text::new("Clic gauche : destination · Clic droit : l'effacer · M : fermer"),
                     TextFont {
@@ -370,9 +416,11 @@ fn navigate(
     nav.route = target_pos.and_then(|to| route::plan(&graph, me.pos, to));
 }
 
-/// Clic gauche sur la carte entière : destination ; clic droit : effacer.
+/// Clic gauche sur la carte entière : destination ; clic droit : effacer. Le doigt levé sur la carte
+/// du téléphone pose la destination au point touché.
 fn click_map(
     mouse: Res<ButtonInput<Action>>,
+    axes: Res<Axes>,
     grid: Option<Res<CityGrid>>,
     open: Res<MapOpen>,
     image: Query<&RelativeCursorPosition, With<FullMapImage>>,
@@ -387,11 +435,34 @@ fn click_map(
     let (Some(grid), Ok(rel)) = (grid, image.single()) else {
         return;
     };
-    if mouse.just_pressed(Action::Pick)
-        && rel.cursor_over
+    if !mouse.just_pressed(Action::Pick) {
+        return;
+    }
+    if let Some(p) = axes.point {
+        waypoint.0 = Some(click_to_world(&full_view(&grid.0), p - Vec2::splat(0.5)));
+    } else if rel.cursor_over
         && let Some(n) = rel.normalized
     {
         waypoint.0 = Some(click_to_world(&full_view(&grid.0), n));
+    }
+}
+
+/// La croix suit le doigt posé sur la carte du téléphone ; cachée sans doigt.
+fn phone_cursor(
+    axes: Res<Axes>,
+    mut cursor: Query<(&mut Node, &mut Visibility), With<PhoneCursor>>,
+) {
+    for (mut node, mut shown) in &mut cursor {
+        let Some(p) = axes.point else {
+            shown.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        shown.set_if_neq(Visibility::Inherited);
+        let (left, top) = (Val::Percent(p.x * 100.0), Val::Percent(p.y * 100.0));
+        if node.left != left || node.top != top {
+            node.left = left;
+            node.top = top;
+        }
     }
 }
 

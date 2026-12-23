@@ -22,7 +22,8 @@ use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, EnterVehicleRequest, GameLayer, GameSet,
     MapData, Pause, Player, PlayerMode, PulledOut, Vehicle, VehicleHealth,
 };
-use crate::input::{Action, Axes, LastDevice, feedback::Notice};
+use crate::input::offers::PRIORITY_CRAFT;
+use crate::input::{Action, Axes, LastDevice, Offers, feedback::Notice};
 use crate::interior::InteractSet;
 use crate::map::to_mesh;
 use crate::player::rig::Humanoid;
@@ -293,6 +294,11 @@ impl Aircraft {
         self.craft.perf().hovers
     }
 
+    /// Il tire des roquettes (Tir) : chasseur et hélicoptère d'attaque.
+    pub(crate) fn armed(&self) -> bool {
+        self.craft.military()
+    }
+
     /// Tourne l'appareil au sol (scénarios : alignement en bout de piste).
     pub(crate) fn face(&mut self, yaw: f32) {
         self.flight.yaw = yaw;
@@ -300,7 +306,8 @@ impl Aircraft {
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<Stands>()
+    app.init_resource::<Offers>()
+        .init_resource::<Stands>()
         .add_systems(OnEnter(AppState::Playing), (stock_stands, spawn_panel))
         .add_systems(
             Update,
@@ -539,7 +546,9 @@ fn docked(tf: &Transform) -> Option<usize> {
     (0..plan::GATES.len()).find(|&i| Vec2::from(p.at(levels::door(i))).distance(door) < 1.0)
 }
 
-/// E à pied, près d'un appareil : on monte directement au poste de pilotage.
+/// E à pied, près d'un appareil : on monte directement au poste de pilotage. Tant qu'un appareil
+/// est à portée, la manette téléphone montre le bouton « Monter · … ».
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn board(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
@@ -548,11 +557,12 @@ fn board(
     aircraft: Query<(Entity, &Transform, &Aircraft, &VehicleHealth), Without<Player>>,
     cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
     device: Res<LastDevice>,
+    mut offers: ResMut<Offers>,
     mut enter: MessageWriter<EnterVehicleRequest>,
     mut crimes: MessageWriter<CrimeCommitted>,
     mut notices: MessageWriter<Notice>,
 ) {
-    if *mode.get() != PlayerMode::OnFoot || hands.busy() || !keys.just_pressed(Action::Interact) {
+    if *mode.get() != PlayerMode::OnFoot || hands.busy() {
         return;
     }
     let me = player.translation.xz();
@@ -564,6 +574,13 @@ fn board(
     let Some(vehicle) = within_reach(feet, aircraft.iter()) else {
         return;
     };
+    if let Ok((_, _, a, _)) = aircraft.get(vehicle) {
+        let label = format!("Monter · {}", a.craft.name());
+        offers.offer(Action::Interact, PRIORITY_CRAFT, label);
+    }
+    if !keys.just_pressed(Action::Interact) {
+        return;
+    }
     enter.write(EnterVehicleRequest { vehicle });
     crimes.write(CrimeCommitted {
         kind: CrimeKind::CarTheft,

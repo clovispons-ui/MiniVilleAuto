@@ -16,6 +16,8 @@
   <symbol id="i-door" viewBox="0 0 24 24"><path d="M6 3h9v18H6zM16.5 12H22m0 0-2.5-2.5M22 12l-2.5 2.5" stroke="currentColor" stroke-width="2" fill="none"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M10 4h4v6h6v4h-6v6h-4v-6H4v-4h6z"/></symbol>
   <symbol id="i-horn" viewBox="0 0 24 24"><path d="M4 9h4l6-4v14l-6-4H4zM17 8.5a5 5 0 0 1 0 7" stroke="currentColor" stroke-width="2" fill="none"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/></symbol>
 </defs></svg>
 
 <div id="probe"></div>
@@ -28,6 +30,8 @@
     <span class="chip gauge" id="life"><svg><use href="#i-heart"/></svg><b id="life-v">—</b></span>
     <span class="chip gauge" id="stars"><svg><use href="#i-star"/></svg><b id="stars-v">—</b></span>
     <span class="chip gauge" id="speed"><b id="speed-v">—</b> km/h</span>
+    <button class="chip m-foot m-car m-boat m-air" data-b="map" aria-label="Carte"><svg><use href="#i-map"/></svg>Carte</button>
+    <button class="chip icon m-foot m-car m-boat m-air" id="open-more" aria-label="Autres actions"><svg><use href="#i-more"/></svg></button>
     <button class="chip icon" data-b="pause" aria-label="Pause"><svg><use href="#i-pause"/></svg></button>
   </header>
 
@@ -40,7 +44,7 @@
   <button class="btn m-foot" id="b-aim" data-b="aim"><svg><use href="#i-aim"/></svg>Viser</button>
   <button class="btn m-foot" id="b-melee" data-b="melee"><svg><use href="#i-fist"/></svg>Frapper</button>
   <button class="btn m-foot" id="b-jump" data-b="jump">Sauter</button>
-  <button class="btn m-foot" id="b-enter" data-b="interact"><svg><use href="#i-door"/></svg>Monter</button>
+  <button class="btn m-foot" id="b-enter" data-b="interact"><svg><use href="#i-door"/></svg>Agir</button>
   <button class="btn m-foot" id="b-heal" data-b="medkit"><svg><use href="#i-plus"/></svg>Soins</button>
   <button class="btn m-foot" id="b-reload" data-b="reload">Recharger</button>
   <button class="btn pill m-foot" id="b-weapon">Arme<br><small>suivante</small></button>
@@ -56,23 +60,52 @@
     <button class="btn" data-b="slot8">Grenade</button>
   </div>
 
-  <!-- En voiture -->
-  <canvas id="wheel" class="m-car" width="320" height="200"></canvas>
-  <button class="btn big m-car" id="b-gas" data-axis="throttle">Gaz</button>
-  <button class="btn big m-car" id="b-brake" data-axis="brake">Frein<br><small>puis marche arrière</small></button>
+  <!-- En voiture ; le bateau et l'avion reprennent volant, pédales et sortie -->
+  <canvas id="wheel" class="m-car m-boat m-air" width="320" height="200"></canvas>
+  <button class="btn big m-car m-boat m-air" id="b-gas" data-axis="throttle">Gaz</button>
+  <button class="btn big m-car m-boat m-air" id="b-brake" data-axis="brake">Frein<br><small>puis marche arrière</small></button>
   <button class="btn m-car" id="b-hand" data-b="handbrake">Frein à main</button>
-  <button class="btn m-car" id="b-exit" data-b="interact"><svg><use href="#i-door"/></svg>Sortir</button>
+  <button class="btn m-car m-boat m-air" id="b-exit" data-b="interact"><svg><use href="#i-door"/></svg>Sortir</button>
   <button class="btn m-car" id="b-horn" data-b="horn"><svg><use href="#i-horn"/></svg>Klaxon</button>
-  <button class="btn tiny m-car" id="b-centre">Recentrer</button>
+  <button class="btn m-car m-air" id="b-gun" data-b="fire"><svg><use href="#i-fire"/></svg>Tir</button>
+  <button class="btn m-air" id="b-up" data-axis="up">▲ Monter</button>
+  <button class="btn m-air" id="b-down" data-axis="down">▼ Descendre</button>
+  <button class="btn tiny m-car m-boat m-air" id="b-centre">Recentrer</button>
 
-  <!-- Menu, titre, mort -->
-  <div id="cross" class="m-menu">
+  <!-- Boutons proposés par le jeu : « Entrer · PHARMACIE », « Monter · Hélicoptère »… -->
+  <div id="acts" class="m-foot m-car m-boat m-air" aria-live="polite"></div>
+
+  <!-- Carte : le doigt promène une croix sur la carte du PC ; le lever pose la destination -->
+  <div id="mappad" class="m-map"><i id="mapdot"></i><p>Glisse le doigt : une croix le suit sur la carte du PC.<br>Lève-le pour poser la destination.</p></div>
+  <button class="btn m-map" id="b-clear">Effacer la<br>destination</button>
+  <button class="btn m-map" id="b-mapclose">Fermer<br>la carte</button>
+
+  <!-- Menu, comptoir, titre, mort -->
+  <div id="cross" class="m-menu m-shop m-title">
     <button class="btn" data-b="move_up">▲</button><button class="btn" data-b="move_left">◀</button>
     <button class="btn" data-b="move_right">▶</button><button class="btn" data-b="move_down">▼</button>
   </div>
   <section id="banner" class="m-title m-dead"><h1 id="banner-t">MiniVilleAuto</h1><p id="banner-p">Prêt à jouer</p></section>
-  <button class="btn big m-menu m-title m-dead" id="b-ok" data-b="confirm">Valider</button>
-  <button class="btn m-menu" id="b-back" data-b="back">Retour</button>
+  <button class="btn big m-menu m-shop m-title m-dead" id="b-ok" data-b="confirm">Valider</button>
+  <button class="btn m-menu m-shop m-title" id="b-back" data-b="back">Retour</button>
+
+  <!-- Téléphone du jeu ouvert : ses choix -->
+  <section id="list" aria-label="Téléphone du jeu"><h2>Téléphone</h2><div id="list-rows"></div><button class="btn" id="b-list-close">Fermer</button></section>
+
+  <!-- Autres actions (bouton ⋯) : une touche, et la feuille se referme -->
+  <aside id="more" hidden>
+    <h2>Autres actions</h2>
+    <div class="grid">
+      <button class="btn m-foot m-car m-boat m-air" data-b="phone" data-once>Téléphone<br><small>missions, activités</small></button>
+      <button class="btn m-foot m-car m-boat m-air" data-b="view" data-once>Changer<br>de vue</button>
+      <button class="btn m-foot" data-b="kick" data-once>Coup de pied</button>
+      <button class="btn m-foot" data-b="snack" data-once>Manger</button>
+      <button class="btn m-car" data-b="radio" data-once>Radio<br><small>station suivante</small></button>
+      <button class="btn m-foot m-car" data-b="garage" data-once>Garage<br><small>près d'une planque</small></button>
+      <button class="btn m-foot m-car" data-b="rescue" data-once>Se replacer<br><small>sur la route</small></button>
+    </div>
+    <button class="btn" id="close-more">Fermer</button>
+  </aside>
 
   <!-- Réglages -->
   <aside id="sheet" hidden>

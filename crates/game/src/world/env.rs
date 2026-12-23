@@ -171,8 +171,8 @@ fn lobe(samples: &[Texel], n: Vec3, k: f32) -> [f32; 3] {
         let c = n.dot(t.dir).max(0.0);
         if c > 0.0 {
             let w = t.weight * if k == 1.0 { c } else { c.powf(k) };
-            for i in 0..3 {
-                sum[i] += t.rgb[i] * w;
+            for (s, rgb) in sum.iter_mut().zip(t.rgb) {
+                *s += rgb * w;
             }
             total += w;
         }

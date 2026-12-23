@@ -55,47 +55,65 @@ pub enum Action {
     DebugPolice,
 }
 
+/// Noms des actions dans les paquets du téléphone (liste blanche : tout autre nom est ignoré).
+/// Même liste que `BUTTONS` dans `tools/phone_pad.py`. Les touches de dev et l'appairage n'y
+/// sont pas : le téléphone n'en a pas besoin.
+const PHONE_NAMES: &[(&str, Action)] = &[
+    ("move_up", Action::MoveUp),
+    ("move_down", Action::MoveDown),
+    ("move_left", Action::MoveLeft),
+    ("move_right", Action::MoveRight),
+    ("sprint", Action::Sprint),
+    ("jump", Action::Jump),
+    ("view", Action::View),
+    ("interact", Action::Interact),
+    ("confirm", Action::Confirm),
+    ("pause", Action::Pause),
+    ("back", Action::Back),
+    ("map", Action::Map),
+    ("phone", Action::Phone),
+    ("fire", Action::Fire),
+    ("aim", Action::Aim),
+    // Carte ouverte : poser la destination au point touché, ou l'effacer.
+    ("pick", Action::Pick),
+    ("clear", Action::Clear),
+    ("melee", Action::Melee),
+    ("kick", Action::Kick),
+    ("medkit", Action::Medkit),
+    ("snack", Action::Snack),
+    ("reload", Action::Reload),
+    ("weapon_wheel", Action::WeaponWheel),
+    ("slot0", Action::Slot0),
+    ("slot1", Action::Slot1),
+    ("slot2", Action::Slot2),
+    ("slot3", Action::Slot3),
+    ("slot4", Action::Slot4),
+    ("slot5", Action::Slot5),
+    ("slot6", Action::Slot6),
+    ("slot7", Action::Slot7),
+    ("slot8", Action::Slot8),
+    ("handbrake", Action::Handbrake),
+    ("horn", Action::Horn),
+    ("rescue", Action::Rescue),
+    ("garage", Action::Garage),
+    ("radio", Action::Radio),
+];
+
 impl Action {
     /// Nom d'une action dans un paquet du téléphone (liste blanche : tout autre nom est ignoré).
     pub fn from_name(name: &str) -> Option<Action> {
-        Some(match name {
-            "move_up" => Action::MoveUp,
-            "move_down" => Action::MoveDown,
-            "move_left" => Action::MoveLeft,
-            "move_right" => Action::MoveRight,
-            "sprint" => Action::Sprint,
-            "jump" => Action::Jump,
-            "view" => Action::View,
-            "interact" => Action::Interact,
-            "confirm" => Action::Confirm,
-            "pause" => Action::Pause,
-            "back" => Action::Back,
-            "map" => Action::Map,
-            "phone" => Action::Phone,
-            "fire" => Action::Fire,
-            "aim" => Action::Aim,
-            "melee" => Action::Melee,
-            "kick" => Action::Kick,
-            "medkit" => Action::Medkit,
-            "snack" => Action::Snack,
-            "reload" => Action::Reload,
-            "weapon_wheel" => Action::WeaponWheel,
-            "slot0" => Action::Slot0,
-            "slot1" => Action::Slot1,
-            "slot2" => Action::Slot2,
-            "slot3" => Action::Slot3,
-            "slot4" => Action::Slot4,
-            "slot5" => Action::Slot5,
-            "slot6" => Action::Slot6,
-            "slot7" => Action::Slot7,
-            "slot8" => Action::Slot8,
-            "handbrake" => Action::Handbrake,
-            "horn" => Action::Horn,
-            "rescue" => Action::Rescue,
-            "garage" => Action::Garage,
-            "radio" => Action::Radio,
-            _ => return None,
-        })
+        PHONE_NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, action)| *action)
+    }
+
+    /// Nom de l'action pour le téléphone, s'il peut l'envoyer (boutons proposés par le jeu).
+    pub fn phone_name(self) -> Option<&'static str> {
+        PHONE_NAMES
+            .iter()
+            .find(|(_, action)| *action == self)
+            .map(|(name, _)| *name)
     }
 }
 
@@ -391,6 +409,23 @@ mod tests {
             "les touches de dev ne passent pas par le téléphone"
         );
         assert_eq!(named("Fire"), None);
+        assert_eq!(named("pick"), Some(Action::Pick));
+        assert_eq!(named("pairing"), None, "le téléphone est déjà appairé");
+    }
+
+    #[test]
+    fn phone_names_go_both_ways_and_are_unique() {
+        for (i, (name, action)) in PHONE_NAMES.iter().enumerate() {
+            assert_eq!(Action::from_name(name), Some(*action));
+            assert_eq!(action.phone_name(), Some(*name));
+            assert!(
+                PHONE_NAMES[i + 1..]
+                    .iter()
+                    .all(|(n, a)| n != name && a != action),
+                "{name} deux fois"
+            );
+        }
+        assert_eq!(Action::DebugFps.phone_name(), None);
     }
 
     #[test]

@@ -18,7 +18,8 @@ use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, EnterVehicleRequest, GameLayer, GameSet,
     MapData, Pause, Player, PlayerMode, PulledOut, Vehicle, VehicleHealth,
 };
-use crate::input::{Action, Axes, LastDevice, feedback::Notice};
+use crate::input::offers::PRIORITY_CRAFT;
+use crate::input::{Action, Axes, LastDevice, Offers, feedback::Notice};
 use crate::interior::InteractSet;
 use crate::map::{BridgePlan, to_mesh};
 use crate::player::rig::Humanoid;
@@ -90,6 +91,7 @@ pub struct BoatPlugin;
 impl Plugin for BoatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Moorings>()
+            .init_resource::<Offers>()
             .add_systems(OnEnter(AppState::Playing), setup)
             .add_systems(
                 Update,
@@ -173,10 +175,11 @@ fn spawn(
     water_y: f32,
 ) -> Entity {
     let h = hull::hull(kind);
-    let (mesh, name) = match kind {
-        BoatKind::Speedboat => (assets.speedboat.clone(), "Vedette"),
-        BoatKind::RiverCruiser => (assets.cruiser.clone(), "Bateau-mouche"),
+    let mesh = match kind {
+        BoatKind::Speedboat => assets.speedboat.clone(),
+        BoatKind::RiverCruiser => assets.cruiser.clone(),
     };
+    let name = boat_name(kind);
     let pos = Vec3::new(at[0], water_y, at[1]);
     let rotation = Quat::from_rotation_y(yaw);
     commands
@@ -233,7 +236,8 @@ fn gap_to_hull(tf: &Transform, h: &Hull, p: Vec2) -> f32 {
         .length()
 }
 
-/// E à pied sur le quai, près d'un bateau : on monte à la barre.
+/// E à pied sur le quai, près d'un bateau : on monte à la barre. Tant qu'un bateau est à portée,
+/// la manette téléphone montre le bouton « Monter · … ».
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn board(
     keys: Res<ButtonInput<Action>>,
@@ -243,11 +247,12 @@ fn board(
     boats: Query<(Entity, &Transform, &Boat, &VehicleHealth), Without<Player>>,
     cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
     device: Res<LastDevice>,
+    mut offers: ResMut<Offers>,
     mut enter: MessageWriter<EnterVehicleRequest>,
     mut crimes: MessageWriter<CrimeCommitted>,
     mut notices: MessageWriter<Notice>,
 ) {
-    if *mode.get() != PlayerMode::OnFoot || hands.busy() || !keys.just_pressed(Action::Interact) {
+    if *mode.get() != PlayerMode::OnFoot || hands.busy() {
         return;
     }
     let me = player.translation.xz();
@@ -264,6 +269,16 @@ fn board(
     else {
         return;
     };
+    if let Ok((_, _, b, _)) = boats.get(vehicle) {
+        offers.offer(
+            Action::Interact,
+            PRIORITY_CRAFT,
+            format!("Monter · {}", boat_name(b.kind)),
+        );
+    }
+    if !keys.just_pressed(Action::Interact) {
+        return;
+    }
     enter.write(EnterVehicleRequest { vehicle });
     crimes.write(CrimeCommitted {
         kind: CrimeKind::CarTheft,
@@ -279,6 +294,14 @@ fn board(
         }
         .to_owned(),
     ));
+}
+
+/// Nom d'un bateau (entité, bouton du téléphone).
+fn boat_name(kind: BoatKind) -> &'static str {
+    match kind {
+        BoatKind::Speedboat => "Vedette",
+        BoatKind::RiverCruiser => "Bateau-mouche",
+    }
 }
 
 /// E à la barre (ou la police qui le sort) : à l'arrêt, on saute sur le quai le plus proche.

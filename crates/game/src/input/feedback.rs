@@ -5,6 +5,8 @@
 //! - Les vibrations (choc, mort, tir, gros dégâts) partent au téléphone (`navigator.vibrate`,
 //!   Android seulement) et à la manette physique (`GamepadRumbleRequest`).
 //! - Les messages « Téléphone connecté / déconnecté » arrivent dans le HUD par `Notice`.
+//! - Le mode dit au téléphone quels boutons montrer (à pied, voiture, bateau, avion, carte,
+//!   comptoir, menu…), et `acts` les boutons d'action du moment (`offers`) : « Entrer · PHARMACIE ».
 
 use std::time::Duration;
 
@@ -13,16 +15,26 @@ use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
 use bevy::prelude::*;
 use serde::Serialize;
 
+use super::offers::{self, Offers, PRIORITY_ALONE, PRIORITY_CAR};
 use super::remote::{Link, Remote};
+use super::{Action, offers::Offer};
+use crate::airfield::{Aircraft, Tank};
+use crate::boat::Boat;
 use crate::combat::GunShot;
 use crate::combat::guns::Equipped;
 use crate::combat::rules::WEAPONS;
 use crate::combat::{LifeCinematic, rules::LifeOutcome};
 use crate::core::{
-    AppState, Damage, DrivenBy, Health, Pause, Player, PlayerAction, PlayerMode, Pose, Traffic,
-    Vehicle, VehicleCrash, VehicleHealth, WantedLevel,
+    AppState, Damage, DrivenBy, Health, Model, Pause, Player, PlayerAction, PlayerMode, Pose,
+    Traffic, Vehicle, VehicleCrash, VehicleHealth, WantedLevel,
 };
+use crate::hud::minimap::{MAP_ASPECT, MapOpen};
+use crate::hud::phone::{Phone, choices};
+use crate::interior::shop::ShopMenu;
+use crate::mission::PhoneInfo;
+use crate::player::Cutscene;
 use crate::session::estate::Gear;
+use crate::vehicle::catalog::SPECS;
 
 /// Délai minimal entre deux états différents, et maximal entre deux états (battement de cœur).
 pub const MIN_INTERVAL_S: f32 = 0.06;
@@ -50,7 +62,7 @@ pub struct Notice(pub String);
 /// L'état envoyé au téléphone. Les champs qui ne servent pas au mode sont omis.
 #[derive(Serialize, Debug, Clone, PartialEq, Default)]
 pub struct PhoneState {
-    /// `title`, `menu`, `foot`, `car` ou `dead`.
+    /// `title`, `menu`, `shop`, `map`, `foot`, `car`, `boat`, `air` ou `dead` (`mode_name`).
     pub mode: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hp: Option<u32>,
@@ -77,6 +89,24 @@ pub struct PhoneState {
     /// À la mort : le mot affiché.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub word: Option<&'static str>,
+    /// En vol : un hélicoptère (monter et avancer ne se commandent pas comme en avion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heli: Option<bool>,
+    /// Aux commandes d'un engin armé (char, appareil militaire) : bouton de tir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guns: Option<bool>,
+    /// Carte : largeur / hauteur de l'image, et l'action qui la ferme (`map`, ou `back` quand elle
+    /// est ouverte depuis le menu pause).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close: Option<&'static str>,
+    /// Boutons proposés par le jeu à cet instant : `[nom d'action, libellé]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub acts: Vec<(&'static str, String)>,
+    /// Téléphone du jeu ouvert : ses choix, `[nom d'action, libellé]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub list: Vec<(&'static str, String)>,
 }
 
 /// Message du jeu au relais : `{"state":{…}}` ou `{"vibrate":[ms,…]}`.
@@ -119,14 +149,47 @@ pub fn hurt_pattern(amount: f32) -> Option<Vec<u32>> {
     (amount > HURT_MIN).then(|| vec![HURT_MS])
 }
 
-/// Mode annoncé au téléphone. La mort passe avant tout, la pause avant la conduite.
-pub fn mode_name(app: AppState, paused: bool, dead: bool, driving: bool) -> &'static str {
-    match (app, paused, dead, driving) {
-        (AppState::Playing, _, true, _) => "dead",
-        (AppState::Playing, true, _, _) => "menu",
-        (AppState::Playing, _, _, true) => "car",
-        (AppState::Playing, ..) => "foot",
-        _ => "title",
+/// Ce que le joueur pilote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ride {
+    Car,
+    Boat,
+    Air,
+}
+
+/// Ce qui décide de la disposition du téléphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Situation {
+    pub playing: bool,
+    pub paused: bool,
+    pub dead: bool,
+    /// Comptoir ou carrosserie ouverts.
+    pub shop: bool,
+    /// Carte entière ouverte (aussi depuis le menu pause).
+    pub map: bool,
+    pub ride: Option<Ride>,
+}
+
+/// Mode annoncé au téléphone. La mort passe avant tout ; la carte avant la pause, pour pouvoir y
+/// poser une destination ; la pause avant le comptoir et la conduite.
+pub fn mode_name(s: Situation) -> &'static str {
+    if !s.playing {
+        "title"
+    } else if s.dead {
+        "dead"
+    } else if s.map {
+        "map"
+    } else if s.paused {
+        "menu"
+    } else if s.shop {
+        "shop"
+    } else {
+        match s.ride {
+            Some(Ride::Car) => "car",
+            Some(Ride::Boat) => "boat",
+            Some(Ride::Air) => "air",
+            None => "foot",
+        }
     }
 }
 
@@ -249,7 +312,7 @@ pub fn link_notices(mut remote: ResMut<Remote>, mut notices: MessageWriter<Notic
     }
 }
 
-/// Une voiture : entité, position, vitesse, conducteur, voiture du trafic ?, santé.
+/// Une voiture : entité, position, vitesse, conducteur, voiture du trafic ?, santé, modèle.
 type CarRow = (
     Entity,
     &'static Transform,
@@ -257,6 +320,7 @@ type CarRow = (
     Option<&'static DrivenBy>,
     Has<Traffic>,
     Option<&'static VehicleHealth>,
+    Option<&'static Model>,
 );
 
 /// Ce qui est lu pour fabriquer l'état envoyé.
@@ -272,6 +336,23 @@ pub struct Snapshot<'w, 's> {
     gear: Res<'w, Gear>,
     player: Query<'w, 's, (Entity, &'static Health, &'static Transform), With<Player>>,
     cars: Query<'w, 's, CarRow, With<Vehicle>>,
+    aircraft: Query<
+        'w,
+        's,
+        (
+            &'static DrivenBy,
+            &'static Aircraft,
+            &'static LinearVelocity,
+        ),
+    >,
+    boats: Query<'w, 's, (&'static DrivenBy, Option<&'static LinearVelocity>), With<Boat>>,
+    tanks: Query<'w, 's, &'static DrivenBy, With<Tank>>,
+    map: Option<Res<'w, MapOpen>>,
+    shop: Option<Res<'w, ShopMenu>>,
+    phone: Option<Res<'w, Phone>>,
+    info: Option<Res<'w, PhoneInfo>>,
+    cutscene: Option<Res<'w, Cutscene>>,
+    offers: Res<'w, Offers>,
 }
 
 impl Snapshot<'_, '_> {
@@ -283,26 +364,74 @@ impl Snapshot<'_, '_> {
         let outcome = self.life.0.outcome();
         let dead = self.action.pose == Pose::Down || outcome.is_some();
         let driving = *self.mode.get() == PlayerMode::Driving;
+        let playing = *self.app.get() == AppState::Playing;
+        let player = self.player.single().ok();
+        let me = player.map(|p| p.0);
+        let mine = |d: &DrivenBy| Some(d.0) == me;
+        let flying = self.aircraft.iter().find(|a| mine(a.0));
+        let sailing = self.boats.iter().find(|b| mine(b.0));
+        let ride = driving.then(|| {
+            if flying.is_some() {
+                Ride::Air
+            } else if sailing.is_some() {
+                Ride::Boat
+            } else {
+                Ride::Car
+            }
+        });
+        let map = self.map.as_ref().is_some_and(|m| m.0);
+        let situation = Situation {
+            playing,
+            paused,
+            dead,
+            shop: self.shop.as_ref().is_some_and(|m| m.open.is_some()),
+            map,
+            ride,
+        };
         let mut s = PhoneState {
-            mode: mode_name(*self.app.get(), paused, dead, driving),
+            mode: mode_name(situation),
             ..default()
         };
-        if *self.app.get() != AppState::Playing {
-            return s;
-        }
-        let Ok((me, health, at)) = self.player.single() else {
+        let Some((_, health, at)) = player.filter(|_| playing) else {
             return s;
         };
         s.hp = Some(health.hp.max(0.0).round() as u32);
         s.hpmax = Some(health.max.round() as u32);
         s.stars = Some(self.wanted.stars);
+        if map {
+            s.aspect = Some(MAP_ASPECT);
+            s.close = Some(if paused { "back" } else { "map" });
+        }
+        let mut offers: Vec<Offer> = self.offers.list().to_vec();
+        if self.cutscene.as_ref().is_some_and(|c| c.playing()) {
+            offers.push(Offer {
+                action: Action::Confirm,
+                priority: PRIORITY_ALONE,
+                label: "Passer".into(),
+            });
+        }
+        if self.phone.as_ref().is_some_and(|p| p.open)
+            && let Some(info) = &self.info
+        {
+            s.list = choices(info)
+                .into_iter()
+                .filter_map(|(slot, text)| Some((slot.phone_name()?, text)))
+                .collect();
+        }
         if dead {
             s.word = Some(outcome.map(LifeOutcome::word).unwrap_or(DEAD_WORD));
+        } else if let (Some(Ride::Air), Some((_, craft, vel))) = (ride, flying) {
+            s.kmh = Some((vel.length() * 3.6).round() as u32);
+            s.heli = Some(craft.hovers());
+            s.guns = Some(craft.armed());
+        } else if let (Some(Ride::Boat), Some((_, vel))) = (ride, sailing) {
+            s.kmh = Some((vel.map_or(0.0, |v| v.length()) * 3.6).round() as u32);
         } else if driving {
-            let own = self.cars.iter().find(|c| c.3.is_some_and(|d| d.0 == me));
+            let own = self.cars.iter().find(|c| c.3.is_some_and(mine));
             let speed = own.map_or(0.0, |c| c.2.length());
             s.kmh = Some((speed * 3.6).round() as u32);
             s.exit = Some(speed < crate::player::EXIT_MAX_SPEED);
+            s.guns = Some(self.tanks.iter().any(mine));
         } else {
             let weapon = self.equipped.0.filter(|&i| self.gear.owns_weapon(i));
             s.weapon = Some(weapon.map_or("Mains nues", |i| WEAPONS[i].name));
@@ -317,9 +446,35 @@ impl Snapshot<'_, '_> {
                 self.cars.iter().map(|c| (c.0, c.1, c.2, c.4, c.5)),
             );
             s.enter = Some(near.is_some());
+            if let Some(car) = near.and_then(|e| self.cars.get(e).ok()) {
+                offers.push(Offer {
+                    action: Action::Interact,
+                    priority: PRIORITY_CAR,
+                    label: car_label(car.6),
+                });
+            }
         }
+        s.acts = merged_buttons(offers);
         s
     }
+}
+
+/// Libellé du bouton pour monter dans une voiture.
+fn car_label(model: Option<&Model>) -> String {
+    model.and_then(|m| SPECS.get(m.spec)).map_or_else(
+        || "Monter".to_owned(),
+        |spec| format!("Monter · {}", spec.full_name()),
+    )
+}
+
+/// Les offres des modules, plus celles du téléphone lui-même (voiture, scène), en boutons : une
+/// par action, la plus prioritaire.
+fn merged_buttons(list: Vec<Offer>) -> Vec<(&'static str, String)> {
+    let mut all = Offers::default();
+    for o in list {
+        all.offer(o.action, o.priority, o.label);
+    }
+    offers::buttons(all.list())
 }
 
 /// Envoie l'état au relais, dans les limites du débit.
@@ -368,6 +523,38 @@ mod tests {
     }
 
     #[test]
+    fn offers_become_buttons_and_lists_go_as_pairs() {
+        let state = PhoneState {
+            mode: "foot",
+            acts: merged_buttons(vec![
+                Offer {
+                    action: Action::Interact,
+                    priority: PRIORITY_CAR,
+                    label: "Monter · Berline".into(),
+                },
+                Offer {
+                    action: Action::Interact,
+                    priority: offers::PRIORITY_PLACE,
+                    label: "Entrer · PHARMACIE".into(),
+                },
+            ]),
+            list: vec![("slot2", "Course de rue".into())],
+            ..default()
+        };
+        let v: serde_json::Value = serde_json::from_str(&encode_state(&state)).expect("json");
+        assert_eq!(
+            v["state"],
+            serde_json::json!({
+                "mode": "foot",
+                "acts": [["interact", "Entrer · PHARMACIE"]],
+                "list": [["slot2", "Course de rue"]]
+            }),
+            "la porte passe avant la voiture"
+        );
+        assert_eq!(car_label(None), "Monter");
+    }
+
+    #[test]
     fn gate_limits_rate_and_beats_heart() {
         let mut g = Gate::default();
         assert!(g.allow(1.0, "a"), "premier envoi");
@@ -391,12 +578,48 @@ mod tests {
 
     #[test]
     fn modes_and_rumble_slots() {
-        use AppState::*;
-        assert_eq!(mode_name(MainMenu, false, false, false), "title");
-        assert_eq!(mode_name(Playing, false, false, true), "car");
-        assert_eq!(mode_name(Playing, true, false, true), "menu");
-        assert_eq!(mode_name(Playing, true, true, true), "dead");
-        assert_eq!(mode_name(Playing, false, false, false), "foot");
+        let play = Situation {
+            playing: true,
+            ..default()
+        };
+        assert_eq!(mode_name(Situation::default()), "title");
+        assert_eq!(mode_name(play), "foot");
+        let ride = |r| Situation {
+            ride: Some(r),
+            ..play
+        };
+        assert_eq!(mode_name(ride(Ride::Car)), "car");
+        assert_eq!(mode_name(ride(Ride::Boat)), "boat");
+        assert_eq!(mode_name(ride(Ride::Air)), "air");
+        let paused = Situation {
+            paused: true,
+            ..ride(Ride::Car)
+        };
+        assert_eq!(mode_name(paused), "menu");
+        assert_eq!(
+            mode_name(Situation {
+                dead: true,
+                ..paused
+            }),
+            "dead"
+        );
+        assert_eq!(
+            mode_name(Situation {
+                map: true,
+                ..paused
+            }),
+            "map",
+            "la carte du menu pause se touche aussi"
+        );
+        assert_eq!(mode_name(Situation { shop: true, ..play }), "shop");
+        assert_eq!(
+            mode_name(Situation {
+                shop: true,
+                ..paused
+            }),
+            "menu",
+            "la pause passe devant le comptoir"
+        );
         // [180, 70, 180] : vibre à 0 s pendant 0,18 s, puis à 0,25 s pendant 0,18 s.
         let s = rumble_slots(&DEATH_PATTERN);
         assert_eq!(s.len(), 2);

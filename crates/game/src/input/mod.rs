@@ -6,6 +6,7 @@
 
 pub mod actions;
 pub mod feedback;
+pub mod offers;
 pub mod remote;
 pub mod rules;
 
@@ -17,6 +18,7 @@ use bevy::prelude::*;
 pub use actions::{Action, Context};
 use actions::{Binding, LETTERS, TABLE};
 use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
+pub use offers::Offers;
 use rules::{key_axis, merge_move};
 
 use crate::core::PlayerMode;
@@ -38,6 +40,9 @@ pub struct Axes {
     pub throttle: f32,
     /// Frein et marche arrière de 0 à 1 (gâchette gauche, ou touche arrière).
     pub brake: f32,
+    /// Carte ouverte : point touché sur la carte du téléphone, de 0 à 1 depuis le coin en haut à
+    /// gauche. `None` sans téléphone ou hors de la carte.
+    pub point: Option<Vec2>,
 }
 
 /// Dernier appareil touché : choisit les icônes d'aide (P75).
@@ -113,17 +118,20 @@ impl Plugin for InputPlugin {
             .init_resource::<LetterKeys>()
             .init_resource::<remote::Remote>()
             .init_resource::<feedback::Haptics>()
+            .init_resource::<Offers>()
             .add_message::<feedback::Notice>()
             .add_systems(Startup, remote::open_socket)
+            .add_systems(First, offers::clear)
             .add_systems(
                 Update,
                 (
-                    feedback::send_state,
                     feedback::vibration_events,
                     feedback::rumble_pads,
                     feedback::link_notices,
                 ),
             )
+            // Après `Update` : les boutons proposés pendant l'image sont tous connus.
+            .add_systems(PostUpdate, feedback::send_state)
             .add_systems(
                 PreUpdate,
                 (remote::poll, track_letters, read_devices)
@@ -257,6 +265,7 @@ fn read_devices(
     axes.look_mouse = motion.delta;
     axes.scroll = wheel.delta.y + phone_scroll;
     axes.look_pad = rules::look_from_stick(right_stick, time.delta_secs()) + phone_look;
+    axes.point = phone.point;
     axes.steer = if phone.steer != 0.0 {
         phone.steer
     } else if stick.x == 0.0 {
@@ -320,7 +329,7 @@ mod tests {
             .init_resource::<remote::Remote>()
             .add_systems(PreUpdate, (track_letters, read_devices).chain());
         let (_, state) = remote::decode(
-            br#"{"seq":1,"mx":0.25,"my":1,"steer":-0.5,"throttle":0.8,"lx":12,"scroll":1,"btn":["fire"]}"#,
+            br#"{"seq":1,"mx":0.25,"my":1,"steer":-0.5,"throttle":0.8,"lx":12,"scroll":1,"btn":["fire"],"pt":[0.25,0.75]}"#,
         )
         .expect("paquet valide");
         app.world_mut()
@@ -334,6 +343,7 @@ mod tests {
             (-0.5, 0.8, 12.0)
         );
         assert_eq!(axes.scroll, 1.0);
+        assert_eq!(axes.point, Some(Vec2::new(0.25, 0.75)), "point de la carte");
         assert!(
             app.world()
                 .resource::<ButtonInput<Action>>()
@@ -351,6 +361,7 @@ mod tests {
         app.world_mut().resource_mut::<remote::Remote>().expire(1.0);
         app.update();
         assert_eq!(app.world().resource::<Axes>().movement, Vec2::ZERO);
+        assert_eq!(app.world().resource::<Axes>().point, None);
         assert!(
             app.world()
                 .resource::<ButtonInput<Action>>()

@@ -1,14 +1,19 @@
 // Page manette de MiniVilleAuto (P53). Pas de build, pas de dépendance.
 //
 // Elle envoie au relais (POST /s?c=CODE) un paquet numéroté :
-//   { cid, seq, mx, my, lx, ly, scroll, steer, throttle, brake, btn: [noms d'actions] }
+//   { cid, seq, mx, my, lx, ly, scroll, steer, throttle, brake, btn: [noms d'actions], pt? }
 // tout de suite à chaque appui ou relâchement, et toutes les 33 ms sinon. Le relais borne les
 // valeurs et ne garde que les noms de sa liste blanche (tools/phone_pad.py).
+//
+// Le jeu répond par son état : le mode choisit les boutons affichés (à pied, voiture, bateau, vol,
+// carte, comptoir, menus), `acts` les boutons du moment (« Entrer · PHARMACIE »), `list` les choix
+// du téléphone du jeu. Tout se fait ainsi depuis le téléphone, sans toucher le clavier du PC.
 //
 // Logique de disposition, de zones tactiles et de réglages inspirée de phone/phone.js du dépôt
 // pattssun/GTA-Times-Square (commit 46247fd, licence MIT, © 2026 Patrick Sun ; notice dans
 // assets/CREDITS.md). Le design, les textes et les icônes sont les nôtres.
 import { makeTilt, gravityFromEuler } from './tilt.js';
+import { MODES, labels, okLabels, airStick, fitMap, mapPoint, pairsKey, buttonsToSend } from './pad.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = $('#ui');
@@ -57,7 +62,16 @@ function layout() {
   r.setProperty('--W', W + 'px'); r.setProperty('--H', H + 'px'); r.setProperty('--u', u + 'px');
   r.setProperty('--sl', sl + 'px'); r.setProperty('--sr', sr + 'px'); r.setProperty('--st', stp + 'px'); r.setProperty('--sb', sb + 'px');
   r.transform = angle === 90 ? `translate(${vw}px, 0) rotate(90deg)` : angle === -90 ? `translate(0, ${vh}px) rotate(-90deg)` : '';
+  Object.assign(L, { sl, sr, stp, sb });
+  sizeMap();
   releaseAll();
+}
+// Cadre de la carte : la place à gauche des deux boutons, aux proportions de la carte du PC.
+let mapAspect = 16 / 9;
+function sizeMap() {
+  const { u } = L, w = L.W - (L.sl || 0) - (L.sr || 0) - u * 38, h = L.H - (L.stp || 0) - (L.sb || 0) - u * 16;
+  const fit = fitMap(w, h, mapAspect);
+  ui.style.setProperty('--mapw', fit.w + 'px'); ui.style.setProperty('--maph', fit.h + 'px');
 }
 // Un point de la page -> un point de la surface ; et pareil pour un déplacement.
 const toUI = (x, y) => (L.angle === 90 ? [y, L.vw - x] : L.angle === -90 ? [L.vh - y, x] : [x, y]);
@@ -68,23 +82,36 @@ addEventListener('orientationchange', () => setTimeout(layout, 60));
 setInterval(layout, 500);
 
 // ---- Mode : celui du jeu ; toucher la pastille le change à la main, en secours ---------------
-const MODES = [['foot', 'À pied'], ['car', 'Voiture'], ['menu', 'Menu'], ['title', 'Titre'], ['dead', 'Mort']];
-let mode = 'foot';
+let mode = 'foot', heli = false;
+const DRIVING = ['car', 'boat', 'air'];
+function relabel() {
+  const t = labels(mode, heli), ok = okLabels(mode);
+  $('#b-gas').innerHTML = t.gas; $('#b-brake').innerHTML = t.brake;
+  $('#b-up').textContent = t.up; $('#b-down').textContent = t.down;
+  $('#b-ok').textContent = ok.ok; $('#b-back').textContent = ok.back;
+}
 function setMode(m) {
+  if (!MODES.some((x) => x[0] === m)) return;
   mode = m; ui.dataset.mode = m;
   $('#mode').textContent = MODES.find((x) => x[0] === m)[1];
   const dead = m === 'dead';
   $('#banner-t').textContent = dead ? 'MORT' : 'MiniVilleAuto';
   $('#banner-p').textContent = dead ? 'Valide pour réapparaître' : 'Prêt à jouer';
+  if (m !== 'map') { P.pt = null; $('#mappad').classList.remove('dot', 'live'); }
+  openMore(false);
+  relabel();
   releaseAll();
-  if (m === 'car') drawWheel();
+  if (DRIVING.includes(m)) drawWheel();
 }
 let manual = false, gameMode = null;  // le choix à la main tient jusqu'à ce que le jeu change de mode
 $('#mode').addEventListener('click', () => { manual = true; setMode(MODES[(MODES.findIndex((x) => x[0] === mode) + 1) % MODES.length][0]); });
 
 // ---- Ce qui est tenu ---------------------------------------------------------------------------
 const held = new Set();
-const P = { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, touchSteer: null };
+// Touches brèves (boutons proposés, autres actions, carte) : envoyées une fois, puis oubliées. Le
+// jeu compte un appui même s'il ne dure qu'un paquet.
+const once = new Set();
+const P = { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, up: 0, down: 0, touchSteer: null, pt: null };
 let weaponWheelTimer = 0, weaponWheelHeld = false, weaponPending = false;
 let started = false;
 const buzz = (p) => { if (S.buzz && started && navigator.vibrate) { try { navigator.vibrate(p); } catch { /* refusé */ } } };
@@ -92,7 +119,7 @@ const buzz = (p) => { if (S.buzz && started && navigator.vibrate) { try { naviga
 function releaseAll() {
   clearTimeout(weaponWheelTimer); weaponWheelTimer = 0; weaponWheelHeld = false; weaponPending = false;
   ui.classList.remove('wheel-open');
-  held.clear(); Object.assign(P, { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, touchSteer: null });
+  held.clear(); Object.assign(P, { mx: 0, my: 0, lx: 0, ly: 0, scroll: 0, throttle: 0, brake: 0, up: 0, down: 0, touchSteer: null });
   document.querySelectorAll('.btn.on').forEach((b) => b.classList.remove('on'));
   $('#stick').classList.remove('live', 'sprint');
   stickPtr = null; lookPtrs.clear();
@@ -105,15 +132,20 @@ const CID = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toStr
 let seq = 0, inflight = 0, stopped = false, ping = 0;
 const statusEl = $('#status');
 const r3 = (v) => Math.round(v * 1000) / 1000;
-const steerNow = () => (mode !== 'car' ? 0 : P.touchSteer !== null ? P.touchSteer : S.by === 'tilt' ? tilt.read(performance.now()) : 0);
+const steerNow = () => (!DRIVING.includes(mode) ? 0 : P.touchSteer !== null ? P.touchSteer : S.by === 'tilt' ? tilt.read(performance.now()) : 0);
+// Une touche brève : partie avec le prochain paquet, tout de suite.
+function tap(name) { once.add(name); buzz(12); send(); }
 
 async function send() {
   if (stopped || inflight >= 3 || !started) return;
-  const body = JSON.stringify({
-    cid: CID, seq: ++seq, mx: r3(P.mx), my: r3(P.my), lx: Math.round(P.lx), ly: Math.round(P.ly), scroll: P.scroll,
-    steer: r3(steerNow()), throttle: P.throttle, brake: P.brake, btn: [...held],
-  });
-  P.lx = P.ly = 0; P.scroll = 0; inflight++;
+  const my = mode === 'air' ? airStick(heli, P.up, P.down) : P.my;
+  const packet = {
+    cid: CID, seq: ++seq, mx: r3(P.mx), my: r3(my), lx: Math.round(P.lx), ly: Math.round(P.ly), scroll: P.scroll,
+    steer: r3(steerNow()), throttle: P.throttle, brake: P.brake, btn: buttonsToSend(held, once),
+  };
+  if (mode === 'map' && P.pt) packet.pt = P.pt;
+  const body = JSON.stringify(packet);
+  once.clear(); P.lx = P.ly = 0; P.scroll = 0; inflight++;
   // Sans délai, trois requêtes perdues (Wi-Fi coupé) bloqueraient la manette pour de bon.
   const t0 = performance.now();
   try {
@@ -139,13 +171,18 @@ function applyFeedback(fb) {
   if (!fb) return;
   const s = fb.game ? fb.state : null;
   if (!s) { // jeu absent : jauges vides, mode laissé tel quel
-    for (const id of ['#life-v', '#stars-v', '#speed-v']) setGauge(id); gameMode = null; return;
+    for (const id of ['#life-v', '#stars-v', '#speed-v']) setGauge(id); gameMode = null; showActs([]); showList([]); return;
   }
   if (s.mode !== gameMode) { gameMode = s.mode; manual = false; }
+  if (s.heli !== undefined && !!s.heli !== heli) { heli = !!s.heli; relabel(); }
   if (!manual && s.mode !== mode) setMode(s.mode);
   setGauge('#life-v', s.hp); setGauge('#stars-v', s.stars); setGauge('#speed-v', s.kmh);
   if (s.mode === 'dead' && s.word) $('#banner-t').textContent = s.word;
-  flag($('#b-enter'), s.enter); flag($('#b-exit'), s.exit);
+  ui.classList.toggle('guns', s.guns === true);
+  if (s.aspect && s.aspect !== mapAspect) { mapAspect = s.aspect; sizeMap(); }
+  mapClose = s.close === 'back' ? 'back' : 'map';
+  showActs(s.acts || []); showList(s.list || []);
+  flag($('#b-enter'), (s.acts || []).some((a) => a[0] === 'interact') || s.enter === true || undefined); flag($('#b-exit'), s.exit);
   const ammo = s.weapon === 'Mains nues' ? 'mains nues' : s.ammo === undefined ? 'corps à corps' : s.ammo + ' + ' + (s.reserve || 0) + ' balles';
   $('#b-weapon').innerHTML = s.weapon ? s.weapon + '<br><small>' + ammo + '</small>' : 'Arme<br><small>suivante</small>';
   for (const pattern of fb.vibrate || []) buzz(pattern);
@@ -160,7 +197,7 @@ function lookBy(dux, duy, dtMs) {
   P.lx += dux * gain; P.ly += duy * gain * 0.8;
   learn('look');
 }
-for (const b of document.querySelectorAll('.btn[data-b], .btn[data-axis], .btn[data-scroll], #b-weapon, #open-settings, #bar [data-b]')) {
+for (const b of document.querySelectorAll('.btn[data-b]:not([data-once]), .btn[data-axis], .btn[data-scroll], #b-weapon, #open-settings, #bar [data-b]')) {
   const name = b.dataset.b, axis = b.dataset.axis;
   let last = null;
   const set = (on) => {
@@ -205,6 +242,69 @@ for (const b of document.querySelectorAll('.btn[data-b], .btn[data-axis], .btn[d
     });
   }
 }
+
+// ---- Boutons proposés par le jeu, choix du téléphone du jeu, autres actions -------------------
+// Un appui suffit : le jeu attend un appui (porte, comptoir, montée…), pas une touche tenue. Ainsi
+// un bouton qui disparaît sous le doigt ne laisse jamais une touche enfoncée.
+const actsEl = $('#acts');
+let actsKey = '[]';
+function showActs(acts) {
+  const key = pairsKey(acts);
+  if (key === actsKey) return;
+  const wasEmpty = actsKey === '[]';
+  actsKey = key; actsEl.replaceChildren();
+  for (const [name, text] of acts) {
+    const b = document.createElement('button');
+    b.className = 'btn act'; b.innerHTML = '<svg><use href="#i-door"/></svg>';
+    const span = document.createElement('span'); span.textContent = text; b.append(span);
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); b.classList.add('on'); setTimeout(() => b.classList.remove('on'), 150); tap(name);
+    });
+    actsEl.append(b);
+  }
+  if (wasEmpty && acts.length) buzz(15); // un bouton vient d'apparaître : on le sent sans regarder
+}
+let listKey = '[]';
+function showList(list) {
+  const key = pairsKey(list);
+  if (key === listKey) return;
+  listKey = key;
+  const rows = $('#list-rows'); rows.replaceChildren();
+  for (const [name, text] of list) {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    const n = document.createElement('b'); n.textContent = name.replace('slot', ''); b.append(n, text);
+    b.addEventListener('click', () => tap(name));
+    rows.append(b);
+  }
+  ui.classList.toggle('listing', list.length > 0);
+}
+$('#b-list-close').addEventListener('click', () => tap('phone'));
+const more = $('#more');
+function openMore(on) { more.hidden = !on; }
+$('#open-more').addEventListener('click', () => { releaseAll(); openMore(more.hidden); });
+$('#close-more').addEventListener('click', () => openMore(false));
+for (const b of document.querySelectorAll('#more [data-once]')) {
+  b.addEventListener('click', () => { tap(b.dataset.b); openMore(false); });
+}
+
+// ---- Carte : le doigt promène une croix sur la carte du PC, le lever pose la destination -------
+const pad = $('#mappad');
+let mapPtr = null, mapClose = 'map';
+function padPoint(e) {
+  const [x, y] = toUI(e.clientX, e.clientY);
+  const pt = mapPoint(x, y, pad.offsetLeft, pad.offsetTop, pad.offsetWidth, pad.offsetHeight);
+  P.pt = pt;
+  $('#mapdot').style.left = pt[0] * 100 + '%'; $('#mapdot').style.top = pt[1] * 100 + '%';
+  pad.classList.add('dot', 'live');
+  send();
+}
+pad.addEventListener('pointerdown', (e) => { if (mapPtr !== null) return; mapPtr = e.pointerId; pad.setPointerCapture(e.pointerId); padPoint(e); });
+pad.addEventListener('pointermove', (e) => { if (e.pointerId === mapPtr) padPoint(e); });
+pad.addEventListener('pointerup', (e) => { if (e.pointerId !== mapPtr) return; mapPtr = null; padPoint(e); tap('pick'); });
+pad.addEventListener('pointercancel', (e) => { if (e.pointerId === mapPtr) mapPtr = null; });
+$('#b-clear').addEventListener('pointerdown', (e) => { e.preventDefault(); tap('clear'); });
+$('#b-mapclose').addEventListener('pointerdown', (e) => { e.preventDefault(); tap(mapClose); });
 
 // ---- Joystick flottant (à pied) ----------------------------------------------------------------
 const stickEl = $('#stick'), ring = $('#ring'), knob = $('#knob');
@@ -264,7 +364,7 @@ function drawWheel() {
   wctx.fillStyle = '#f2a93b'; wctx.beginPath(); wctx.arc(0, -r, 7, 0, Math.PI * 2); wctx.fill(); wctx.restore();
   if (!live && S.by === 'tilt' && P.touchSteer === null) { wctx.fillStyle = '#9b8c75'; wctx.font = '600 16px system-ui'; wctx.textAlign = 'center'; wctx.fillText('Incline le téléphone, ou glisse ici', cx, h - 6); }
 }
-(function frame() { if (mode === 'car') drawWheel(); requestAnimationFrame(frame); })();
+(function frame() { if (DRIVING.includes(mode)) drawWheel(); requestAnimationFrame(frame); })();
 const steerFrom = (e) => { const [x] = toUI(e.clientX, e.clientY); return clamp((x - (wheel.offsetLeft + wheel.offsetWidth / 2)) / (wheel.offsetWidth * 0.4), -1, 1); };
 wheel.addEventListener('pointerdown', (e) => { wheel.setPointerCapture(e.pointerId); P.touchSteer = S.flip ? -steerFrom(e) : steerFrom(e); send(); });
 wheel.addEventListener('pointermove', (e) => { if (P.touchSteer !== null) { P.touchSteer = S.flip ? -steerFrom(e) : steerFrom(e); send(); } });
@@ -280,7 +380,7 @@ function syncSheet() {
   document.querySelector(`input[name=by][value="${S.by}"]`).checked = true;
   $('#s-flip').checked = S.flip; $('#s-buzz').checked = S.buzz; $('#s-turned').checked = S.turned;
 }
-function openSheet(on) { sheet.hidden = !on; releaseAll(); if (on) syncSheet(); }
+function openSheet(on) { sheet.hidden = !on; openMore(false); releaseAll(); if (on) syncSheet(); }
 $('#open-settings').addEventListener('click', () => openSheet(sheet.hidden));
 $('#close-settings').addEventListener('click', () => openSheet(false));
 const save = (k, v) => { S[k] = v; store.set(k, typeof v === 'boolean' ? +v : v); tilt.flip = S.flip; tilt.level = S.steer; };

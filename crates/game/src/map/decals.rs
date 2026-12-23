@@ -226,8 +226,8 @@ impl Img {
         if out <= 0.0 {
             return;
         }
-        for k in 0..3 {
-            let mixed = (c[k] as f32 * a + self.px[i + k] as f32 * old * (1.0 - a)) / out;
+        for (k, &ck) in c.iter().enumerate() {
+            let mixed = (ck as f32 * a + self.px[i + k] as f32 * old * (1.0 - a)) / out;
             self.px[i + k] = mixed.round() as u8;
         }
         self.px[i + 3] = (out * 255.0).round() as u8;

@@ -24,7 +24,8 @@ use crate::core::{
     AppState, DrivenBy, GameSet, MapData, Money, Player, PlayerAction, PlayerMode, TimeOfDay,
     Vehicle, WantedLevel,
 };
-use crate::input::Action;
+use crate::input::offers::{PRIORITY_PLACE, from_prompt};
+use crate::input::{Action, Offers};
 use crate::map::shops::{self, Icon, SIGNS, SignType};
 use crate::map::{MeshData, atlas_image, shopfront, to_mesh};
 use crate::player::OrbitCamera;
@@ -217,6 +218,7 @@ impl Plugin for InteriorPlugin {
             .init_resource::<ShopMenu>()
             .init_resource::<PropertyMarks>()
             .init_resource::<RoomSkins>()
+            .init_resource::<Offers>()
             .add_message::<ForceExit>()
             .add_message::<VisitRequest>()
             .add_systems(OnEnter(AppState::Playing), (build_doors, spawn_ui))
@@ -235,6 +237,7 @@ impl Plugin for InteriorPlugin {
                     garage::garage_keys,
                     shop::bodyshop_open,
                     shop::bodyshop_apply,
+                    offer_prompt,
                 )
                     .chain()
                     .in_set(InteractSet)
@@ -770,6 +773,17 @@ fn interact(
     }
 }
 
+/// L'invite à l'écran devient un bouton de la manette téléphone : « E : entrer · PHARMACIE » donne
+/// le bouton Agir « Entrer · PHARMACIE », « G : ranger · … » le bouton Garage.
+fn offer_prompt(prompt: Res<Prompt>, mut offers: ResMut<Offers>) {
+    let Some(text) = &prompt.0 else { return };
+    for (key, action) in [("E", Action::Interact), ("G", Action::Garage)] {
+        if let Some(label) = from_prompt(text, key) {
+            offers.offer(action, PRIORITY_PLACE, label);
+        }
+    }
+}
+
 /// Garde `PropertyMarks` à jour : une icône par planque, verte si elle est achetée.
 fn refresh_marks(doors: Res<Doors>, estate: Res<Estate>, mut marks: ResMut<PropertyMarks>) {
     if !doors.is_changed() && !estate.is_changed() {
@@ -1062,7 +1076,12 @@ mod tests {
             .insert_resource(Money(0))
             .add_message::<SaveNow>()
             .insert_resource(Doors(vec![site]))
-            .add_systems(Update, (interact, run_transition, show_prompt).chain());
+            .init_resource::<Offers>()
+            .add_systems(First, crate::input::offers::clear)
+            .add_systems(
+                Update,
+                (interact, offer_prompt, run_transition, show_prompt).chain(),
+            );
         let player = app
             .world_mut()
             .spawn((
@@ -1095,6 +1114,13 @@ mod tests {
         assert_eq!(
             app.world().resource::<Prompt>().0.as_deref(),
             Some("E : entrer · PHARMACIE")
+        );
+        let phone =
+            |app: &App| crate::input::offers::buttons(app.world().resource::<Offers>().list());
+        assert_eq!(
+            phone(&app),
+            vec![("interact", "Entrer · PHARMACIE".to_owned())],
+            "le téléphone montre le bouton de la porte"
         );
         press(&mut app);
         for _ in 0..8 {
@@ -1132,6 +1158,10 @@ mod tests {
         assert_eq!(
             app.world().resource::<Prompt>().0.as_deref(),
             Some("E : sortir · PHARMACIE")
+        );
+        assert_eq!(
+            phone(&app),
+            vec![("interact", "Sortir · PHARMACIE".to_owned())]
         );
         press(&mut app);
         for _ in 0..8 {
