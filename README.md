@@ -14,7 +14,7 @@ Jeu solo en monde ouvert, inspiré des jeux de conduite en ville et simplifié, 
 - **Braquer** une boutique ou la banque, arme en main : plus on reste, plus le butin grossit… et plus la police s'énerve.
 - **Échapper à la police**, de 1 à 5 étoiles : voitures, agents à pied, barrages, hélicoptère, unités d'élite. Elle perd ta trace si tu restes caché assez longtemps.
 - **Faire six missions** qui racontent une histoire à Paris (donneurs repérés par un « ! » jaune et un point jaune sur la minimap).
-- **Aéroport et base militaire** au bout des Champs-Élysées : avions et hélicoptères à piloter, soldats qui tirent à vue, char à voler.
+- **Aéroport et base militaire** au bout des Champs-Élysées : avions et hélicoptères à piloter, soldats qui tirent à vue, char à voler. L'aérogare se visite à pied, de l'entrée aux portes d'embarquement.
 - **Activités à l'infini** : course de rue chronométrée (médailles et record), livraisons, taxi. Tout se lance depuis le **téléphone** (touche **P**).
 - L'argent et la partie sont sauvegardés automatiquement.
 

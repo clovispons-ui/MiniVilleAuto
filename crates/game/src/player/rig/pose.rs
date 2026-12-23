@@ -95,6 +95,8 @@ pub enum Act {
     },
     /// Au volant.
     Drive,
+    /// Assis sur un siège, mains sur les cuisses.
+    Sit,
     /// Parle avec les mains.
     Talk,
     /// Mains en l'air.
@@ -803,6 +805,46 @@ fn drive(sk: &Skeleton, i: &PoseInput) -> Pose {
     pose
 }
 
+/// Bassin d'une personne assise : `SEAT_TOP` est le dessus du siège, un peu derrière les pieds.
+pub const SEAT_TOP: f32 = 0.43;
+const SIT_BACK: f32 = 0.10;
+
+fn sit(sk: &Skeleton, i: &PoseInput) -> Pose {
+    let k = sk.build.stature / 1.8;
+    let mut pose = Pose::rest(sk);
+    pose.pelvis = Vec3::new(0.0, SEAT_TOP + 0.11 * k, -SIT_BACK);
+    // Chacun se tient à sa façon : plus ou moins affalé, tête penchée ou tournée.
+    let slump = -0.05 - 0.13 * i.seed;
+    let breath = 0.012 * (i.time * 1.5 + i.seed * 9.0).sin();
+    pose.rot[j::PELVIS] = pitch(slump * 1.4);
+    let chest = pitch(slump * 0.4 + breath);
+    pose.rot[j::CHEST] = chest;
+    pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(chest, 0.5);
+    let look = 0.45 * (i.time * 0.23 + i.seed * 20.0).sin().powi(3);
+    let head = yaw(look) * pitch(0.10 + 0.25 * (i.seed * 7.0).fract());
+    pose.rot[j::HEAD] = head;
+    pose.rot[j::NECK] = chest.slerp(head, 0.5);
+    for (joints, side) in [(LEG_L, 1.0_f32), (LEG_R, -1.0)] {
+        let hip = pose.pelvis + pose.rot[j::PELVIS] * sk.rest[joints[0]];
+        let ahead = 0.36 + 0.07 * (i.seed * 11.0 + side).sin();
+        let foot = Foot {
+            ankle: Vec3::new(side * 0.12 * k, sk.ankle_height(), ahead * k),
+            pitch: 0.0,
+            toe: 0.0,
+            stance: true,
+        };
+        let pole = Vec3::Y + Vec3::Z * 0.8;
+        solve_leg(&mut pose, sk, joints, hip, foot, side * 0.12, pole);
+    }
+    for (joints, side) in [(ARM_L, 1.0_f32), (ARM_R, -1.0)] {
+        let hand = pose.pelvis + Vec3::new(side * 0.10, 0.13, 0.27) * k;
+        let pole = Vec3::new(side * 0.9, -0.6, -0.5);
+        reach_arm(&mut pose, sk, joints, hand, pole);
+        pose.rot[joints[2]] = hand_facing(Vec3::new(-side * 0.25, -0.15, 1.0));
+    }
+    pose
+}
+
 fn talk(base: Pose, sk: &Skeleton, i: &PoseInput) -> Pose {
     let mut pose = base;
     let k = sk.build.stature / 1.8;
@@ -921,6 +963,7 @@ fn grab(base: Pose, sk: &Skeleton) -> Pose {
 pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
     match i.act {
         Act::Drive => return drive(sk, i),
+        Act::Sit => return sit(sk, i),
         Act::Down { face_down } => {
             let standing = locomotion(
                 sk,
@@ -935,7 +978,7 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
     }
     let base = locomotion(sk, i);
     match i.act {
-        Act::Free | Act::Drive | Act::Down { .. } => base,
+        Act::Free | Act::Drive | Act::Sit | Act::Down { .. } => base,
         Act::Aim { long } => aim(base, sk, i, long),
         Act::Carry => carry(base, sk),
         Act::PunchRight => punch(base, sk, i, true),
@@ -1125,6 +1168,30 @@ mod tests {
         assert!((crown - DRIVE_HEAD_TOP).abs() < 0.03, "sommet à {crown}");
         let eye = p[j::HEAD] + Vec3::new(0.0, 0.10, 0.09);
         assert!(eye.distance(DRIVE_EYE) < 0.08, "yeux vers {eye}");
+    }
+
+    /// Assis : pieds au sol, bassin sur le siège, buste au-dessus, mains sur les cuisses.
+    #[test]
+    fn a_seated_person_rests_on_the_seat() {
+        let sk = sk();
+        for k in 0..8 {
+            let input = PoseInput {
+                act: Act::Sit,
+                seed: k as f32 / 8.0,
+                time: k as f32,
+                ..Default::default()
+            };
+            let p = evaluate(&sk, &input).positions(&sk);
+            assert!((p[j::PELVIS].y - SEAT_TOP).abs() < 0.2, "{}", p[j::PELVIS]);
+            assert!(
+                p[j::FOOT_L].y < sk.ankle_height() + 0.03,
+                "{}",
+                p[j::FOOT_L]
+            );
+            assert!(p[j::SHIN_L].z > p[j::PELVIS].z + 0.3, "genou devant");
+            assert!(p[j::HEAD].y > p[j::PELVIS].y + 0.5);
+            assert!(p[j::HAND_R].y < p[j::CHEST].y && p[j::HAND_R].y > SEAT_TOP);
+        }
     }
 
     #[test]

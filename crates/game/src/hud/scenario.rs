@@ -20,6 +20,7 @@
 //! | `fly:40+N` | pareil (hélicoptère), puis il se pose et le joueur descend |
 //! | `tank` | au volant d'un char, qui avance et tire |
 //! | `base` | à pied, le joueur entre dans la base et attend |
+//! | `terminal:N` | l'aérogare : vues fixes ; `terminal:20`, le joueur le traverse à pied ; `terminal:21`, avec un coup de feu |
 //! | `map` | la carte entière, ouverte |
 
 use avian3d::prelude::{LinearVelocity, Position};
@@ -172,7 +173,13 @@ fn play(
             });
         }
     }
-    if script.name == "scare" && script.t > 6.0 && script.t - dt <= 6.0 {
+    // `terminal:21` : la même traversée, avec un coup de feu une fois dans le hall.
+    let bang = match (script.name.as_str(), script.stars) {
+        ("scare", _) => 6.0,
+        ("terminal", 21) => 11.0,
+        _ => f32::INFINITY,
+    };
+    if script.t > bang && script.t - dt <= bang {
         shots.write(GunShot {
             pos: player.0.translation,
         });
@@ -201,8 +208,29 @@ fn play(
     }
 }
 
+/// Vues de `terminal`, dans le plan du terrain.
+const HALL_VIEWS: [([f32; 3], [f32; 3]); 12] = [
+    ([884.0, 1.8, 478.0], [884.0, 3.2, 456.0]),
+    ([878.0, 2.6, 474.0], [842.0, 1.2, 462.0]),
+    ([792.0, 2.4, 479.0], [778.0, 0.8, 462.0]),
+    ([886.2, 1.75, 466.0], [886.2, 1.5, 450.0]),
+    ([900.0, 1.8, 448.5], [840.0, 1.8, 450.0]),
+    ([915.0, 2.0, 448.0], [940.0, 1.4, 456.0]),
+    ([874.0, 2.0, 446.0], [858.0, 1.0, 434.0]),
+    ([880.0, 1.7, 443.0], [878.0, 2.4, 420.0]),
+    ([985.0, 2.4, 478.0], [998.0, 1.4, 460.0]),
+    ([1044.0, 2.2, 447.0], [1015.0, 1.4, 452.0]),
+    ([858.6, 1.0, 444.6], [856.0, 0.6, 442.0]),
+    ([884.0, 2.0, 500.0], [890.0, 5.0, 470.0]),
+];
+
+/// Vue affichée : elle change toutes les deux captures.
+fn view_of(script: &Script, count: usize) -> usize {
+    (script.stars as usize + (script.t / (SHOT_EVERY * 2.0)) as usize) % count
+}
+
 /// Scénarios joués par `airfield`.
-const AIRFIELD: [&str; 5] = ["airfield", "fly", "tank", "base", "map"];
+const AIRFIELD: [&str; 6] = ["airfield", "fly", "tank", "base", "map", "terminal"];
 /// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
 const VIEWS: [([f32; 3], [f32; 3]); 16] = [
     ([1390.0, 170.0, 900.0], [700.0, 0.0, 350.0]),
@@ -236,6 +264,7 @@ fn airfield(
     mut planes: Query<(Entity, &mut Position, &mut Aircraft), Without<Player>>,
     tanks: Query<(Entity, &Transform), (With<Tank>, Without<Player>)>,
     mut grab: Single<&mut bevy::window::CursorOptions>,
+    mut leg: Local<usize>,
 ) {
     let (Some(p), true) = (
         crate::airfield::profile(),
@@ -245,6 +274,7 @@ fn airfield(
     };
     let t = script.t - SETUP;
     let now = |at: f32| t >= at && t - time.delta_secs() < at;
+    let here = player.1.translation.xz();
     let mut put = |uv: [f32; 2]| {
         let [x, z] = p.at(uv);
         player.0.0.x = x;
@@ -255,6 +285,38 @@ fn airfield(
     let n = script.stars as usize;
     match script.name.as_str() {
         "airfield" => put([600.0, 660.0]),
+        "terminal" if n < 20 => {
+            // Le joueur suit la caméra, un peu sur le côté : les gens apparaissent autour de lui.
+            let (eye, _) = HALL_VIEWS[view_of(&script, HALL_VIEWS.len())];
+            put([eye[0] + 1.5, eye[2]]);
+        }
+        "terminal" => {
+            // De l'esplanade au tarmac, par la porte principale, le contrôle et la porte 2.
+            const ROUTE: [[f32; 2]; 6] = [
+                [884.0, 486.0],
+                [884.0, 474.0],
+                [886.2, 466.0],
+                [886.2, 448.0],
+                [878.0, 443.0],
+                [878.0, 424.0],
+            ];
+            if now(0.0) {
+                put([884.0, 494.0]);
+                *leg = 0;
+            }
+            if t > 1.0
+                && let Some(to) = ROUTE.get(*leg)
+            {
+                let to = Vec2::from(p.at(*to)) - here;
+                cam.yaw = (-to.x).atan2(-to.y);
+                axes.movement = Vec2::Y;
+                keys.press(Action::Sprint);
+                if to.length() < 0.8 {
+                    *leg += 1;
+                    info!("SCENARIO étape {} à {t:.1} s", *leg);
+                }
+            }
+        }
         "map" => {
             if now(0.5) {
                 keys.press(Action::Map);
@@ -336,11 +398,15 @@ fn airfield(
 
 /// Pose la caméra des vues fixes, après la caméra du jeu.
 fn hold_view(script: Res<Script>, mut cam: Single<&mut Transform, With<Camera3d>>) {
-    let Some(p) = crate::airfield::profile().filter(|_| script.name == "airfield") else {
+    let views: &[([f32; 3], [f32; 3])] = match script.name.as_str() {
+        "airfield" => &VIEWS,
+        "terminal" if script.stars < 20 => &HALL_VIEWS,
+        _ => return,
+    };
+    let Some(p) = crate::airfield::profile() else {
         return;
     };
-    let i = script.stars as usize + (script.t / (SHOT_EVERY * 2.0)) as usize;
-    let (eye, to) = VIEWS[i % VIEWS.len()];
+    let (eye, to) = views[view_of(&script, views.len())];
     let world = |q: [f32; 3]| {
         let [x, z] = p.at([q[0], q[2]]);
         Vec3::new(x, q[1], z)

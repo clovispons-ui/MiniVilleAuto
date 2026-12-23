@@ -57,11 +57,24 @@ impl WalkMap {
         }
     }
 
-    /// Tronçon tiré au hasard (`roll` dans [0, 1[), au prorata de sa longueur.
-    pub fn pick(&self, roll: f32) -> Option<usize> {
-        let total = *self.cum.last()?;
-        let i = self.cum.partition_point(|&c| c < roll * total);
-        Some(i.min(self.segs.len() - 1))
+    /// Tronçon tiré au hasard (`roll` dans [0, 1[) parmi ceux qui passent à moins de `reach` de
+    /// `at`, au prorata de leur longueur.
+    pub fn pick_near(&self, at: Vec2, reach: f32, roll: f32) -> Option<usize> {
+        let near: Vec<(usize, f32)> = (0..self.segs.len())
+            .filter(|&i| {
+                let mut parts = self.segs[i].windows(2);
+                parts.any(|w| closest(w[0], w[1], at).distance(at) < reach)
+            })
+            .map(|i| (i, self.cum[i] - if i > 0 { self.cum[i - 1] } else { 0.0 }))
+            .collect();
+        let mut left = roll * near.iter().map(|n| n.1).sum::<f32>();
+        near.iter()
+            .find(|n| {
+                left -= n.1;
+                left <= 0.0
+            })
+            .or(near.last())
+            .map(|n| n.0)
     }
 
     /// Peut-on aller tout droit de `a` à `b` sans frôler un mur ?

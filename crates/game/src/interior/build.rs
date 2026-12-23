@@ -126,7 +126,11 @@ fn floor_roughness(floor: Floor) -> f32 {
 }
 
 impl Decorator<'_> {
-    fn skins(&mut self, materials: &mut Assets<StandardMaterial>) -> Vec<Handle<StandardMaterial>> {
+    /// Matériaux des matières, dans l'ordre de `Skin::ALL`.
+    pub(crate) fn skins(
+        &mut self,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Vec<Handle<StandardMaterial>> {
         if self.cache.skins.is_empty() {
             let atlas = self.images.add(crate::map::atlas_image(print::atlas()));
             self.cache.skins = Skin::ALL
@@ -137,7 +141,7 @@ impl Decorator<'_> {
         self.cache.skins.clone()
     }
 
-    fn floor(
+    pub(crate) fn floor(
         &mut self,
         materials: &mut Assets<StandardMaterial>,
         floor: Floor,

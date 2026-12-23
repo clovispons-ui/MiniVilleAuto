@@ -148,6 +148,9 @@ pub struct Names {
     pub avenue: String,
     /// Compagnies aériennes fictives, et la couleur de leur dérive (sRGB, de 0 à 1).
     pub airlines: Vec<(String, [f32; 3])>,
+    /// Destinations affichées dans l'aérogare, en majuscules sans accent. Facultatif.
+    #[serde(default)]
+    pub flights: Vec<String>,
 }
 
 /// Le terrain d'aviation d'une ville (`airfield` dans le profil, facultatif).
@@ -434,6 +437,7 @@ mod tests {
                 base: "B".into(),
                 avenue: "C".into(),
                 airlines: vec![("D".into(), [0.0; 3])],
+                flights: Vec::new(),
             },
         }
     }

@@ -7,7 +7,8 @@
 //! - `aircraft` : monter, piloter, s'écraser, tirer ;
 //! - `circuit` : l'avion de ligne qui atterrit, se gare et repart ;
 //! - `base` : zone interdite, soldats, alerte, caisses ;
-//! - `tank` : le char.
+//! - `tank` : le char ;
+//! - `terminal` : l'intérieur de l'aérogare, ses gens et ses allées.
 
 mod aircraft;
 mod base;
@@ -16,6 +17,7 @@ mod flight;
 mod models;
 mod site;
 mod tank;
+mod terminal;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -27,6 +29,7 @@ use crate::world::Ambience;
 
 pub(crate) use aircraft::{Aircraft, OUT_OF_REACH, stand};
 pub(crate) use tank::Tank;
+pub(crate) use terminal::strips;
 
 /// Éclat des feux et enseignes : discrets le jour, vifs la nuit (HDR : le bloom fait le halo).
 const GLOW_DAY: f32 = 0.55;
@@ -42,17 +45,38 @@ pub(crate) fn profile() -> Option<&'static AirfieldProfile> {
 /// Murs du terrain vus du dessus, en segments : les passants et les agents, qui marchent sans
 /// moteur physique, les contournent comme ceux de la ville.
 pub(crate) fn walls() -> Vec<(Vec2, Vec2)> {
-    let Some(profile) = profile() else {
-        return Vec::new();
-    };
-    let solids = site::build(profile).solids;
+    profile().map(walls_of).unwrap_or_default()
+}
+
+fn walls_of(profile: &AirfieldProfile) -> Vec<(Vec2, Vec2)> {
+    let mut solids = site::build(profile).solids;
+    let mid: Vec2 = profile.at(terminal::CENTER).into();
+    solids.extend(terminal::interior(&profile.names).solids.iter().map(|b| {
+        let place = |p: [f32; 3]| Vec3::new(mid.x + p[0], p[1], mid.y + p[2]);
+        site::Solid {
+            min: place(b.min),
+            max: place(b.max),
+        }
+    }));
     let low = solids.iter().filter(|b| b.min.y < 1.5 && b.max.y > 0.4);
-    low.flat_map(|b| {
-        let (a, c) = (b.min.xz(), b.max.xz());
-        let ring = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)];
-        (0..4).map(move |i| (ring[i], ring[(i + 1) % 4]))
-    })
-    .collect()
+    low.flat_map(|b| ring(b.min.xz(), b.max.xz())).collect()
+}
+
+/// Les quatre côtés d'un rectangle.
+fn ring(a: Vec2, c: Vec2) -> impl Iterator<Item = (Vec2, Vec2)> {
+    let ring = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)];
+    (0..4).map(move |i| (ring[i], ring[(i + 1) % 4]))
+}
+
+/// Ce point est-il à l'abri de la pluie : dans l'aérogare, sous son auvent ou dans un hangar ?
+pub(crate) fn under_roof(at: Vec2) -> bool {
+    let Some(p) = profile() else { return false };
+    if !p.zone().contains(at.into()) {
+        return false;
+    }
+    let hangars = plan::CIVIL_HANGARS.iter().chain(&plan::BASE_HANGARS);
+    let sheds = plan::JET_SHELTERS.iter().chain(&plan::BUNKERS);
+    terminal::covers(p, at) || hangars.chain(sheds).any(|b| p.rect(*b).contains(at.into()))
 }
 
 /// Matériaux communs au décor et aux appareils.
@@ -83,6 +107,7 @@ impl Plugin for AirfieldPlugin {
         base::plugin(app);
         circuit::plugin(app);
         tank::plugin(app);
+        terminal::plugin(app);
     }
 }
 

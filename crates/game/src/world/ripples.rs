@@ -118,7 +118,8 @@ fn update_ripples(
     mut ripples: Query<(&mut Ripple, &mut Transform, &mut Visibility)>,
 ) {
     let Some(mut rng) = rng else { return };
-    let sheltered = inside.is_some_and(|i| i.0.is_some());
+    let sheltered = inside.is_some_and(|i| i.0.is_some())
+        || crate::airfield::under_roof(cam.translation().xz());
     let active = !sheltered && weather.rain > MIN_RAIN && weather.wet > MIN_WET;
     let eye = cam.translation();
     let dt = time.delta_secs();

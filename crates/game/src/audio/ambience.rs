@@ -16,6 +16,8 @@ const NIGHT_VOLUME: f32 = 0.30;
 const RAIN_VOLUME: f32 = 0.40;
 /// Dans une voiture, les bruits de la rue sont étouffés.
 const INSIDE_CAR: f32 = 0.55;
+/// Sous un grand toit (aérogare, hangar), aussi.
+const UNDER_ROOF: f32 = 0.4;
 /// Rapidité du lissage des volumes (1/s) : un changement d'heure ou de météo ne claque pas.
 const SMOOTHING: f32 = 1.5;
 const DRIFT_AMOUNT: f32 = 0.035;
@@ -81,12 +83,18 @@ fn set_levels(
     weather: Res<Weather>,
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
+    cam: Query<&Transform, With<Camera3d>>,
     mut beds: Query<(&Bed, &mut Level, &mut AudioSink)>,
 ) {
     let playing = *state.get() == AppState::Playing;
     let (day, night, rain) = mix(tod.hours, weather.rain);
     let inside = if *mode.get() == PlayerMode::Driving {
         INSIDE_CAR
+    } else if cam
+        .single()
+        .is_ok_and(|c| crate::airfield::under_roof(c.translation.xz()))
+    {
+        UNDER_ROOF
     } else {
         1.0
     };

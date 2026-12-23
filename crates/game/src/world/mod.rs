@@ -316,7 +316,8 @@ fn update_rain(
         RAIN_DROPS
     };
     // Pas de pluie sous un plafond.
-    let active = if inside.0.is_some() {
+    let roofed = crate::airfield::under_roof(camera.translation.xz());
+    let active = if inside.0.is_some() || roofed {
         0
     } else {
         (weather.rain * max as f32) as usize

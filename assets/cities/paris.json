@@ -850,6 +850,19 @@
    ]
   ],
   "names": {
+   "flights": [
+    "ROME",
+    "LISBONNE",
+    "OSLO",
+    "NEW YORK",
+    "TOKYO",
+    "DAKAR",
+    "ATHENES",
+    "MONTREAL",
+    "DUBLIN",
+    "SEOUL",
+    "TUNIS"
+   ],
    "airport": "AEROPORT PARIS CHAMPS",
    "base": "CAMP ROCHEBRUNE",
    "avenue": "Avenue de l'Aéroport",

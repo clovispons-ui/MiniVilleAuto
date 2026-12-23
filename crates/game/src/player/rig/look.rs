@@ -429,6 +429,23 @@ impl Look {
         }
     }
 
+    /// Employé en veste de service `color` (aérogare).
+    pub fn staff(seed: u64, color: Rgb) -> Self {
+        let civil = Self::civilian(seed);
+        Self {
+            top: TopStyle::Jacket,
+            top_color: color,
+            accent: [0.86, 0.86, 0.84],
+            bottom: BottomStyle::Trousers,
+            bottom_color: [0.09, 0.10, 0.13],
+            shoes: Shoes::Leather,
+            shoe_color: [0.05, 0.05, 0.055],
+            headwear: Headwear::None,
+            bag: None,
+            ..civil
+        }
+    }
+
     /// Commerçant, tablier de la couleur de l'enseigne.
     pub fn shopkeeper(seed: u64, apron: Rgb) -> Self {
         let civil = Self::civilian(seed);

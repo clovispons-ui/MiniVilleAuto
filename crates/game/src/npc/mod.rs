@@ -58,6 +58,8 @@ const LOOKS: usize = 56;
 const WALK_RANGE: (f32, f32) = (1.05, 1.65);
 /// Part des passants qui téléphonent en marchant, et qui ont pensé au parapluie.
 const PHONE_SHARE: f32 = 0.13;
+/// Les gens à poste fixe (aérogare) sont là quand le joueur est à moins de cette distance (m).
+const POST_DIST: f32 = 85.0;
 const UMBRELLA_SHARE: f32 = 0.65;
 /// Pauses : probabilité par seconde de s'arrêter, durée (s).
 const PAUSE_RATE: f32 = 0.012;
@@ -224,6 +226,21 @@ struct PedContactShadow;
 #[derive(Component)]
 struct PedUmbrella;
 
+/// Une place tenue par quelqu'un : employé, voyageur assis, client dans une file.
+pub(crate) struct Post {
+    pub at: Vec2,
+    /// Direction du regard.
+    pub face: Vec2,
+    pub act: Act,
+    pub look: Look,
+}
+
+/// Les postes de la ville. Leurs occupants sont des piétons comme les autres : ils fuient, ils se
+/// font arrêter dans leur élan par une arme ; la place reste vide jusqu'à ce que le joueur
+/// regarde ailleurs.
+#[derive(Resource)]
+pub(crate) struct Posts(pub Vec<Post>);
+
 #[derive(Resource)]
 struct CrowdAssets {
     shadow_mesh: Handle<Mesh>,
@@ -251,6 +268,7 @@ impl Plugin for NpcPlugin {
             Update,
             (
                 spawn_carjack_drivers,
+                fill_posts,
                 manage_peds,
                 react_to_vehicles,
                 ped_damage,
@@ -325,6 +343,9 @@ fn build_sidewalks(
         if pts.len() >= 2 {
             strips.extend(strip(pts, 0.25));
         }
+    }
+    for lane in crate::airfield::strips() {
+        strips.extend(strip(lane, 0.25));
     }
     let signals = map
         .crossings
@@ -413,15 +434,15 @@ fn spawn_ped(
     commands: &mut Commands,
     people: &mut RigFactory,
     crowd: &CrowdAssets,
-    look: u64,
+    (look, seed): (Look, u64),
     name: &'static str,
     ped: Ped,
-) {
+) -> Entity {
     let pos = ped.at + right_of(ped.yaw) * ped.side;
     let model = people.spawn(
         commands,
-        Look::civilian(look),
-        (look as f32 * 0.618).fract(),
+        look,
+        (seed as f32 * 0.618).fract(),
         Transform::from_rotation(MODEL_FACING),
     );
     let shadow = commands
@@ -448,7 +469,8 @@ fn spawn_ped(
                 umbrella: None,
             },
         ))
-        .add_children(&[model, shadow]);
+        .add_children(&[model, shadow])
+        .id()
 }
 
 /// Parapluie ouvert, tenu dans la main droite (`hand` : doigts vers le haut).
@@ -524,7 +546,7 @@ fn spawn_carjack_drivers(
             &mut commands,
             &mut people,
             &crowd,
-            look,
+            (Look::civilian(look), look),
             "Conducteur éjecté",
             ped,
         );
@@ -611,7 +633,10 @@ fn manage_peds(
                 Visibility::Hidden
             });
         }
-        let open = weather.rain > 0.15 && ped.umbrella && matches!(ped.state, State::Walk);
+        let open = weather.rain > 0.15
+            && ped.umbrella
+            && matches!(ped.state, State::Walk)
+            && !crate::airfield::under_roof(pos);
         match (open, visual.umbrella) {
             (true, None) => {
                 if let Ok(model) = models.get(visual.model) {
@@ -631,7 +656,7 @@ fn manage_peds(
         return;
     }
     for _ in 0..SPAWN_TRIES {
-        let Some(seg) = walks.pick(rng.0.next_f32()) else {
+        let Some(seg) = walks.pick_near(me, SPAWN_MAX, rng.0.next_f32()) else {
             return;
         };
         let pts = &walks.segs[seg];
@@ -659,6 +684,56 @@ fn manage_peds(
             &mut rng,
         );
         return;
+    }
+}
+
+/// Remplit les postes proches du joueur. Une place quittée n'est reprise que hors de sa vue.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn fill_posts(
+    mut commands: Commands,
+    timer: Res<SpawnTimer>,
+    posts: Option<Res<Posts>>,
+    mut people: RigFactory,
+    crowd: Option<Res<CrowdAssets>>,
+    town: InTown,
+    cam: Query<&Transform, With<Camera3d>>,
+    peds: Query<(), With<Ped>>,
+    mut taken: Local<Vec<Option<Entity>>>,
+) {
+    let (Some(posts), Some(crowd), Some(me)) = (posts, crowd, town.pos()) else {
+        return;
+    };
+    if !timer.0.just_finished() || town.indoors() {
+        return;
+    }
+    taken.resize(posts.0.len(), None);
+    for (i, (post, holder)) in posts.0.iter().zip(taken.iter_mut()).enumerate() {
+        if post.at.distance(me) > POST_DIST || holder.is_some_and(|e| peds.contains(e)) {
+            continue;
+        }
+        if holder.is_some()
+            && let Ok(cam) = cam.single()
+        {
+            let to = post.at - cam.translation.xz();
+            if to.length() < UNSEEN_DIST && cam.forward().xz().dot(to) > 0.0 {
+                continue;
+            }
+        }
+        let idle = State::Idle {
+            left: f32::INFINITY,
+            act: post.act,
+            face: None,
+        };
+        let ped = Ped::new(idle, post.at, yaw_of(post.face));
+        let look = (post.look, i as u64);
+        *holder = Some(spawn_ped(
+            &mut commands,
+            &mut people,
+            &crowd,
+            look,
+            "Personne à son poste",
+            ped,
+        ));
     }
 }
 
@@ -700,6 +775,7 @@ fn spawn_group(
         ped.seg = seg;
         ped.umbrella = rng.0.chance(UMBRELLA_SHARE);
         let look = rng.0.below(LOOKS) as u64;
+        let look = (Look::civilian(look), look);
         spawn_ped(commands, people, crowd, look, "Pedestrian", ped);
     };
     if kind < CHAT_SHARE {

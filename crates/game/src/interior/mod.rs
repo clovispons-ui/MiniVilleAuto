@@ -8,10 +8,10 @@
 //! Le sol n'a pas de collider (terrain plat : Y verrouillé), les murs et les meubles solides si.
 
 mod build;
-mod furniture;
+pub(crate) mod furniture;
 mod garage;
 pub mod layout;
-mod print;
+pub(crate) mod print;
 pub mod props;
 pub mod set;
 pub mod shop;

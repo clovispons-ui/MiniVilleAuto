@@ -9,6 +9,7 @@ use bevy::math::{Mat4, Quat, Vec3};
 use mapgen::airfield::{self as plan, AirfieldProfile, Block};
 
 use super::models::{self, Rgb};
+use super::terminal;
 use crate::map::MeshData;
 use crate::vehicle::body::mesh::{append, cuboid, cylinder, xf};
 
@@ -479,8 +480,10 @@ fn grounds(s: &mut Site, profile: &AirfieldProfile) {
         s.floor(Floor::Tarmac, b, PAVED_Y + 0.004);
     }
     // Accès des hangars et de l'aérogare au réseau : parvis.
-    let [u0, _, u1, v1] = plan::TERMINAL;
+    let [u0, v0, u1, v1] = plan::TERMINAL;
     s.floor(Floor::Slabs, [u0 - 10.0, v1, u1 + 10.0, 498.0], PAVED_Y);
+    let apron = plan::APRON[3];
+    s.floor(Floor::Slabs, [u0 - 10.0, apron, u1 + 10.0, v0], PAVED_Y);
 }
 
 fn runway(s: &mut Site) {
@@ -580,32 +583,19 @@ fn runway(s: &mut Site) {
 fn airport(s: &mut Site, profile: &AirfieldProfile) {
     // --- Aérogare : un long hall vitré sous un toit ondulé.
     let [u0, v0, u1, v1] = plan::TERMINAL;
-    let h = plan::TERMINAL_H;
-    s.block(plan::TERMINAL, 0.0, h);
-    s.bx([u0, v0, u1, v1], 0.0, 0.6, CONCRETE);
-    s.bx(
-        [u0 + 0.6, v0 + 0.6, u1 - 0.6, v1 - 0.6],
-        0.6,
-        h - 4.0,
-        GLASS,
-    );
-    s.bx([u0 + 0.3, v0 + 0.3, u1 - 0.3, v1 - 0.3], 5.4, 6.4, WHITE);
-    let bays = 30;
-    for i in 0..=bays {
-        let u = u0 + (u1 - u0) * i as f32 / bays as f32;
-        for v in [v0 + 0.4, v1 - 0.4] {
-            s.bx([u - 0.14, v - 0.3, u + 0.14, v + 0.3], 0.0, h - 3.0, WHITE);
-        }
-        if i < bays && i % 4 != 3 {
-            // Hall éclairé, vu à travers les vitres.
-            let w = (u1 - u0) / bays as f32;
-            for (y0, y1) in [(1.0, 5.0), (6.8, h - 4.6)] {
-                let lit = WINDOW.map(|c| c * 0.42);
-                s.glow_box([u + 0.5, v1 - 0.62, u + w - 0.5, v1 - 0.55], y0, y1, lit);
-            }
-        }
+    // Murs vitrés, portes et intérieur : `terminal`. Ici, seulement leurs volumes pleins.
+    let mid = [(u0 + u1) / 2.0, (v0 + v1) / 2.0];
+    for b in terminal::shell().solids {
+        let (lo, hi) = (b.min, b.max);
+        let flat = [
+            mid[0] + lo[0],
+            mid[1] + lo[2],
+            mid[0] + hi[0],
+            mid[1] + hi[2],
+        ];
+        s.block(flat, lo[1], hi[1]);
     }
-    let wave = |t: f32| h - 2.4 + 1.9 * (t * PI * 5.0).sin().abs();
+    let wave = |t: f32| terminal::roof_y((t - 0.5) * (u1 - u0));
     let n = 60;
     for i in 0..n {
         let (a, b) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
@@ -622,20 +612,12 @@ fn airport(s: &mut Site, profile: &AirfieldProfile) {
     }
     // Auvent du dépose-minute, portes, enseigne.
     s.bx([u0 + 10.0, v1, u1 - 10.0, v1 + 9.0], 5.6, 5.95, PALE);
-    for i in 0..11 {
-        let u = u0 + 20.0 + i as f32 * (u1 - u0 - 40.0) / 10.0;
+    for i in 0..10 {
+        // Entre deux portes, jamais devant.
+        let u = u0 + 33.0 + i as f32 * 26.0;
         s.pole([u, v1 + 8.4], 0.0, 5.6, (0.18, 0.18), 10, WHITE);
         s.block([u - 0.2, v1 + 8.2, u + 0.2, v1 + 8.6], 0.0, BLOCK_H);
         s.glow_box([u - 0.8, v1 + 3.0, u + 0.8, v1 + 3.3], 5.5, 5.6, LAMP_WHITE);
-        if i % 3 == 1 {
-            s.bx([u - 3.0, v1 - 0.1, u + 3.0, v1 + 0.25], 0.0, 3.1, DARK);
-            s.glow_box(
-                [u - 2.7, v1 + 0.25, u + 2.7, v1 + 0.3],
-                0.1,
-                2.9,
-                WINDOW.map(|c| c * 0.6),
-            );
-        }
     }
     let front = Mat4::from_translation(Vec3::Y * 6.3);
     s.text(
@@ -1222,6 +1204,7 @@ pub fn test_profile() -> AirfieldProfile {
             base: "CAMP TEST".into(),
             avenue: "Avenue".into(),
             airlines: vec![("UN".into(), [0.1, 0.2, 0.6])],
+            flights: vec!["ICI".into(), "AILLEURS".into()],
         },
     }
 }

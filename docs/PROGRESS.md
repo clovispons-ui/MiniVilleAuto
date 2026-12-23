@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 23/12/2026 (hors plan : aéroport et base militaire à l'ouest de la ville).
+Dernière mise à jour : 23/12/2026 (hors plan : intérieur de l'aérogare).
 
 ## Prompts
 
@@ -2540,5 +2540,31 @@ Vitesses et maniabilité dans `Craft::perf` ; garnison et délais en haut de `ba
 ### Limites
 - Rien n'a été piloté à la main, entendu ni mesuré sur une vraie carte graphique. La vue en altitude affiche beaucoup plus de ville : c'est là que les fps ont le plus de chances de tomber.
 - Pas de son propre : les moteurs d'avion sont la boucle de voiture jouée à une autre hauteur, le canon un tir de fusil ralenti.
-- Le terminal et les hangars n'ont pas d'intérieur visitable. Aucune mission n'utilise l'aéroport ni la base.
+- Aucune mission n'utilise l'aéroport ni la base.
 - Hors de la zone, les immeubles lointains sont des boîtes sans façade : cela se voit d'avion.
+
+## Hors plan — intérieur de l'aérogare (23/12/2026)
+
+Demande de l'humain : pouvoir entrer dans l'aéroport et s'y promener. L'aérogare était un bloc plein. Elle est maintenant creuse, à sa place dans le monde, sans écran de chargement (contrairement aux boutiques de la ville, qui sont des pièces à part).
+
+### Fait
+- **Bâtiment** (`airfield/terminal.rs`) : façades vitrées transparentes, 4 portes au sud, 4 portes d'embarquement au nord qui donnent sur le tarmac. Des bornes arrêtent les voitures.
+- **Côté ville** : 14 comptoirs d'enregistrement, bornes, point d'information, deux tapis à bagages qui tournent, boulangerie, brasserie, location de voitures.
+- **Contrôle de sûreté** : 3 files avec tapis, appareil à rayons X et portique. Décor seulement : passer armé ne déclenche rien.
+- **Côté pistes** : boutique hors taxes, presse, café, mode, horlogerie, salon, 4 salles d'embarquement, toilettes (fermées).
+- **Gens** (`npc`) : environ 70 postes fixes (`Posts` : personnel, voyageurs assis ou dans la file) et des passants sur les allées. Ils réagissent comme en ville : ils fuient les tirs et lèvent les mains. Le plafond de 44 piétons autour du joueur ne change pas.
+- **Pose assise** (`rig/pose.rs`, `Act::Sit`) et tenue de personnel (`Look::staff`).
+- **Pluie** : ni gouttes, ni ronds dans l'eau, ni parapluies sous un toit (`airfield::under_roof`, qui vaut aussi pour les hangars). Le son de la rue y est étouffé.
+- **Destinations** : liste `airfield.names.flights` du profil de ville, facultative.
+
+### Réglages
+En haut de `terminal.rs` : `SHOW_DIST` (190 m, distance où le mobilier apparaît), `LAMP_POWER`, `LAMP_REACH`, `BELT_SPEED`. Dans `npc/mod.rs` : `POST_DIST` (85 m).
+
+### Contrôles
+- Des tests vérifient que toutes les allées, le contrôle et les portes sont libres, et que chacun peut quitter son poste.
+- **Scénarios** ajoutés : `terminal:N` (vues fixes), `terminal:20` (traversée à pied, de l'esplanade au tarmac), `terminal:21` (la même, avec un coup de feu). Joués de jour, de nuit et sous la pluie.
+
+### Limites
+- On ne peut rien acheter dans l'aérogare, ni monter dans les avions de ligne par la passerelle.
+- Un seul niveau : le jeu n'a pas d'escalier.
+- Coût en images par seconde non mesuré sur une vraie carte graphique (environ 250 000 triangles et 14 lampes, dessinés seulement à moins de 190 m).
