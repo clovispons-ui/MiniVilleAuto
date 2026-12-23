@@ -50,7 +50,8 @@ const CROSS_CELL: f32 = 0.3;
 const TUBE: f32 = 0.06;
 const BULB: f32 = 0.11;
 const BULB_STEP: f32 = 0.3;
-const NEON_OFF: f32 = 0.05;
+/// Écart entre le mur et les tubes (m) : devant le caisson de l'enseigne, pas dedans.
+const NEON_OFF: f32 = 0.13;
 
 /// Taches de lumière : profondeur sur le trottoir (m), débord de chaque côté, hauteur, gain.
 const PATCH_DEPTH: f32 = 2.6;

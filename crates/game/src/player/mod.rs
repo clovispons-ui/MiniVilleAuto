@@ -25,8 +25,10 @@ use crate::core::{
     MapData, Player, PlayerAction, PlayerBusted, PlayerMode, Pose, PulledOut, RoadGraph, Stolen,
     Traffic, Vehicle, VehicleHealth,
 };
+use crate::hud::minimap::MapOpen;
 use crate::input::{Action, Axes};
-use crate::interior::Doors;
+use crate::interior::shop::ShopMenu;
+use crate::interior::{Doors, InteractSet};
 use crate::session::estate::Gear;
 use crate::traffic::CarJackRequest;
 use crate::vehicle::doors::DoorIntent;
@@ -66,8 +68,37 @@ const CAM_DIST_ACCEL: f32 = 0.3;
 const CAM_DIST_BRAKE: f32 = 0.5;
 
 #[derive(Resource, Default)]
-struct VehicleTransition {
+pub(crate) struct VehicleTransition {
     active: Option<ActiveTransition>,
+}
+
+impl VehicleTransition {
+    /// En train de monter en voiture ou d'en descendre.
+    pub fn running(&self) -> bool {
+        self.active.is_some()
+    }
+}
+
+/// Le joueur a-t-il les mains prises ? À terre ou menotté, en train de monter en voiture, ou dans
+/// une scène : la touche E ne doit alors ouvrir ni porte, ni boutique, ni conversation.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Occupied<'w> {
+    action: Option<Res<'w, PlayerAction>>,
+    boarding: Option<Res<'w, VehicleTransition>>,
+    scene: Option<Res<'w, Cutscene>>,
+}
+
+impl Occupied<'_> {
+    pub fn busy(&self) -> bool {
+        self.helpless()
+            || self.boarding.as_ref().is_some_and(|t| t.running())
+            || self.scene.as_ref().is_some_and(|s| s.freezes())
+    }
+
+    /// À terre, sonné ou menotté.
+    pub fn helpless(&self) -> bool {
+        self.action.as_ref().is_some_and(|a| a.pose.incapacitated())
+    }
 }
 
 /// Une nouvelle partie commence sans montée en cours ni allure gardée de la précédente.
@@ -280,10 +311,12 @@ impl Plugin for PlayerPlugin {
                 (
                     cursor_toggle,
                     update_gait_intent,
+                    // Après les portes et les conversations, qui prennent la touche E d'abord.
                     (
                         request_enter.run_if(in_state(PlayerMode::OnFoot)),
                         request_exit,
                     )
+                        .after(InteractSet)
                         .run_if(in_state(AppState::Playing)),
                 )
                     .in_set(GameSet::Input),
@@ -581,7 +614,15 @@ fn capture_cursor(mut cursor: Single<&mut CursorOptions>) {
 }
 
 /// Échap libère le curseur (et ouvre la pause, voir `hud::menu`) ; un clic gauche le recapture.
-fn cursor_toggle(keys: Res<ButtonInput<Action>>, mut cursor: Single<&mut CursorOptions>) {
+/// Sur la carte ouverte, le clic pose une destination : le curseur reste libre, et l'arme se tait.
+fn cursor_toggle(
+    keys: Res<ButtonInput<Action>>,
+    map: Option<Res<MapOpen>>,
+    mut cursor: Single<&mut CursorOptions>,
+) {
+    if map.is_some_and(|m| m.0) {
+        return;
+    }
     if keys.just_pressed(Action::Pause) {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
@@ -627,13 +668,15 @@ fn walk(
     cam: Res<OrbitCamera>,
     action: Res<PlayerAction>,
     transition: Res<VehicleTransition>,
+    shop: Res<ShopMenu>,
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
     if transition.active.is_some() {
         return; // `advance_vehicle_transition` le mène à la portière
     }
-    if action.pose.incapacitated() {
-        player.0 = Vec3::ZERO; // à terre ou menotté : on ne bouge plus
+    // À terre ou menotté : on ne bouge plus. Dans un menu de boutique, les flèches choisissent.
+    if action.pose.incapacitated() || shop.open.is_some() {
+        player.0 = Vec3::ZERO;
         return;
     }
     let speed = if intent.sprinting && keys.pressed(Action::Sprint) {
@@ -667,12 +710,14 @@ fn request_enter(
     bodies: Query<&Collider>,
     doors: Option<Res<Doors>>,
     action: Res<PlayerAction>,
+    scene: Option<Res<Cutscene>>,
     mut transition: ResMut<VehicleTransition>,
     mut carjack: MessageWriter<CarJackRequest>,
     mut commands: Commands,
 ) {
     if transition.active.is_some()
         || action.pose.incapacitated()
+        || scene.is_some_and(|s| s.freezes())
         || !keys.just_pressed(Action::Interact)
     {
         return;

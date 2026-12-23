@@ -28,6 +28,9 @@ use crate::core::{
 };
 use crate::hud::LoadingProgress;
 use crate::input::{Action, Axes};
+use crate::interior::Inside;
+use crate::interior::shop::ShopMenu;
+use crate::player::Occupied;
 
 /// Touche U : distance minimale du point d'arrivée aux murs invisibles (demi-longueur de
 /// voiture + marge), pour ne jamais atterrir sur un pont fermé ou contre le bord.
@@ -147,10 +150,13 @@ fn car_physics(size: Vec3) -> impl Bundle {
 fn driver_input(
     axes: Res<Axes>,
     keys: Res<ButtonInput<Action>>,
+    shop: Option<Res<ShopMenu>>,
     mut cars: Query<(&mut VehicleInput, Option<&doors::DoorIntent>), With<DrivenBy>>,
 ) {
+    // Dans le menu des peintures, les flèches choisissent : la voiture reste freinée.
+    let choosing = shop.is_some_and(|s| s.open.is_some());
     for (mut input, door) in &mut cars {
-        if door.is_some_and(|door| door.busy) {
+        if choosing || door.is_some_and(|door| door.busy) {
             *input = VehicleInput {
                 handbrake: true,
                 ..default()
@@ -181,10 +187,13 @@ type RescueBody = (
 fn rescue(
     keys: Res<ButtonInput<Action>>,
     map: Res<MapData>,
+    inside: Res<Inside>,
+    hands: Occupied,
     player: Single<Entity, With<Player>>,
     mut bodies: Query<RescueBody>,
 ) {
-    if !keys.just_pressed(Action::Rescue) {
+    // Dans une pièce, elle bloquerait la partie : dehors, mais toujours « à l'intérieur ».
+    if !keys.just_pressed(Action::Rescue) || inside.0.is_some() || hands.busy() {
         return;
     }
     // La voiture conduite par le joueur, sinon le joueur à pied.

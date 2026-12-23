@@ -15,8 +15,9 @@ use super::sky::sky_at;
 use crate::core::TimeOfDay;
 use crate::map::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, hdr_on};
 
-/// Rayon du dôme, en part du plan lointain de la caméra.
-const RADIUS_SHARE: f32 = 0.97;
+/// Rayon du dôme (m) : derrière tout ce qui se voit de loin (relief, tour, lumières), qui dépasse
+/// le plan lointain de la caméra. Celui-ci ne sert qu'à trier ce qu'on dessine, il ne coupe rien.
+const RADIUS: f32 = 6000.0;
 /// Part du ciel couverte de nuages par temps sec, et sous la pluie.
 const CLOUDS: (f32, f32) = (0.46, 1.0);
 /// Éclat du disque du soleil (assez fort pour le bloom) et de la lune.
@@ -123,17 +124,12 @@ fn update_dome(
     }
 }
 
-/// Garde le dôme centré sur la caméra, juste avant son plan lointain.
+/// Garde le dôme centré sur la caméra.
 fn follow_camera(
-    camera: Single<(&GlobalTransform, &Projection), (With<Camera3d>, Without<SkyDome>)>,
+    eye: Single<&GlobalTransform, (With<Camera3d>, Without<SkyDome>)>,
     mut dome: Single<(&mut Transform, &mut GlobalTransform), With<SkyDome>>,
 ) {
-    let (eye, projection) = *camera;
-    let Projection::Perspective(p) = projection else {
-        return;
-    };
-    let t = Transform::from_translation(eye.translation())
-        .with_scale(Vec3::splat(-p.far * RADIUS_SHARE));
+    let t = Transform::from_translation(eye.translation()).with_scale(Vec3::splat(-RADIUS));
     *dome.0 = t;
     *dome.1 = GlobalTransform::from(t);
 }

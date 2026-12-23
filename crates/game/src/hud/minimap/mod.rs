@@ -15,7 +15,7 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::core::{AppState, DrivenBy, GameSet, MapData, Pause, Player, Police, RoadGraph, Stolen};
 use crate::input::Action;
-use crate::interior::{Mark, PropertyMarks};
+use crate::interior::{Inside, Mark, PropertyMarks};
 use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
 
@@ -63,7 +63,7 @@ struct Nav {
 }
 
 #[derive(Resource)]
-struct MapImages {
+pub(super) struct MapImages {
     mini: Handle<Image>,
     full: Handle<Image>,
 }
@@ -72,7 +72,7 @@ struct MapImages {
 struct RouteText;
 
 #[derive(Component)]
-struct FullMapRoot;
+pub(super) struct FullMapRoot;
 
 #[derive(Component)]
 struct FullMapImage;
@@ -134,7 +134,17 @@ fn build_grid(mut commands: Commands, map: Res<MapData>, grid: Option<Res<CityGr
     commands.insert_resource(CityGrid(grid));
 }
 
-fn spawn_minimap(mut commands: Commands, images: Res<MapImages>) {
+fn spawn_minimap(
+    mut commands: Commands,
+    images: Res<MapImages>,
+    mut waypoint: ResMut<Waypoint>,
+    mut open: ResMut<MapOpen>,
+    mut nav: ResMut<Nav>,
+) {
+    // Ni destination ni carte ouverte de la partie précédente.
+    waypoint.0 = None;
+    open.0 = false;
+    *nav = Nav::default();
     commands.spawn((
         Name::new("Minimap"),
         DespawnOnExit(AppState::Playing),
@@ -221,27 +231,45 @@ type PlayerQuery<'w, 's> =
 type DrivenQuery<'w, 's> =
     Query<'w, 's, (&'static DrivenBy, &'static Transform, Has<Stolen>), Without<Camera3d>>;
 
+/// Tout ce qu'il faut pour situer le joueur sur la carte.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Locator<'w, 's> {
+    player: PlayerQuery<'w, 's>,
+    cars: DrivenQuery<'w, 's>,
+    cam: Query<'w, 's, &'static Transform, With<Camera3d>>,
+    inside: Res<'w, Inside>,
+}
+
+impl Locator<'_, '_> {
+    fn me(&self) -> Option<Me> {
+        locate(&self.player, &self.cars, &self.cam, &self.inside)
+    }
+}
+
 fn locate(
     player: &PlayerQuery,
     cars: &DrivenQuery,
     cam: &Query<&Transform, With<Camera3d>>,
+    inside: &Inside,
 ) -> Option<Me> {
     let (me, on_foot) = player.single().ok()?;
     let car = cars.iter().find(|(d, _, _)| d.0 == me);
     let tf = car.map_or(on_foot, |(_, t, _)| t);
+    // Les pièces sont bâties hors de la carte : on montre la porte par où il est entré.
+    let at = inside.0.map_or(tf.translation.xz(), |p| p.return_pos);
     let f = cam.single().map_or(Vec3::NEG_Z, |c| *c.forward());
     let forward = Vec2::new(f.x, f.z).normalize_or(Vec2::NEG_Y);
     Some(Me {
-        pos: [tf.translation.x, tf.translation.z],
+        pos: at.to_array(),
         forward: [forward.x, forward.y],
         stolen_car: car.is_some_and(|(_, _, s)| s),
     })
 }
 
 /// M ouvre et ferme la carte entière (Échap la ferme). Ouverte, le curseur reste libre.
-fn toggle_map(
+pub(super) fn toggle_map(
     mut commands: Commands,
-    keys: Res<ButtonInput<Action>>,
+    mut keys: ResMut<ButtonInput<Action>>,
     mut open: ResMut<MapOpen>,
     images: Res<MapImages>,
     root: Query<Entity, With<FullMapRoot>>,
@@ -250,16 +278,20 @@ fn toggle_map(
 ) {
     let want = if keys.just_pressed(Action::Map) {
         !open.0
-    } else if keys.just_pressed(Action::Pause) {
+    } else if open.0 && *pause.get() == Pause::Running && keys.just_pressed(Action::Pause) {
+        // Échap ferme la carte, et seulement la carte : pas de menu pause en plus.
+        keys.clear_just_pressed(Action::Pause);
         false
     } else {
         open.0
     };
-    if want && !open.0 {
+    // On regarde ce qui est affiché, pas `open` : le menu pause l'écrit aussi (« Carte »).
+    if want && root.is_empty() {
         commands
             .spawn((
                 Name::new("Full map"),
                 FullMapRoot,
+                DespawnOnExit(AppState::Playing),
                 GlobalZIndex(1),
                 Node {
                     position_type: PositionType::Absolute,
@@ -293,7 +325,7 @@ fn toggle_map(
                     TextColor(Color::WHITE),
                 ));
             });
-    } else if !want && open.0 {
+    } else if !want && !root.is_empty() {
         for e in &root {
             commands.entity(e).despawn();
         }
@@ -316,11 +348,9 @@ fn navigate(
     graph: Res<RoadGraph>,
     waypoint: Res<Waypoint>,
     mut nav: ResMut<Nav>,
-    player: PlayerQuery,
-    cars: DrivenQuery,
-    cam: Query<&Transform, With<Camera3d>>,
+    locator: Locator,
 ) {
-    let Some(me) = locate(&player, &cars, &cam) else {
+    let Some(me) = locator.me() else {
         return;
     };
     let target = pick_target(waypoint.0, map.garage, me.stolen_car);
@@ -368,16 +398,14 @@ fn draw_minimap(
     nav: Res<Nav>,
     images: Res<MapImages>,
     mut assets: ResMut<Assets<Image>>,
-    player: PlayerQuery,
-    cars: DrivenQuery,
-    cam: Query<&Transform, With<Camera3d>>,
+    locator: Locator,
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
     marks: Res<PropertyMarks>,
     zone: Res<crate::police::SearchZone>,
     givers: Res<MissionMarks>,
     mut text: Single<&mut Text, With<RouteText>>,
 ) {
-    let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
+    let (Some(grid), Some(me)) = (grid, locator.me()) else {
         return;
     };
     text.0 = match (&nav.route, nav.target) {
@@ -421,16 +449,14 @@ fn draw_minimap(
 /// jusqu'à 30 fps sur l'Iris Xe), puisque le joueur et la police bougent.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn draw_full_map(
-    time: Res<Time>,
+    time: Res<Time<Real>>, // la carte s'ouvre aussi depuis la pause, où le temps du jeu est figé
     map: Res<MapData>,
     open: Res<MapOpen>,
     grid: Option<Res<CityGrid>>,
     nav: Res<Nav>,
     images: Res<MapImages>,
     mut assets: ResMut<Assets<Image>>,
-    player: PlayerQuery,
-    cars: DrivenQuery,
-    cam: Query<&Transform, With<Camera3d>>,
+    locator: Locator,
     police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
     marks: Res<PropertyMarks>,
     zone: Res<crate::police::SearchZone>,
@@ -446,7 +472,7 @@ fn draw_full_map(
         return;
     }
     *last_draw = time.elapsed_secs();
-    let (Some(grid), Some(me)) = (grid, locate(&player, &cars, &cam)) else {
+    let (Some(grid), Some(me)) = (grid, locator.me()) else {
         return;
     };
     let cops: Vec<[f32; 2]> = police

@@ -315,7 +315,7 @@ pub const WEAPONS: [Weapon; 8] = [
         two_handed: false,
         recoil: 0.0,
         kick: 0.0,
-        recoil_recovery: 0.0,
+        recoil_recovery: 1.0,
     },
     Weapon {
         name: "Fusil d'assaut",
@@ -471,6 +471,11 @@ pub const CAR_BULLET_FACTOR: f32 = 0.6;
 
 pub const MAX_AMMO: u32 = 999;
 
+/// Distance (m) à laquelle un tir parti à la hauteur `y` touche le sol (à zéro), s'il descend.
+pub fn ground_hit(y: f32, dir_y: f32) -> Option<f32> {
+    (dir_y < -1e-4).then(|| y.max(0.0) / -dir_y)
+}
+
 /// Distance (m) à laquelle le rayon `origin` + `dir` (unitaire) touche le cylindre vertical
 /// de rayon `radius` et de hauteur `height` posé en `base` ; `None` s'il le manque ou s'il est
 /// derrière l'origine.
@@ -597,6 +602,13 @@ mod tests {
             "un seul poing ne suffit pas"
         );
         assert_eq!(after_hit(PED_HP, KICK.damage), 5.0);
+    }
+
+    #[test]
+    fn shots_going_down_stop_on_the_ground() {
+        assert_eq!(ground_hit(1.5, -0.5), Some(3.0));
+        assert_eq!(ground_hit(1.5, 0.0), None);
+        assert_eq!(ground_hit(1.5, 0.3), None);
     }
 
     #[test]

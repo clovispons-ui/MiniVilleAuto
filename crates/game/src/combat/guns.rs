@@ -34,6 +34,10 @@ use crate::session::estate::Gear;
 
 /// Rayon (m) et hauteur (m) du cylindre qui représente un piéton pour les balles.
 const BODY_RADIUS: f32 = 0.4;
+/// Point visé au plus près (m) : contre un mur, le tir part quand même vers l'avant.
+const AIM_MIN: f32 = 1.2;
+/// Ce qui arrête un tir : murs, voitures, voitures de police.
+const SOLID: [GameLayer; 3] = [GameLayer::Building, GameLayer::Vehicle, GameLayer::Police];
 const BODY_HEIGHT: f32 = 1.8;
 /// Le rayon de visée part de la caméra et porte jusqu'à cette distance (m).
 const AIM_RANGE: f32 = 150.0;
@@ -63,8 +67,8 @@ pub(crate) struct Fire {
 }
 
 #[derive(Resource, Default)]
-struct WeaponWheel {
-    open: bool,
+pub(super) struct WeaponWheel {
+    pub(super) open: bool,
     selection: usize,
 }
 
@@ -77,6 +81,8 @@ pub(crate) struct ExplosionShake {
 struct Projectile {
     mode: WeaponMode,
     owner: Entity,
+    /// La voiture d'où elle est partie : elle n'explose pas dessus.
+    car: Option<Entity>,
     velocity: Vec3,
     left: f32,
     trail_t: f32,
@@ -161,12 +167,10 @@ fn setup(
     mut equipped: ResMut<Equipped>,
     mut fire: ResMut<Fire>,
     mut wheel: ResMut<WeaponWheel>,
-    mut virtual_time: ResMut<Time<Virtual>>,
 ) {
     *equipped = Equipped::default();
     *fire = Fire::default();
     *wheel = WeaponWheel::default();
-    virtual_time.set_relative_speed(1.0);
     let mut unlit = |c: Color| {
         materials.add(StandardMaterial {
             base_color: c,
@@ -283,14 +287,12 @@ fn select_weapon(
     inside: Res<Inside>,
     mut equipped: ResMut<Equipped>,
     mut wheel: ResMut<WeaponWheel>,
-    mut virtual_time: ResMut<Time<Virtual>>,
     mut notices: MessageWriter<crate::input::feedback::Notice>,
     phone: Option<Res<crate::hud::phone::Phone>>,
 ) {
     let can_open = *mode.get() == PlayerMode::OnFoot && inside.0.is_none();
     if !can_open {
         wheel.open = false;
-        virtual_time.set_relative_speed(1.0);
         return;
     }
 
@@ -304,7 +306,6 @@ fn select_weapon(
         };
     }
     if wheel.open {
-        virtual_time.set_relative_speed(rules::WHEEL_SLOWDOWN);
         if axes.scroll != 0.0 {
             wheel.selection = cycle_slot(
                 &gear,
@@ -322,12 +323,10 @@ fn select_weapon(
                 equipped.0 = weapon_for_slot(wheel.selection);
             }
             wheel.open = false;
-            virtual_time.set_relative_speed(1.0);
         }
         return;
     }
 
-    virtual_time.set_relative_speed(1.0);
     let phone_open = phone.is_some_and(|p| p.open);
     for (slot, action) in slot_actions()
         .into_iter()
@@ -737,10 +736,14 @@ fn fire_weapon(
     } = &mut out;
     let dt = time.delta_secs();
     let weapon_index = equipped.0.filter(|&i| gear.owns_weapon(i));
-    fire.cooldown = (fire.cooldown - dt).max(0.0);
+    // Le reste d'image est gardé (négatif) : la cadence ne dépend plus des images par seconde.
+    fire.cooldown = (fire.cooldown - dt).max(-dt);
     fire.shoot_t = (fire.shoot_t - dt).max(0.0);
     let recovery = weapon_index.map_or(1.0, |i| WEAPONS[i].recoil_recovery);
     fire.kick = (fire.kick - dt * recovery).max(0.0);
+    if fire.reload_weapon != weapon_index {
+        fire.reload_weapon = None; // arme rangée : son rechargement est abandonné
+    }
     if let Some(i) = fire.reload_weapon {
         fire.reload_t -= dt;
         if fire.reload_t <= 0.0 {
@@ -774,7 +777,7 @@ fn fire_weapon(
     }
     let trigger = locked
         && inside.0.is_none()
-        && (on_foot || driving)
+        && (on_foot || (driving && weapon.mode != WeaponMode::Melee))
         && if weapon.auto {
             mouse.pressed(Action::Fire)
         } else {
@@ -791,7 +794,7 @@ fn fire_weapon(
         gear.ammo[w] -= 1;
         gear.loaded[w] -= 1;
     }
-    fire.cooldown = weapon.interval;
+    fire.cooldown += weapon.interval;
     if on_foot {
         fire.shoot_t = SHOOT_POSE;
     }
@@ -802,13 +805,33 @@ fn fire_weapon(
     let own_car = cars.iter().find(|(_, d, _)| d.0 == player.0);
     let mut excluded: Vec<Entity> = boundaries.iter().collect();
     excluded.extend(own_car.map(|(e, _, _)| e));
-    let filter = SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle])
-        .with_excluded_entities(excluded);
+    let filter = SpatialQueryFilter::from_mask(SOLID).with_excluded_entities(excluded);
+    // Au volant, le corps du joueur est resté là où il est monté : on part de la voiture.
+    let me = own_car.map_or(player.1.translation, |(_, _, t)| t.translation);
     let cam_dir = cam.forward();
-    let aim_dist = spatial
-        .cast_ray(cam.translation, cam_dir, AIM_RANGE, true, &filter)
+    // Le rayon part à hauteur du joueur, pas de la caméra : ce qui est derrière lui ne compte pas.
+    let eye = cam.translation + *cam_dir * (me - cam.translation).dot(*cam_dir).max(0.0);
+    let wall = spatial
+        .cast_ray(eye, cam_dir, AIM_RANGE, true, &filter)
         .map_or(AIM_RANGE, |h| h.distance);
-    let aim_point = cam.translation + *cam_dir * aim_dist;
+    // La personne sous la croix, ou le sol : sans eux, on viserait le mur derrière et la balle,
+    // qui part de la main et non de la caméra, passerait à côté.
+    let body = targets
+        .iter()
+        .filter(|(_, _, h)| h.hp > 0.0)
+        .filter_map(|(_, t, _)| {
+            rules::ray_vs_cylinder(
+                eye.to_array(),
+                cam_dir.to_array(),
+                t.translation.to_array(),
+                BODY_RADIUS,
+                BODY_HEIGHT,
+            )
+        })
+        .fold(f32::MAX, f32::min);
+    let ground = rules::ground_hit(eye.y, cam_dir.y).unwrap_or(f32::MAX);
+    let aim_dist = wall.min(body).min(ground).max(AIM_MIN);
+    let aim_point = eye + *cam_dir * aim_dist;
     let first_person = on_foot && orbit.is_first_person();
     let muzzle = if on_foot {
         weapon_muzzle(w, first_person, weapon_models)
@@ -820,10 +843,11 @@ fn fire_weapon(
 
     let mut hit_ids: Vec<(Entity, Vec3)> = Vec::new();
     let mut hit_cars: Vec<Vec3> = Vec::new();
-    let mut fired_weapon = weapon.mode != WeaponMode::Melee;
+    // Une grenade se lance : ni flamme, ni détonation au départ.
+    let fired_weapon = !matches!(weapon.mode, WeaponMode::Melee | WeaponMode::Grenade);
     if weapon.mode == WeaponMode::Melee {
         let forward = cam.forward().xz().normalize_or_zero();
-        let from = [player.1.translation.x, player.1.translation.z];
+        let from = [me.x, me.z];
         let mut nearest: Option<(Entity, Vec3, f32)> = None;
         let blow = rules::Blow {
             damage: weapon.damage,
@@ -853,7 +877,6 @@ fn fire_weapon(
             hit_ids.push((entity, pos));
             fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
         }
-        fired_weapon = false;
     } else if let Some(speed) = rules::projectile_speed(weapon.mode) {
         let direction = if weapon.mode == WeaponMode::Grenade {
             (base + Vec3::Y * 0.24).normalize_or(base)
@@ -884,6 +907,7 @@ fn fire_weapon(
             Projectile {
                 mode: weapon.mode,
                 owner: player.0,
+                car: own_car.map(|(e, _, _)| e),
                 velocity: direction * speed,
                 left,
                 trail_t: 0.0,
@@ -908,7 +932,10 @@ fn fire_weapon(
             ));
             let Ok(dir) = Dir3::new(d) else { continue };
             let wall_hit = spatial.cast_ray(muzzle, dir, weapon.range, true, &filter);
+            let ground = rules::ground_hit(muzzle.y, dir.y).unwrap_or(f32::MAX);
             let wall_d = wall_hit.map_or(weapon.range, |h| h.distance);
+            let on_ground = ground < wall_d;
+            let wall_d = wall_d.min(ground);
             let mut best: Option<(Entity, f32, Vec3, bool)> = None;
             for (e, tf, health) in &targets {
                 if health.hp <= 0.0 {
@@ -966,6 +993,14 @@ fn fire_weapon(
                     Vec3::splat(0.16),
                     0.3,
                 );
+            } else if on_ground {
+                particles::impact(
+                    particle_fx,
+                    ParticleKind::Asphalt,
+                    end_point,
+                    Vec3::Y,
+                    &mut rng,
+                );
             } else if let Some(hit) = wall_hit {
                 let vehicle_hit =
                     if let Ok((_, _, mut car, _, police)) = vehicles.get_mut(hit.entity) {
@@ -979,14 +1014,6 @@ fn fire_weapon(
                     };
                 let kind = particles::impact_kind(names.get(hit.entity).ok(), vehicle_hit, false);
                 particles::impact(particle_fx, kind, end_point, hit.normal, &mut rng);
-            } else if end_point.y <= 0.05 {
-                particles::impact(
-                    particle_fx,
-                    ParticleKind::Asphalt,
-                    end_point,
-                    Vec3::Y,
-                    &mut rng,
-                );
             }
         }
     }
@@ -1026,7 +1053,7 @@ fn fire_weapon(
         shots.write(GunShot { pos: muzzle });
         crimes.write(CrimeCommitted {
             kind: CrimeKind::Shooting,
-            pos: player.1.translation,
+            pos: me,
             alarm: false,
         });
     }
@@ -1098,7 +1125,7 @@ fn tick_projectiles(
             &Transform,
             &mut VehicleHealth,
             Option<&mut LinearVelocity>,
-            Has<Police>,
+            Option<&DrivenBy>,
         ),
         (Without<Player>, Without<ParticleSlot>, Without<Projectile>),
     >,
@@ -1112,6 +1139,10 @@ fn tick_projectiles(
 ) {
     let dt = time.delta_secs();
     let boundary_entities: Vec<Entity> = boundaries.iter().collect();
+    // Au volant, le corps du joueur est resté là où il est monté : il est là où est la voiture.
+    let driver = cars
+        .iter()
+        .find_map(|c| c.4.map(|d| (d.0, c.1.translation)));
     let mut detonations = Vec::new();
     for (entity, mut projectile, mut transform) in &mut projectiles {
         projectile.left -= dt;
@@ -1155,8 +1186,8 @@ fn tick_projectiles(
         let direction = (distance > 1e-4).then(|| delta / distance);
         let mut excluded = boundary_entities.clone();
         excluded.extend([projectile.owner, entity]);
-        let filter = SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle])
-            .with_excluded_entities(excluded);
+        excluded.extend(projectile.car);
+        let filter = SpatialQueryFilter::from_mask(SOLID).with_excluded_entities(excluded);
         let wall_hit = direction.and_then(|dir| {
             Dir3::new(dir)
                 .ok()
@@ -1212,7 +1243,11 @@ fn tick_projectiles(
             continue;
         }
         let next = start + delta;
-        if next.y <= 0.0 && projectile.mode == WeaponMode::Grenade {
+        if next.y <= 0.0 && projectile.mode == WeaponMode::Rocket {
+            let dir = direction.unwrap_or(Vec3::NEG_Y);
+            let left = rules::ground_hit(start.y, dir.y).unwrap_or(0.0);
+            detonations.push((entity, start + dir * left));
+        } else if next.y <= 0.0 && projectile.mode == WeaponMode::Grenade {
             let normal = Vec3::Y;
             projectile.velocity = Vec3::from(rules::bounced_velocity(
                 projectile.velocity.to_array(),
@@ -1259,11 +1294,13 @@ fn tick_projectiles(
             if health.hp <= 0.0 {
                 continue;
             }
-            let force =
-                rules::blast_falloff(pos.distance(transform.translation), rules::BLAST_RADIUS);
+            let at = driver
+                .filter(|(d, _)| *d == target)
+                .map_or(transform.translation, |(_, car)| car);
+            let force = rules::blast_falloff(pos.distance(at), rules::BLAST_RADIUS);
             if force > 0.0 {
                 fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
-                let dir = (transform.translation - pos).xz().normalize_or_zero();
+                let dir = (at - pos).xz().normalize_or_zero();
                 damage.write(Damage {
                     target,
                     amount: rules::BLAST_DAMAGE * force,

@@ -27,11 +27,12 @@ pub(super) enum Choice {
 /// Les lignes affichées, de haut en bas.
 pub(super) fn lines(info: &PhoneInfo) -> Vec<String> {
     let mut out = vec!["TÉLÉPHONE".to_owned(), String::new()];
+    let busy = info.mission_busy || info.job_running;
     out.push(match &info.next_mission {
+        _ if busy => "1  Mission : termine d'abord ce que tu fais".to_owned(),
         Some((title, giver, _)) => format!("1  Mission : {title} (chez {giver})"),
         None => "1  Mission : aucune pour l'instant".to_owned(),
     });
-    let busy = info.mission_busy || info.job_running;
     let hint = if info.mission_busy {
         " (mission en cours)"
     } else if info.job_running {
@@ -64,6 +65,7 @@ pub(super) fn choice(info: &PhoneInfo, digit: u8) -> Option<Choice> {
         1 => info
             .next_mission
             .as_ref()
+            .filter(|_| free) // sinon la destination de l'activité la remplacerait aussitôt
             .map(|(_, _, at)| Choice::Locate(*at)),
         2 => free.then_some(Choice::Start(Kind::Race)),
         3 => free.then_some(Choice::Start(Kind::Delivery)),
@@ -229,8 +231,8 @@ mod tests {
         assert_eq!(choice(&running, 5), Some(Choice::Cancel));
         assert_eq!(
             choice(&running, 1),
-            Some(Choice::Locate([-120.0, 5.0])),
-            "on peut toujours situer la mission"
+            None,
+            "la destination de l'activité remplacerait la mission aussitôt"
         );
         let mission = PhoneInfo {
             mission_busy: true,

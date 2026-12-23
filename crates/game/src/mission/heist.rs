@@ -67,7 +67,13 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-fn setup(mut commands: Commands, mut active: ResMut<Active>, mut hud: ResMut<Hud>) {
+fn setup(
+    mut commands: Commands,
+    mut active: ResMut<Active>,
+    mut hud: ResMut<Hud>,
+    mut robbed: ResMut<Robbed>,
+) {
+    *robbed = Robbed::default(); // une nouvelle partie retrouve des caisses pleines
     *active = Active::default();
     *hud = Hud::default();
     commands.spawn((

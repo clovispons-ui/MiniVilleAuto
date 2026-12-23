@@ -147,6 +147,7 @@ fn record(
     score: Res<SessionScore>,
     wanted: Res<WantedLevel>,
     arrest: Res<Arrest>,
+    tracker: Res<super::Tracker>,
     player: Single<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
     mut crimes: MessageReader<CrimeCommitted>,
@@ -179,8 +180,8 @@ fn record(
     if stars != prev {
         push(&mut tel, "stars_changed", &format!("{prev}->{stars}"));
     }
-    let (in_pursuit, change) =
-        pursuit_step(tel.in_pursuit, prev, stars, arrest.0.is_some(), was_busted);
+    let caught = arrest.0.is_some() || tracker.died;
+    let (in_pursuit, change) = pursuit_step(tel.in_pursuit, prev, stars, caught, was_busted);
     tel.in_pursuit = in_pursuit;
     match change {
         Some("start") => push(&mut tel, "pursuit_start", ""),

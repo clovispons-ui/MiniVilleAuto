@@ -137,10 +137,12 @@ impl MeshData {
                     (facade_u(along, offset), facade_u(along + len, offset))
                 };
                 let color = if band.cornice { cornice } else { tint };
-                let hole = recesses
+                let mut holes: Vec<&Recess> = recesses
                     .iter()
-                    .find(|r| r.edge == i && !band.cornice && r.y0 >= band.y0 && r.y1 <= band.y1);
-                let Some(r) = hole else {
+                    .filter(|r| r.edge == i && !band.cornice && r.y0 >= band.y0 && r.y1 <= band.y1)
+                    .collect();
+                holes.sort_by(|p, q| p.s0.total_cmp(&q.s0));
+                if holes.is_empty() {
                     self.push_quad(
                         [
                             [a[0], band.y0, a[1]],
@@ -153,8 +155,8 @@ impl MeshData {
                         color,
                     );
                     continue;
-                };
-                // Mur percé : quatre morceaux autour de l'ouverture.
+                }
+                // Mur percé : les pans entre les ouvertures, puis dessous et dessus de chacune.
                 let v_at =
                     |y: f32| band.v0 + (y - band.y0) / (band.y1 - band.y0) * (band.v1 - band.v0);
                 let pos = |s: f32, y: f32, off: f32| {
@@ -165,12 +167,16 @@ impl MeshData {
                     ]
                 };
                 let u_at = |s: f32| ua + (ub - ua) * s / len;
-                for (s0, s1, y0, y1) in [
-                    (0.0, r.s0, band.y0, band.y1),
-                    (r.s1, len, band.y0, band.y1),
-                    (r.s0, r.s1, band.y0, r.y0),
-                    (r.s0, r.s1, r.y1, band.y1),
-                ] {
+                let mut pieces = Vec::with_capacity(holes.len() * 3 + 1);
+                let mut done = 0.0;
+                for r in &holes {
+                    pieces.push((done, r.s0, band.y0, band.y1));
+                    pieces.push((r.s0, r.s1, band.y0, r.y0));
+                    pieces.push((r.s0, r.s1, r.y1, band.y1));
+                    done = r.s1;
+                }
+                pieces.push((done, len, band.y0, band.y1));
+                for (s0, s1, y0, y1) in pieces {
                     if s1 - s0 < 1e-4 || y1 - y0 < 1e-4 {
                         continue;
                     }
@@ -193,51 +199,53 @@ impl MeshData {
                 }
                 // Embrasures : pierre claire (bandeau de l'atlas), du mur jusqu'au fond.
                 let stone = |s: f32| [u_at(s), CORNICE_V];
-                let d = -r.depth;
-                let sides = [
-                    (
-                        [
-                            pos(r.s0, r.y0, 0.0),
-                            pos(r.s0, r.y0, d),
-                            pos(r.s0, r.y1, d),
-                            pos(r.s0, r.y1, 0.0),
-                        ],
-                        [dir[0], 0.0, dir[1]],
-                        r.s0,
-                    ),
-                    (
-                        [
-                            pos(r.s1, r.y0, d),
-                            pos(r.s1, r.y0, 0.0),
-                            pos(r.s1, r.y1, 0.0),
-                            pos(r.s1, r.y1, d),
-                        ],
-                        [-dir[0], 0.0, -dir[1]],
-                        r.s1,
-                    ),
-                    (
-                        [
-                            pos(r.s0, r.y1, 0.0),
-                            pos(r.s1, r.y1, 0.0),
-                            pos(r.s1, r.y1, d),
-                            pos(r.s0, r.y1, d),
-                        ],
-                        [0.0, -1.0, 0.0],
-                        r.s0,
-                    ),
-                    (
-                        [
-                            pos(r.s0, r.y0, d),
-                            pos(r.s1, r.y0, d),
-                            pos(r.s1, r.y0, 0.0),
-                            pos(r.s0, r.y0, 0.0),
-                        ],
-                        [0.0, 1.0, 0.0],
-                        r.s0,
-                    ),
-                ];
-                for (quad, normal, s) in sides {
-                    self.push_quad(quad, [stone(s); 4], normal, tint);
+                for r in holes {
+                    let d = -r.depth;
+                    let sides = [
+                        (
+                            [
+                                pos(r.s0, r.y0, 0.0),
+                                pos(r.s0, r.y0, d),
+                                pos(r.s0, r.y1, d),
+                                pos(r.s0, r.y1, 0.0),
+                            ],
+                            [dir[0], 0.0, dir[1]],
+                            r.s0,
+                        ),
+                        (
+                            [
+                                pos(r.s1, r.y0, d),
+                                pos(r.s1, r.y0, 0.0),
+                                pos(r.s1, r.y1, 0.0),
+                                pos(r.s1, r.y1, d),
+                            ],
+                            [-dir[0], 0.0, -dir[1]],
+                            r.s1,
+                        ),
+                        (
+                            [
+                                pos(r.s0, r.y1, 0.0),
+                                pos(r.s1, r.y1, 0.0),
+                                pos(r.s1, r.y1, d),
+                                pos(r.s0, r.y1, d),
+                            ],
+                            [0.0, -1.0, 0.0],
+                            r.s0,
+                        ),
+                        (
+                            [
+                                pos(r.s0, r.y0, d),
+                                pos(r.s1, r.y0, d),
+                                pos(r.s1, r.y0, 0.0),
+                                pos(r.s0, r.y0, 0.0),
+                            ],
+                            [0.0, 1.0, 0.0],
+                            r.s0,
+                        ),
+                    ];
+                    for (quad, normal, s) in sides {
+                        self.push_quad(quad, [stone(s); 4], normal, tint);
+                    }
                 }
             }
             along += len;
@@ -443,5 +451,36 @@ mod tests {
         // Normales d'embrasure tournées vers l'ouverture.
         let n = &pierced.normals;
         assert!(n.iter().any(|v| v[1] == 1.0) && n.iter().any(|v| v[1] == -1.0));
+    }
+
+    /// Deux boutiques sur le même mur : les deux vitrines sont percées, dans n'importe quel ordre.
+    #[test]
+    fn two_shops_on_one_wall_are_both_pierced() {
+        let ring = [[0.0, 0.0], [20.0, 0.0], [20.0, -5.0], [0.0, -5.0]];
+        let hole = |s0: f32| Recess {
+            edge: 0,
+            s0,
+            s1: s0 + 3.0,
+            y0: 0.35,
+            y1: 2.45,
+            depth: 0.3,
+        };
+        let white = [1.0; 4];
+        let mut m = MeshData::default();
+        let holes = [hole(12.0), hole(3.0)];
+        m.add_facade(&ring, 7.0, WallLayout::default(), white, white, &holes);
+        for x in [4.5, 13.5] {
+            let walls = m.positions.chunks(4).filter(|q| {
+                let on_wall = q.iter().all(|p| p[2].abs() < 1e-5);
+                let (x0, x1) = (q[0][0].min(q[2][0]), q[0][0].max(q[2][0]));
+                let (y0, y1) = (q[0][1].min(q[2][1]), q[0][1].max(q[2][1]));
+                on_wall && x0 < x && x < x1 && y0 < 1.4 && 1.4 < y1
+            });
+            assert_eq!(walls.count(), 0, "vitrine à {x} m bouchée");
+        }
+        // Entre les deux, le mur est toujours là.
+        assert!(m.positions.chunks(4).any(|q| {
+            q.iter().all(|p| p[2].abs() < 1e-5) && q[0][0] < 9.0 && q[2][0] > 9.0 && q[0][1] < 1.4
+        }));
     }
 }

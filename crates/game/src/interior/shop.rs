@@ -366,7 +366,7 @@ fn counter_world() -> Vec2 {
 /// Navigation et achats dans le menu ; ferme le menu si on s'éloigne ou change de lieu.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 pub(super) fn menu_keys(
-    keys: Res<ButtonInput<Action>>,
+    mut keys: ResMut<ButtonInput<Action>>,
     inside: Res<Inside>,
     transition: Res<Transition>,
     doors: Res<Doors>,
@@ -395,6 +395,7 @@ pub(super) fn menu_keys(
         _ => false,
     };
     if !near || transition.goal.is_some() || keys.just_pressed(Action::Interact) {
+        keys.clear_just_pressed(Action::Interact);
         menu.open = None;
         menu.just_closed = true;
         return;
@@ -468,7 +469,7 @@ fn body_shop_near(
 /// Au volant près de la carrosserie : invite, puis E ouvre le menu des peintures.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 pub(super) fn bodyshop_open(
-    keys: Res<ButtonInput<Action>>,
+    mut keys: ResMut<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     doors: Res<Doors>,
     transition: Res<Transition>,
@@ -494,6 +495,7 @@ pub(super) fn bodyshop_open(
     } else if prompt.0.is_none() {
         prompt.0 = Some("E : repeindre la voiture".to_owned());
         if keys.just_pressed(Action::Interact) && !menu.just_closed {
+            keys.clear_just_pressed(Action::Interact); // sinon il descendrait de voiture
             menu.open = Some(Menu {
                 stock: Stock::Paint,
                 selected: 0,

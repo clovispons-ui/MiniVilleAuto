@@ -111,13 +111,15 @@ fn spawn_ripples(
 fn update_ripples(
     time: Res<Time>,
     weather: Res<Weather>,
+    inside: Option<Res<crate::interior::Inside>>,
     cam: Single<&GlobalTransform, With<Camera3d>>,
     rng: Option<ResMut<RippleRng>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ripples: Query<(&mut Ripple, &mut Transform, &mut Visibility)>,
 ) {
     let Some(mut rng) = rng else { return };
-    let active = weather.rain > MIN_RAIN && weather.wet > MIN_WET;
+    let sheltered = inside.is_some_and(|i| i.0.is_some());
+    let active = !sheltered && weather.rain > MIN_RAIN && weather.wet > MIN_WET;
     let eye = cam.translation();
     let dt = time.delta_secs();
     let k = weather.rain.min(1.0) * weather.wet.min(1.0);

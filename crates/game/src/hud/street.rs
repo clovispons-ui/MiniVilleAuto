@@ -141,6 +141,7 @@ pub(super) fn update_street(
     time: Res<Time>,
     mode: Res<State<PlayerMode>>,
     map: Res<MapData>,
+    inside: Res<crate::interior::Inside>,
     player: Single<(Entity, &Transform), With<Player>>,
     cars: Query<(&DrivenBy, &Transform)>,
     mut state: Local<StreetState>,
@@ -153,7 +154,11 @@ pub(super) fn update_street(
     } else {
         on_foot
     };
-    let point = [transform.translation.x, transform.translation.z];
+    // Les pièces sont bâties hors de la carte : la rue est celle de la porte.
+    let point = inside
+        .0
+        .map_or(transform.translation.xz(), |p| p.return_pos);
+    let point = point.to_array();
     let street = street_name(&map.roads, point, state.street.as_deref()).map(str::to_owned);
     let neighborhood = neighborhood_name(&map.neighborhoods, point, &crate::city::profile().name);
     let neighborhood_changed = state.neighborhood.as_deref() != Some(neighborhood.as_str());

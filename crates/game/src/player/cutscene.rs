@@ -192,7 +192,9 @@ pub(super) fn drive(
         return;
     }
     scene.advance(time.delta_secs());
-    let skip = keys.just_pressed(Action::Interact) || keys.just_pressed(Action::Confirm);
+    // Simples sous-titres au volant : E sert à descendre, pas à les passer.
+    let interact = scene.freezes() && keys.just_pressed(Action::Interact);
+    let skip = interact || keys.just_pressed(Action::Confirm);
     if skip && scene.t > SKIP_DELAY {
         scene.t = scene.total;
     }

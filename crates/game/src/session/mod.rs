@@ -14,6 +14,7 @@ use avian3d::prelude::*;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
+use crate::combat::LifeCinematic;
 use crate::core::{
     AppState, CarDelivered, DrivenBy, GameRng, GameSet, MapData, Money, Player, PlayerBusted,
     PlayerMode, SessionScore, Stolen, TimeOfDay, Vehicle, WantedLevel,
@@ -55,8 +56,12 @@ pub struct FenceOrder(pub Option<Order>);
 
 /// Mémoire d'une image à l'autre, remise à zéro à chaque partie.
 #[derive(Resource, Debug, Default)]
-struct Tracker {
+pub(crate) struct Tracker {
     prev_stars: u8,
+    /// Le joueur était à terre à l'image précédente, et `died` : la fin de la recherche vient de sa
+    /// mort, pas d'une évasion.
+    down: bool,
+    died: bool,
     /// Déjà refusé pour cette entrée dans la zone (le bandeau ne part qu'une fois).
     refused: bool,
     /// Position à rejoindre dès que le joueur existe (« Continuer »).
@@ -125,12 +130,18 @@ fn start_session(
             money.0 = 0;
             *estate = Estate::default();
             *gear = Gear::new_game();
+            // `--hour` fige l'heure (vitesse nulle) : on n'y touche pas.
+            if time_of_day.speed > 0.0 {
+                time_of_day.hours = TimeOfDay::default().hours;
+            }
         }
         StartMode::Continue(save) => {
             money.0 = save.money;
             *estate = Estate::from_save(save);
             *gear = save.gear;
-            time_of_day.hours = save.hours;
+            if time_of_day.speed > 0.0 {
+                time_of_day.hours = save.hours;
+            }
             tracker.resume = Some(save.pos);
         }
     }
@@ -231,6 +242,7 @@ fn track_score(
     mut busted: MessageReader<PlayerBusted>,
     wanted: Res<WantedLevel>,
     arrest: Res<Arrest>,
+    cinematic: Res<LifeCinematic>,
     mut tracker: ResMut<Tracker>,
     mut score: ResMut<SessionScore>,
     mut money: ResMut<Money>,
@@ -240,10 +252,13 @@ fn track_score(
         score.busts += 1;
         money.0 = after_fine(money.0);
     }
+    let down = cinematic.0.outcome().is_some();
+    tracker.died = down || tracker.down;
+    tracker.down = down;
     if escaped(
         tracker.prev_stars,
         wanted.stars,
-        arrest.0.is_some(),
+        arrest.0.is_some() || tracker.died,
         was_busted,
     ) {
         score.escapes += 1;
@@ -321,7 +336,7 @@ fn autosave(
 
 /// Retour au menu principal : dernière sauvegarde avant que le monde ne soit vidé.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
-fn save_on_leave(
+pub(crate) fn save_on_leave(
     money: Res<Money>,
     tod: Res<TimeOfDay>,
     estate: Res<Estate>,

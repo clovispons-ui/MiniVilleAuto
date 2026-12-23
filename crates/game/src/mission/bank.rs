@@ -74,7 +74,16 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-fn setup(mut commands: Commands, mut active: ResMut<Active>, mut hud: ResMut<Hud>) {
+fn setup(
+    mut commands: Commands,
+    mut active: ResMut<Active>,
+    mut hud: ResMut<Hud>,
+    mut done: ResMut<Done>,
+    mut day: ResMut<GameDay>,
+) {
+    // Nouvelle partie ou reprise : coffres pleins, et l'heure chargée n'est pas un nouveau jour.
+    *done = Done::default();
+    *day = GameDay::default();
     *active = Active::default();
     *hud = Hud::default();
     commands.spawn((

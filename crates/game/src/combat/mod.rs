@@ -16,17 +16,19 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::core::{
-    AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameSet, Health, MapData, Money, Player,
-    PlayerAction, PlayerBusted, PlayerMode, Pose, Vehicle, VehicleCrash, WantedLevel,
+    AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameSet, Health, MapData, Money, Pause,
+    Player, PlayerAction, PlayerBusted, PlayerMode, Police, Pose, Vehicle, VehicleCrash,
+    WantedLevel,
 };
 use crate::input::Action;
 use crate::interior::Inside;
+use crate::npc::rules::struck;
 use crate::player::OrbitCamera;
 use crate::session::estate::Gear;
 use rules::{Blow, KICK, MEDKIT_HEAL, PLAYER_HP, PUNCH, SNACK_HEAL};
 
-/// On ne se fait pas écraser en voiture à pied à moins de cette distance du centre (m).
-const CAR_HIT_RADIUS: f32 = 1.4;
+/// Place prise par le joueur à pied autour de son centre, pour savoir si une voiture le percute (m).
+const CAR_HIT_MARGIN: f32 = 0.5;
 
 /// Coup en cours : lequel, depuis combien de temps, déjà touché ou pas.
 #[derive(Resource, Default, Debug)]
@@ -71,7 +73,7 @@ impl Plugin for CombatPlugin {
                 Update,
                 update_life_cinematic
                     .in_set(GameSet::Ui)
-                    .run_if(in_state(AppState::Playing)),
+                    .run_if(in_state(Pause::Running)),
             )
             .add_systems(
                 Update,
@@ -114,15 +116,24 @@ fn reset(
     }
 }
 
+/// Seul système qui règle la vitesse du temps pendant la partie : ralenti de la mort et de
+/// l'arrestation, sinon celui de la roue des armes.
 fn update_life_cinematic(
     time: Res<Time<Real>>,
     mut cinematic: ResMut<LifeCinematic>,
     mut virtual_time: ResMut<Time<Virtual>>,
     mut action: ResMut<PlayerAction>,
     mut busted: MessageReader<PlayerBusted>,
+    wheel: Res<guns::WeaponWheel>,
 ) {
     cinematic.0.advance(time.delta_secs());
-    virtual_time.set_relative_speed(cinematic.0.time_scale());
+    virtual_time.set_relative_speed(if cinematic.0.outcome().is_some() {
+        cinematic.0.time_scale()
+    } else if wheel.open {
+        rules::WHEEL_SLOWDOWN
+    } else {
+        1.0
+    });
     let busted_now = busted.read().count() > 0;
     if cinematic.0.outcome() == Some(rules::LifeOutcome::Arrest) && !busted_now {
         action.pose = Pose::Cuffed;
@@ -292,7 +303,15 @@ fn car_hits_player(
     mode: Res<State<PlayerMode>>,
     mut crashes: MessageReader<VehicleCrash>,
     player: Single<(Entity, &Transform), With<Player>>,
-    cars: Query<(&Transform, &LinearVelocity, Has<DrivenBy>), With<Vehicle>>,
+    cars: Query<
+        (
+            &Transform,
+            &LinearVelocity,
+            Option<&Collider>,
+            Has<DrivenBy>,
+        ),
+        Or<(With<Vehicle>, With<Police>)>,
+    >,
     mut damage: MessageWriter<Damage>,
     mut cooldown: Local<f32>,
 ) {
@@ -313,9 +332,15 @@ fn car_hits_player(
         return;
     }
     let me = player.1.translation.xz();
-    for (tf, vel, driven) in &cars {
+    for (tf, vel, body, driven) in &cars {
         let speed = vel.0.xz().length();
-        if !driven && tf.translation.xz().distance(me) < CAR_HIT_RADIUS {
+        // Le vrai rectangle de la voiture : son centre reste à plus de 2 m quand elle percute.
+        let half = body.map_or(Vec3::new(0.9, 0.7, 2.2), |b| {
+            b.aabb(Vec3::ZERO, Quat::IDENTITY, 0.0).size() / 2.0
+        });
+        let fwd = tf.forward().xz().normalize_or(Vec2::NEG_Y);
+        let touched = struck(tf.translation.xz(), fwd, half.z, half.x, me, CAR_HIT_MARGIN);
+        if !driven && touched {
             let amount = rules::car_hit_damage(speed);
             if amount > 0.0 {
                 damage.write(Damage {
@@ -395,7 +420,7 @@ fn run_death(
         Visibility::Hidden
     });
     player.3.0 = Vec3::ZERO;
-    if t >= rules::LIFE_RESPAWN_AT && player.0.hp <= 0.0 {
+    if t >= rules::LIFE_SEQUENCE_SECS && player.0.hp <= 0.0 {
         let [x, z] = map.hospital;
         let y = player.1.translation.y;
         player.1.translation = Vec3::new(x, y, z);

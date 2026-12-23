@@ -15,18 +15,20 @@ use super::script::{self, Clock, Goal, MissionDef, Place};
 use super::thugs::{Thug, spawn_thug};
 use crate::core::{
     AppState, DrivenBy, GameRng, GameSet, Health, MapData, Model, Money, Parked, Player,
-    PlayerMode, VehicleHealth, WantedLevel,
+    PlayerAction, PlayerBusted, PlayerMode, VehicleHealth, WantedLevel,
 };
 use crate::hud::minimap::{MissionMarks, Waypoint};
 use crate::input::Action;
-use crate::interior::Inside;
+use crate::interior::{Inside, InteractSet};
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
-use crate::player::{Cutscene, Shot};
+use crate::player::{Cutscene, Shot, VehicleTransition};
 use crate::session::SaveNow;
 use crate::vehicle::catalog::{self, SPECS};
 
 /// On parle à un donneur à moins de cette distance (m).
 const TALK_RANGE: f32 = 3.5;
+/// Durée du bandeau d'une mission échouée (s).
+const FAILED_SECS: f32 = 6.0;
 /// Pause après un échec, avant de recommencer l'étape (s).
 const RETRY_SECS: f32 = 3.0;
 /// Une voiture à voler est cherchée parmi les voitures garées à cette distance du point (m).
@@ -138,13 +140,18 @@ pub(super) fn plugin(app: &mut App) {
             (
                 refresh_givers,
                 face_player,
-                talk,
                 begin_run,
                 enter_step,
                 run_mission,
             )
                 .chain()
                 .in_set(GameSet::Simulation)
+                .run_if(in_state(AppState::Playing)),
+        )
+        .add_systems(
+            Update,
+            talk.in_set(InteractSet)
+                .in_set(GameSet::Input)
                 .run_if(in_state(AppState::Playing)),
         )
         .add_systems(
@@ -309,7 +316,9 @@ fn face_player(
 /// À pied, près d'un donneur disponible : invite, puis E lance la mission.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource
 fn talk(
-    keys: Res<ButtonInput<Action>>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    action: Res<PlayerAction>,
+    boarding: Res<VehicleTransition>,
     inside: Res<Inside>,
     mode: Res<State<PlayerMode>>,
     defs: Res<Defs>,
@@ -327,6 +336,8 @@ fn talk(
         || activity.0.is_some()
         || cutscene.playing()
         || inside.0.is_some()
+        || action.pose.incapacitated()
+        || boarding.running()
         || *mode.get() != PlayerMode::OnFoot
     {
         return;
@@ -354,6 +365,7 @@ fn talk(
         def.giver.name, def.giver.role
     ));
     if keys.just_pressed(Action::Interact) {
+        keys.clear_just_pressed(Action::Interact);
         screen.prompt = None;
         let shot = Shot::around(giver_tf.translation.with_y(0.0), 0.5);
         cutscene.play(&script::lines(&def.intro), Some(shot));
@@ -492,6 +504,17 @@ fn enter_step(
     run.t = 0.0;
 }
 
+/// Raison d'abandonner toute la mission : pris ou abattu alors qu'il fallait semer la police.
+fn lost_to_cops(goal: &Goal, alive: bool, caught: bool) -> Option<&'static str> {
+    if !matches!(goal, Goal::LoseCops { .. }) {
+        None
+    } else if caught {
+        Some("la police t'a arrêté")
+    } else {
+        (!alive).then_some("la police t'a eu")
+    }
+}
+
 /// Raison d'un échec d'étape, ou `None` si tout va bien.
 fn failure(
     alive: bool,
@@ -540,7 +563,9 @@ fn run_mission(
     mut money: ResMut<Money>,
     mut save: MessageWriter<SaveNow>,
     mut waypoint: ResMut<Waypoint>,
+    mut busted: MessageReader<PlayerBusted>,
 ) {
+    let caught = busted.read().count() > 0;
     let Some(run) = current.0.as_mut() else {
         return;
     };
@@ -550,6 +575,22 @@ fn run_mission(
     };
     let dt = time.delta_secs();
     let alive = player.2.hp > 0.0;
+    // La mort et l'arrestation effacent les étoiles : ce n'est pas « semer la police ».
+    if let Some(reason) = lost_to_cops(&def.steps[run.step].goal, alive, caught) {
+        for e in run.thugs.drain(..) {
+            commands.entity(e).try_despawn();
+        }
+        ui.screen.banner = Some((
+            format!(
+                "Mission échouée : {reason}. Retourne voir {}.",
+                def.giver.name
+            ),
+            FAILED_SECS,
+        ));
+        waypoint.0 = None;
+        current.0 = None;
+        return;
+    }
     if run.retry > 0.0 {
         if alive {
             run.retry -= dt;
@@ -705,7 +746,8 @@ fn update_text(
             let down = run
                 .thugs
                 .iter()
-                .filter(|e| thugs.get(**e).is_ok_and(Thug::is_down))
+                // Un corps qui a disparu compte toujours.
+                .filter(|e| !thugs.get(**e).is_ok_and(|t| !t.is_down()))
                 .count();
             s += &format!(" · {}/{count}", down.min(*count as usize));
         }
@@ -735,6 +777,19 @@ mod tests {
     use super::*;
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
+
+    #[test]
+    fn being_caught_is_not_losing_the_police() {
+        let lose = Goal::LoseCops { stars: 3 };
+        assert_eq!(lost_to_cops(&lose, true, false), None);
+        assert!(lost_to_cops(&lose, true, true).is_some(), "arrêté");
+        assert!(lost_to_cops(&lose, false, false).is_some(), "abattu");
+        let goto = Goal::Goto {
+            at: Place::Xz([0.0, 0.0]),
+            radius: 5.0,
+        };
+        assert_eq!(lost_to_cops(&goto, false, true), None, "l'étape se rejoue");
+    }
 
     #[test]
     fn failure_reasons_come_in_priority_order() {
@@ -774,6 +829,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .add_message::<SaveNow>()
+            .add_message::<PlayerBusted>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 250,
             )))

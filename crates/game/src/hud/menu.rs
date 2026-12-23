@@ -336,7 +336,9 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                esc_to_pause.run_if(in_state(Pause::Running)),
+                esc_to_pause
+                    .after(crate::hud::minimap::toggle_map)
+                    .run_if(in_state(Pause::Running)),
                 navigate,
                 rebuild,
                 refresh,

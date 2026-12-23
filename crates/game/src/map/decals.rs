@@ -143,6 +143,7 @@ pub fn place(map: &MapFile) -> Vec<Decal> {
                 let wobble = match kind {
                     Kind::CrackA | Kind::CrackB | Kind::OilB => (r_yaw - 0.5) * 2.4,
                     Kind::Patch | Kind::Trench => (r_yaw - 0.5) * 0.3,
+                    Kind::Grate => 0.0, // une bouche d'égout suit le caniveau
                     _ => (r_yaw - 0.5) * std::f32::consts::TAU,
                 };
                 let (sn, cs) = wobble.sin_cos();

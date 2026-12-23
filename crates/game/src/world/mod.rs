@@ -98,7 +98,11 @@ impl Plugin for WorldPlugin {
             )
             .add_systems(
                 Update,
-                (apply_sky, (apply_night, apply_wet, update_rain)).chain(),
+                (
+                    apply_sky,
+                    (apply_night, show_distant_lights, apply_wet, update_rain),
+                )
+                    .chain(),
             );
     }
 }
@@ -170,7 +174,6 @@ fn apply_night(
     horizon: Option<Res<HorizonVisuals>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut walls: ResMut<Assets<FacadeMaterial>>,
-    mut distant_lights: Query<&mut Visibility, With<DistantLights>>,
     mut last: Local<f32>,
 ) {
     let Some(lit) = lit else { return };
@@ -200,15 +203,22 @@ fn apply_night(
     {
         m.base_color = Color::LinearRgba(LinearRgba::gray(4.0 * on));
     }
-    let vis = if on > 0.02 {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    };
-    for mut v in &mut distant_lights {
-        if *v != vis {
-            *v = vis;
-        }
+}
+
+/// Nuage de lumières lointaines : la nuit seulement, et avec la chaîne HDR (sinon ces points sans
+/// brouillard percent la brume). Séparé d'`apply_night`, qui ne voit pas un changement de qualité.
+fn show_distant_lights(
+    ambience: Res<Ambience>,
+    quality: Res<Quality>,
+    mut lights: Query<&mut Visibility, With<DistantLights>>,
+) {
+    let on = (ambience.night - LIGHTS_ON_FROM) / LIGHTS_RAMP > 0.02;
+    for mut v in &mut lights {
+        v.set_if_neq(if on && crate::map::hdr_on(*quality) {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 

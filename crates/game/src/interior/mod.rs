@@ -29,6 +29,7 @@ use crate::map::shops::{self, Icon, SIGNS, SignType};
 use crate::map::{MeshData, atlas_image, shopfront, to_mesh};
 use crate::player::OrbitCamera;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
+use crate::player::{Enterable, Occupied, nearest_enterable};
 use crate::police::officers::facing;
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
@@ -196,6 +197,14 @@ struct FadeOverlay;
 #[derive(Component)]
 struct PromptText;
 
+/// Portes, boutiques et conversations : elles passent avant les voitures et consomment la touche
+/// E (`clear_just_pressed`), pour qu'une pression ne fasse jamais deux choses.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InteractSet;
+
+/// Plus loin que ça du bloc des intérieurs (m), le joueur n'est plus dans une pièce.
+const ROOM_REACH: f32 = 200.0;
+
 pub struct InteriorPlugin;
 
 impl Plugin for InteriorPlugin {
@@ -211,7 +220,11 @@ impl Plugin for InteriorPlugin {
             .add_message::<ForceExit>()
             .add_message::<VisitRequest>()
             .add_systems(OnEnter(AppState::Playing), (build_doors, spawn_ui))
-            .add_systems(OnExit(AppState::Playing), leave_all)
+            .add_systems(
+                OnExit(AppState::Playing),
+                // La sauvegarde lit encore `Inside` : la porte, pas la pièce hors de la carte.
+                leave_all.after(crate::session::save_on_leave),
+            )
             .add_systems(
                 Update,
                 (
@@ -224,6 +237,7 @@ impl Plugin for InteriorPlugin {
                     shop::bodyshop_apply,
                 )
                     .chain()
+                    .in_set(InteractSet)
                     .in_set(GameSet::Input)
                     .run_if(in_state(AppState::Playing)),
             )
@@ -233,6 +247,7 @@ impl Plugin for InteriorPlugin {
                     refresh_marks,
                     react_to_the_gun,
                     run_transition,
+                    notice_absence,
                     shop::render_menu,
                     show_prompt,
                 )
@@ -416,6 +431,21 @@ fn spawn_ui(mut commands: Commands) {
             TextColor(Color::WHITE),
             Visibility::Hidden,
         ));
+}
+
+/// Le joueur a quitté la pièce sans passer par la porte (hôpital, commissariat) : on n'est plus
+/// « à l'intérieur ». Sans cela, plus aucune porte ni arme ne marcherait dehors.
+fn notice_absence(
+    mut commands: Commands,
+    mut inside: ResMut<Inside>,
+    transition: Res<Transition>,
+    player: Single<&Transform, With<Player>>,
+) {
+    let away = player.translation.xz().distance(ORIGIN.xz()) > ROOM_REACH;
+    if inside.0.is_some() && transition.goal.is_none() && away {
+        commands.despawn_all::<With<InteriorPart>>();
+        inside.0 = None;
+    }
 }
 
 /// Retour au menu : les pièces disparaissent (le monde est vidé par le menu principal).
@@ -613,7 +643,8 @@ fn nearest_door(doors: &[Site], me: Vec2) -> Option<(usize, f32)> {
 /// acheter une planque à vendre, dormir dans un lit, ou ressortir près de la porte intérieure.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn interact(
-    keys: Res<ButtonInput<Action>>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    hands: Occupied,
     mode: Res<State<PlayerMode>>,
     doors: Res<Doors>,
     inside: Res<Inside>,
@@ -626,10 +657,10 @@ fn interact(
     mut prompt: ResMut<Prompt>,
     mut menu: ResMut<ShopMenu>,
     player: Query<&Transform, With<Player>>,
-    vehicles: Query<&Transform, (With<Vehicle>, Without<Player>)>,
+    vehicles: Query<Enterable, (With<Vehicle>, Without<Player>)>,
 ) {
     prompt.0 = None;
-    if menu.open.is_some() {
+    if menu.open.is_some() || hands.busy() {
         return;
     }
     let (Ok(tf), PlayerMode::OnFoot) = (player.single(), mode.get()) else {
@@ -645,6 +676,7 @@ fn interact(
         if Vec2::new(door.x, door.z).distance(me) <= EXIT_RANGE {
             prompt.0 = Some(format!("E : sortir ({})", p.kind.label()));
             if go {
+                keys.clear_just_pressed(Action::Interact);
                 *transition = Transition {
                     goal: Some(Goal::Exit),
                     ..default()
@@ -659,6 +691,7 @@ fn interact(
                 "E : acheter".to_owned()
             });
             if go && !menu.just_closed {
+                keys.clear_just_pressed(Action::Interact);
                 menu.open = Some(Menu { stock, selected: 0 });
             }
         } else if p.kind == Kind::Home {
@@ -669,6 +702,7 @@ fn interact(
                 } else {
                     prompt.0 = Some(format!("E : dormir jusqu'à {WAKE_HOUR:.0} h"));
                     if go {
+                        keys.clear_just_pressed(Action::Interact);
                         *transition = Transition {
                             goal: Some(Goal::Sleep),
                             ..default()
@@ -682,12 +716,11 @@ fn interact(
     let Some((i, d)) = nearest_door(&doors.0, me) else {
         return;
     };
-    // Une voiture plus proche que la porte garde la touche E.
-    let car = vehicles
-        .iter()
-        .map(|v| Vec2::new(v.translation.x, v.translation.z).distance(me))
-        .fold(f32::MAX, f32::min);
-    if car < d {
+    // Une voiture plus proche que la porte garde la touche E, si on peut y monter.
+    let car = nearest_enterable(tf.translation, vehicles.iter())
+        .and_then(|e| vehicles.get(e).ok())
+        .map(|(_, t, ..)| t.translation.xz().distance(me));
+    if car.is_some_and(|c| c < d) {
         return;
     }
     let site = doors.0[i];
@@ -697,6 +730,7 @@ fn interact(
     let Some(def) = site.prop.map(|p| &PROPERTIES[p]) else {
         prompt.0 = Some(format!("E : entrer · {}", site.label));
         if go {
+            keys.clear_just_pressed(Action::Interact);
             *transition = Transition {
                 goal: Some(Goal::Enter(i)),
                 ..default()
@@ -707,6 +741,7 @@ fn interact(
     if estate.owns(def.id) {
         prompt.0 = Some(format!("E : entrer · {}", def.name));
         if go {
+            keys.clear_just_pressed(Action::Interact);
             *transition = Transition {
                 goal: Some(Goal::Enter(i)),
                 ..default()
@@ -719,6 +754,7 @@ fn interact(
             crate::session::logic::format_money(def.price)
         ));
         if go {
+            keys.clear_just_pressed(Action::Interact);
             match estate.buy(def.id, money.0) {
                 Some(left) => {
                     money.0 = left;
@@ -812,12 +848,18 @@ fn run_transition(
     mut flash: ResMut<Flash>,
     mut save: MessageWriter<SaveNow>,
     mut fade: Single<&mut BackgroundColor, With<FadeOverlay>>,
+    hands: Occupied,
     mut player: Single<(&mut Transform, &mut Position, &mut LinearVelocity), With<Player>>,
 ) {
     let Some(goal) = transition.goal else {
         fade.set_if_neq(BackgroundColor(Color::NONE));
         return;
     };
+    if !transition.done && hands.helpless() && goal != Goal::Exit {
+        // Abattu ou arrêté pendant le fondu : il n'entre pas.
+        *transition = Transition::default();
+        return;
+    }
     transition.t += time.delta_secs();
     if transition.t >= FADE_SECS && !transition.done {
         transition.done = true;

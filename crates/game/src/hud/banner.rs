@@ -32,6 +32,8 @@ pub(super) struct BannerState {
     escapes: u32,
     banner: f32,
     fade_in: f32,
+    /// À terre à l'image précédente : au réveil à l'hôpital, l'écran revient du noir.
+    down: bool,
 }
 
 pub(super) fn spawn_banner(commands: &mut Commands) {
@@ -123,6 +125,11 @@ pub(super) fn update_banner(
     } else {
         None
     };
+    let down = cinematic.0.outcome() == Some(crate::combat::rules::LifeOutcome::Death);
+    if state.down && !down {
+        state.fade_in = FADE_IN_SECS;
+    }
+    state.down = down;
     if let Some((text, color)) = shown {
         banner.0.0 = text;
         banner.1.0 = color;
