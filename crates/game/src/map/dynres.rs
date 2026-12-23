@@ -11,7 +11,7 @@
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureFormat};
+use bevy::render::render_resource::TextureFormat;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::PrimaryWindow;
 
@@ -212,28 +212,18 @@ fn apply_scale(
     }
 
     let size = target_size(window.physical_size(), scale);
-    let handle = match dynres.image.clone() {
-        Some(handle) => handle,
-        None => {
-            let handle = images.add(Image::new_target_texture(
-                size.x,
-                size.y,
-                TARGET_FORMAT,
-                None,
-            ));
-            dynres.image = Some(handle.clone());
-            handle
-        }
-    };
-    if let Some(mut image) = images.get_mut(&handle)
-        && image.size() != size
-    {
-        image.resize(Extent3d {
-            width: size.x,
-            height: size.y,
-            depth_or_array_layers: 1,
-        });
-    }
+    // Une image neuve à chaque taille : redimensionner celle qui est affichée figeait le monde
+    // (le sprite gardait l'ancienne texture, la caméra dessinait dans la nouvelle).
+    let current = dynres
+        .image
+        .clone()
+        .filter(|h| images.get(h).is_some_and(|image| image.size() == size));
+    let handle = current.unwrap_or_else(|| {
+        let image = Image::new_target_texture(size.x, size.y, TARGET_FORMAT, None);
+        let handle = images.add(image);
+        dynres.image = Some(handle.clone());
+        handle
+    });
     if current_target.as_image() != Some(&handle) {
         commands
             .entity(camera_entity)
