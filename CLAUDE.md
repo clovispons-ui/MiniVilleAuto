@@ -59,6 +59,7 @@ Rust via rustup, version stable ≥ 1.97.1. Vérification du GPU : `vulkaninfo -
 | Régénérer la map | `cargo run -p mapgen --release` (Paris ; `-- --city=<id>` pour une autre ville) |
 | Récupérer les données brutes | `tools/fetch_data.sh` (rarement : les données sont commitées) |
 | Tests | `cargo test --workspace` |
+| Jouer seul une situation (captures dans `target/scenario/`) | `cargo run -p game --features dev -- --scenario=<nom>` (noms dans `docs/PROGRESS.md`) |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format | `cargo fmt --all` |
 
@@ -73,15 +74,16 @@ crates/game/     binaire Bevy. Un plugin par dossier :
   src/map/         chargement de la map, meshes par chunk, colliders, bords
   src/vehicle/     voitures (conduite arcade), voitures garées
   src/player/      joueur à pied, monter/descendre, caméra 3e personne
-  src/police/      niveau de recherche, IA police
+  src/player/rig/  personnages générés par le code : squelette, corps, vêtements, animations
+  src/police/      niveau de recherche, voitures, agents à pied (officers), arrestation (custody), tirs (fire)
   src/hud/         HUD, menus, crédits
   src/session/     timer, score, garage de recel, télémétrie
   src/audio/       sons (ajouté en P22)
   src/world/       heure, soleil, ciel, météo (P30)
   src/traffic/     voitures civiles sur le graphe (P34)
-  src/npc/         piétons (P35)
+  src/npc/         piétons (P35), trajets sur les trottoirs (walk)
   src/combat/      santé, corps à corps, armes (P41 à P43)
-  src/interior/    intérieurs, propriétés, magasins (P38 à P40)
+  src/interior/    intérieurs, propriétés, magasins (P38 à P40) ; plans et meubles sans Bevy (layout, furniture)
   src/mission/     braquages, missions, activités (P45 à P49)
   src/input/       table d'actions, manette physique, téléphone (créé en P51)
   src/vehicle/body/  voitures générées par le code (créé en P58)

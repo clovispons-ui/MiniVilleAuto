@@ -130,7 +130,7 @@ const OUTERS: [Rgb; 9] = [
     [0.64, 0.54, 0.39],
     [0.28, 0.29, 0.31],
     [0.27, 0.30, 0.20],
-    [0.34, 0.22, 0.15],
+    [0.13, 0.26, 0.26],
     [0.42, 0.12, 0.14],
     [0.52, 0.52, 0.50],
     [0.22, 0.30, 0.42],
@@ -452,6 +452,19 @@ mod tests {
     fn a_seed_always_gives_the_same_person() {
         assert_eq!(Look::civilian(42), Look::civilian(42));
         assert_ne!(Look::civilian(42), Look::civilian(43));
+    }
+
+    /// Aucun passant n'a le blouson marron du joueur : on ne doit pas se confondre avec un autre.
+    #[test]
+    fn nobody_wears_the_player_jacket() {
+        let me = Look::player(0);
+        let close = |c: Rgb| (0..3).all(|i| (c[i] - me.top_color[i]).abs() < 0.06);
+        let outer = |l: &Look| matches!(l.top, TopStyle::Jacket | TopStyle::Coat);
+        assert!(
+            !(0..2000)
+                .map(Look::civilian)
+                .any(|l| outer(&l) && close(l.top_color))
+        );
     }
 
     #[test]

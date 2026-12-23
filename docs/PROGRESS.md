@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 22/12/2026 (refonte graphique : P84).
+Dernière mise à jour : 23/12/2026 (hors plan : personnages, boutiques, voitures, piétons, police, puis chasse aux bugs).
 
 ## Prompts
 
@@ -93,8 +93,8 @@ Dernière mise à jour : 22/12/2026 (refonte graphique : P84).
 | P83 | Paris reconnaissable | mergé (22/12/2026) — rendu à valider par l'humain |
 | P84 | Lumière, sols et façades | mergé (22/12/2026) — 45 fps à mesurer sur secteur |
 | P85 | Arbres et mobilier urbain | à faire |
-| P86 | Voitures | à faire |
-| P87 | Personnages | à faire |
+| P86 | Voitures | à faire — la forme et les détails sont faits hors plan (23/12/2026) ; restent peinture, salissures et reflets |
+| P87 | Personnages | à faire — fait en grande partie hors plan (23/12/2026) ; restent les captures à relire et les mesures sur Iris Xe |
 
 Prompts mergés sur `main` : 83/83 (Avancement — projet : 100 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
@@ -2464,3 +2464,48 @@ Branche `fix-manette-telephone`, empilée sur `p84-lumiere-sols-facades`. Demand
 - **Volant** (`phone.js`) : l'aide n'est plus écrite par-dessus le dessin.
 - **Boutons sans effet** (`tools/phone_pad.py`) : le relais jetait `jump`, `reload`, `weapon_wheel` et `slot6` à `slot8`, absents de sa liste blanche, ainsi que la réserve de munitions. Un test vérifie maintenant que chaque bouton de la page est accepté.
 - **Vérifié** dans Chrome sans écran, sur 9 tailles d'écran de 568×320 à 1024×768, avec encoche simulée et page tournée : aucun chevauchement, aucun texte qui déborde. Pas encore essayé sur un vrai téléphone.
+
+## Hors plan — personnages, boutiques, voitures, police et chasse aux bugs (23/12/2026)
+
+Demande de l'humain, faite sur la branche `claude/quirky-meitner-neads0` et mergée sur `main` en local. Rien n'a été poussé. `core.rs` a changé (contrat partagé : poses, police).
+
+### Fait
+- **Personnages** (`player/rig/`) : squelette, corps, vêtements et animations calculés par le code. Le pas est calé sur la distance parcourue : les pieds ne glissent plus. Joueur, passants, agents, voyous, vendeurs et donneurs de mission partagent ce squelette. Les modèles Quaternius ne sont plus chargés.
+- **Passants** (`npc/walk.rs`, `npc/rules.rs`) : trajets sur les trottoirs, jamais à travers un mur. Ils ne fuient que si un danger est proche (tir, coup, voiture qui fonce), pendant 4 à 9 s. Ils attendent au feu et regardent avant de traverser.
+- **Police** (`police/rules.rs`, `officers.rs`, `custody.rs`, `fire.rs`) : étoiles par points (60, 100, 150, 210, 280), au moins 12 s entre deux étoiles.
+
+| Étoiles | Voitures | Agents à pied | Tireurs | Barrages | Hélicoptère |
+|---|---|---|---|---|---|
+| 1 | 2 | 3 | 1 si le joueur est armé | 0 | non |
+| 2 | 3 | 5 | 2 si le joueur est armé | 0 | non |
+| 3 | 5 | 7 | 3 | 1 | non |
+| 4 | 7 | 9 | 4 | 2 | oui |
+| 5 | 9 | 12 (élite) | 5 | 2 | oui |
+
+  Les agents courent, plaquent, tirent au pistolet électrique, menottent et sortent le joueur de sa voiture. Immobile et sans arme, le joueur peut se rendre.
+- **Boutiques** (`interior/{set,print,furniture,layout,build}.rs`, `map/shopfront.rs`) : 22 métiers, chacun avec sa salle meublée ; devantures avec vitrine de 4 m, porte, store et étals. 129 commerces donnaient sur une cour fermée : déplacés sur la rue ou retirés.
+- **Voitures** (`vehicle/body/{face,trim,plate}.rs`) : phares, calandre, feux arrière, joints de portes, rétroviseurs, plaques inventées, jantes, habitacle. Le conducteur est visible.
+
+### Bugs corrigés
+Tout le code a été relu (`crates/`, `tools/`). Les principaux :
+- **Touche E** : une pression faisait deux choses (sortir d'une boutique et monter en voiture). Portes, boutiques et conversations passent d'abord (`InteractSet`) et consomment la touche.
+- **Partie bloquée** : le bouton de secours dans une boutique, ou une mort pendant le fondu, laissait le joueur « à l'intérieur » pour toujours.
+- **Au volant** : passants, trafic et police visaient l'endroit où le joueur était monté, pas la voiture.
+- **Tir** : la balle passait à côté de la personne visée ; les tirs traversaient les voitures de police ; la roquette explosait sur sa propre voiture ; le ralenti de la roue des armes ne marchait pas.
+- **Missions** : être arrêté ou abattu comptait comme « semer la police ». Les braquages n'étaient pas remis à neuf entre deux parties.
+- **Carte** : impossible à ouvrir depuis la pause ; Échap ouvrait aussi la pause.
+- **Ville** : une seule vitrine percée par mur ; le ciel cachait les monuments lointains ; feux désaccordés entre le poteau et le trafic.
+- **Son** : volume général compté deux fois ; moteur audible sur les voitures garées et les épaves.
+- **Manette et téléphone** : gâchette tenue en descendant de voiture qui faisait tirer ; appuis brefs perdus ; relais relancé ignoré ; page bloquée après trois requêtes perdues.
+- **mapgen** : 8 bâtiments de hauteur nulle écartés à Paris, 15 carrefours isolés retirés du graphe (29 à Libourne). Les deux cartes sont régénérées ; celle de Libourne passe du format 5 au format 6.
+
+### Contrôles
+- `cargo test --workspace` : 522 tests du jeu et 48 de mapgen. Relais : 16 tests Python. Page téléphone : 6 tests JS.
+- **Scénarios** : `cargo run -p game --features dev -- --scenario=<nom>` joue seul une situation, écrit une ligne par seconde et des captures dans `target/scenario/`. Noms : `arrest:N`, `run:N`, `drive:N`, `sit:N` (N étoiles), `street`, `scare`, `walk`, `shop`, `bank`, `house`, `garage`, `dealer`, `bodyshop`, `armory`, `tour:N` et `fronts:N` (tournée des salles et des devantures).
+- **Banc** (trois vues, 640×360, rendu logiciel, comparé à `8cfb15a`) : 642 meshes visibles au lieu de 2 980 place Vendôme, 650 au lieu de 2 618 à l'Opéra, 796 au lieu de 2 649 pour la camionnette. Draw calls inchangés (66 → 69, 49 → 47, 60 → 57). Les fps ne veulent rien dire sans carte graphique.
+
+### Limites
+- Rien n'a été joué à la main ni entendu : la machine de travail n'a ni carte graphique ni son. Conduite, dosage de la police et sons restent à juger sur l'Iris Xe.
+- Un choc frontal à 70 km/h enlève environ la moitié de la vie. Réglage dans `combat/rules.rs` (`CRASH_SAFE_DV`, `CRASH_DAMAGE_PER_MS`).
+- Les missions ne sont vérifiées que par les tests, pas jouées en entier.
+- Les fichiers Quaternius restent dans `assets/models/characters/` sans être utilisés : à supprimer si l'humain est d'accord.

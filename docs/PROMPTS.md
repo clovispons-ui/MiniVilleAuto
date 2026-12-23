@@ -1159,12 +1159,16 @@ Acceptation : captures relues de près et de loin ; mesures notées.
 
 ### P86 — Voitures
 
+Déjà fait hors plan le 23/12/2026 : formes, phares, calandres, jantes, habitacle. Restent peinture, salissures et reflets.
+
 ```text
 Prompt P86. Peinture, vitres, phares, jantes, habitacle, salissures et reflets.
 Acceptation : captures relues de jour, de nuit et sous la pluie ; mesures notées.
 ```
 
 ### P87 — Personnages
+
+Déjà fait hors plan le 23/12/2026 : tous les personnages sont générés par le code. Restent les captures à relire et les mesures.
 
 ```text
 Prompt P87. Joueur et piétons habillés et variés ; plus aucun personnage en cubes dans les missions et les magasins.

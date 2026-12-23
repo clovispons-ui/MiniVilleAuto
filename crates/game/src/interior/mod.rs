@@ -674,7 +674,7 @@ fn interact(
     if let Some(p) = inside.0 {
         let door = world_of(p.size().door());
         if Vec2::new(door.x, door.z).distance(me) <= EXIT_RANGE {
-            prompt.0 = Some(format!("E : sortir ({})", p.kind.label()));
+            prompt.0 = Some(format!("E : sortir · {}", p.label));
             if go {
                 keys.clear_just_pressed(Action::Interact);
                 *transition = Transition {
@@ -1131,7 +1131,7 @@ mod tests {
         // À l'intérieur, près de la porte : invite de sortie, puis retour dehors.
         assert_eq!(
             app.world().resource::<Prompt>().0.as_deref(),
-            Some("E : sortir (Boutique)")
+            Some("E : sortir · PHARMACIE")
         );
         press(&mut app);
         for _ in 0..8 {

@@ -22,20 +22,6 @@ pub enum Kind {
     Garage,
 }
 
-impl Kind {
-    #[cfg(test)]
-    pub const ALL: [Kind; 4] = [Kind::Shop, Kind::Bank, Kind::Home, Kind::Garage];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::Shop => "Boutique",
-            Kind::Bank => "Banque",
-            Kind::Home => "Planque",
-            Kind::Garage => "Garage",
-        }
-    }
-}
-
 /// Le métier d'une boutique : il choisit le plan, les meubles et les marchandises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Trade {
@@ -1797,6 +1783,5 @@ mod tests {
         assert_eq!(daylight(13.0), 1.0);
         assert!(daylight(7.5) > 0.2 && daylight(7.5) < 0.8);
         assert_eq!(daylight(23.0), 0.0);
-        assert!(Kind::ALL.iter().all(|k| !k.label().is_empty()));
     }
 }
