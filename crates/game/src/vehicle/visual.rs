@@ -1,6 +1,8 @@
 //! Sensations visuelles de la voiture (P32) : roues qui tournent et braquent, roulis et tangage
 //! de la carrosserie, traces de pneus, fumée au dérapage, fumée et feu d'une voiture abîmée.
-//! Tout est visuel : le corps physique reste verrouillé (terrain plat).
+//! Tout est visuel : le corps physique reste verrouillé (terrain plat). Sur un trottoir
+//! (`map::Kerb`), la caisse monte roue par roue de la hauteur de la bordure, avec un à-coup, et la
+//! voiture perd un peu de vitesse en montant.
 
 use std::collections::VecDeque;
 
@@ -34,6 +36,23 @@ const MAX_MARKS: usize = 240;
 const MARK_Y: f32 = 0.045;
 /// Bouffées : nombre maximal vivant en même temps.
 const MAX_PUFFS: usize = 90;
+/// Bordure : rapidité de la suspension qui monte la caisse (1/s), et vitesse (m/s) sous laquelle
+/// une roue qui monte ne secoue ni ne ralentit rien.
+const KERB_RATE: f32 = 22.0;
+const KERB_MIN_SPEED: f32 = 1.5;
+/// À-coup de la bordure : ressort amorti (raideur 1/s², amortissement 1/s), coup donné (rad/s)
+/// par m/s de vitesse, plafond.
+const JOLT_STIFF: f32 = 260.0;
+const JOLT_DAMP: f32 = 16.0;
+const JOLT_PER_SPEED: f32 = 0.05;
+const JOLT_MAX: f32 = 0.9;
+/// Pas maximal d'intégration du ressort (s) : au-delà, il diverge (image lente, saccade).
+const JOLT_SUBSTEP: f32 = 1.0 / 120.0;
+/// Part de la vitesse perdue quand les roues avant, puis arrière, montent sur la bordure, et
+/// quand elles en descendent.
+const CLIMB_FRONT: f32 = 0.05;
+const CLIMB_REAR: f32 = 0.03;
+const DROP_LOSS: f32 = 0.015;
 
 // --- Logique pure ---------------------------------------------------------------------------
 
@@ -50,6 +69,50 @@ pub fn hull_tilt(a_long: f32, a_right: f32) -> (f32, f32) {
 /// Vrai si les pneus laissent des traces : frein à main à vitesse, ou glissement latéral fort.
 pub fn is_skidding(forward: f32, lateral: f32, handbrake: bool) -> bool {
     (handbrake && forward.abs() > SKID_MIN_SPEED) || lateral.abs() > SKID_LATERAL
+}
+
+/// Pose de la caisse sur des roues à des hauteurs différentes (avant gauche, avant droite,
+/// arrière gauche, arrière droite ; m) : levée moyenne, tangage (> 0 : nez en haut) et roulis
+/// (> 0 : côté droit en haut), pour un empattement et une voie donnés (m).
+pub fn kerb_pose(h: [f32; 4], wheelbase: f32, track: f32) -> (f32, f32, f32) {
+    let lift = (h[0] + h[1] + h[2] + h[3]) / 4.0;
+    let front = (h[0] + h[1]) / 2.0;
+    let rear = (h[2] + h[3]) / 2.0;
+    let left = (h[0] + h[2]) / 2.0;
+    let right = (h[1] + h[3]) / 2.0;
+    (
+        lift,
+        (front - rear).atan2(wheelbase.max(0.5)),
+        (right - left).atan2(track.max(0.5)),
+    )
+}
+
+/// Avance de `dt` le ressort de l'à-coup (`x` : angle, `y` : vitesse), par petits pas pour qu'il
+/// reste stable même à quelques images par seconde. Repart de zéro s'il n'est plus un nombre.
+pub fn jolt_step(jolt: Vec2, dt: f32) -> Vec2 {
+    let n = (dt / JOLT_SUBSTEP).ceil().clamp(1.0, 64.0);
+    let h = dt / n;
+    let mut j = jolt;
+    for _ in 0..n as u32 {
+        j.y += (-JOLT_STIFF * j.x - JOLT_DAMP * j.y) * h;
+        j.x += j.y * h;
+    }
+    if j.is_finite() { j } else { Vec2::ZERO }
+}
+
+/// Part de sa vitesse que garde la voiture quand ses essieux passent de `before` à `after`
+/// (hauteur moyenne des roues avant, puis arrière ; m) : monter coûte, descendre un peu.
+pub fn kerb_keep(before: [f32; 2], after: [f32; 2]) -> f32 {
+    let step = |a: f32, b: f32, up: f32| {
+        if b > a + 0.05 {
+            1.0 - up
+        } else if b < a - 0.05 {
+            1.0 - DROP_LOSS
+        } else {
+            1.0
+        }
+    };
+    step(before[0], after[0], CLIMB_FRONT) * step(before[1], after[1], CLIMB_REAR)
 }
 
 /// Angle visuel des roues avant pour une commande de direction (-1 gauche, 1 droite) :
@@ -77,6 +140,14 @@ pub(super) struct Rig {
     a_right: f32,
     /// Points de contact des roues arrière avec le sol, dans le repère de la voiture.
     rear: [Vec3; 2],
+    /// Les mêmes pour les roues avant.
+    front: [Vec3; 2],
+    /// Levée, tangage et roulis dus à la bordure (lissés), et hauteur des essieux avant et arrière
+    /// à l'image précédente.
+    kerb: Vec3,
+    axles: [f32; 2],
+    /// À-coup : angle et vitesse du ressort.
+    jolt: Vec2,
     last_mark: [Option<Vec3>; 2],
     /// Capot, dans le repère de la voiture.
     hood: Vec3,
@@ -92,7 +163,12 @@ impl Rig {
         self.car
     }
 
-    pub(super) fn new(car: Entity, base: Transform, rear: [Vec3; 2], hood: Vec3) -> Self {
+    pub(super) fn new(
+        car: Entity,
+        base: Transform,
+        (front, rear): ([Vec3; 2], [Vec3; 2]),
+        hood: Vec3,
+    ) -> Self {
         Self {
             car,
             base,
@@ -103,6 +179,10 @@ impl Rig {
             a_long: 0.0,
             a_right: 0.0,
             rear,
+            front,
+            kerb: Vec3::ZERO,
+            axles: [0.0; 2],
+            jolt: Vec2::ZERO,
             last_mark: [None; 2],
             hood,
             smoke: 0.0,
@@ -221,17 +301,52 @@ pub(super) fn animate_wheels(
 }
 
 /// Carrosserie : mesure l'accélération sur de courtes fenêtres, puis incline la scène (lissé).
+/// Sur une bordure, soulève la caisse roue par roue, la secoue et ralentit la voiture.
 pub(super) fn tilt_hulls(
     time: Res<Time>,
-    cars: Query<CarData, Without<CarScene>>,
+    kerb: Option<Res<crate::map::Kerb>>,
+    mut cars: Query<(&Transform, &mut LinearVelocity, &AngularVelocity), Without<CarScene>>,
     mut rigs: Query<(&mut Rig, &mut Transform), With<CarScene>>,
 ) {
     let dt = time.delta_secs();
     let k = 1.0 - (-TILT_RATE * dt).exp();
+    let k_kerb = 1.0 - (-KERB_RATE * dt).exp();
     for (mut rig, mut tf) in &mut rigs {
-        let Ok((car_tf, lin, ang, _)) = cars.get(rig.car) else {
+        let Ok((car_tf, mut lin, ang)) = cars.get_mut(rig.car) else {
             continue;
         };
+        // Hauteur du sol sous chaque roue : avant gauche, avant droite, arrière gauche, arrière droite.
+        let ground = |p: Vec3| {
+            let w = car_tf.transform_point(p);
+            kerb.as_ref().map_or(0.0, |k| k.height([w.x, w.z]))
+        };
+        let (fl, fr) = left_right(rig.front);
+        let (rl, rr) = left_right(rig.rear);
+        let h = [ground(fl), ground(fr), ground(rl), ground(rr)];
+        let axles = [(h[0] + h[1]) / 2.0, (h[2] + h[3]) / 2.0];
+        let speed = lin.0.length();
+        if speed > KERB_MIN_SPEED {
+            let keep = kerb_keep(rig.axles, axles);
+            if keep < 1.0 {
+                lin.0 *= keep;
+                // Coup de bas en haut quand l'avant monte, de haut en bas quand il descend.
+                let kick = (speed * JOLT_PER_SPEED).min(JOLT_MAX);
+                rig.jolt.y += if axles[0] > rig.axles[0] {
+                    kick
+                } else {
+                    -kick * 0.5
+                };
+            }
+        }
+        rig.axles = axles;
+        let wheelbase = (rl.z - fl.z).abs();
+        let track = (fr.x - fl.x).abs();
+        let (lift, kerb_pitch, kerb_roll) = kerb_pose(h, wheelbase, track);
+        let target = Vec3::new(lift, kerb_pitch, kerb_roll);
+        let kerb_now = rig.kerb;
+        rig.kerb = kerb_now + (target - kerb_now) * k_kerb;
+        rig.jolt = jolt_step(rig.jolt, dt);
+        let lin = lin.0;
         let (vf, vl) = (lin.dot(*car_tf.forward()), lin.dot(*car_tf.right()));
         rig.window += dt;
         if rig.window >= ACCEL_WINDOW {
@@ -244,7 +359,19 @@ pub(super) fn tilt_hulls(
         let (pitch, roll) = hull_tilt(rig.a_long, rig.a_right);
         rig.pitch += (pitch - rig.pitch) * k;
         rig.roll += (roll - rig.roll) * k;
-        tf.rotation = Quat::from_euler(EulerRot::XYZ, rig.pitch, 0.0, rig.roll) * rig.base.rotation;
+        let pitch = rig.pitch + rig.kerb.y + rig.jolt.x;
+        let roll = rig.roll + rig.kerb.z;
+        tf.rotation = Quat::from_euler(EulerRot::XYZ, pitch, 0.0, roll) * rig.base.rotation;
+        tf.translation = rig.base.translation + Vec3::Y * (rig.kerb.x + rig.jolt.x.abs() * 0.15);
+    }
+}
+
+/// Les deux roues d'un essieu, celle de gauche d'abord (−x : la gauche de la voiture).
+fn left_right(axle: [Vec3; 2]) -> (Vec3, Vec3) {
+    if axle[0].x <= axle[1].x {
+        (axle[0], axle[1])
+    } else {
+        (axle[1], axle[0])
     }
 }
 
@@ -286,6 +413,7 @@ pub(super) fn emit_fx(
     mut fx: ResMut<FxAssets>,
     mut rng: ResMut<GameRng>,
     weather: Res<crate::world::Weather>,
+    kerb: Option<Res<crate::map::Kerb>>,
     cars: Query<(CarData, Option<&VehicleHealth>), (Without<CarScene>, Without<ParticleSlot>)>,
     mut rigs: Query<&mut Rig, With<CarScene>>,
     live: Query<(), With<Puff>>,
@@ -304,7 +432,8 @@ pub(super) fn emit_fx(
         rig.smoke -= dt;
         for i in 0..2 {
             let mut p = car_tf.transform_point(rig.rear[i]);
-            p.y = MARK_Y;
+            // Sur un trottoir, la trace est sur la dalle, pas dessous.
+            p.y = MARK_Y + kerb.as_ref().map_or(0.0, |k| k.height([p.x, p.z]));
             if !skidding {
                 rig.last_mark[i] = None;
                 continue;
@@ -474,6 +603,48 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn kerb_lifts_the_side_and_the_end_that_climbed() {
+        let c = 0.15;
+        // Les quatre roues sur le trottoir : toute la caisse monte, à plat.
+        let (lift, pitch, roll) = kerb_pose([c; 4], 2.6, 1.6);
+        assert!((lift - c).abs() < 1e-6 && pitch.abs() < 1e-6 && roll.abs() < 1e-6);
+        // Les roues avant seules : le nez monte.
+        let (lift, pitch, _) = kerb_pose([c, c, 0.0, 0.0], 2.6, 1.6);
+        assert!((lift - c / 2.0).abs() < 1e-6 && pitch > 0.03);
+        // Les roues droites seules : le côté droit monte.
+        let (_, pitch, roll) = kerb_pose([0.0, c, 0.0, c], 2.6, 1.6);
+        assert!(pitch.abs() < 1e-6 && roll > 0.05);
+    }
+
+    #[test]
+    fn the_jolt_settles_even_at_a_few_frames_per_second() {
+        for dt in [1.0 / 144.0, 1.0 / 30.0, 0.25, 1.0] {
+            let mut j = Vec2::new(0.0, JOLT_MAX);
+            let mut peak: f32 = 0.0;
+            for _ in 0..(3.0 / dt) as usize {
+                j = jolt_step(j, dt);
+                peak = peak.max(j.x.abs());
+            }
+            assert!(peak < 0.1, "dt {dt} : pic {peak}");
+            assert!(j.length() < 1e-2, "dt {dt} : {j}");
+        }
+        assert_eq!(jolt_step(Vec2::new(f32::NAN, 0.0), 0.01), Vec2::ZERO);
+    }
+
+    #[test]
+    fn climbing_a_kerb_costs_a_little_speed() {
+        assert_eq!(kerb_keep([0.0, 0.0], [0.0, 0.0]), 1.0);
+        let front = kerb_keep([0.0, 0.0], [0.15, 0.0]);
+        let rear = kerb_keep([0.15, 0.0], [0.15, 0.15]);
+        let down = kerb_keep([0.15, 0.15], [0.0, 0.15]);
+        assert!(front < rear && rear < down && down < 1.0);
+        // Jamais un choc (`health::MIN_DV`, 4 m/s) à 80 km/h.
+        assert!(22.0 * (1.0 - front) < 4.0);
+        // Une roue seule (moyenne de l'essieu 0,075 m) compte aussi.
+        assert!(kerb_keep([0.0, 0.0], [0.075, 0.0]) < 1.0);
+    }
 
     #[test]
     fn braking_dips_the_nose_and_turning_leans_the_body() {

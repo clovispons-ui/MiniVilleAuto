@@ -44,6 +44,7 @@ pub(super) fn spawn_parked(
     map: Res<MapData>,
     graph: Res<RoadGraph>,
     fleet: Res<Fleet>,
+    solids: Option<Res<crate::map::StreetSolids>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -70,9 +71,14 @@ pub(super) fn spawn_parked(
         let half = [size.x / 2.0, size.z / 2.0];
         let [x, z] = spot.pos;
         let near_spawn = Vec2::from(spot.pos).distance(Vec2::from(map.spawn)) < SPAWN_CLEARANCE;
+        // Ni dans un lampadaire, un arbre, un banc ou une chaise de terrasse.
+        let on_props = solids
+            .as_ref()
+            .is_some_and(|s| s.0.hits_rect(spot.pos, spot.dir, half));
         if near_spawn
             || !crate::map::is_playable(&map, spot.pos, EDGE_MARGIN)
             || overlaps_building(&spot, half, &map.buildings)
+            || on_props
         {
             continue;
         }

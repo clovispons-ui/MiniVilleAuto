@@ -175,6 +175,8 @@ pub enum GameLayer {
     Player,
     /// Voitures et agents de police.
     Police,
+    /// Décor de la rue (arbres, poteaux, bancs, mobilier) : la caméra l'ignore.
+    Prop,
 }
 
 /// Type de voiture. Complété par les prompts suivants (voitures CC0, police).

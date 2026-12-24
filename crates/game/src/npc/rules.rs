@@ -211,6 +211,43 @@ pub fn sidestep(pos: Vec2, dir: Vec2, other: Vec2) -> f32 {
     if lateral > 0.0 { -1.0 } else { 1.0 }
 }
 
+/// Demi-largeur d'un passant qui frôle un obstacle du décor (m).
+pub const BODY_CLEAR: f32 = 0.35;
+/// On commence à s'écarter d'un obstacle quand il est à moins de cette distance devant (m).
+pub const DODGE_AHEAD: f32 = 1.8;
+
+/// Écart voulu (m, > 0 vers la droite de la ligne de marche) pour passer à côté d'un obstacle
+/// fixe de rayon `r` dont le centre est à `lateral` m de la ligne, quand on marche à `side` m de
+/// la ligne et qu'on ne peut pas s'en écarter de plus de `room` m. `None` : il ne gêne pas.
+/// Le côté le plus proche qui tient dans le trottoir ; si aucun ne tient, celui qui déborde le
+/// moins (on frôle l'obstacle au bord du trottoir).
+pub fn pass_beside(side: f32, lateral: f32, r: f32, room: f32) -> Option<f32> {
+    let clear = r + BODY_CLEAR;
+    if (side - lateral).abs() >= clear {
+        return None;
+    }
+    let (left, right) = (lateral - clear, lateral + clear);
+    let fits = |x: f32| x.abs() <= room;
+    Some(match (fits(left), fits(right)) {
+        (true, true) => {
+            if (left - side).abs() <= (right - side).abs() {
+                left
+            } else {
+                right
+            }
+        }
+        (true, false) => left,
+        (false, true) => right,
+        (false, false) => {
+            if left.abs() - room <= right.abs() - room {
+                -room
+            } else {
+                room
+            }
+        }
+    })
+}
+
 /// La voiture (rectangle de demi-longueur `half_len`, demi-largeur `half_wid` autour de `car`,
 /// avant dans la direction `fwd`) touche-t-elle le piéton (rayon `radius`) ?
 pub fn struck(car: Vec2, fwd: Vec2, half_len: f32, half_wid: f32, ped: Vec2, radius: f32) -> bool {
@@ -395,6 +432,22 @@ mod tests {
         assert_eq!(launch_height(1.0, 4.0, 12.0), 0.0, "retombé après 2·4/12 s");
         let l = launch_velocity(v(10.0, 0.0));
         assert!((l.x - 7.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn walkers_step_around_poles_and_trunks() {
+        // Lampadaire (0,08 m) pile sur la ligne : on passe du côté le plus proche.
+        let w = pass_beside(0.1, 0.0, 0.08, 0.9).expect("le poteau gêne");
+        assert!((w - 0.43).abs() < 1e-5, "{w}");
+        assert!(pass_beside(-0.1, 0.0, 0.08, 0.9).expect("gêne") < 0.0);
+        // Déjà assez loin : rien à faire.
+        assert_eq!(pass_beside(0.5, 0.0, 0.08, 0.9), None);
+        // Tronc collé au bord droit du trottoir : on passe à gauche.
+        let w = pass_beside(0.3, 0.6, 0.24, 0.9).expect("le tronc gêne");
+        assert!(w < 0.6 - 0.24 - BODY_CLEAR + 1e-5, "{w}");
+        // Colonne trop large pour le trottoir : on la frôle au bord le moins mauvais.
+        let w = pass_beside(0.0, 0.2, 0.66, 0.6).expect("la colonne gêne");
+        assert_eq!(w, -0.6);
     }
 
     #[test]

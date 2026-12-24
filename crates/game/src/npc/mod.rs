@@ -1131,12 +1131,15 @@ fn follow_path(ped: &mut Ped, dist: f32) -> Vec2 {
 type OnFoot = (With<Player>, Without<Ped>, Without<RigidBodyDisabled>);
 
 /// Marche, pauses, esquive, fuite, vol plané et chute.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn move_peds(
     time: Res<Time>,
     walks: Option<Res<WalkMap>>,
     lights: Res<TrafficLights>,
     mut rng: ResMut<GameRng>,
     player: Query<&Transform, OnFoot>,
+    kerb: Option<Res<crate::map::Kerb>>,
+    solids: Option<Res<crate::map::StreetSolids>>,
     mut peds: Query<(Entity, &mut Transform, &mut Ped, &mut Health)>,
 ) {
     let Some(walks) = walks else { return };
@@ -1211,10 +1214,33 @@ fn move_peds(
                     .map(|(_, at)| sidestep(pos, heading, *at))
                     .find(|s| *s != 0.0)
                     .unwrap_or(0.0);
-                let room = walks.room.get(ped.seg).copied().unwrap_or(0.0).min(0.6);
+                let full_room = walks.room.get(ped.seg).copied().unwrap_or(0.0);
+                let room = full_room.min(0.6);
                 // `sidestep` compte vers `heading.perp()`, qui est la droite du personnage.
                 let want = if push == 0.0 { ped.lane } else { push * 0.55 };
-                let want = want.clamp(-room, room);
+                let mut want = want.clamp(-room, room);
+                // Poteau, tronc, banc ou chaise devant : on passe à côté, dans toute la largeur
+                // du trottoir.
+                let right = right_of(ped.yaw);
+                let dodge = solids
+                    .iter()
+                    .flat_map(|s| s.0.near(pos.into(), 2.5))
+                    .filter_map(|s| {
+                        let c = Vec2::from(s.at);
+                        let ahead = (c - pos).dot(heading);
+                        // Un banc dans le sens de la marche se longe jusqu'à son bout.
+                        let long = s.half_along(heading.into());
+                        if !(-long..rules::DODGE_AHEAD + long).contains(&ahead) {
+                            return None;
+                        }
+                        let lateral = (c - ped.at).dot(right);
+                        let r = s.half_along(right.into());
+                        rules::pass_beside(ped.side, lateral, r, full_room)
+                            .map(|w| (ahead.abs(), w))
+                    });
+                if let Some((_, w)) = dodge.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                    want = w;
+                }
                 ped.side += (want - ped.side) * (1.0 - (-SIDE_RATE * dt).exp());
                 let mut at = ped.at + right_of(ped.yaw) * ped.side;
                 if !walks.clear_step(pos, at) {
@@ -1323,6 +1349,15 @@ fn move_peds(
                 }
             }
         }
+        // Sur un trottoir, les pieds sont sur la dalle ; en vol, la hauteur s'y ajoute.
+        let ground = kerb
+            .as_ref()
+            .map_or(0.0, |k| k.height([tf.translation.x, tf.translation.z]));
+        tf.translation.y = if matches!(ped.state, State::Flying { .. }) {
+            tf.translation.y + ground
+        } else {
+            ground
+        };
     }
 }
 

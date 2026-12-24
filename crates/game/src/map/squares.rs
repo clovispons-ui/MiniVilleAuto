@@ -362,6 +362,16 @@ pub(super) fn furnish(map: &MapFile, blocked: &Blocked) -> Extra {
     out
 }
 
+/// Emprise d'un bac planté (`add_planter`) : un mètre de côté.
+pub(super) fn planter_solid(p: [f32; 2]) -> super::solids::Solid {
+    let f = Frame {
+        origin: p,
+        x: [1.0, 0.0],
+        z: [0.0, 1.0],
+    };
+    super::solids::Solid::boxed(f, (0.0, 0.0), (1.0, 1.0), 1.0)
+}
+
 /// Bac planté : caisse vert sombre à montants, terre et arbuste taillé en boule sur sa tige.
 pub(super) fn add_planter(d: &mut MeshData, p: [f32; 2]) {
     let f = Frame {

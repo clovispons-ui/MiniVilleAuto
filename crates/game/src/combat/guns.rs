@@ -35,8 +35,14 @@ use crate::session::estate::Gear;
 const BODY_RADIUS: f32 = 0.4;
 /// Point visé au plus près (m) : contre un mur, le tir part quand même vers l'avant.
 const AIM_MIN: f32 = 1.2;
-/// Ce qui arrête un tir : murs, voitures, voitures de police.
-const SOLID: [GameLayer; 3] = [GameLayer::Building, GameLayer::Vehicle, GameLayer::Police];
+/// Ce qui arrête un tir : murs, voitures, voitures de police, et le décor de la rue (troncs,
+/// mâts, bancs, abribus : on peut s'abriter derrière).
+const SOLID: [GameLayer; 4] = [
+    GameLayer::Building,
+    GameLayer::Vehicle,
+    GameLayer::Police,
+    GameLayer::Prop,
+];
 const BODY_HEIGHT: f32 = 1.8;
 /// Le rayon de visée part de la caméra et porte jusqu'à cette distance (m).
 const AIM_RANGE: f32 = 150.0;

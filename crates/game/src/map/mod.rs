@@ -12,11 +12,13 @@ mod facade;
 mod facade_mat;
 mod geometry;
 mod horizon;
+pub(crate) mod kerb;
 mod landmarks;
 mod lettering;
 mod mansard;
 mod monuments;
 mod neon;
+pub(crate) mod pieces;
 pub(crate) mod props;
 mod puddles;
 mod quality;
@@ -26,9 +28,11 @@ mod roads;
 mod roof;
 pub(crate) mod shopfront;
 pub(crate) mod shops;
+pub(crate) mod solids;
 mod squares;
 
 pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, update_lod_cells};
+pub use kerb::{Kerb, feet_on_kerb};
 pub use quality::{
     Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, ViewReach, city_has_cinema, fog_start, hdr_on,
 };
@@ -59,6 +63,20 @@ use crate::hud::LoadingProgress;
 /// Marque les murs invisibles des bords : la caméra les ignore (elle ne heurte que les bâtiments).
 #[derive(Component)]
 pub struct Boundary;
+
+/// Le décor de la rue, en dur (troncs, mâts, bancs, abribus, bacs, potelets, colonnes) et
+/// arrachable (mobilier léger, à sa place d'origine) : les piétons le contournent, les voitures
+/// garées ne s'y posent pas.
+#[derive(Resource, Default)]
+pub struct StreetSolids(pub solids::SolidGrid);
+
+/// Couches du décor en dur : il arrête voitures, joueur et police ; la caméra l'ignore.
+fn prop_layers() -> CollisionLayers {
+    CollisionLayers::new(
+        GameLayer::Prop,
+        [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
+    )
+}
 
 /// Dossier `assets/` du dépôt (utilisé par `cargo run`).
 const REPO_ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
@@ -155,6 +173,16 @@ impl Plugin for MapPlugin {
                     sync_life_grading,
                     update_lenses,
                 ),
+            )
+            // Au rythme de la physique : une voiture rapide ne saute pas par-dessus un objet entre
+            // deux images.
+            .add_systems(
+                FixedUpdate,
+                pieces::knock_pieces.run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                Update,
+                pieces::fly_pieces.run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 PostUpdate,
@@ -531,7 +559,7 @@ fn spawn_clutter(
         bool,
         Option<((i32, i32), f32, horizon::LodKind)>,
     ),
-) {
+) -> (Vec<solids::Solid>, Vec<pieces::Piece>) {
     let started = std::time::Instant::now();
     let clutter = clutter::build(map, trees);
     let count = |m: &HashMap<(i32, i32), MeshData>| -> usize {
@@ -577,6 +605,7 @@ fn spawn_clutter(
         clutter.counts,
         started.elapsed().as_secs_f64() * 1000.0
     );
+    (clutter.solids, clutter.pieces)
 }
 
 /// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
@@ -1072,9 +1101,11 @@ fn spawn_map(
     // Routes (P27) : chaussée, trottoirs surélevés avec bordure, marquages. Par chunk.
     let started = std::time::Instant::now();
     let mut road_tris = 0;
+    let mut kerb = Kerb::default();
     for ((cx, cz), (road, side)) in
         roads::areas_by_chunk(&map.roads, &map.footways, &map.plazas, &map.water)
     {
+        kerb.add_chunk((cx, cz), &side);
         let (mut flat, mut top, mut curbs) = Default::default();
         roads::add_area(&mut flat, &road, roads::ROAD_Y);
         roads::add_area(&mut top, &side, roads::CURB_H);
@@ -1193,7 +1224,9 @@ fn spawn_map(
     let clutter_on = city_clutter && quality::street_clutter_on(*quality);
     let round = crate::city::profile().round_trees;
     let plane_trees = cinema.is_some_and(|c| c.street_clutter) && round;
-    let props = props::build(&map, !plane_trees);
+    let mut props = props::build(&map, !plane_trees);
+    let mut street_solids = std::mem::take(&mut props.solids);
+    let mut loose = Vec::new();
     let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();
     for ((cx, cz), d) in props.chunks {
         spawn_lod(
@@ -1205,7 +1238,7 @@ fn spawn_map(
         );
     }
     if clutter_on {
-        spawn_clutter(
+        let (solids, pieces) = spawn_clutter(
             &map,
             plane_trees,
             &decor,
@@ -1213,6 +1246,8 @@ fn spawn_map(
             &mut images,
             &mut spawn_lod,
         );
+        street_solids.extend(solids);
+        loose.extend(pieces);
     }
     let lamp_material = materials.add(StandardMaterial {
         emissive: LinearRgba::BLACK,
@@ -1247,7 +1282,8 @@ fn spawn_map(
         );
     }
     // Terrasses des cafés et restaurants, sacs-poubelles (P64) et devantures des commerces.
-    let mut street = props::street_furniture(&placed);
+    loose.extend(props::street_furniture(&placed));
+    let mut street = HashMap::new();
     shopfront::build(&placed, &mut street);
     for ((cx, cz), d) in street {
         spawn_lod(
@@ -1386,6 +1422,42 @@ fn spawn_map(
             ),
         ));
     }
+
+    // Décor en dur : un collider composé par case (troncs et mâts ronds, bancs et abribus en
+    // pavés). Seuls ceux de la zone jouable : au-delà, les murs invisibles arrêtent tout.
+    let play = map.play_ring();
+    street_solids.retain(|s| props::point_in_ring(s.at, &play));
+    for ((cx, cz), cell) in solids::by_cell(&street_solids) {
+        let shapes = cell
+            .iter()
+            .map(|s| {
+                let at = Vec3::new(s.at[0], s.h / 2.0, s.at[1]);
+                match s.shape {
+                    solids::Shape::Round(r) => (at, Quat::IDENTITY, Collider::cylinder(r, s.h)),
+                    solids::Shape::Box { half, yaw } => (
+                        at,
+                        Quat::from_rotation_y(yaw),
+                        Collider::cuboid(2.0 * half[0], s.h, 2.0 * half[1]),
+                    ),
+                }
+            })
+            .collect();
+        commands.spawn((
+            Name::new(format!("Street solids {cx},{cz}")),
+            RigidBody::Static,
+            Collider::compound(shapes),
+            prop_layers(),
+        ));
+    }
+    loose.retain(|p| props::point_in_ring(p.at, &play));
+    let (solid_count, loose_count) = (street_solids.len(), loose.len());
+    // Les piétons contournent aussi le mobilier arrachable, à sa place d'origine.
+    street_solids.extend(loose.iter().map(|p| solids::Solid::round(p.at, p.r, p.h)));
+    let index = pieces::spawn_pieces(&mut commands, &mut meshes, &decor, loose);
+    commands.insert_resource(index);
+    commands.insert_resource(StreetSolids(solids::SolidGrid::new(street_solids)));
+    commands.insert_resource(kerb);
+    info!("décor en dur : {solid_count} solides, {loose_count} objets arrachables");
 
     // Un collider statique par chunk, murs seulement (les toits ne bloquent personne).
     for (name, collider) in wall_colliders {

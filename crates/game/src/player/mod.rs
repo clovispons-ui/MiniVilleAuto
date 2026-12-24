@@ -161,6 +161,8 @@ const JUMP_HEIGHT: f32 = 0.5;
 const JUMP_GRAVITY: f32 = 24.0;
 /// Au-delà de cette hauteur (m), les jambes sont repliées.
 const TUCK_HEIGHT: f32 = 0.22;
+/// Rapidité (1/s) avec laquelle les pieds montent sur le trottoir ou en descendent.
+const KERB_STEP_RATE: f32 = 18.0;
 /// Vivacité de la rotation du modèle vers sa direction de déplacement (1/s).
 const TURN_RATE: f32 = 12.0;
 /// Inclinaison en virage (rad par m/s et rad/s) et recul visible dans les bras.
@@ -254,6 +256,8 @@ struct PlayerModel {
     /// La prochaine chute se fait face contre terre.
     face_down: bool,
     slide: Option<Slide>,
+    /// Hauteur du sol sous les pieds (m) : celle de la bordure sur un trottoir, lissée.
+    kerb: f32,
 }
 
 /// Le modèle passe d'une place à l'autre (siège, trottoir) au lieu de sauter.
@@ -444,7 +448,12 @@ fn spawn_player(
             Collider::capsule(RADIUS, HEIGHT - 2.0 * RADIUS),
             CollisionLayers::new(
                 GameLayer::Player,
-                [GameLayer::Building, GameLayer::Vehicle, GameLayer::Police],
+                [
+                    GameLayer::Building,
+                    GameLayer::Vehicle,
+                    GameLayer::Police,
+                    GameLayer::Prop,
+                ],
             ),
             LockedAxes::ROTATION_LOCKED.lock_translation_y(),
             GravityScale(0.0),
@@ -483,13 +492,17 @@ fn animate_player(
     equipped: Res<Equipped>,
     fire: Res<Fire>,
     mut hits: MessageReader<Damage>,
-    body: Single<(Entity, &LinearVelocity), With<Player>>,
-    model: Single<(
-        &mut Transform,
-        &mut PlayerModel,
-        &mut Humanoid,
-        Option<&ChildOf>,
-    )>,
+    kerb: Option<Res<crate::map::Kerb>>,
+    body: Single<(Entity, &LinearVelocity, &Transform), With<Player>>,
+    model: Single<
+        (
+            &mut Transform,
+            &mut PlayerModel,
+            &mut Humanoid,
+            Option<&ChildOf>,
+        ),
+        Without<Player>,
+    >,
 ) {
     let (mut tf, mut model, mut person, parent) = model.into_inner();
     let dt = time.delta_secs();
@@ -531,7 +544,11 @@ fn animate_player(
             model.jump_velocity = 0.0;
         }
     }
-    tf.translation = Vec3::new(0.0, -HEIGHT / 2.0 + model.jump_height, 0.0);
+    // Sur un trottoir, les pieds sont sur la dalle (le corps physique reste à hauteur fixe).
+    let at = body.2.translation;
+    let ground = kerb.as_ref().map_or(0.0, |k| k.height([at.x, at.z]));
+    model.kerb += (ground - model.kerb) * (1.0 - (-KERB_STEP_RATE * dt).exp());
+    tf.translation = Vec3::new(0.0, -HEIGHT / 2.0 + model.kerb + model.jump_height, 0.0);
     tf.scale = Vec3::ONE;
     person.airborne = (model.jump_height / TUCK_HEIGHT).min(1.0);
 
@@ -841,9 +858,14 @@ fn request_exit(
         return;
     }
     let capsule = Collider::capsule(RADIUS, HEIGHT - 2.0 * RADIUS);
-    let filter =
-        SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle, GameLayer::Police])
-            .with_excluded_entities([car]);
+    // Le décor compte : on ne descend pas dans un lampadaire ni dans une chaise de terrasse.
+    let filter = SpatialQueryFilter::from_mask([
+        GameLayer::Building,
+        GameLayer::Vehicle,
+        GameLayer::Police,
+        GameLayer::Prop,
+    ])
+    .with_excluded_entities([car]);
     // portière conducteur (gauche) d'abord ; à droite seulement si un mur bloque la gauche
     let seat = seats.get(car).ok();
     let reach = EXIT_SIDE.max(half_size(body).x + RADIUS + 0.2);

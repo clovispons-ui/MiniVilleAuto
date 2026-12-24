@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use mapgen::types::{MapFile, Road};
 
 use super::geometry::{MeshData, chunk_of, ring_centroid};
+use super::pieces::{Piece, PieceKind};
 use super::roads::{CURB_H, dist, junctions, point_at, project, road_chunk_of};
 use super::shopfront::has_awning;
 use super::shops::{CAFE, Placed, RESTAURANT};
+use super::solids::Solid;
 use crate::core::SignalPhase;
 
 /// Distance entre deux lampadaires d'une même rue, et décalage du pied depuis le bord (m).
@@ -125,6 +127,8 @@ pub struct Props {
     pub lenses: Vec<Lens>,
     /// Panneaux d'affichage des abribus (P62).
     pub ads: Vec<super::neon::AdSpot>,
+    /// Emprise de ce qui arrête voitures et piétons : troncs, mâts, bancs, abribus, bacs.
+    pub solids: Vec<Solid>,
 }
 
 /// Repère local d'un objet : `x` le long de la rue, `z` vers l'avant (vers la rue).
@@ -519,6 +523,26 @@ fn add_shelter(d: &mut MeshData, f: Frame) {
     add_box(d, f, (0.0, 0.0), 0.45, (1.8, 0.06, 0.4), WOOD);
 }
 
+/// Emprise d'un banc (`add_bench`) : assise et dossier.
+pub(super) fn bench_solid(f: Frame) -> Solid {
+    Solid::boxed(f, (0.0, -0.05), (1.6, 0.5), 0.9)
+}
+
+/// Emprise d'un abribus (`add_shelter`) : le fond et les deux côtés vitrés (on peut y entrer).
+fn shelter_solids(f: Frame) -> [Solid; 3] {
+    [
+        Solid::boxed(f, (0.0, SHELTER_BACK), (3.0, 0.06), 2.4),
+        Solid::boxed(f, (-1.5, 0.0), (0.06, 1.5), 2.4),
+        Solid::boxed(f, (1.5, 0.0), (0.06, 1.5), 2.4),
+    ]
+}
+
+/// Emprise du tronc d'un arbre du décor de base (`add_tree`), même tirage de taille.
+fn tree_solid(p: [f32; 2], h: u64) -> Solid {
+    let s = 0.8 + (h % 50) as f32 / 100.0;
+    Solid::round(p, 0.18 * s, 2.6 * s)
+}
+
 /// Vrai si `p` est dans l'anneau (nombre de croisements d'un rayon vers +x).
 pub fn point_in_ring(p: [f32; 2], ring: &[[f32; 2]]) -> bool {
     let mut inside = false;
@@ -722,34 +746,56 @@ fn add_chair(d: &mut MeshData, f: Frame, x: f32, z: f32, facing: f32) {
     }
 }
 
-/// Terrasses des cafés et restaurants, et sacs-poubelles à côté des commerces, par chunk de route.
-pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
-    let mut out: HashMap<(i32, i32), MeshData> = HashMap::new();
+/// Terrasses des cafés et restaurants, et sacs-poubelles à côté des commerces : un objet
+/// arrachable par table (avec son parasol), par chaise et par sac.
+pub fn street_furniture(placed: &[Placed]) -> Vec<Piece> {
+    let mut out = Vec::new();
     for p in placed {
         let f = shop_frame(p);
         let h = spot_hash(f.origin);
-        let d = out.entry(road_chunk_of(f.origin)).or_default();
         if p.slot == CAFE || p.slot == RESTAURANT {
             let count =
                 tables_for((p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]));
             for i in 0..count {
                 let x = p.clear_side() + (i as f32 - (count as f32 - 1.0) / 2.0) * TABLE_SPACING;
                 let at = f.at(x, TERRACE_OUT);
-                add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
-                add_frustum(
-                    d,
+                let parasol = i == 0 && !has_awning(p.slot);
+                let height = if parasol { 2.35 } else { TABLE_H + 0.035 };
+                out.push(Piece::new(
+                    PieceKind::Table,
                     at,
-                    CURB_H + TABLE_H,
-                    (TABLE_R, TABLE_R, 0.035),
-                    10,
-                    TABLE_TOP,
-                );
-                add_chair(d, f, x, TERRACE_OUT - CHAIR_GAP, -1.0);
-                add_chair(d, f, x, TERRACE_OUT + CHAIR_GAP, 1.0);
-                if i == 0 && !has_awning(p.slot) {
-                    let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
-                    add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
-                    add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
+                    CURB_H,
+                    (TABLE_R, height),
+                    true,
+                    |d| {
+                        add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
+                        add_frustum(
+                            d,
+                            at,
+                            CURB_H + TABLE_H,
+                            (TABLE_R, TABLE_R, 0.035),
+                            10,
+                            TABLE_TOP,
+                        );
+                        if parasol {
+                            let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
+                            add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
+                            add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
+                        }
+                    },
+                ));
+                for (z, facing) in [
+                    (TERRACE_OUT - CHAIR_GAP, -1.0),
+                    (TERRACE_OUT + CHAIR_GAP, 1.0),
+                ] {
+                    out.push(Piece::new(
+                        PieceKind::Chair,
+                        f.at(x, z),
+                        CURB_H,
+                        (0.28, CHAIR_SEAT + 0.42),
+                        true,
+                        |d| add_chair(d, f, x, z, facing),
+                    ));
                 }
             }
         }
@@ -760,14 +806,10 @@ pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
                 let jitter = ((h >> (12 + 4 * k)) & 7) as f32 / 7.0;
                 let at = f.at(base + (k as f32 - 1.0) * 0.32, 0.3 + 0.12 * jitter);
                 let color = BAG_COLORS[((h >> (20 + 3 * k)) % 3) as usize];
-                add_frustum(
-                    d,
-                    at,
-                    CURB_H,
-                    (0.2 + 0.05 * jitter, 0.09, 0.42 + 0.12 * jitter),
-                    7,
-                    color,
-                );
+                let size = (0.2 + 0.05 * jitter, 0.42 + 0.12 * jitter);
+                out.push(Piece::new(PieceKind::Bag, at, CURB_H, size, true, |d| {
+                    add_frustum(d, at, CURB_H, (size.0, 0.09, size.1), 7, color)
+                }));
             }
         }
     }
@@ -797,20 +839,25 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
     let round = crate::city::profile().round_trees;
     // Jardins et places vides : arbres, bancs et bacs plantés en plus (`squares`).
     let extra = super::squares::furnish(map, &blocked);
+    let mut solids = Vec::new();
     if trees {
         for p in tree_spots(map, &blocked, &extra.trees) {
             put(p, &|d| add_tree(d, p, spot_hash(p), round));
+            solids.push(tree_solid(p, spot_hash(p)));
         }
     }
     for &f in &extra.benches {
         put(f.origin, &|d| add_bench(d, f));
+        solids.push(bench_solid(f));
     }
     for &p in &extra.planters {
         put(p, &|d| super::squares::add_planter(d, p));
+        solids.push(super::squares::planter_solid(p));
     }
     for (p, toward) in lamp_spots(&map.roads, &junctions(&map.graph)) {
         if !blocked.in_building(p) {
             put(p, &|d| add_lamp_pole(d, p, toward));
+            solids.push(Solid::round(p, 0.08, LAMP_H));
             add_lamp_head(props.heads.entry(road_chunk_of(p)).or_default(), p, toward);
             let at = lamp_frame(p, toward).at(0.0, 1.35);
             props.lamps.push([at[0], LAMP_H - 0.05, at[1]]);
@@ -820,12 +867,14 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
         if !blocked.in_building(p) {
             let f = frame_facing_road(&map.roads, p);
             put(p, &|d| add_bench(d, f));
+            solids.push(bench_solid(f));
         }
     }
     for &p in &map.bus_stops {
         if !blocked.in_building(p) {
             let f = frame_facing_road(&map.roads, p);
             put(p, &|d| add_shelter(d, f));
+            solids.extend(shelter_solids(f));
             // Le panneau est collé sur la face avant (côté rue) du fond de l'abribus.
             let c = f.at(0.0, SHELTER_BACK + 0.04);
             props.ads.push(super::neon::AdSpot {
@@ -882,6 +931,8 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
             spots.extend(add_signal(chunk, f));
             let chunk = props.chunks.entry(road_chunk_of(p2)).or_default();
             spots.extend(add_walk_pole(chunk, f2));
+            solids.push(Solid::round(p, 0.075, SIGNAL_POLE_H));
+            solids.push(Solid::round(p2, 0.06, WALK_POLE_H));
             let group = crate::traffic::rules::signal_group(&angles, angle(pts));
             props.lenses.extend(spots.into_iter().map(|l| Lens {
                 pos: l.pos,
@@ -893,6 +944,7 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
             }));
         }
     }
+    props.solids = solids;
     props
 }
 
@@ -915,22 +967,48 @@ mod street_tests {
     #[test]
     fn only_cafes_and_restaurants_get_a_terrace_in_front_of_the_wall() {
         let cafe = street_furniture(&[shop(CAFE)]);
-        let d = cafe.values().next().expect("chunk");
-        assert!(!d.is_empty());
-        // La rue est du côté +z : tout est entre le mur (z = 0) et 3 m de profondeur, au-dessus du trottoir.
-        assert!(
-            d.positions
-                .iter()
-                .all(|p| p[2] > 0.0 && p[2] < 3.2 && p[1] >= CURB_H - 1e-4)
-        );
+        assert!(cafe.iter().any(|p| p.kind == PieceKind::Table));
+        assert!(cafe.iter().any(|p| p.kind == PieceKind::Chair));
+        for piece in &cafe {
+            assert!(!piece.mesh.is_empty());
+            // La rue est du côté +z : tout est entre le mur (z = 0) et 3 m de profondeur, au-dessus du trottoir.
+            assert!(
+                piece
+                    .mesh
+                    .positions
+                    .iter()
+                    .all(|p| p[2] > 0.0 && p[2] < 3.2 && p[1] >= CURB_H - 1e-4)
+            );
+            // Le pivot est au milieu de l'objet, et son emprise contient tout son maillage.
+            let c = piece.pivot();
+            for q in &piece.mesh.positions {
+                let flat = (q[0] - c[0]).hypot(q[2] - c[2]);
+                assert!(
+                    flat <= piece.r.max(PARASOL_R) + 0.05,
+                    "{:?} : {flat}",
+                    piece.kind
+                );
+                assert!(
+                    (q[1] - c[1]).abs() <= piece.h / 2.0 + 0.05,
+                    "{:?}",
+                    piece.kind
+                );
+            }
+        }
         // Le parasol dépasse 2 m.
-        assert!(d.positions.iter().any(|p| p[1] > CURB_H + 2.2));
-        // Une pharmacie n'a pas de terrasse (et sans sacs, rien du tout si le hash l'écarte).
+        assert!(
+            cafe.iter()
+                .flat_map(|p| &p.mesh.positions)
+                .any(|p| p[1] > CURB_H + 2.2)
+        );
+        // Une pharmacie n'a pas de terrasse (au plus des sacs-poubelles bas).
         let pharmacy = street_furniture(&[shop(0)]);
+        assert!(pharmacy.iter().all(|p| p.kind == PieceKind::Bag));
         assert!(
             pharmacy
-                .values()
-                .all(|d| d.positions.iter().all(|p| p[1] < CURB_H + 1.0))
+                .iter()
+                .flat_map(|p| &p.mesh.positions)
+                .all(|p| p[1] < CURB_H + 1.0)
         );
     }
 }

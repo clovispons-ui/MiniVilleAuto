@@ -18,16 +18,22 @@ use mapgen::types::{MapFile, Road};
 
 use super::facade::mip_chain;
 use super::geometry::MeshData;
+use super::pieces::{Piece, PieceKind};
 use super::props::{
     Blocked, Frame, NO_LAMPS, add_box, add_frustum, along, lamp_spots, spot_hash, tree_spots,
 };
 use super::roads::{CURB_H, dist, junctions, point_at, project, road_chunk_of};
+use super::solids::Solid;
 
 /// Tout le décor dense : solide (couleurs de sommet) et feuillage (cartes à transparence).
 #[derive(Default)]
 pub struct Clutter {
     pub solid: HashMap<(i32, i32), MeshData>,
     pub leaves: HashMap<(i32, i32), MeshData>,
+    /// Emprise de ce qui arrête voitures et piétons : troncs, potelets, colonnes.
+    pub solids: Vec<Solid>,
+    /// Mobilier arrachable : corbeilles, horodateurs, panneaux, deux-roues.
+    pub pieces: Vec<Piece>,
     /// Nombre d'objets posés, par sorte (pour le journal).
     pub counts: Counts,
 }
@@ -697,6 +703,7 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
             let mut wood = std::mem::take(out.solid.entry(c).or_default());
             add_plane_tree(&mut wood, out.leaves.entry(c).or_default(), p, spot_hash(p));
             out.solid.insert(c, wood);
+            out.solids.push(Solid::round(p, 0.24, 4.0));
             out.counts.trees += 1;
         }
     }
@@ -736,6 +743,8 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
                     };
                     if ok(c.p) && taken.free(c.p, 0.1) {
                         add_bollard(out.solid.entry(road_chunk_of(c.p)).or_default(), c.p);
+                        out.solids
+                            .push(Solid::round(c.p, 0.065, CURB_H + BOLLARD_H));
                         taken.add(c.p, 0.1);
                         out.counts.bollards += 1;
                     }
@@ -752,12 +761,14 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
                 && taken.free(c.p, 0.4)
             {
                 let facing = [c.t[0], c.t[1]];
-                add_sign(
-                    out.solid.entry(road_chunk_of(c.p)).or_default(),
+                out.pieces.push(Piece::new(
+                    PieceKind::Sign,
                     c.p,
-                    facing,
-                    h >> 3,
-                );
+                    CURB_H,
+                    (0.15, SIGN_POLE_H + 0.35),
+                    trees,
+                    |d| add_sign(d, c.p, facing, h >> 3),
+                ));
                 taken.add(c.p, 0.4);
                 out.counts.signs += 1;
             }
@@ -789,6 +800,7 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
                 ];
                 if ok(p) && taken.free(p, 0.1) {
                     add_bollard(out.solid.entry(road_chunk_of(p)).or_default(), p);
+                    out.solids.push(Solid::round(p, 0.065, CURB_H + BOLLARD_H));
                     taken.add(p, 0.1);
                     out.counts.bollards += 1;
                 }
@@ -813,7 +825,14 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
                     x: c.t,
                     z: c.out,
                 };
-                add_bin(out.solid.entry(road_chunk_of(c.p)).or_default(), f);
+                out.pieces.push(Piece::new(
+                    PieceKind::Bin,
+                    f.at(0.0, 0.15),
+                    CURB_H,
+                    (0.3, 1.05),
+                    trees,
+                    |d| add_bin(d, f),
+                ));
                 taken.add(c.p, 0.35);
                 out.counts.bins += 1;
             }
@@ -831,7 +850,14 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
                         x: [-c.out[1], c.out[0]],
                         z: c.out,
                     };
-                    add_meter(out.solid.entry(road_chunk_of(c.p)).or_default(), f);
+                    out.pieces.push(Piece::new(
+                        PieceKind::Meter,
+                        c.p,
+                        CURB_H,
+                        (0.2, 1.4),
+                        trees,
+                        |d| add_meter(d, f),
+                    ));
                     taken.add(c.p, 0.3);
                     out.counts.meters += 1;
                 }
@@ -863,12 +889,15 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
                     z: [-x[1], x[0]],
                 };
                 let paint = PAINTS[((h >> (8 + 3 * k)) % PAINTS.len() as u64) as usize];
-                let d = out.solid.entry(road_chunk_of(c.p)).or_default();
-                if scooters {
-                    add_scooter(d, f, paint);
+                out.pieces.push(if scooters {
+                    Piece::new(PieceKind::Scooter, c.p, CURB_H, (0.55, 1.1), trees, |d| {
+                        add_scooter(d, f, paint)
+                    })
                 } else {
-                    add_bicycle(d, f, paint);
-                }
+                    Piece::new(PieceKind::Bicycle, c.p, CURB_H, (0.5, 1.05), trees, |d| {
+                        add_bicycle(d, f, paint)
+                    })
+                });
                 taken.add(c.p, 0.6);
                 out.counts.two_wheelers += 1;
             }
@@ -906,6 +935,7 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
                 c.p,
                 h >> 6,
             );
+            out.solids.push(Solid::round(c.p, 0.66, CURB_H + 3.4));
             taken.add(c.p, 0.9);
             out.counts.columns += 1;
         }
@@ -1122,6 +1152,10 @@ mod tests {
         let tris = |m: &HashMap<(i32, i32), MeshData>| -> usize {
             m.values().map(|d| d.indices.len() / 3).sum()
         };
+        // Tout ce qui est posé est soit en dur, soit arrachable.
+        assert_eq!(c.solids.len(), n.trees + n.bollards + n.columns);
+        assert_eq!(c.pieces.len(), n.bins + n.meters + n.two_wheelers + n.signs);
+        assert!(c.pieces.iter().all(|p| !p.mesh.is_empty()));
         let (solid, leaves) = (tris(&c.solid), tris(&c.leaves));
         assert!(
             solid < 3_500_000 && leaves < 1_600_000,

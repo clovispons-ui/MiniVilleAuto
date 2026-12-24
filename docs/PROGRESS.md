@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 24/12/2026 (hors plan : trafic mieux réparti, boutiques, mobilier et feux, peinture des voitures).
+Dernière mise à jour : 24/12/2026 (hors plan : décor en dur, mobilier arrachable, trottoirs en relief).
 
 ## Prompts
 
@@ -2861,3 +2861,44 @@ Les cinq plus faibles (presse, beauté, carrosserie, café, restaurant) sont ref
 - Lot 4 : les clients restent sur place (pas de déambulation ni de file au comptoir). Le cinéma n'a toujours pas de porte sur les cartes. Coiffure, opticien, commerce et les autres métiers gardent des clients debout et immobiles.
 - Lot 5 : bancs et bacs n'ont pas de collision (comme le reste du décor) : piétons et voitures passent au travers. Un bac peut tomber sur un endroit de la place qu'OSM ne dit pas (fontaine, marché, terrasse). Les feux n'ont qu'un phasage à deux groupes : pas de flèche de tourne-à-gauche ni de feu vélo.
 - Le texte officiel de l'IISR n'a pas pu être ouvert (site du Cerema bloqué par le réseau de la session) : les cotes viennent d'extraits de recherche et de fiches fabricant.
+
+## Hors plan — décor en dur, mobilier arrachable, trottoirs en relief (24/12/2026)
+
+Demande de l'humain : arbres, poteaux et trottoirs se traversaient en fonçant dedans. Choix de l'humain : la voiture **monte** sur le trottoir (pas de bordure-mur) ; le petit mobilier léger est **arraché** sous le choc, le reste est solide.
+
+### Fait
+- **Décor en dur** (`map/solids.rs`, nouveau, pur et testé) : emprise de chaque objet (fût rond ou pavé tourné), hauteur, grille de recherche (8 m). Au chargement, un collider statique composé par case de 50 m (`Collider::compound`, cylindres et pavés), seulement dans la zone jouable. Sur Paris : **9 312 solides**. Sont en dur : arbres (OSM, jardins, platanes de la rue dense), lampadaires, feux et mâts piétons, bancs, abribus (fond et côtés), bacs plantés, potelets, colonnes.
+- **Nouvelle couche `GameLayer::Prop`** (`core.rs`, une variante ajoutée) : elle arrête les voitures, le joueur, la police et les balles (`combat/guns.rs`), mais la caméra l'ignore (pas de saut de caméra derrière un poteau). Filtres ajoutés dans `vehicle/mod.rs`, `police/mod.rs` (corps et téléportation), `player/mod.rs` (capsule et place de sortie de voiture).
+- **Mobilier arrachable** (`map/pieces.rs`, nouveau) : chaises et tables de terrasse (avec parasol), sacs, corbeilles, horodateurs, panneaux, vélos et scooters, **3 013 objets** sur Paris. Chacun est une entité à son maillage recentré, visible à la distance de détail (`LodCell`). À pied, c'est un obstacle (collider fixe qui n'arrête que le joueur). Une voiture (joueur, civile ou police) qui le touche l'envoie en l'air : vol balistique, rebonds, il finit couché ou debout. La voiture perd un peu de vitesse selon l'objet (`PieceKind::drag`). Au bout de 20 s, quand sa place et l'objet tombé sont à plus de 300 m de la caméra, il revient à sa place. Détection au rythme de la physique (`FixedUpdate`), sinon une voiture rapide sautait par-dessus à faible fps.
+- **Trottoirs en relief** (`map/kerb.rs`, nouveau, testé sur la vraie carte) : les polygones de trottoir et de place de chaque chunk sont rangés par bandes de 1 m pour savoir vite si un point est sur la dalle (15 cm). La voiture garde un corps physique plat. La caisse se soulève roue par roue (tangage et roulis), prend un à-coup amorti et ralentit un peu en montant (`vehicle/visual.rs`, `kerb_pose`, `kerb_keep`, `jolt_step`). Les traces de pneus se posent sur la dalle.
+- **Pieds sur la dalle** : le joueur (`player/mod.rs`, lissé), les piétons (`npc/mod.rs`), les agents (`police/officers.rs`) et les voyous (`mission/thugs.rs`, système générique `feet_on_kerb::<T>`) ne s'enfoncent plus de 15 cm dans le trottoir.
+- **Autres défauts du même genre corrigés** :
+  - les piétons traversaient poteaux, troncs, bancs et chaises : ils passent à côté, dans la largeur du trottoir (`npc/rules.rs::pass_beside`, `Solid::half_along` ; un banc dans le sens de la marche se longe jusqu'au bout) ;
+  - des voitures garées apparaissaient sur un poteau ou un arbre : la place est sautée (`vehicle/parked.rs`, `SolidGrid::hits_rect`) ;
+  - les balles traversaient le décor : elles s'y arrêtent.
+- Scénarios ajoutés (`hud/scenario.rs`, hors périmètre, outil de test) : `crash:N` lance la voiture plein gaz contre un tronc ou un mât sur un couloir libre de 24 m ; `knock:N` fait pareil contre un objet arrachable. Une ligne `CRASH` par seconde donne la distance, la vitesse, l'état de l'objet et ce que touche la voiture.
+
+### Réglages
+- Solides : case de collider 50 m, demi-épaisseur minimale 0,08 m. Arbre OSM : rayon 0,18 × échelle ; platane 0,24 m ; lampadaire 0,08 m ; feu 0,075 m ; mât piéton 0,06 m ; potelet 0,065 m ; colonne 0,66 m ; banc 1,6 × 0,5 m ; bac 1 × 1 m.
+- Mobilier : vitesse mini pour arracher 0,6 m/s ; perte de vitesse : sac 1 %, chaise 2 %, table et corbeille 4 %, vélo 5 %, panneau 6 %, horodateur 10 %, scooter 12 % (toujours sous le seuil de choc de 4 m/s à 80 km/h) ; gravité 9,8 ; rebond 0,32 ; frottement au sol 3 ; vol maxi 8 s ; retour après 20 s à plus de 300 m.
+- Trottoir : relief 15 cm ; montée de la caisse `KERB_RATE` 22/s ; à-coup : raideur 260, amortissement 16, intégré par pas de 1/120 s ; perte en montant : 5 % (avant) et 3 % (arrière), 1,5 % en descendant, au-dessus de 1,5 m/s ; pieds du joueur lissés à 18/s.
+- Piétons : demi-largeur 0,35 m, écart commencé à 1,8 m devant l'obstacle.
+
+### Contrôles
+- `cargo test --workspace` : 642 tests du jeu (1 ignoré) et 63 de mapgen, verts. Nouveaux tests : emprises, grille et voitures garées (`solids`), point dans les trottoirs dont la vraie carte (`kerb`), envol, rebonds, pose, retour, maillage recentré (`pieces`), relief, perte de vitesse et ressort stable à 1 image/s (`visual`), passage à côté d'un poteau (`rules`).
+- `cargo clippy --workspace --all-targets -- -D warnings` et `cargo fmt --all` propres ; grep des noms de ville propre (seul `DEFAULT_CITY`).
+- Scénarios (lavapipe, 1280×720, qualité basse) :
+  - `crash:0` : platane du jardin des Tuileries, choc à environ 15 m/s, la voiture s'arrête net, centre à 2,22 m du tronc (rayon 0,23 m), et y reste plein gaz.
+  - `knock:3` : terrasse de café, chaises, table à parasol et panneau projetés à 18,5 m/s ; la voiture continue jusqu'au mur.
+  - `drive:0` : roulage au hasard, comparable à `main` ; voiture montée sur un trottoir, traces sur la dalle.
+- **Bug trouvé par `crash:0` et corrigé** : le ressort de l'à-coup divergeait à faible fps (pas de temps de 0,25 s), la caisse devenait invisible. Il est maintenant intégré par petits pas et remis à zéro s'il n'est plus un nombre.
+- Banc `--bench --no-vsync`, rendu logiciel, même machine, `main` puis cette branche : meshes visibles +30 à +80 % (Vendôme 1 659 → 2 353, Pyramides 2 039 → 2 504), draw calls pas plus hauts (Vendôme 177 → 76, piétons 441 → 119 ; ils varient avec les passants). Les fps (4,1 partout) ne disent rien sans carte graphique.
+
+### Limites
+- Le corps physique de la voiture reste plat : le relief du trottoir est seulement visuel (caisse, à-coup, vitesse). Un trottoir ne bloque jamais une voiture, même très haut dans la réalité.
+- Les objets arrachés volent sans collision : ils peuvent traverser une façade ou une voiture. Ils ne blessent personne et ne se heurtent pas entre eux. Le trafic civil ne voit pas le décor (sa sonde ne regarde que les voitures et le joueur) : il suit la route et peut arracher une chaise de terrasse au bord de la chaussée.
+- 3 013 entités de plus et plus de meshes visibles : le coût réel sur l'Iris Xe n'est pas mesuré. À vérifier avec `--bench` en Haute.
+- La police peut se coincer contre un poteau dans une ruelle ; la téléportation existante (bloquée 10 s) la sort, et le décor est pris en compte pour choisir la place.
+- `knock:0` ne trouve aucun couloir libre (objets trop serrés ou voitures garées devant) : utiliser `knock:3`. La limite du lot 5 du 24/12 (« bancs et bacs n'ont pas de collision ») est levée.
+- Rien n'a été joué à la main.
+

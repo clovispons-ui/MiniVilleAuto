@@ -531,12 +531,14 @@ impl Fleet {
         let (z_front, z_rear) = spec.axles();
         let rear = [kind.mounts[2], kind.mounts[3]]
             .map(|m| base.transform_point(Vec3::new(m.pos.x, 0.0, z_rear)));
+        let front = [kind.mounts[0], kind.mounts[1]]
+            .map(|m| base.transform_point(Vec3::new(m.pos.x, 0.0, z_front)));
         let hood = base.transform_point(Vec3::new(0.0, spec.nose_height, z_front + 0.3));
         let root = commands
             .spawn((
                 Name::new("Carrosserie"),
                 CarScene,
-                Rig::new(car, base, rear, hood),
+                Rig::new(car, base, (front, rear), hood),
                 base,
                 Visibility::default(),
             ))

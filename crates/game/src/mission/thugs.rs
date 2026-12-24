@@ -58,7 +58,7 @@ impl Thug {
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
-        (thug_damage, thug_ai)
+        (thug_damage, thug_ai, crate::map::feet_on_kerb::<Thug>)
             .chain()
             .in_set(GameSet::Ai)
             .run_if(in_state(AppState::Playing)),

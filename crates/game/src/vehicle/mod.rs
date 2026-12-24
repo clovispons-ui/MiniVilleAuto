@@ -129,6 +129,7 @@ pub(crate) fn car_physics(size: Vec3) -> impl Bundle {
                 GameLayer::Vehicle,
                 GameLayer::Player,
                 GameLayer::Police,
+                GameLayer::Prop,
             ],
         ),
         LockedAxes::new()

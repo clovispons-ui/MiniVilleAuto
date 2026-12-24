@@ -26,8 +26,12 @@
 //! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
 //! | `signal:N` | à pied sur le trottoir du N-ième carrefour à feux de la carte |
 //! | `plaza:N` | au milieu de la N-ième plus grande place piétonne de la carte |
+//! | `crash:N` | au volant, lancé plein gaz contre un tronc ou un mât (le N-ième essai) : la voiture doit s'arrêter dessus |
+//! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
-use avian3d::prelude::{LinearVelocity, Position};
+use avian3d::prelude::{
+    AngularVelocity, Collider, LinearVelocity, Position, Rotation, SpatialQuery, SpatialQueryFilter,
+};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
@@ -38,6 +42,9 @@ use crate::core::{
     WantedLevel,
 };
 use crate::input::{Action, Axes};
+use crate::map::StreetSolids;
+use crate::map::pieces::Loose;
+use crate::map::solids::Shape;
 use crate::player::OrbitCamera;
 
 /// Durée d'un scénario, temps entre deux captures, mise en place (s de jeu).
@@ -76,6 +83,9 @@ const TOUR: [&str; 25] = [
     "house",
     "garage",
 ];
+/// `crash` et `knock` : élan avant l'obstacle (m), largeur balayée de chaque côté (m).
+const CRASH_RUN: f32 = 24.0;
+const CRASH_HALF_WIDTH: f32 = 0.9;
 const TOUR_STAY: f32 = 4.4;
 const TOUR_STOPS: usize = 4;
 const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/scenario");
@@ -121,7 +131,7 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, airfield, boat, report)
+            (play, tour, airfield, boat, crash, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
@@ -152,7 +162,7 @@ fn play(
 ) {
     let dt = time.delta_secs();
     script.t += dt;
-    let driving = matches!(script.name.as_str(), "drive" | "sit");
+    let driving = matches!(script.name.as_str(), "drive" | "sit" | "crash" | "knock");
     if !script.ready && script.t > SETUP {
         script.ready = true;
         let spot = map.as_ref().and_then(|m| match script.name.as_str() {
@@ -164,8 +174,10 @@ fn play(
             player.1.0.x = x;
             player.1.0.z = z;
         }
-        if !matches!(script.name.as_str(), "tour" | "fronts" | "signal" | "plaza")
-            && !solo(&script.name)
+        if !matches!(
+            script.name.as_str(),
+            "tour" | "fronts" | "signal" | "plaza" | "crash" | "knock"
+        ) && !solo(&script.name)
         {
             wanted.stars = script.stars;
         }
@@ -192,6 +204,8 @@ fn play(
                 | "fronts"
                 | "signal"
                 | "plaza"
+                | "crash"
+                | "knock"
         ) && !solo(&script.name)
         {
             visit.write(crate::interior::VisitRequest {
@@ -222,7 +236,11 @@ fn play(
         }
     }
     // La caméra tourne doucement autour du joueur, pour voir la scène de partout.
-    if !matches!(script.name.as_str(), "run" | "drive" | "tour" | "fronts") && !solo(&script.name) {
+    if !matches!(
+        script.name.as_str(),
+        "run" | "drive" | "tour" | "fronts" | "crash" | "knock"
+    ) && !solo(&script.name)
+    {
         if script.name == "sit" {
             // au volant, la caméra se recentre toute seule : on lui impose un tour, au ras du toit
             cam.yaw = script.t * 0.5;
@@ -679,6 +697,124 @@ fn tour(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+/// Cible de `crash` / `knock` : centre au sol, rayon, objet arrachable visé.
+#[derive(Default)]
+struct Run {
+    target: Option<(Vec3, f32, Option<Entity>)>,
+    second: u32,
+}
+
+/// `crash:N` et `knock:N` : une fois au volant, la voiture est posée à `CRASH_RUN` m d'un tronc
+/// ou d'un mât (`crash`), ou d'un objet arrachable (`knock`), face à lui, sur un couloir vide de
+/// tout obstacle ; puis elle roule plein gaz, droit devant. Une ligne `CRASH` par seconde.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+fn crash(
+    mut commands: Commands,
+    script: Res<Script>,
+    mut run: Local<Run>,
+    mut axes: ResMut<Axes>,
+    solids: Option<Res<StreetSolids>>,
+    loose: Query<(Entity, &Loose)>,
+    car: Query<(Entity, &Transform, &LinearVelocity, &Collider), With<DrivenBy>>,
+    names: Query<&Name>,
+    spatial: SpatialQuery,
+) {
+    if !matches!(script.name.as_str(), "crash" | "knock") || script.t < SETUP + 0.5 {
+        return;
+    }
+    let Ok((me, tf, vel, body)) = car.single() else {
+        return;
+    };
+    let Some((c, r, piece)) = run.target else {
+        let found: Vec<(Vec3, f32, Option<Entity>)> = if script.name == "crash" {
+            solids
+                .iter()
+                .flat_map(|s| s.0.iter())
+                .filter(|s| s.h > 3.0 && matches!(s.shape, Shape::Round(_)))
+                .map(|s| (Vec3::new(s.at[0], 0.0, s.at[1]), s.reach(), None))
+                .collect()
+        } else {
+            loose
+                .iter()
+                .map(|(e, l)| (l.home().with_y(0.0), l.radius(), Some(e)))
+                .collect()
+        };
+        if found.is_empty() {
+            return;
+        }
+        // `knock` : l'objet ne retient pas la voiture, le couloir continue 4 m derrière lui.
+        let beyond = if script.name == "knock" { 4.0 } else { 0.0 };
+        let first = (script.stars as usize * 997) % found.len();
+        let pick = (0..found.len().min(400))
+            .map(|i| found[(first + i * 7) % found.len()])
+            .find_map(|(c, r, e)| {
+                let filter = SpatialQueryFilter::default()
+                    .with_excluded_entities([Some(me), e].into_iter().flatten());
+                (0..16).find_map(|k| {
+                    let a = k as f32 * std::f32::consts::TAU / 16.0;
+                    let back = Vec3::new(a.cos(), 0.0, a.sin());
+                    let side = Vec3::new(-back.z, 0.0, back.x);
+                    let from = c + back * (CRASH_RUN + 2.6) + Vec3::Y * 0.5;
+                    let length = CRASH_RUN + 2.6 - r - 0.2 + beyond;
+                    let Ok(dir) = Dir3::new(-back) else {
+                        return None;
+                    };
+                    let clear = [-CRASH_HALF_WIDTH, 0.0, CRASH_HALF_WIDTH].iter().all(|w| {
+                        spatial
+                            .cast_ray(from + side * *w, dir, length, true, &filter)
+                            .is_none()
+                    });
+                    clear.then_some((c, r, e, back))
+                })
+            });
+        let Some((c, r, e, back)) = pick else {
+            info!("CRASH : aucune cible avec un élan libre");
+            return;
+        };
+        let start = c + back * CRASH_RUN + Vec3::Y * tf.translation.y;
+        let yaw = back.x.atan2(back.z);
+        let look = Transform::from_translation(start).with_rotation(Quat::from_rotation_y(yaw));
+        info!(
+            "CRASH : cible en ({:.1}, {:.1}), rayon {:.2} m, départ à {CRASH_RUN} m",
+            c.x, c.z, r
+        );
+        commands.entity(me).insert((
+            look,
+            Position(look.translation),
+            Rotation(look.rotation),
+            LinearVelocity::ZERO,
+            AngularVelocity::ZERO,
+        ));
+        run.target = Some((c, r, e));
+        return;
+    };
+    axes.throttle = 1.0;
+    axes.steer = 0.0;
+    let second = script.t as u32;
+    if second != run.second {
+        run.second = second;
+        let standing = piece
+            .and_then(|e| loose.get(e).ok())
+            .map(|(_, l)| if l.standing() { "debout" } else { "arraché" });
+        // Ce que touche la voiture (gonflée de 10 cm), pour savoir ce qui l'arrête.
+        let filter = SpatialQueryFilter::default().with_excluded_entities([me]);
+        let mut probe = body.clone();
+        probe.set_scale(Vec3::splat(1.05), 4);
+        let mut touching: Vec<String> = spatial
+            .shape_intersections(&probe, tf.translation, tf.rotation, &filter)
+            .into_iter()
+            .map(|e| names.get(e).map_or(format!("{e}"), |n| n.to_string()))
+            .collect();
+        touching.sort();
+        info!(
+            "CRASH {second:2} s : centre à {:.2} m (rayon {r:.2}), {:.1} m/s{}, touche {touching:?}",
+            tf.translation.xz().distance(c.xz()),
+            vel.0.xz().length(),
+            standing.map_or(String::new(), |s| format!(", objet {s}")),
+        );
+    }
+}
+
 fn report(
     mut commands: Commands,
     mut script: ResMut<Script>,
@@ -741,7 +877,9 @@ fn report(
     if script.t > SHOT_EVERY * (script.shots + 1) as f32 {
         script.shots += 1;
         if std::fs::create_dir_all(SHOTS_DIR).is_ok() {
-            let n = if solo(&script.name) || matches!(script.name.as_str(), "signal" | "plaza") {
+            let n = if solo(&script.name)
+                || matches!(script.name.as_str(), "signal" | "plaza" | "crash" | "knock")
+            {
                 format!("{}", script.stars)
             } else {
                 String::new()

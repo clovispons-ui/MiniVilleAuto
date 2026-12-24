@@ -842,6 +842,7 @@ pub(super) fn chain(app: &mut App) {
             dismount,
             officer_damage,
             officer_ai,
+            crate::map::feet_on_kerb::<Officer>,
             super::custody::arrest,
         )
             .chain()

@@ -542,6 +542,7 @@ fn police_physics() -> impl Bundle {
                 GameLayer::Vehicle,
                 GameLayer::Player,
                 GameLayer::Police,
+                GameLayer::Prop,
             ],
         ),
         LockedAxes::new()
@@ -904,6 +905,7 @@ fn chase(
             GameLayer::Vehicle,
             GameLayer::Player,
             GameLayer::Police,
+            GameLayer::Prop,
         ])
         .with_excluded_entities([cop]);
         let points = ai::teleport_points(&brain.path, pos, TELEPORT_MIN_DIST);
