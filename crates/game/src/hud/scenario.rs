@@ -24,6 +24,8 @@
 //! | `gate` | l'aérogare : escalier, passerelle de la porte 2, puis aux commandes de l'avion de ligne, qui recule et roule (50 s) |
 //! | `map` | la carte entière, ouverte |
 //! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
+//! | `signal:N` | à pied sur le trottoir du N-ième carrefour à feux de la carte |
+//! | `plaza:N` | au milieu de la N-ième plus grande place piétonne de la carte |
 
 use avian3d::prelude::{LinearVelocity, Position};
 use bevy::prelude::*;
@@ -32,7 +34,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use crate::airfield::{Aircraft, Tank};
 use crate::combat::GunShot;
 use crate::core::{
-    AppState, DrivenBy, EnterVehicleRequest, Health, Parked, Player, PlayerAction, Police,
+    AppState, DrivenBy, EnterVehicleRequest, Health, MapData, Parked, Player, PlayerAction, Police,
     WantedLevel,
 };
 use crate::input::{Action, Axes};
@@ -143,16 +145,28 @@ fn play(
     mut enter: MessageWriter<EnterVehicleRequest>,
     mut shots: MessageWriter<GunShot>,
     mut visit: MessageWriter<crate::interior::VisitRequest>,
-    player: Single<(&Transform, &mut Position), With<Player>>,
+    mut player: Single<(&Transform, &mut Position), With<Player>>,
     driven: Query<(), With<DrivenBy>>,
     cars: Query<(Entity, &Transform), (With<Parked>, Without<Player>)>,
+    map: Option<Res<MapData>>,
 ) {
     let dt = time.delta_secs();
     script.t += dt;
     let driving = matches!(script.name.as_str(), "drive" | "sit");
     if !script.ready && script.t > SETUP {
         script.ready = true;
-        if !matches!(script.name.as_str(), "tour" | "fronts") && !solo(&script.name) {
+        let spot = map.as_ref().and_then(|m| match script.name.as_str() {
+            "signal" => signal_spot(m, script.stars as usize),
+            "plaza" => plaza_spot(m, script.stars as usize),
+            _ => None,
+        });
+        if let Some([x, z]) = spot {
+            player.1.0.x = x;
+            player.1.0.z = z;
+        }
+        if !matches!(script.name.as_str(), "tour" | "fronts" | "signal" | "plaza")
+            && !solo(&script.name)
+        {
             wanted.stars = script.stars;
         }
         if driving {
@@ -168,7 +182,16 @@ fn play(
         }
         if !matches!(
             script.name.as_str(),
-            "arrest" | "run" | "drive" | "sit" | "street" | "scare" | "tour" | "fronts"
+            "arrest"
+                | "run"
+                | "drive"
+                | "sit"
+                | "street"
+                | "scare"
+                | "tour"
+                | "fronts"
+                | "signal"
+                | "plaza"
         ) && !solo(&script.name)
         {
             visit.write(crate::interior::VisitRequest {
@@ -306,6 +329,62 @@ const AIRFIELD: [&str; 7] = ["airfield", "fly", "tank", "base", "map", "terminal
 
 /// Scénarios qui mènent seuls leur partie : ni étoiles, ni visite, ni caméra tournante ; leur
 /// nombre choisit un lieu, pas un niveau de recherche.
+/// `signal:N` : sur le trottoir, à droite de la première rue qui arrive au N-ième carrefour à feux,
+/// une dizaine de mètres avant lui (le mât est entre le joueur et le carrefour).
+fn signal_spot(map: &MapData, n: usize) -> Option<[f32; 2]> {
+    let s = map
+        .traffic_signals
+        .get(n % map.traffic_signals.len().max(1))?;
+    let e = map
+        .graph
+        .edges
+        .iter()
+        .find(|e| (e.a == s.node || e.b == s.node) && e.points.len() >= 2)?;
+    let mut pts = e.points.clone();
+    if e.b == s.node {
+        pts.reverse();
+    }
+    let (o, q) = (pts[0], pts[1]);
+    let len = (q[0] - o[0]).hypot(q[1] - o[1]).max(1e-3);
+    let t = [(q[0] - o[0]) / len, (q[1] - o[1]) / len];
+    let ahead = (e.width / 2.0 + 10.0).min(len);
+    let side = e.width / 2.0 + 2.5;
+    Some([
+        o[0] + t[0] * ahead + t[1] * side,
+        o[1] + t[1] * ahead - t[0] * side,
+    ])
+}
+
+/// `plaza:N` : dans la N-ième plus grande place piétonne, à 8 m de son premier sommet vers son
+/// centre (moyenne des sommets) : près du bord, là où vont les bacs et les bancs ajoutés.
+fn plaza_spot(map: &MapData, n: usize) -> Option<[f32; 2]> {
+    let area = |r: &[[f32; 2]]| {
+        (0..r.len())
+            .map(|i| {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f32>()
+            .abs()
+    };
+    let mut plazas: Vec<&[[f32; 2]]> = map.plazas.iter().map(|p| p.outer.as_slice()).collect();
+    plazas.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    plazas.dedup_by(|a, b| a.first() == b.first());
+    let ring = plazas.get(n)?;
+    let k = ring.len().max(1) as f32;
+    let c = [
+        ring.iter().map(|p| p[0]).sum::<f32>() / k,
+        ring.iter().map(|p| p[1]).sum::<f32>() / k,
+    ];
+    let v = *ring.first()?;
+    let d = (c[0] - v[0]).hypot(c[1] - v[1]).max(1e-3);
+    let step = d.min(8.0);
+    Some([
+        v[0] + (c[0] - v[0]) / d * step,
+        v[1] + (c[1] - v[1]) / d * step,
+    ])
+}
+
 fn solo(name: &str) -> bool {
     AIRFIELD.contains(&name) || name == "boat"
 }
@@ -662,7 +741,7 @@ fn report(
     if script.t > SHOT_EVERY * (script.shots + 1) as f32 {
         script.shots += 1;
         if std::fs::create_dir_all(SHOTS_DIR).is_ok() {
-            let n = if solo(&script.name) {
+            let n = if solo(&script.name) || matches!(script.name.as_str(), "signal" | "plaza") {
                 format!("{}", script.stars)
             } else {
                 String::new()

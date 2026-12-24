@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 23/12/2026 (hors plan : étoiles et police refaites façon GTA).
+Dernière mise à jour : 24/12/2026 (hors plan : trafic mieux réparti, boutiques, mobilier et feux, peinture des voitures).
 
 ## Prompts
 
@@ -2501,7 +2501,7 @@ Tout le code a été relu (`crates/`, `tools/`). Les principaux :
 
 ### Contrôles
 - `cargo test --workspace` : 522 tests du jeu et 48 de mapgen. Relais : 16 tests Python. Page téléphone : 6 tests JS.
-- **Scénarios** : `cargo run -p game --features dev -- --scenario=<nom>` joue seul une situation, écrit une ligne par seconde et des captures dans `target/scenario/`. Noms : `arrest:N`, `run:N`, `drive:N`, `sit:N` (N étoiles), `street`, `scare`, `walk`, `shop`, `bank`, `house`, `garage`, `dealer`, `bodyshop`, `armory`, `tour:N` et `fronts:N` (tournée des salles et des devantures), `boat:N` (bateau de l'amarrage N, voir « bateaux sur la Seine »).
+- **Scénarios** : `cargo run -p game --features dev -- --scenario=<nom>` joue seul une situation, écrit une ligne par seconde et des captures dans `target/scenario/`. Noms : `arrest:N`, `run:N`, `drive:N`, `sit:N` (N étoiles), `street`, `scare`, `walk`, `shop`, `bank`, `house`, `garage`, `dealer`, `bodyshop`, `armory`, `tour:N` et `fronts:N` (tournée des salles et des devantures), `boat:N` (bateau de l'amarrage N, voir « bateaux sur la Seine »), `signal:N` (trottoir du N-ième carrefour à feux) et `plaza:N` (bord de la N-ième plus grande place).
 - **Banc** (trois vues, 640×360, rendu logiciel, comparé à `8cfb15a`) : 642 meshes visibles au lieu de 2 980 place Vendôme, 650 au lieu de 2 618 à l'Opéra, 796 au lieu de 2 649 pour la camionnette. Draw calls inchangés (66 → 69, 49 → 47, 60 → 57). Les fps ne veulent rien dire sans carte graphique.
 
 ### Limites
@@ -2782,3 +2782,82 @@ Demande de l'humain : depuis le téléphone, impossible d'ouvrir la porte d'un m
 - Le comptoir se parcourt à la croix (▲ ▼), pas en touchant directement un article.
 - Au volant du char, la tourelle suit la caméra : sans zone de regard en mode voiture, on tire vers l'avant.
 - Les choix 1 à 3 du téléphone du jeu changent aussi d'arme (limite déjà connue de P49).
+
+## Hors plan — trafic mieux réparti, boutiques, mobilier et feux, peinture (24/12/2026)
+
+Demande de l'humain, en quatre lots : (2) voitures et piétons arrivent par paquets puis les rues se vident ; (4) noter chaque métier de boutique et améliorer les 5 plus faibles ; (5) garnir les espaces extérieurs vides et refaire les feux tricolores d'après de vrais exemples ; (6) vérifier qu'un même modèle de voiture sort dans toutes les couleurs.
+
+### Lot 6 — peinture des voitures
+- Constat : non. Chaque modèle n'avait que 4 teintes possibles : la couleur de sa marque dans 60 % des cas, sinon blanc, noir ou gris.
+- Fait (`vehicle/catalog.rs`) : 15 teintes « de rue » pondérées comme un vrai parc (`SHADES` : blanc, noir, gris, argent, anthracite, blanc nacré, bleu nuit, bleu, bleu ciel, rouge, bordeaux, vert sapin, beige, marron, orange). La couleur de la marque ne sort plus que dans 12 % des cas (`SIGNATURE_SHARE`). Blanc, noir et gris gardent leur numéro de palette (6 à 8) : les voitures sauvegardées gardent leur couleur. La carrosserie (`interior/shop.rs`) nomme les nouvelles teintes.
+- Test : sur 2 000 tirages, chaque modèle peignable (tous sauf le taxi) sort en au moins 12 couleurs, aucune ne dépasse 22 %, les teintes sobres font plus de 55 %.
+
+### Lot 2 — voitures et piétons mieux répartis
+Les trois causes supposées ont été vérifiées avant de corriger :
+- **Rues courtes trop remplies** : confirmé. Une simulation sur la carte de Paris donne, à exposition égale, 6,0 fois plus de voitures par mètre dans les rues de moins de 40 m que dans celles de plus de 120 m. Les apparitions se tirent maintenant au prorata de la longueur, sur des morceaux de 4 m de rue dans un anneau autour du joueur (`traffic/density.rs`, `Pieces`). Rapport mesuré après : 0,92.
+- **Rien devant le joueur** : confirmé dans le code (`UNSEEN_DIST` = `SPAWN_MAX` + 1, donc aucune apparition devant la caméra). Remplacé par une vraie règle de visibilité (`density::View`) : cône de l'écran (±1,1 rad), portée (260 m pour une voiture, 140 m pour un piéton) et murs des bâtiments (`WallGrid::blocked`). Une voiture peut naître devant si un immeuble la cache. L'anneau d'apparition est décalé dans le sens de la marche (8 s de vitesse, 120 m au plus pour les voitures ; 3 s et 40 m pour les piétons). Les disparitions suivent la même règle : jamais à l'écran. Simulation : 160 apparitions sur 528 se font devant, derrière un immeuble.
+- **Nombre de piétons fixe** : confirmé. La longueur de trottoir à moins de 85 m va de 336 à 2 862 m. Cible : 1,4 piéton par 100 m de trottoir, entre 8 et 50 (`ped_target`) ; sur Paris, cela donne 8 à 40. Contre les attroupements : pas d'apparition à côté de 2 piétons dans 8 m, pas de pause dans un coin déjà occupé, et un attroupement de plus de 5 hors de vue se clairsème.
+- Simulation sans Bevy, testée (`traffic/sim.rs`) : trajet à 50 km/h sur l'avenue ouverte au trafic la plus longue (1 448 m), et marche de 6 min depuis le point d'apparition, avec les mêmes règles que le jeu. Résultats : au moins 3 voitures devant à moins de 230 m pendant 91 %, 96 % et 98 % du trajet (3 graines) ; à pied, au plus 6 piétons dans 8 m (8 graines, 5 le plus souvent) ; aucune apparition ni disparition dans le champ de la caméra.
+- Réglages : `TARGET_CARS` 36 (32 avant), `SPAWN_MIN` 70 m, `SPAWN_MAX` 230 m, `SPAWN_NEAR` 50 m, `LEAD_SECS` 8, `LEAD_MAX` 120 m, `DESPAWN_DIST` 260 m ; piétons `PEDS_PER_100M` 1,4, `PEDS_MIN` 8, `PEDS_MAX` 50, `SPAWN_NEAR` 25 m, `CROWD_RADIUS` 8 m, `CROWD_SPAWN_MAX` 2, `PAUSE_CROWD` 2, `CROWD_THIN` 5 ; `CAR_REACH` 260 m, `PED_REACH` 140 m.
+
+### Lot 4 — boutiques
+Visite de chaque métier (`--scenario=tour:N`, rendu logiciel 1280×720, qualité Haute) et notes sur 5 (décor reconnaissable / articles du métier / vendeur et clients vivants / réaction à l'arme) :
+
+| Métier | Avant | Après |
+|---|---|---|
+| Boulangerie | 4 / 4 / 2 / 3 | inchangé |
+| Café | 3 / 3 / 1 / 3 (copie du bar) | 4 / 4 / 3 / 4 |
+| Bar | 4 / 4 / 2 / 3 | inchangé |
+| Restaurant | 3 / 3 / 1 / 3 (tables nues, personne assis) | 4 / 4 / 3 / 4 |
+| Boucherie | 4 / 4 / 2 / 3 | inchangé |
+| Pharmacie | 4 / 3 / 2 / 3 | inchangé |
+| Coiffure | 4 / 3 / 1 / 3 | inchangé |
+| Beauté | 3 / 2 / 1 / 3 (copie du coiffeur) | 4 / 4 / 3 / 4 |
+| Boutique | 4 / 4 / 2 / 3 | inchangé |
+| Chaussures | 4 / 4 / 2 / 3 | inchangé |
+| Épicerie | 4 / 4 / 2 / 3 | inchangé |
+| Opticien | 3 / 3 / 2 / 3 | inchangé |
+| Bijouterie | 4 / 3 / 2 / 3 | inchangé |
+| Fleuriste | 4 / 4 / 2 / 3 | inchangé |
+| Presse | 2 / 2 / 2 / 3 (mini-librairie) | 4 / 4 / 3 / 3 |
+| Électronique | 4 / 4 / 2 / 3 | inchangé |
+| Librairie | 5 / 4 / 2 / 3 | inchangé |
+| Cinéma | non visitable (aucune porte sur les cartes de Paris et de Libourne) | inchangé |
+| Commerce | 3 / 3 / 2 / 3 | inchangé |
+| Concession | 4 / 3 / 2 / 3 | inchangé |
+| Carrosserie | 3 / 2 / 1 / 3 (ni cabine ni outils de peinture) | 4 / 4 / 2 / 3 |
+| Armurerie | 4 / 3 / 2 / 3 | inchangé |
+
+Les cinq plus faibles (presse, beauté, carrosserie, café, restaurant) sont refaits :
+- **Clients vivants** (`interior/layout.rs`, `build.rs`, `mod.rs`) : chaque personne a une occupation (`Doing` : debout, assise, parle, téléphone). Les places assises se calculent comme les chaises (`seats`, `CHAIR_RING`). Quand le joueur braque son arme, une personne assise se lève d'un pas de côté (`STAND_ASIDE` 0,55 m, `RISE_SPEED` 1,4 m/s) et lève les mains, puis se rassoit 6 s plus tard (composant `Calm`).
+- **Café** : zinc plus court, percolateur, gâteau sous cloche, vitrine de viennoiseries, ardoise du jour, porte-journaux sur baguettes, quatre habitués attablés et deux clients debout, dont un qui discute au comptoir. Le bar reste tel quel.
+- **Restaurant** : tables dressées (nappe, assiettes, verres à pied, couverts, carafe, bougie), ardoise, sept convives assis, un serveur qui prend une commande.
+- **Presse** : murs de magazines en gradins (couvertures imprimées), présentoir de quotidiens, tourniquet de cartes postales, tabac et bonbons derrière le comptoir, un client au téléphone.
+- **Beauté** : deux tables de manucure (cliente et praticienne assises), mur de vernis, îlot de parfums, lit de soin avec desserte. Le coiffeur reste tel quel.
+- **Carrosserie** : cabine de peinture vitrée sur une baie (plafond filtrant éclairé, caillebotis, pistolet), nuancier, portière en apprêt sur tréteau avec un peintre, compresseur.
+- Nouveaux meubles (`interior/furniture.rs`) : `magazine_rack`, `newspaper_stand`, `card_spinner`, `manicure_table`, `polish_wall`, `treatment_bed`, `perfume_island`, `paint_booth`, `compressor`, `panel_stand`, `color_chart`, `chalkboard`, `newspaper_poles`, `cake_stand`, `dinner_table`.
+
+### Lot 5 — espaces extérieurs et feux tricolores
+- **Mesure** : sur Paris, 85 places piétonnes et 179 espaces verts ; beaucoup n'ont aucun arbre ni banc dans OSM (des places de 0,6 à 3,7 ha vides). Le mobilier dense (potelets, corbeilles, horodateurs, deux-roues, panneaux, colonnes) n'existait qu'en qualité Cinéma.
+- **Jardins et places** (`map/squares.rs`, nouveau, testé) : d'après la seule forme des zones, sans valeur propre à une ville. Pelouses peu boisées (moins de 25 arbres/ha) : arbres en bordure (8 m) et en bosquets (22 % du reste), 5 m entre deux arbres ; bancs le long des allées tous les 40 m, sinon le long du bord, tournés vers l'intérieur, sauf si OSM en compte déjà 4/ha. Places minérales (au moins 600 m², 9 m de large en moyenne, moins de 15 arbres/ha) : alternance de bacs plantés et de bancs à 3,5 m du bord, le centre reste libre. Rien sur une chaussée (2,5 m), un chemin piéton (1,8 m), dans un bâtiment, hors de la zone jouable ni à moins de 8 m d'un point du jeu. Sur Paris : 522 arbres, 647 bancs et 477 bacs ajoutés. Les arbres ajoutés passent par `tree_spots` : ils deviennent des platanes en Cinéma.
+- **Mobilier dense dès la qualité Haute** (`quality::street_clutter_on`) : Haute, Ultra et Cinéma, si la ville le prévoit. Hors Cinéma, sans platanes à feuillage ni ombres du petit mobilier (900 000 triangles sur toute la carte, affichés par chunk avec la distance de détail).
+- **Feux tricolores à la française** (`map/props.rs`, `map/mod.rs`) d'après l'IISR 6e partie (art. 109-4 et 110) et des fiches de fabricants :
+  - mât anthracite de 3,70 m ; tête R11v de trois feux Ø 200 mm, rouge en haut, vert en bas, bas à 2,45 m (au moins 2 m, feu du haut sous 4,20 m), visières, plaque de contraste noire bordée de blanc ;
+  - répétiteur de trois feux Ø 100 mm, bas à 1,45 m, tourné vers le premier conducteur arrêté à la ligne ;
+  - feu piéton R12 (bonhomme rouge en haut, vert en bas, Ø 170 mm, bas à 2,30 m) tourné vers le passage, boîtier d'appel vers 1 m ; en face, de l'autre côté de la rue, un mât piéton seul ;
+  - une entité par lentille, allumée ou éteinte (verre teinté sombre), au lieu d'un seul carré qui changeait de couleur. Le bonhomme vert suit exactement la règle des piétons du jeu : rouge pour les voitures maintenant et dans 8 s (`Bulb::lit`, `npc::rules::must_wait`).
+- Scénarios ajoutés (`hud/scenario.rs`, hors périmètre, outil de test) : `signal:N` pose le joueur sur le trottoir du N-ième carrefour à feux, `plaza:N` au milieu de la N-ième plus grande place.
+
+### Contrôles
+- `cargo test --workspace` : 623 tests du jeu (1 ignoré) et 63 de mapgen, verts.
+- `cargo clippy --workspace --all-targets -- -D warnings` et `cargo fmt --all` propres ; grep des noms de ville propre (seul `DEFAULT_CITY`).
+- Captures (lavapipe, 1280×720, Haute) : `tour:0`, `tour:7`, `tour:14`, `tour:20` pour les boutiques ; `signal:0`, `signal:7`, `plaza:0`, `plaza:4` pour les feux et les places. Vu : tête R11v avec le vert allumé en bas, bonhomme rouge, répétiteur bas, mât piéton en face ; place de l'Étoile garnie de bacs plantés et de bancs ; au Champ-de-Mars, arbres en bordure et bancs le long des allées. Défaut vu et corrigé : le dos de la plaque de contraste était blanc (tôle sombre ajoutée).
+
+### Limites
+- Rien n'a été joué à la main, et le banc fps n'a pas pu tourner ici (pas de GPU) : 36 voitures au lieu de 32, les lentilles des feux (dix par bras, 2 180 entités sur Paris) et le mobilier dense en Haute coûtent du temps de rendu. À mesurer sur l'Iris Xe avec `--bench`.
+- Lot 2 : la simulation est simplifiée (piétons sans feux, voiture du joueur sans gêne pour les autres) ; la garantie vaut pour les graines testées, pas pour toute situation. L'occlusion est en 2D : un immeuble bas cache autant qu'une tour. La nuit, les phares se voient plus loin que 260 m.
+- Lot 2 : la cible de piétons plafonne à 40 sur Paris, en dessous des 44 d'avant dans les quartiers les plus denses. Le long de l'avenue du test en voiture, elle tombe au minimum (8).
+- Lot 2 : 91 % sur la graine la moins favorable, juste au-dessus de l'objectif de 90 % : peu de marge.
+- Lot 4 : les clients restent sur place (pas de déambulation ni de file au comptoir). Le cinéma n'a toujours pas de porte sur les cartes. Coiffure, opticien, commerce et les autres métiers gardent des clients debout et immobiles.
+- Lot 5 : bancs et bacs n'ont pas de collision (comme le reste du décor) : piétons et voitures passent au travers. Un bac peut tomber sur un endroit de la place qu'OSM ne dit pas (fontaine, marché, terrasse). Les feux n'ont qu'un phasage à deux groupes : pas de flèche de tourne-à-gauche ni de feu vélo.
+- Le texte officiel de l'IISR n'a pas pu être ouvert (site du Cerema bloqué par le réseau de la session) : les cotes viennent d'extraits de recherche et de fiches fabricant.

@@ -15,6 +15,7 @@ use super::geometry::{MeshData, chunk_of, ring_centroid};
 use super::roads::{CURB_H, dist, junctions, point_at, project, road_chunk_of};
 use super::shopfront::has_awning;
 use super::shops::{CAFE, Placed, RESTAURANT};
+use crate::core::SignalPhase;
 
 /// Distance entre deux lampadaires d'une même rue, et décalage du pied depuis le bord (m).
 pub(super) const LAMP_STEP: f32 = 25.0;
@@ -28,10 +29,24 @@ pub(super) const NO_LAMPS: [&str; 1] = ["service"];
 const LAMP_JUNCTION_MARGIN: f32 = 3.0;
 /// Un banc ou un abribus s'oriente sur la rue la plus proche si elle est à moins de (m).
 const FACE_ROAD_MAX: f32 = 15.0;
-/// Feu : hauteur du mât, recul avant le carrefour au-delà de la ligne d'arrêt, décalage latéral (m).
-const SIGNAL_POLE_H: f32 = 3.4;
+/// Feu : recul avant le carrefour au-delà de la ligne d'arrêt, décalage latéral (m).
 const SIGNAL_BACK: f32 = 0.5;
 const SIGNAL_SIDE: f32 = 0.9;
+/// Feu tricolore à la française (R11v, IISR 6e partie, art. 109-4 et 110) : hauteur du mât, bas
+/// de la tête (au moins 2 m ; le feu du haut reste sous 4,20 m), diamètre des feux (Ø 200 mm en
+/// ville). Répétiteur Ø 100 mm à hauteur des yeux du premier conducteur arrêté, tourné vers lui.
+/// Feu piéton R12 (Ø 160 mm au moins, bonhomme rouge en haut), bas du boîtier vers 2,30 m.
+const SIGNAL_POLE_H: f32 = 3.7;
+const HEAD_LOW: f32 = 2.45;
+const LENS_BIG: f32 = 0.20;
+const LENS_SMALL: f32 = 0.10;
+const LENS_WALK: f32 = 0.17;
+const REPEATER_LOW: f32 = 1.45;
+/// Le répétiteur est tourné vers la chaussée de cet angle (rad).
+const REPEATER_TURN: f32 = 0.6;
+const WALK_LOW: f32 = 2.30;
+/// Mât piéton seul, de l'autre côté de la rue (m).
+const WALK_POLE_H: f32 = 3.0;
 
 const TRUNK: [f32; 4] = [0.30, 0.20, 0.12, 1.0];
 const LEAVES: [[f32; 4]; 3] = [
@@ -43,16 +58,60 @@ const METAL: [f32; 4] = [0.16, 0.17, 0.18, 1.0];
 const LAMP_HEAD: [f32; 4] = [0.85, 0.82, 0.70, 1.0];
 const WOOD: [f32; 4] = [0.45, 0.30, 0.16, 1.0];
 const SHELTER: [f32; 4] = [0.22, 0.30, 0.36, 1.0];
+/// Mât des feux (anthracite), boîtiers, bord blanc de la plaque de contraste, boîtier d'appel.
+const SIGNAL_PAINT: [f32; 4] = [0.11, 0.115, 0.12, 1.0];
+const HOUSING: [f32; 4] = [0.03, 0.03, 0.035, 1.0];
+const PLATE_EDGE: [f32; 4] = [0.85, 0.85, 0.82, 1.0];
+const CALL_BOX: [f32; 4] = [0.30, 0.31, 0.32, 1.0];
 
-/// Un feu : position de la lentille (qui change de couleur) et orientation.
+/// Ce que montre une lentille de feu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bulb {
+    Red,
+    Amber,
+    Green,
+    /// Bonhomme rouge (piétons, arrêtez-vous).
+    WalkStop,
+    /// Bonhomme vert (piétons, traversez).
+    WalkGo,
+}
+
+impl Bulb {
+    pub const ALL: [Bulb; 5] = [
+        Bulb::Red,
+        Bulb::Amber,
+        Bulb::Green,
+        Bulb::WalkStop,
+        Bulb::WalkGo,
+    ];
+
+    /// La lentille est-elle allumée ? `now` : feu des voitures de ce bras ; `later` : le même
+    /// dans `npc::rules::CROSSING_SECS`. Le bonhomme vert suit la règle des piétons du jeu : il ne
+    /// s'allume que si les voitures ont le rouge et l'auront encore le temps de traverser.
+    pub fn lit(self, now: SignalPhase, later: SignalPhase) -> bool {
+        let walk = !crate::npc::rules::must_wait(now, later);
+        match self {
+            Bulb::Red => now == SignalPhase::Red,
+            Bulb::Amber => now == SignalPhase::Orange,
+            Bulb::Green => now == SignalPhase::Green,
+            Bulb::WalkStop => !walk,
+            Bulb::WalkGo => walk,
+        }
+    }
+}
+
+/// Une lentille de feu : centre, orientation, carrefour, sorte et diamètre.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lens {
     pub pos: [f32; 3],
-    /// Angle autour de Y : le +Z local de la lentille regarde les voitures qui arrivent.
+    /// Angle autour de Y : le +Z local de la lentille regarde ceux qui doivent la voir.
     pub yaw: f32,
     pub node: u32,
     /// Groupe d'approches (0 ou 1) : deux groupes qui se croisent ne sont jamais verts ensemble.
     pub group: u8,
+    pub bulb: Bulb,
+    /// Diamètre (m) : 0,20 pour la tête, 0,10 pour le répétiteur, 0,17 pour le piéton.
+    pub size: f32,
 }
 
 /// Tout le décor : un mesh par chunk de route, plus les lentilles à animer.
@@ -83,6 +142,211 @@ impl Frame {
             self.origin[1] + self.x[1] * lx + self.z[1] * lz,
         ]
     }
+
+    /// Le repère posé en `(lx, lz)` et tourné de `a` autour de Y : `a > 0` amène l'avant (+z)
+    /// vers −x (π/2 : l'avant regarde vers −x).
+    fn turned(&self, (lx, lz): (f32, f32), a: f32) -> Frame {
+        let (s, c) = a.sin_cos();
+        Frame {
+            origin: self.at(lx, lz),
+            x: [self.x[0] * c + self.z[0] * s, self.x[1] * c + self.z[1] * s],
+            z: [self.z[0] * c - self.x[0] * s, self.z[1] * c - self.x[1] * s],
+        }
+    }
+
+    /// Angle autour de Y qui tourne le +Z d'une entité vers l'avant du repère.
+    fn yaw(&self) -> f32 {
+        self.z[0].atan2(self.z[1])
+    }
+}
+
+/// Une lentille posée par la géométrie d'un feu, avant d'être rattachée à son carrefour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LensSpot {
+    bulb: Bulb,
+    pos: [f32; 3],
+    yaw: f32,
+    size: f32,
+}
+
+/// Boîtier de feux : `bulbs` du bas vers le haut, visière au-dessus de chacun, et plaque de
+/// contraste noire bordée de blanc derrière si `plate`. Repère `f` : l'avant (+z) regarde ceux qui
+/// doivent voir le feu ; bas du boîtier à `y0`. Rend la place de chaque lentille.
+fn add_head(
+    d: &mut MeshData,
+    f: Frame,
+    y0: f32,
+    bulbs: &[Bulb],
+    lens: f32,
+    plate: bool,
+) -> Vec<LensSpot> {
+    let step = lens * 1.5;
+    let (w, h, depth) = (step, step * bulbs.len() as f32 + lens * 0.3, lens);
+    add_box(d, f, (0.0, 0.0), y0, (w, h, depth), HOUSING);
+    let front = depth / 2.0;
+    let mut spots = Vec::new();
+    for (k, &bulb) in bulbs.iter().enumerate() {
+        let y = y0 + lens * 0.15 + step * (k as f32 + 0.5);
+        add_box(
+            d,
+            f,
+            (0.0, front + lens * 0.35),
+            y + lens * 0.55,
+            (w * 0.85, 0.012, lens * 0.7),
+            HOUSING,
+        );
+        let p = f.at(0.0, front + 0.004);
+        spots.push(LensSpot {
+            bulb,
+            pos: [p[0], y, p[1]],
+            yaw: f.yaw(),
+            size: lens,
+        });
+    }
+    if plate {
+        let back = -depth / 2.0;
+        add_box(
+            d,
+            f,
+            (0.0, back - 0.01),
+            y0 - 0.08,
+            (w + 0.22, h + 0.16, 0.015),
+            HOUSING,
+        );
+        add_box(
+            d,
+            f,
+            (0.0, back - 0.025),
+            y0 - 0.11,
+            (w + 0.28, h + 0.22, 0.012),
+            PLATE_EDGE,
+        );
+        // Dos de la plaque : tôle sombre, le liseré blanc ne se voit que de face.
+        add_box(
+            d,
+            f,
+            (0.0, back - 0.036),
+            y0 - 0.115,
+            (w + 0.29, h + 0.23, 0.01),
+            SIGNAL_PAINT,
+        );
+    }
+    spots
+}
+
+/// Feu piéton tourné vers −x du repère (vers la chaussée), et boîtier d'appel en dessous.
+fn add_walk_head(d: &mut MeshData, f: Frame) -> Vec<LensSpot> {
+    let half = std::f32::consts::FRAC_PI_2;
+    let spots = add_head(
+        d,
+        f.turned((-0.17, -0.17), half),
+        WALK_LOW,
+        &[Bulb::WalkGo, Bulb::WalkStop],
+        LENS_WALK,
+        false,
+    );
+    let call = f.turned((-0.11, 0.0), half);
+    add_box(d, call, (0.0, 0.0), 0.95, (0.10, 0.16, 0.07), CALL_BOX);
+    add_box(d, call, (0.0, 0.04), 1.05, (0.035, 0.035, 0.01), PLATE_EDGE);
+    spots
+}
+
+/// Mât de feux à droite d'une voie entrante. Repère `f` : origine au pied du mât, +z vers les
+/// voitures qui arrivent, +x à l'opposé de la chaussée. Tête R11v avec plaque, répétiteur,
+/// feu piéton tourné vers le passage.
+fn add_signal(d: &mut MeshData, f: Frame) -> Vec<LensSpot> {
+    use Bulb::{Amber, Green, Red};
+    add_frustum(
+        d,
+        f.origin,
+        0.0,
+        (0.075, 0.065, SIGNAL_POLE_H),
+        8,
+        SIGNAL_PAINT,
+    );
+    add_frustum(
+        d,
+        f.origin,
+        SIGNAL_POLE_H,
+        (0.075, 0.0, 0.06),
+        8,
+        SIGNAL_PAINT,
+    );
+    for y in [HEAD_LOW + 0.2, HEAD_LOW + 0.72] {
+        add_box(d, f, (0.0, 0.09), y, (0.05, 0.05, 0.12), SIGNAL_PAINT);
+    }
+    let mut spots = add_head(
+        d,
+        f.turned((0.0, 0.20), 0.0),
+        HEAD_LOW,
+        &[Green, Amber, Red],
+        LENS_BIG,
+        true,
+    );
+    spots.extend(add_head(
+        d,
+        f.turned((-0.12, 0.07), REPEATER_TURN),
+        REPEATER_LOW,
+        &[Green, Amber, Red],
+        LENS_SMALL,
+        false,
+    ));
+    spots.extend(add_walk_head(d, f));
+    spots
+}
+
+/// Mât piéton seul, sur le trottoir d'en face : feu tourné vers −x du repère (la chaussée).
+fn add_walk_pole(d: &mut MeshData, f: Frame) -> Vec<LensSpot> {
+    add_frustum(
+        d,
+        f.origin,
+        0.0,
+        (0.06, 0.055, WALK_POLE_H),
+        8,
+        SIGNAL_PAINT,
+    );
+    add_frustum(d, f.origin, WALK_POLE_H, (0.06, 0.0, 0.05), 8, SIGNAL_PAINT);
+    add_walk_head(d, f)
+}
+
+/// Les figurines des feux piétons, dans le plan XY, tournées vers +Z, hautes de 1 et centrées :
+/// bonhomme arrêté (bras le long du corps) ou en marche (jambes et bras écartés).
+pub fn walk_figure(walking: bool) -> MeshData {
+    let mut d = MeshData::default();
+    let n = [0.0, 0.0, 1.0];
+    let mut quad = |a: [f32; 2], b: [f32; 2], c: [f32; 2], e: [f32; 2]| {
+        // Un peu de marge : les pieds et les mains écartés restent dans la lentille.
+        let p = |q: [f32; 2]| [q[0] * 0.92, (q[1] - 0.5) * 0.92, 0.0];
+        d.push_triangle([p(a), p(b), p(c)], n);
+        d.push_triangle([p(a), p(c), p(e)], n);
+    };
+    // Tête et buste.
+    quad([-0.09, 0.82], [0.09, 0.82], [0.09, 1.0], [-0.09, 1.0]);
+    quad([-0.13, 0.44], [0.13, 0.44], [0.13, 0.78], [-0.13, 0.78]);
+    // Un membre : un quadrilatère de largeur `w` du point `top` au point `foot`.
+    let mut limb = |top: [f32; 2], foot: [f32; 2], w: f32| {
+        let (dx, dy) = (foot[0] - top[0], foot[1] - top[1]);
+        let l = dx.hypot(dy).max(1e-4);
+        let (nx, ny) = (-dy / l * w / 2.0, dx / l * w / 2.0);
+        quad(
+            [top[0] - nx, top[1] - ny],
+            [top[0] + nx, top[1] + ny],
+            [foot[0] + nx, foot[1] + ny],
+            [foot[0] - nx, foot[1] - ny],
+        );
+    };
+    if walking {
+        limb([-0.04, 0.46], [-0.24, 0.0], 0.10);
+        limb([0.04, 0.46], [0.22, 0.02], 0.10);
+        limb([-0.11, 0.76], [-0.27, 0.48], 0.07);
+        limb([0.11, 0.76], [0.25, 0.52], 0.07);
+    } else {
+        limb([-0.06, 0.46], [-0.06, 0.0], 0.10);
+        limb([0.06, 0.46], [0.06, 0.0], 0.10);
+        limb([-0.16, 0.77], [-0.17, 0.42], 0.07);
+        limb([0.16, 0.77], [0.17, 0.42], 0.07);
+    }
+    d
 }
 
 /// Donne `color` aux sommets ajoutés depuis `from` (le mesh du décor est tout en couleurs).
@@ -511,8 +775,9 @@ pub fn street_furniture(placed: &[Placed]) -> HashMap<(i32, i32), MeshData> {
 }
 
 /// Pieds des arbres : points OSM et alignements, hors des bâtiments et des chaussées.
-pub(super) fn tree_spots(map: &MapFile, blocked: &Blocked) -> Vec<[f32; 2]> {
+pub(super) fn tree_spots(map: &MapFile, blocked: &Blocked, extra: &[[f32; 2]]) -> Vec<[f32; 2]> {
     let mut trees: Vec<[f32; 2]> = map.trees.clone();
+    trees.extend_from_slice(extra);
     for row in &map.tree_rows {
         trees.extend(along(row, TREE_ROW_STEP).into_iter().map(|(p, _)| p));
     }
@@ -530,10 +795,18 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
     };
 
     let round = crate::city::profile().round_trees;
+    // Jardins et places vides : arbres, bancs et bacs plantés en plus (`squares`).
+    let extra = super::squares::furnish(map, &blocked);
     if trees {
-        for p in tree_spots(map, &blocked) {
+        for p in tree_spots(map, &blocked, &extra.trees) {
             put(p, &|d| add_tree(d, p, spot_hash(p), round));
         }
+    }
+    for &f in &extra.benches {
+        put(f.origin, &|d| add_bench(d, f));
+    }
+    for &p in &extra.planters {
+        put(p, &|d| super::squares::add_planter(d, p));
     }
     for (p, toward) in lamp_spots(&map.roads, &junctions(&map.graph)) {
         if !blocked.in_building(p) {
@@ -562,8 +835,8 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
         }
     }
 
-    // Feux : un mât par rue qui arrive au nœud, à droite de la voie entrante.
-    let lens_dir = |t: [f32; 2]| t[0].atan2(t[1]);
+    // Feux : un mât par rue qui arrive au nœud, à droite de la voie entrante, et un mât piéton
+    // en face.
     for s in &map.traffic_signals {
         let mut edges: Vec<_> = map
             .graph
@@ -597,24 +870,27 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
                 x: right,
                 z: t,
             };
-            put(p, &|d| {
-                add_frustum(d, p, 0.0, (0.07, 0.06, SIGNAL_POLE_H), 6, METAL);
-                add_box(
-                    d,
-                    f,
-                    (0.0, 0.0),
-                    SIGNAL_POLE_H - 0.9,
-                    (0.34, 0.9, 0.3),
-                    METAL,
-                );
-            });
-            let front = f.at(0.0, 0.16);
-            props.lenses.push(Lens {
-                pos: [front[0], SIGNAL_POLE_H - 0.45, front[1]],
-                yaw: lens_dir(t),
+            // En face, de l'autre côté de la rue : un mât piéton seul, tourné vers la chaussée.
+            let p2 = [q[0] - right[0] * off, q[1] - right[1] * off];
+            let f2 = Frame {
+                origin: p2,
+                x: [-right[0], -right[1]],
+                z: [-t[0], -t[1]],
+            };
+            let mut spots = Vec::new();
+            let chunk = props.chunks.entry(road_chunk_of(p)).or_default();
+            spots.extend(add_signal(chunk, f));
+            let chunk = props.chunks.entry(road_chunk_of(p2)).or_default();
+            spots.extend(add_walk_pole(chunk, f2));
+            let group = crate::traffic::rules::signal_group(&angles, angle(pts));
+            props.lenses.extend(spots.into_iter().map(|l| Lens {
+                pos: l.pos,
+                yaw: l.yaw,
                 node: s.node,
-                group: crate::traffic::rules::signal_group(&angles, angle(pts)),
-            });
+                group,
+                bulb: l.bulb,
+                size: l.size,
+            }));
         }
     }
     props
@@ -773,20 +1049,83 @@ mod tests {
             ..test_map()
         };
         let p = build(&map, true);
-        assert_eq!(p.lenses.len(), 4);
-        let groups: Vec<u8> = {
-            let mut v: Vec<_> = p.lenses.iter().map(|l| (l.group, l.yaw)).collect();
-            v.sort_by(|a, b| a.1.total_cmp(&b.1));
-            v.into_iter().map(|x| x.0).collect()
-        };
-        assert_eq!(groups.iter().filter(|&&g| g == 0).count(), 2);
-        // Une lentille vue de face : côté droit des voitures qui arrivent (+x → on roule vers -x,
-        // la droite est z > 0... on vérifie seulement qu'elle est hors de la chaussée).
+        // Par bras : tête (3), répétiteur (3), piéton (2) et mât piéton d'en face (2).
+        assert_eq!(p.lenses.len(), 4 * 10);
+        let heads: Vec<&Lens> = p
+            .lenses
+            .iter()
+            .filter(|l| l.bulb == Bulb::Red && l.size == LENS_BIG)
+            .collect();
+        assert_eq!(heads.len(), 4);
+        assert_eq!(heads.iter().filter(|l| l.group == 0).count(), 2);
+        // Hors de la chaussée (demi-largeur 3 m), aux hauteurs de l'IISR.
         assert!(
             p.lenses
                 .iter()
                 .all(|l| l.pos[0].abs().max(l.pos[2].abs()) > 3.0)
         );
+        for l in &p.lenses {
+            let y = l.pos[1];
+            match (l.bulb, l.size) {
+                (Bulb::WalkGo | Bulb::WalkStop, _) => assert!(y > 2.3 && y < 3.0, "{l:?}"),
+                (_, s) if s == LENS_SMALL => assert!(y > 1.4 && y < 2.0, "{l:?}"),
+                _ => assert!(y > 2.0 && y < 4.2, "{l:?}"),
+            }
+        }
+        // Rouge en haut, vert en bas, sur chaque tête.
+        for h in &heads {
+            let green = p
+                .lenses
+                .iter()
+                .find(|l| {
+                    l.bulb == Bulb::Green
+                        && l.size == LENS_BIG
+                        && (l.pos[0] - h.pos[0]).abs() < 0.01
+                        && (l.pos[2] - h.pos[2]).abs() < 0.01
+                })
+                .expect("vert sous le rouge");
+            assert!(green.pos[1] < h.pos[1] - 0.5);
+        }
+    }
+
+    /// Une seule couleur à la fois pour les voitures ; le bonhomme vert seulement quand les
+    /// voitures ont le rouge pour un bon moment ; jamais vert piéton et vert voiture ensemble.
+    #[test]
+    fn one_bulb_at_a_time() {
+        use SignalPhase::*;
+        for now in [Green, Orange, Red] {
+            for later in [Green, Orange, Red] {
+                let cars = [Bulb::Red, Bulb::Amber, Bulb::Green]
+                    .iter()
+                    .filter(|b| b.lit(now, later))
+                    .count();
+                assert_eq!(cars, 1);
+                assert_ne!(Bulb::WalkGo.lit(now, later), Bulb::WalkStop.lit(now, later));
+                assert!(!(Bulb::WalkGo.lit(now, later) && Bulb::Green.lit(now, later)));
+            }
+        }
+        assert!(Bulb::WalkGo.lit(Red, Red));
+        assert!(!Bulb::WalkGo.lit(Red, Green));
+    }
+
+    /// Les bonshommes tiennent dans leur lentille ; celui qui marche écarte les jambes.
+    #[test]
+    fn walk_figures_fit_their_lens() {
+        let width = |d: &MeshData| {
+            let xs = d.positions.iter().map(|p| p[0]);
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        let (stand, walk) = (walk_figure(false), walk_figure(true));
+        for d in [&stand, &walk] {
+            assert!(d.triangle_count() > 10);
+            assert!(
+                d.positions
+                    .iter()
+                    .all(|p| p[0].abs() <= 0.5 && p[1].abs() <= 0.5 && p[2] == 0.0)
+            );
+            assert!(d.normals.iter().all(|n| *n == [0.0, 0.0, 1.0]));
+        }
+        assert!(width(&walk) > width(&stand) + 0.1);
     }
 
     fn test_map() -> MapFile {

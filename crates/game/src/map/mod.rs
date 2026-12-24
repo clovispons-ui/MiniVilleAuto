@@ -26,6 +26,7 @@ mod roads;
 mod roof;
 pub(crate) mod shopfront;
 pub(crate) mod shops;
+mod squares;
 
 pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, update_lod_cells};
 pub use quality::{
@@ -52,7 +53,7 @@ use mapgen::city::CinemaMaterials;
 use mapgen::types::MapFile;
 pub(crate) use monuments::BridgePlan;
 
-use crate::core::{AppState, GameLayer, MapData, RoadGraph, SignalPhase, TrafficLights};
+use crate::core::{AppState, GameLayer, MapData, RoadGraph, TrafficLights};
 use crate::hud::LoadingProgress;
 
 /// Marque les murs invisibles des bords : la caméra les ignore (elle ne heurte que les bâtiments).
@@ -222,22 +223,29 @@ pub struct NightLit {
     pub grounds: Vec<Handle<RoadMaterial>>,
 }
 
-/// Lentille d'un feu tricolore : sa couleur suit `TrafficLights` (nœud et groupe d'approches).
+/// Lentille d'un feu : allumée ou éteinte selon `TrafficLights` (nœud et groupe d'approches).
 #[derive(Component)]
 struct SignalLens {
     node: u32,
     group: u8,
+    bulb: props::Bulb,
 }
 
-/// Les trois matériaux d'une lentille (rouge, orange, vert), sans éclairage.
+/// Matériaux des lentilles, dans l'ordre de `Bulb::ALL` : allumée (émissive, sans éclairage) et
+/// éteinte (verre teinté sombre).
 #[derive(Resource)]
-struct LensMaterials([Handle<StandardMaterial>; 3]);
+struct LensMaterials {
+    lit: [Handle<StandardMaterial>; 5],
+    dark: [Handle<StandardMaterial>; 5],
+}
 
-fn lens_index(p: SignalPhase) -> usize {
-    match p {
-        SignalPhase::Red => 0,
-        SignalPhase::Orange => 1,
-        SignalPhase::Green => 2,
+/// Couleur d'une lentille : rouge, jaune-orangé, vert (feux et bonshommes).
+fn bulb_color(b: props::Bulb) -> Srgba {
+    use props::Bulb;
+    match b {
+        Bulb::Red | Bulb::WalkStop => Srgba::rgb(0.88, 0.10, 0.08),
+        Bulb::Amber => Srgba::rgb(0.95, 0.60, 0.02),
+        Bulb::Green | Bulb::WalkGo => Srgba::rgb(0.10, 0.85, 0.35),
     }
 }
 
@@ -247,8 +255,19 @@ fn update_lenses(
     mut lenses: Query<(&SignalLens, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     let Some(mats) = mats else { return };
+    let later = TrafficLights {
+        time: lights.time + crate::npc::rules::CROSSING_SECS,
+    };
     for (lens, mut m) in &mut lenses {
-        let want = &mats.0[lens_index(lights.phase(lens.node, lens.group))];
+        let i = props::Bulb::ALL
+            .iter()
+            .position(|b| *b == lens.bulb)
+            .unwrap_or(0);
+        let on = lens.bulb.lit(
+            lights.phase(lens.node, lens.group),
+            later.phase(lens.node, lens.group),
+        );
+        let want = if on { &mats.lit[i] } else { &mats.dark[i] };
         if m.0 != *want {
             m.0 = want.clone();
         }
@@ -496,9 +515,9 @@ fn repeat_mask_image((data, levels): (Vec<u8>, u32), size: u32) -> Image {
     image
 }
 
-/// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
-/// Rue dense de la qualité Cinéma (`clutter.rs`) : le solide avec le matériau du décor, le
-/// feuillage avec des cartes de feuilles à transparence, qui laissent un peu passer le soleil.
+/// Rue dense (`clutter.rs`, qualité Haute et au-delà) : le solide avec le matériau du décor ; en
+/// Cinéma (`trees`), le feuillage des platanes avec des cartes de feuilles à transparence, qui
+/// laissent un peu passer le soleil.
 fn spawn_clutter(
     map: &MapData,
     trees: bool,
@@ -515,48 +534,52 @@ fn spawn_clutter(
 ) {
     let started = std::time::Instant::now();
     let clutter = clutter::build(map, trees);
-    let leaf_material = materials.add(StandardMaterial {
-        base_color_texture: Some(images.add(repeat_mask_image(
-            clutter::leaf_atlas(),
-            clutter::LEAF_ATLAS as u32,
-        ))),
-        alpha_mode: AlphaMode::Mask(LEAF_ALPHA_CUTOFF),
-        // Vues des deux faces, sans retourner la normale : le houppier s'éclaire comme un volume.
-        cull_mode: None,
-        double_sided: false,
-        perceptual_roughness: 0.7,
-        diffuse_transmission: LEAF_TRANSMISSION,
-        ..default()
-    });
     let count = |m: &HashMap<(i32, i32), MeshData>| -> usize {
         m.values().map(|d| d.indices.len() / 3).sum()
     };
     let (solid_tris, leaf_tris) = (count(&clutter.solid), count(&clutter.leaves));
+    // Hors Cinéma (sans platanes), le petit mobilier ne projette pas d'ombre : il reste léger.
     for ((cx, cz), d) in clutter.solid {
         spawn_lod(
             &format!("Clutter {cx},{cz}"),
             d,
             decor,
-            true,
+            trees,
             Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
         );
     }
-    for ((cx, cz), d) in clutter.leaves {
-        spawn_lod(
-            &format!("Leaves {cx},{cz}"),
-            d,
-            &leaf_material,
-            true,
-            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
-        );
+    if trees {
+        let leaf_material = materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(repeat_mask_image(
+                clutter::leaf_atlas(),
+                clutter::LEAF_ATLAS as u32,
+            ))),
+            alpha_mode: AlphaMode::Mask(LEAF_ALPHA_CUTOFF),
+            // Vues des deux faces, sans retourner la normale : le houppier s'éclaire comme un volume.
+            cull_mode: None,
+            double_sided: false,
+            perceptual_roughness: 0.7,
+            diffuse_transmission: LEAF_TRANSMISSION,
+            ..default()
+        });
+        for ((cx, cz), d) in clutter.leaves {
+            spawn_lod(
+                &format!("Leaves {cx},{cz}"),
+                d,
+                &leaf_material,
+                true,
+                Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+            );
+        }
     }
     info!(
-        "rue dense (Cinéma) : {:?}, {solid_tris} triangles pleins, {leaf_tris} de feuillage, {:.0} ms",
+        "rue dense : {:?}, {solid_tris} triangles pleins, {leaf_tris} de feuillage, {:.0} ms",
         clutter.counts,
         started.elapsed().as_secs_f64() * 1000.0
     );
 }
 
+/// Collider trimesh des murs d'un chunk (`None` si le mesh est vide ou refusé par avian).
 fn wall_collider(d: &MeshData) -> Option<Collider> {
     let vertices = d.positions.iter().map(|&p| Vec3::from(p)).collect();
     let triangles = d.indices.as_chunks::<3>().0.to_vec();
@@ -1160,11 +1183,17 @@ fn spawn_map(
 
     // Décor (P28) : arbres, lampadaires, bancs, abribus, mâts de feux, fusionnés par chunk
     // (couleurs de sommet, un seul matériau). Les lentilles des feux sont des entités à part.
-    // Cinéma (rue dense) : les platanes à vrai feuillage de `clutter.rs` remplacent les arbres du
-    // décor de base, si la ville a des arbres à couronne ronde.
-    let clutter_on = cinema.is_some_and(|c| c.street_clutter);
+    // Rue dense (`clutter.rs`) si la ville la prévoit : son mobilier dès la qualité Haute ; en
+    // Cinéma, ses platanes à vrai feuillage remplacent aussi les arbres du décor de base, si la
+    // ville a des arbres à couronne ronde.
+    let city_clutter = crate::city::profile()
+        .cinema
+        .as_ref()
+        .is_some_and(|c| c.street_clutter);
+    let clutter_on = city_clutter && quality::street_clutter_on(*quality);
     let round = crate::city::profile().round_trees;
-    let props = props::build(&map, !(clutter_on && round));
+    let plane_trees = cinema.is_some_and(|c| c.street_clutter) && round;
+    let props = props::build(&map, !plane_trees);
     let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();
     for ((cx, cz), d) in props.chunks {
         spawn_lod(
@@ -1178,7 +1207,7 @@ fn spawn_map(
     if clutter_on {
         spawn_clutter(
             &map,
-            round,
+            plane_trees,
             &decor,
             &mut materials,
             &mut images,
@@ -1263,34 +1292,55 @@ fn spawn_map(
     }
     commands.insert_resource(neon_mats);
     commands.insert_resource(neon::AdState::new());
-    let lens_mats = ["#e02020", "#f0a000", "#20d040"].map(|hex| {
-        let c = Srgba::hex(hex).expect("couleur de feu");
-        materials.add(StandardMaterial {
-            base_color: c.into(),
-            emissive: LinearRgba::from(c) * 2.0,
-            unlit: true,
-            ..default()
-        })
-    });
-    let lens_mesh = meshes.add(Cuboid::new(0.2, 0.2, 0.04));
+    // Feux : une entité par lentille (disque ou bonhomme), allumée ou éteinte.
+    let lens_mats = LensMaterials {
+        lit: props::Bulb::ALL.map(|b| {
+            let c = bulb_color(b);
+            materials.add(StandardMaterial {
+                base_color: c.into(),
+                emissive: LinearRgba::from(c) * 2.5,
+                unlit: true,
+                ..default()
+            })
+        }),
+        dark: props::Bulb::ALL.map(|b| {
+            let c = bulb_color(b);
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(c.red * 0.12, c.green * 0.12, c.blue * 0.12),
+                perceptual_roughness: 0.15,
+                reflectance: 0.6,
+                ..default()
+            })
+        }),
+    };
+    let disc = meshes.add(Circle::new(0.5));
+    let stand = meshes.add(to_mesh(props::walk_figure(false)));
+    let walk = meshes.add(to_mesh(props::walk_figure(true)));
     for l in &props.lenses {
+        let mesh = match l.bulb {
+            props::Bulb::WalkStop => stand.clone(),
+            props::Bulb::WalkGo => walk.clone(),
+            _ => disc.clone(),
+        };
         commands.spawn((
             Name::new("Signal lens"),
             SignalLens {
                 node: l.node,
                 group: l.group,
+                bulb: l.bulb,
             },
-            Mesh3d(lens_mesh.clone()),
-            MeshMaterial3d(lens_mats[0].clone()),
+            Mesh3d(mesh),
+            MeshMaterial3d(lens_mats.dark[0].clone()),
             Transform::from_translation(Vec3::from(l.pos))
-                .with_rotation(Quat::from_rotation_y(l.yaw)),
+                .with_rotation(Quat::from_rotation_y(l.yaw))
+                .with_scale(Vec3::splat(l.size)),
             NotShadowCaster,
         ));
     }
     commands.insert_resource(LampPosts(
         props.lamps.iter().map(|p| Vec3::from(*p)).collect(),
     ));
-    commands.insert_resource(LensMaterials(lens_mats));
+    commands.insert_resource(lens_mats);
     commands.insert_resource(NightLit {
         walls: wall.clone(),
         shops: shop_material.clone(),

@@ -162,6 +162,13 @@ pub fn cinema_on(q: Quality) -> bool {
     q == Quality::Cinema
 }
 
+/// Mobilier de rue dense (potelets, corbeilles, horodateurs, deux-roues, panneaux, colonnes) :
+/// Haute, Ultra et Cinéma (24/12/2026 : les rues paraissaient vides en Haute). Les platanes à vrai
+/// feuillage restent réservés au Cinéma.
+pub fn street_clutter_on(q: Quality) -> bool {
+    matches!(q, Quality::High | Quality::Ultra | Quality::Cinema)
+}
+
 /// Distance (m) à laquelle le brouillard atteint sa densité maximale.
 pub fn fog_end(q: Quality) -> f32 {
     match q {
@@ -533,6 +540,11 @@ mod tests {
         assert!(volumetric_on(Quality::Cinema));
         let cinema: Vec<_> = Quality::ALL.into_iter().filter(|&q| cinema_on(q)).collect();
         assert_eq!(cinema, [Quality::Cinema]);
+        let dense: Vec<_> = Quality::ALL
+            .into_iter()
+            .filter(|&q| street_clutter_on(q))
+            .collect();
+        assert_eq!(dense, [Quality::High, Quality::Ultra, Quality::Cinema]);
     }
 
     #[test]

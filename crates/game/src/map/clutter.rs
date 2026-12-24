@@ -679,7 +679,15 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
     for &p in map.benches.iter().chain(&map.bus_stops) {
         taken.add(p, 1.8);
     }
-    let tree_list = tree_spots(map, &blocked);
+    let extra = super::squares::furnish(map, &blocked);
+    let tree_list = tree_spots(map, &blocked, &extra.trees);
+    for p in extra
+        .planters
+        .iter()
+        .chain(extra.benches.iter().map(|f| &f.origin))
+    {
+        taken.add(*p, 1.5);
+    }
     for &p in &tree_list {
         taken.add(p, GRATE_R);
     }
@@ -1120,7 +1128,13 @@ mod tests {
             "{solid} pleins, {leaves} feuilles"
         );
         // Sans platanes, aucune feuille.
-        assert!(build(&map, false).leaves.values().all(MeshData::is_empty));
+        let bare = build(&map, false);
+        assert!(bare.leaves.values().all(MeshData::is_empty));
+        println!(
+            "rue dense : {solid} pleins, {leaves} feuilles ; sans platanes {} pleins, {:?}",
+            tris(&bare.solid),
+            bare.counts
+        );
     }
 
     #[test]
