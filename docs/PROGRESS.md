@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 24/12/2026 (P86 : voitures).
+Dernière mise à jour : 24/12/2026 (P87 : personnages ; P84 à P87 terminés).
 
 ## Prompts
 
@@ -94,9 +94,9 @@ Dernière mise à jour : 24/12/2026 (P86 : voitures).
 | P84 | Lumière, sols et façades | mergé (22/12/2026) — 45 fps à mesurer sur secteur |
 | P85 | Arbres et mobilier urbain | mergé (24/12/2026) — fps à mesurer sur l'Iris Xe |
 | P86 | Voitures | mergé (24/12/2026) — fps à mesurer sur l'Iris Xe |
-| P87 | Personnages | à faire — fait en grande partie hors plan (23/12/2026) ; restent les captures à relire et les mesures sur Iris Xe |
+| P87 | Personnages | mergé (24/12/2026) — fps à mesurer sur l'Iris Xe |
 
-Prompts mergés sur `main` : 86/87 (Avancement — projet : 99 %). M18 (réalisme, P84 à P87) : P84, P85 et P86 mergés. M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 87/87 (Avancement — projet : 100 %). M18 (réalisme, P84 à P87) terminé ; reste la mesure des 45 fps sur l'Iris Xe. M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 ### P78 — Trafic, piétons et police v2
 
@@ -2939,3 +2939,41 @@ Il y a 3 fois plus de matériaux de peinture (un par niveau de salissure) : deux
 - Sur une voiture blanche vue d'en haut (caméra de conduite), l'effet est discret. Il se voit mieux sur les teintes sombres et de biais.
 - Les jours entre les panneaux de la coque (points sombres sur les flancs) restent : c'est la géométrie, hors de ce prompt.
 - Coût en fps inconnu sur l'Iris Xe ; le shader ajoute un calcul de Fresnel par pixel de carrosserie, rien de plus.
+
+## P87 — Personnages (24/12/2026)
+
+Branche `p87-personnages`. Dernier lot de la refonte graphique. Les personnages générés par le code (squelette, corps, vêtements, animations) sont faits depuis le 23/12 (voir « Hors plan — personnages, boutiques… »). Restaient la vérification « plus aucun personnage en cubes », les captures et les mesures.
+
+### Vérifié
+- **Plus aucun personnage en cubes.** Relu dans tout `crates/game/src` : joueur, passants, agents, voyous, vendeurs et clients des boutiques, employés et clients de la banque, donneurs de mission, coureurs des activités, soldats, pilotes et conducteurs passent tous par `RigFactory` (`player/rig/`). Les `Cuboid` qui restent sont des objets : le « ! » doré au-dessus des donneurs de mission (`mission/runner.rs`), la balise des activités, l'hélicoptère de police, les étincelles et douilles. Aucun code n'a dû changer pour ce point.
+- **Habillés et variés** : nouveau test `no_twins_in_a_crowd`. Sur 200 passants, aucune paire de sosies (même peau, coiffure, couvre-chef, haut, bas et couleurs) et 57 silhouettes différentes (coiffure × haut × bas). Le seul « sosie » au premier essai, sans la peau ni le couvre-chef dans le critère, avait une autre peau, un bonnet et un autre sac.
+
+### Mesures
+- **Poids d'un personnage** (nouveau test `a_person_stays_light`, 80 tenues : passants, joueur, agents, voyous, vendeurs) : 5 728 à 7 976 triangles, 7 090 en moyenne, un seul maillage par personne.
+- **Banc** (lavapipe, 1280×720, Haute, `--bench-fast`) : les fps (4,5) ne disent rien de l'Iris Xe.
+
+| Vue | Meshes visibles | Draw calls |
+|---|---|---|
+| Piétons centre | 891 | 107 |
+| Porte de commerce | 1 079 | 136 |
+| Intérieur banque | 201 | 40 |
+| Scène de mission | 1 336 | 186 |
+| Activité (course) | 1 522 | 146 |
+
+### Captures relues
+- `--scenario=bank` : employée au guichet, client dans la file, joueur ; tous habillés, aucun cube.
+- `--scenario=shop` (bar de la rue Cambon) : serveuse au comptoir, clients assis et debout.
+- `--scenario=street` et `--scenario=walk` (place Vendôme) : joueur et passants habillés. Mais la place est presque vide (1 à 3 passants à l'écran), voir les limites.
+- Banc : la vue « Piétons centre » est vide et les vues « Scène de mission » et « Activité » sont cachées par la carte ouverte. Avec `--bench-fast` (1,5 s d'attente), les passants n'ont pas le temps d'arriver : ils apparaissent hors champ, à 30 m au moins. La carte ouverte vient du scénario du banc, pas des personnages.
+
+### Contrôles
+- `cargo test --workspace` : 629 tests du jeu (1 ignoré) et 63 de mapgen ; `clippy -D warnings`, `fmt`, grep des noms de ville : propres.
+
+### Limites
+- **Places peu peuplées** : depuis le lot 2 (24/12), le nombre de passants suit la longueur de trottoir à moins de 85 m (1,4 pour 100 m, de 8 à 50). Une grande place a peu de trottoir autour : la place Vendôme n'a qu'une dizaine de passants dans ce rayon. Pour la remplir, il faudrait compter aussi l'aire des places piétonnes, ou monter `PEDS_PER_100M`. Pas fait ici : c'est hors du périmètre de P87.
+- Les clients des boutiques que le lot 4 n'a pas refaites restent debout et immobiles.
+- Le banc en mode rapide ne montre pas les passants ; le banc complet (4 s d'attente) non plus, ou à peine. Les vues du banc qui ouvrent la carte cachent la scène.
+- Coût en fps des foules inconnu sur l'Iris Xe.
+
+## Bilan de la refonte graphique (P84 à P87)
+Les quatre prompts sont mergés. Ce qui reste n'est pas du code : lancer le banc sur l'Iris Xe, sur secteur, en 1080p, qualité Haute (`cargo run -p game --release -- --bench --no-vsync`), et vérifier l'objectif de 45 fps décidé le 22/12. Si la mesure est en dessous, les leviers dans l'ordre : `LIGHT_LEAF_CARDS` et la distance de détail des chunks (P85), le nombre de passants (`PEDS_MAX`), puis la qualité Moyenne par défaut.

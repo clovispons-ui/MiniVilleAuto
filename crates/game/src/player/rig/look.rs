@@ -499,4 +499,35 @@ mod tests {
         }
         assert!(crowd.iter().all(|l| (1.5..2.0).contains(&l.build.stature)));
     }
+
+    /// P87 : dans une foule de 200 passants, pas de sosies (même peau, même coiffure, même
+    /// couvre-chef, même haut, même bas, mêmes couleurs), et de nombreuses silhouettes.
+    #[test]
+    fn no_twins_in_a_crowd() {
+        let crowd: Vec<_> = (0..200).map(Look::civilian).collect();
+        let same = |a: &Look, b: &Look| {
+            a.skin == b.skin
+                && a.headwear == b.headwear
+                && a.hair == b.hair
+                && a.hair_color == b.hair_color
+                && a.top == b.top
+                && a.top_color == b.top_color
+                && a.bottom == b.bottom
+                && a.bottom_color == b.bottom_color
+        };
+        let mut twins = 0;
+        for (i, a) in crowd.iter().enumerate() {
+            twins += crowd[i + 1..].iter().filter(|b| same(a, b)).count();
+        }
+        let mut shapes: Vec<_> = crowd.iter().map(|l| (l.hair, l.top, l.bottom)).collect();
+        shapes.dedup();
+        shapes.sort_by_key(|s| format!("{s:?}"));
+        shapes.dedup();
+        println!(
+            "200 passants : {twins} paires de sosies, {} silhouettes",
+            shapes.len()
+        );
+        assert_eq!(twins, 0, "{twins} paires de sosies");
+        assert!(shapes.len() >= 40, "{} silhouettes seulement", shapes.len());
+    }
 }

@@ -1812,6 +1812,20 @@ mod tests {
             .collect()
     }
 
+    /// P87 : poids d'un personnage, noté dans `docs/PROGRESS.md`. Un seul maillage par personne.
+    #[test]
+    fn a_person_stays_light() {
+        let tris: Vec<usize> = all_looks()
+            .iter()
+            .map(|look| sculpt(look, &Skeleton::new(look.build)).indices.len() / 3)
+            .collect();
+        let lo = tris.iter().copied().min().unwrap_or(0);
+        let hi = tris.iter().copied().max().unwrap_or(0);
+        let mean = tris.iter().sum::<usize>() / tris.len().max(1);
+        println!("personnage : {lo} à {hi} triangles, {mean} en moyenne");
+        assert!(hi < 20_000, "{hi} triangles");
+    }
+
     #[test]
     fn every_vertex_is_finite_and_fully_weighted() {
         for look in all_looks() {
