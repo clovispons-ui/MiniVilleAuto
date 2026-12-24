@@ -38,8 +38,8 @@ pub use build::Decorator;
 use build::{RoomSkins, Show, showroom_cars};
 pub use layout::stand;
 use layout::{
-    BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, SLEEP_RANGE, Size, Trade,
-    VAULT, daylight, room, size_of,
+    BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, SLEEP_RANGE, STAND_ASIDE,
+    Size, Trade, VAULT, daylight, room, size_of,
 };
 use props::PROPERTIES;
 use shop::{Menu, ShopMenu, Stock, stock_for};
@@ -57,6 +57,8 @@ const OUT_OF_DOOR: f32 = 1.3;
 const FLASH_SECS: f32 = 3.0;
 /// Les personnes d'un intérieur gardent les mains en l'air ce temps (s) après la menace.
 const SCARED_SECS: f32 = 6.0;
+/// Vitesse à laquelle un client assis se lève et se rassoit (m/s).
+const RISE_SPEED: f32 = 1.4;
 /// Heure du réveil (h).
 const WAKE_HOUR: f32 = 8.0;
 
@@ -597,12 +599,24 @@ fn spawn_hostages(commands: &mut Commands, people: &mut RigFactory) {
     }
 }
 
+/// Ce que fait un client quand personne ne le menace et, s'il est assis, son siège et l'endroit
+/// où il se lève (monde).
+#[derive(Component, Debug, Clone, Copy)]
+pub(super) struct Calm {
+    pub act: Act,
+    pub seat: Option<[Vec3; 2]>,
+}
+
 /// Gestes des personnes d'un intérieur : elles lèvent les mains quand le joueur pointe une arme,
-/// puis restent sur le qui-vive un moment.
+/// puis restent sur le qui-vive un moment. Les clients assis se lèvent d'abord, d'un pas de côté,
+/// et se rassoient ensuite.
 fn react_to_the_gun(
     time: Res<Time>,
     action: Res<PlayerAction>,
-    mut people: Query<(&mut Humanoid, Has<Cashier>), With<InteriorPart>>,
+    mut people: Query<
+        (&mut Humanoid, &mut Transform, Has<Cashier>, Option<&Calm>),
+        With<InteriorPart>,
+    >,
     mut scared: Local<f32>,
 ) {
     *scared = if action.aiming {
@@ -610,15 +624,29 @@ fn react_to_the_gun(
     } else {
         (*scared - time.delta_secs()).max(0.0)
     };
-    for (mut person, cashier) in &mut people {
+    let afraid = *scared > 0.0;
+    for (mut person, mut place, cashier, calm) in &mut people {
         if matches!(person.act, Act::Down { .. }) {
             continue; // otage couché
         }
-        person.act = match (*scared > 0.0, cashier) {
-            (true, _) => Act::HandsUp,
-            (false, true) => Act::Talk,
-            (false, false) => Act::Free,
+        let at_ease = match (cashier, calm) {
+            (true, _) => Act::Talk,
+            (false, Some(c)) => c.act,
+            (false, None) => Act::Free,
         };
+        if let Some([sit, stand]) = calm.and_then(|c| c.seat) {
+            let goal = if afraid { stand } else { sit };
+            let step = (goal - place.translation).clamp_length_max(RISE_SPEED * time.delta_secs());
+            place.translation += step;
+            let up = place.translation.distance(sit) > STAND_ASIDE / 2.0;
+            person.act = match (up, afraid) {
+                (false, _) => Act::Sit,
+                (true, true) => Act::HandsUp,
+                (true, false) => Act::Free,
+            };
+            continue;
+        }
+        person.act = if afraid { Act::HandsUp } else { at_ease };
     }
 }
 

@@ -848,6 +848,9 @@ pub fn chair(s: &mut Set, wood: Rgb, seat: Rgb) {
     s.solid([-0.22, 0.0, -0.22], [0.22, 0.9, 0.22]);
 }
 
+/// Distance du centre d'une table de bistrot au centre de ses chaises (m).
+pub const CHAIR_RING: f32 = 0.68;
+
 /// Table ronde de bistrot et ses chaises.
 pub fn bistro_table(s: &mut Set, chairs: usize, top: Rgb, seat: Rgb) {
     s.lathe(
@@ -874,7 +877,7 @@ pub fn bistro_table(s: &mut Set, chairs: usize, top: Rgb, seat: Rgb) {
     for k in 0..chairs {
         let a = std::f32::consts::TAU * k as f32 / chairs as f32 + 0.5;
         s.at(
-            [a.sin() * 0.68, 0.0, a.cos() * 0.68],
+            [a.sin() * CHAIR_RING, 0.0, a.cos() * CHAIR_RING],
             a + std::f32::consts::PI,
             |s| chair(s, WALNUT, seat),
         );
@@ -2319,6 +2322,772 @@ pub fn gun_wall(s: &mut Set, w: f32, accent: Rgb) {
     s.solid([-w / 2.0, 0.0, 0.0], [w / 2.0, 3.05, 0.45]);
 }
 
+// --- Presse, beauté, carrosserie, café, restaurant ------------------------------------------
+
+/// Couvertures de magazines : photo de une imprimée.
+const COVERS: [usize; 7] = [
+    print::PORTRAIT,
+    print::TRAVEL,
+    print::FILM,
+    print::LANDSCAPE,
+    print::CAR,
+    print::WORLD,
+    print::ABSTRACT,
+];
+
+/// Un magazine debout, vu de face : fond coloré, photo de une et bandeau du titre.
+fn magazine(s: &mut Set, at: P3, w: f32, h: f32) {
+    let color = s.pick(&LABELS);
+    let [x, y, z] = at;
+    s.slab(
+        Skin::Satin,
+        [x - w / 2.0, y, z],
+        [x + w / 2.0, y + h, z + 0.012],
+        color,
+    );
+    let cell = s.pick(&COVERS);
+    s.picture(
+        Skin::Print,
+        [x, y + h * 0.44, z + 0.013],
+        (w * 0.84, h * 0.62),
+        cell,
+    );
+    let band = if s.roll() < 0.5 { WHITE } else { BLACK };
+    s.slab(
+        Skin::Satin,
+        [x - w * 0.42, y + h * 0.80, z + 0.012],
+        [x + w * 0.42, y + h * 0.93, z + 0.014],
+        band,
+    );
+}
+
+/// Présentoir mural à magazines, en gradins : les couvertures se chevauchent, la une visible.
+/// Dos au mur (z = 0), l'avant vers +Z.
+pub fn magazine_rack(s: &mut Set, w: f32, body: Rgb) {
+    let h = 1.95;
+    s.slab(Skin::Matte, [-w / 2.0, 0.0, 0.0], [w / 2.0, h, 0.03], body);
+    for x in [-w / 2.0, w / 2.0 - 0.03] {
+        s.slab(Skin::Matte, [x, 0.0, 0.0], [x + 0.03, h, 0.46], body);
+    }
+    s.slab(
+        Skin::Matte,
+        [-w / 2.0, 0.0, 0.0],
+        [w / 2.0, 0.16, 0.46],
+        shade(body, 0.7),
+    );
+    let n = ((w - 0.06) / 0.23).floor().max(1.0) as usize;
+    let cell = (w - 0.06) / n as f32;
+    for k in 0..5 {
+        let y = 0.16 + 0.35 * k as f32;
+        let front = 0.44 - 0.07 * k as f32;
+        s.slab(
+            Skin::Matte,
+            [-w / 2.0 + 0.03, y, 0.03],
+            [w / 2.0 - 0.03, y + 0.02, front],
+            body,
+        );
+        s.slab(
+            Skin::Glass,
+            [-w / 2.0 + 0.03, y, front - 0.01],
+            [w / 2.0 - 0.03, y + 0.07, front],
+            GLASS,
+        );
+        for i in 0..n {
+            let x = -w / 2.0 + 0.03 + cell * (i as f32 + 0.5);
+            let lean = 0.02 * (i % 2) as f32;
+            magazine(s, [x, y + 0.02, front - 0.05 - lean], cell - 0.02, 0.29);
+        }
+    }
+    s.solid([-w / 2.0, 0.0, 0.0], [w / 2.0, h, 0.46]);
+}
+
+/// Présentoir à journaux posé au sol : trois gradins de piles, la une affichée sur chaque
+/// contremarche. Centré, l'avant vers +Z.
+pub fn newspaper_stand(s: &mut Set, w: f32) {
+    let paper = [0.90, 0.89, 0.84];
+    for k in 0..3 {
+        let (y, z0) = (0.30 + 0.24 * k as f32, -0.30 + 0.0 * k as f32);
+        let z1 = 0.30 - 0.18 * k as f32;
+        s.slab(Skin::Matte, [-w / 2.0, 0.0, z0], [w / 2.0, y, z1], WALNUT);
+        let piles = ((w / 0.40).floor() as usize).max(1);
+        let pw = w / piles as f32;
+        for i in 0..piles {
+            let x = -w / 2.0 + pw * (i as f32 + 0.5);
+            let height = s.between(0.03, 0.08);
+            s.slab(
+                Skin::Matte,
+                [x - pw * 0.42, y, z1 - 0.30 + 0.12],
+                [x + pw * 0.42, y + height, z1 - 0.02],
+                paper,
+            );
+            s.slab(
+                Skin::Matte,
+                [x - pw * 0.36, y + height, z1 - 0.10],
+                [x + pw * 0.36, y + height + 0.004, z1 - 0.06],
+                BLACK,
+            );
+            s.picture(
+                Skin::Print,
+                [x, y - 0.11, z1 + 0.002],
+                (pw * 0.84, 0.20),
+                print::NEWS,
+            );
+        }
+    }
+    s.solid([-w / 2.0, 0.0, -0.30], [w / 2.0, 0.78, 0.30]);
+}
+
+/// Tourniquet de cartes postales : un mât et quatre faces de cartes. Centré.
+pub fn card_spinner(s: &mut Set) {
+    s.lathe(
+        Skin::Metal,
+        [0.0; 3],
+        &[(0.22, 0.0), (0.20, 0.03), (0.02, 0.05), (0.02, 1.80)],
+        10,
+        BLACK,
+    );
+    let cards = [
+        print::LANDSCAPE,
+        print::TRAVEL,
+        print::WORLD,
+        print::PORTRAIT,
+    ];
+    for face in 0..4 {
+        s.at([0.0; 3], std::f32::consts::FRAC_PI_2 * face as f32, |s| {
+            s.slab(
+                Skin::Metal,
+                [-0.17, 0.55, 0.04],
+                [0.17, 1.72, 0.05],
+                shade(STEEL, 0.7),
+            );
+            for row in 0..5 {
+                for col in 0..2 {
+                    let x = -0.085 + 0.17 * col as f32;
+                    let y = 0.66 + 0.21 * row as f32;
+                    let cell = cards[(row + col + face) % cards.len()];
+                    s.picture(Skin::Print, [x, y, 0.06], (0.15, 0.10), cell);
+                }
+            }
+        });
+    }
+    s.solid([-0.22, 0.0, -0.22], [0.22, 1.8, 0.22]);
+}
+
+/// Table de manucure : lampe, coussin pour la main, rangée de vernis. Le côté cliente est vers
+/// +Z, la praticienne de l'autre côté ; une chaise de chaque côté.
+pub fn manicure_table(s: &mut Set, top: Rgb, seat: Rgb) {
+    let (w, d, h) = (1.0, 0.50, 0.74);
+    for (x, z) in [(-0.45, -0.20), (0.45, -0.20), (-0.45, 0.20), (0.45, 0.20)] {
+        s.bar(Skin::Metal, [x, 0.0, z], [x, h - 0.03, z], 0.016, STEEL);
+    }
+    s.slab(
+        Skin::Satin,
+        [-w / 2.0, h - 0.03, -d / 2.0],
+        [w / 2.0, h, d / 2.0],
+        top,
+    );
+    s.slab(
+        Skin::Satin,
+        [-w / 2.0 + 0.04, h - 0.18, -d / 2.0 + 0.03],
+        [w / 2.0 - 0.04, h - 0.04, -0.02],
+        shade(top, 0.9),
+    );
+    // Coussin pour poser la main et petite serviette.
+    s.cube(Skin::Matte, [0.0, h, 0.08], [0.22, 0.05, 0.16], seat);
+    s.cube(Skin::Matte, [0.18, h, 0.10], [0.16, 0.01, 0.20], WHITE);
+    // Lampe articulée.
+    s.tube(Skin::Metal, [-0.38, h, -0.14], 0.06, 0.02, BLACK);
+    s.bar(
+        Skin::Metal,
+        [-0.38, h, -0.14],
+        [-0.34, h + 0.36, -0.10],
+        0.010,
+        BLACK,
+    );
+    s.bar(
+        Skin::Metal,
+        [-0.34, h + 0.36, -0.10],
+        [-0.16, h + 0.40, 0.02],
+        0.010,
+        BLACK,
+    );
+    s.lathe(
+        Skin::Metal,
+        [-0.16, h + 0.31, 0.02],
+        &[(0.0, 0.10), (0.04, 0.10), (0.07, 0.0)],
+        8,
+        BLACK,
+    );
+    s.ball(Skin::Glow, [-0.16, h + 0.32, 0.02], 0.025, [2.2, 2.1, 1.9]);
+    // Vernis de toutes les couleurs, au fond de la table.
+    for k in 0..9 {
+        let x = -0.05 + 0.055 * k as f32;
+        bottle(s, [x, h, -0.17], 0.016, 0.075, POLISH[k % POLISH.len()]);
+    }
+    s.solid([-w / 2.0, 0.0, -d / 2.0], [w / 2.0, h, d / 2.0]);
+    s.at([0.0, 0.0, MANICURE_CLIENT], std::f32::consts::PI, |s| {
+        chair(s, WHITE, seat)
+    });
+    s.at([0.0, 0.0, -MANICURE_STAFF], 0.0, |s| chair(s, WHITE, seat));
+}
+
+/// Table de manucure : distance de son centre à la chaise de la cliente et à celle de la
+/// praticienne (m).
+pub const MANICURE_CLIENT: f32 = 0.62;
+pub const MANICURE_STAFF: f32 = 0.58;
+
+/// Couleurs de vernis à ongles.
+const POLISH: [Rgb; 12] = [
+    [0.80, 0.06, 0.10],
+    [0.92, 0.36, 0.52],
+    [0.98, 0.70, 0.74],
+    [0.55, 0.06, 0.20],
+    [0.62, 0.20, 0.62],
+    [0.18, 0.20, 0.62],
+    [0.10, 0.52, 0.66],
+    [0.16, 0.56, 0.34],
+    [0.96, 0.78, 0.22],
+    [0.96, 0.46, 0.18],
+    [0.88, 0.82, 0.76],
+    [0.08, 0.08, 0.10],
+];
+
+/// Mur de vernis : fines étagères garnies de flacons, couleur par couleur. Dos au mur.
+pub fn polish_wall(s: &mut Set, w: f32, body: Rgb) {
+    let h = 1.9;
+    s.slab(Skin::Satin, [-w / 2.0, 0.6, 0.0], [w / 2.0, h, 0.03], body);
+    let n = ((w - 0.08) / 0.045) as usize;
+    for row in 0..8 {
+        let y = 0.70 + 0.15 * row as f32;
+        s.slab(
+            Skin::Glass,
+            [-w / 2.0 + 0.02, y, 0.03],
+            [w / 2.0 - 0.02, y + 0.012, 0.11],
+            GLASS,
+        );
+        for i in 0..n {
+            let x = -w / 2.0 + 0.04 + 0.045 * i as f32 + 0.022;
+            let c = POLISH[(i * POLISH.len() / n.max(1) + row) % POLISH.len()];
+            bottle(s, [x, y + 0.012, 0.07], 0.014, 0.065, c);
+        }
+    }
+    s.solid([-w / 2.0, 0.6, 0.0], [w / 2.0, h, 0.12]);
+}
+
+/// Lit de soin : matelas rembourré, têtière, serviette pliée, et une desserte de pots. Long selon
+/// Z, tête vers −Z, centré.
+pub fn treatment_bed(s: &mut Set, cover: Rgb) {
+    let (w, l, h) = (0.70, 1.90, 0.66);
+    for (x, z) in [(-0.30, -0.85), (0.30, -0.85), (-0.30, 0.85), (0.30, 0.85)] {
+        s.bar(Skin::Metal, [x, 0.0, z], [x, h - 0.10, z], 0.022, STEEL);
+    }
+    s.slab(
+        Skin::Matte,
+        [-w / 2.0, h - 0.12, -l / 2.0],
+        [w / 2.0, h - 0.06, l / 2.0],
+        shade(cover, 0.6),
+    );
+    s.slab(
+        Skin::Satin,
+        [-w / 2.0, h - 0.06, -l / 2.0 + 0.30],
+        [w / 2.0, h + 0.05, l / 2.0],
+        cover,
+    );
+    // Têtière relevée, drap de papier blanc et serviette roulée.
+    s.slab(
+        Skin::Satin,
+        [-w / 2.0, h - 0.04, -l / 2.0],
+        [w / 2.0, h + 0.16, -l / 2.0 + 0.30],
+        cover,
+    );
+    s.slab(
+        Skin::Matte,
+        [-0.24, h + 0.05, -0.40],
+        [0.24, h + 0.054, l / 2.0 - 0.05],
+        WHITE,
+    );
+    s.bar(
+        Skin::Matte,
+        [-0.22, h + 0.10, l / 2.0 - 0.18],
+        [0.22, h + 0.10, l / 2.0 - 0.18],
+        0.05,
+        WHITE,
+    );
+    s.solid([-w / 2.0, 0.0, -l / 2.0], [w / 2.0, h + 0.16, l / 2.0]);
+    // Desserte à roulettes, deux plateaux de pots et de flacons.
+    s.at([w / 2.0 + 0.36, 0.0, -0.45], 0.0, |s| {
+        for y in [0.30_f32, 0.78] {
+            s.slab(
+                Skin::Satin,
+                [-0.22, y, -0.18],
+                [0.22, y + 0.02, 0.18],
+                WHITE,
+            );
+        }
+        for (x, z) in [(-0.20, -0.16), (0.20, -0.16), (-0.20, 0.16), (0.20, 0.16)] {
+            s.bar(Skin::Metal, [x, 0.04, z], [x, 0.80, z], 0.010, STEEL);
+            s.ball(Skin::Satin, [x, 0.03, z], 0.03, BLACK);
+        }
+        for k in 0..5 {
+            let x = -0.16 + 0.08 * k as f32;
+            let c = LABELS[(k * 3) % LABELS.len()];
+            s.tube(Skin::Satin, [x, 0.80, -0.06], 0.03, 0.05, c);
+            bottle(s, [x, 0.80, 0.08], 0.018, 0.12, shade(c, 1.2));
+        }
+        s.solid([-0.22, 0.0, -0.18], [0.22, 0.82, 0.18]);
+    });
+}
+
+/// Îlot de parfums : socle rond à gradins, flacons de toutes formes et bouchons dorés. Centré.
+pub fn perfume_island(s: &mut Set, body: Rgb) {
+    s.lathe(
+        Skin::Satin,
+        [0.0; 3],
+        &[
+            (0.0, 0.0),
+            (0.55, 0.0),
+            (0.55, 0.80),
+            (0.36, 0.80),
+            (0.36, 0.98),
+            (0.18, 0.98),
+            (0.18, 1.14),
+            (0.0, 1.14),
+        ],
+        24,
+        body,
+    );
+    let tiers = [(0.80_f32, 0.46_f32, 10), (0.98, 0.27, 6), (1.14, 0.0, 1)];
+    for (t, (y, r, n)) in tiers.into_iter().enumerate() {
+        for k in 0..n {
+            let a = std::f32::consts::TAU * k as f32 / n as f32 + 0.3 * t as f32;
+            let at = [a.sin() * r, y, a.cos() * r];
+            let tint = mix(LABELS[(k + t * 4) % LABELS.len()], GLASS, 0.45);
+            if (k + t) % 2 == 0 {
+                bottle(s, at, 0.035, 0.15, tint);
+            } else {
+                s.cube(Skin::Glass, at, [0.07, 0.10, 0.04], tint);
+            }
+            let cap = [at[0], y + if (k + t) % 2 == 0 { 0.15 } else { 0.10 }, at[2]];
+            s.cube(Skin::Metal, cap, [0.035, 0.03, 0.035], BRASS);
+        }
+    }
+    s.solid([-0.55, 0.0, -0.55], [0.55, 1.14, 0.55]);
+}
+
+/// Cabine de peinture ouverte à l'avant (+Z) : montants d'acier, parois blanches vitrées en
+/// haut, plafond filtrant éclairé et caillebotis au sol. `w` × `d` au sol, `h` de haut, centrée.
+pub fn paint_booth(s: &mut Set, w: f32, d: f32, h: f32) {
+    let (x0, x1, z0, z1) = (-w / 2.0, w / 2.0, -d / 2.0, d / 2.0);
+    let panel = [0.90, 0.91, 0.90];
+    // Caillebotis : bandes sombres au sol.
+    let mut z = z0 + 0.15;
+    while z < z1 - 0.1 {
+        s.slab(
+            Skin::Metal,
+            [x0 + 0.1, 0.0, z],
+            [x1 - 0.1, 0.012, z + 0.12],
+            [0.20, 0.21, 0.22],
+        );
+        z += 0.20;
+    }
+    // Parois : basses pleines, hautes vitrées, et le fond plein.
+    for x in [x0, x1 - 0.06] {
+        s.slab(Skin::Satin, [x, 0.0, z0], [x + 0.06, 1.3, z1], panel);
+        s.slab(
+            Skin::Glass,
+            [x + 0.02, 1.3, z0],
+            [x + 0.04, h - 0.2, z1],
+            GLASS,
+        );
+        s.slab(Skin::Satin, [x, h - 0.2, z0], [x + 0.06, h, z1], panel);
+        s.solid([x, 0.0, z0], [x + 0.06, h, z1]);
+    }
+    s.slab(Skin::Satin, [x0, 0.0, z0], [x1, h, z0 + 0.06], panel);
+    s.solid([x0, 0.0, z0], [x1, h, z0 + 0.06]);
+    // Montants, linteau et toit.
+    for (x, z) in [(x0, z0), (x1, z0), (x0, z1), (x1, z1)] {
+        s.cube(
+            Skin::Metal,
+            [x, 0.0, z],
+            [0.10, h + 0.1, 0.10],
+            shade(STEEL, 0.8),
+        );
+    }
+    s.slab(
+        Skin::Metal,
+        [x0 - 0.05, h - 0.25, z1 - 0.05],
+        [x1 + 0.05, h, z1 + 0.05],
+        shade(STEEL, 0.8),
+    );
+    s.slab(Skin::Satin, [x0, h, z0], [x1, h + 0.1, z1], panel);
+    for k in 0..3 {
+        let zz = z0 + d * (k as f32 + 0.5) / 3.0;
+        s.slab(
+            Skin::Glow,
+            [x0 + 0.3, h - 0.02, zz - 0.35],
+            [x1 - 0.3, h, zz + 0.35],
+            [1.8, 1.8, 1.75],
+        );
+    }
+    // Pistolet et tuyau accrochés à la paroi, filtres au fond.
+    s.at(
+        [x0 + 0.06, 0.0, z0 + 0.8],
+        std::f32::consts::FRAC_PI_2,
+        |s| {
+            s.cube(Skin::Metal, [0.0, 1.35, 0.05], [0.06, 0.10, 0.08], STEEL);
+            s.bar(
+                Skin::Metal,
+                [0.0, 1.30, 0.08],
+                [0.0, 1.18, 0.12],
+                0.012,
+                BLACK,
+            );
+            s.bar(
+                Skin::Matte,
+                [0.0, 1.30, 0.05],
+                [0.0, 0.40, 0.05],
+                0.01,
+                [0.10, 0.30, 0.60],
+            );
+        },
+    );
+    for k in 0..3 {
+        let x = x0 + w * (k as f32 + 0.5) / 3.0;
+        s.slab(
+            Skin::Matte,
+            [x - 0.45, 0.25, z0 + 0.06],
+            [x + 0.45, 1.05, z0 + 0.08],
+            [0.70, 0.70, 0.62],
+        );
+    }
+}
+
+/// Compresseur sur roues : réservoir couché, moteur, manomètre et tuyau enroulé. Centré.
+pub fn compressor(s: &mut Set, color: Rgb) {
+    s.bar(
+        Skin::Satin,
+        [-0.40, 0.32, 0.0],
+        [0.40, 0.32, 0.0],
+        0.20,
+        color,
+    );
+    for z in [-0.20_f32, 0.20] {
+        s.bar(
+            Skin::Matte,
+            [0.32, 0.10, z],
+            [0.32, 0.10, z + 0.06 * z.signum()],
+            0.10,
+            BLACK,
+        );
+    }
+    s.bar(
+        Skin::Metal,
+        [-0.32, 0.0, 0.0],
+        [-0.32, 0.14, 0.0],
+        0.02,
+        STEEL,
+    );
+    s.cube(
+        Skin::Satin,
+        [0.05, 0.52, 0.0],
+        [0.36, 0.22, 0.26],
+        shade(color, 0.6),
+    );
+    s.tube(Skin::Metal, [-0.22, 0.52, 0.10], 0.05, 0.03, WHITE);
+    s.bar(
+        Skin::Metal,
+        [-0.45, 0.60, 0.0],
+        [-0.45, 0.85, 0.0],
+        0.015,
+        STEEL,
+    );
+    s.bar(
+        Skin::Metal,
+        [-0.45, 0.85, -0.15],
+        [-0.45, 0.85, 0.15],
+        0.015,
+        STEEL,
+    );
+    for k in 0..10 {
+        let a = std::f32::consts::TAU * k as f32 / 10.0;
+        let b = std::f32::consts::TAU * (k + 1) as f32 / 10.0;
+        let p = |a: f32| [0.18 * a.cos(), 0.75 + 0.12 * a.sin(), 0.24];
+        s.bar(Skin::Matte, p(a), p(b), 0.014, [0.85, 0.25, 0.12]);
+    }
+    s.solid([-0.50, 0.0, -0.26], [0.50, 0.85, 0.30]);
+}
+
+/// Tréteau portant une portière en apprêt gris, un pan masqué de papier. Centré, la portière
+/// face à +Z.
+pub fn panel_stand(s: &mut Set, primer: Rgb) {
+    for x in [-0.50_f32, 0.50] {
+        s.bar(Skin::Metal, [x, 0.02, -0.30], [x, 1.0, 0.0], 0.02, BLACK);
+        s.bar(Skin::Metal, [x, 0.02, 0.30], [x, 1.0, 0.0], 0.02, BLACK);
+    }
+    s.bar(
+        Skin::Metal,
+        [-0.55, 1.0, 0.0],
+        [0.55, 1.0, 0.0],
+        0.02,
+        BLACK,
+    );
+    // La portière : caisson bas, montants de vitre.
+    s.slab(
+        Skin::Satin,
+        [-0.55, 0.40, -0.03],
+        [0.55, 1.02, 0.03],
+        primer,
+    );
+    s.slab(
+        Skin::Satin,
+        [-0.55, 1.02, -0.02],
+        [-0.47, 1.40, 0.02],
+        primer,
+    );
+    s.slab(Skin::Satin, [0.40, 1.02, -0.02], [0.55, 1.40, 0.02], primer);
+    s.slab(
+        Skin::Satin,
+        [-0.55, 1.36, -0.02],
+        [0.55, 1.42, 0.02],
+        primer,
+    );
+    s.slab(
+        Skin::Matte,
+        [-0.46, 1.02, -0.01],
+        [0.39, 1.36, 0.01],
+        [0.86, 0.80, 0.62],
+    );
+    s.cube(Skin::Metal, [0.30, 0.86, 0.035], [0.14, 0.03, 0.02], BLACK);
+    s.solid([-0.55, 0.0, -0.30], [0.55, 1.42, 0.30]);
+}
+
+/// Nuancier mural : une grille de pastilles de peinture. Dos au mur.
+pub fn color_chart(s: &mut Set, w: f32, h: f32, y: f32) {
+    s.slab(
+        Skin::Satin,
+        [-w / 2.0 - 0.03, y - 0.03, 0.0],
+        [w / 2.0 + 0.03, y + h + 0.03, 0.02],
+        WHITE,
+    );
+    let (cols, rows) = (((w / 0.11) as usize).max(1), ((h / 0.11) as usize).max(1));
+    for r in 0..rows {
+        for c in 0..cols {
+            let hue = c as f32 / cols as f32;
+            let light = 0.25 + 0.65 * r as f32 / rows as f32;
+            let x = -w / 2.0 + w * (c as f32 + 0.5) / cols as f32;
+            let yy = y + h * (r as f32 + 0.5) / rows as f32;
+            s.slab(
+                Skin::Satin,
+                [x - 0.04, yy - 0.04, 0.02],
+                [x + 0.04, yy + 0.04, 0.026],
+                hue_color(hue, light),
+            );
+        }
+    }
+}
+
+/// Une teinte franche (0 à 1 sur le cercle des couleurs), foncée sous 0,5 de `light`,
+/// éclaircie au-dessus.
+fn hue_color(hue: f32, light: f32) -> Rgb {
+    let h = hue.fract() * 6.0;
+    let pure = [
+        ((h - 3.0).abs() - 1.0).clamp(0.0, 1.0),
+        (2.0 - (h - 2.0).abs()).clamp(0.0, 1.0),
+        (2.0 - (h - 4.0).abs()).clamp(0.0, 1.0),
+    ];
+    if light < 0.5 {
+        shade(pure, light * 2.0)
+    } else {
+        mix(pure, WHITE, (light - 0.5) * 1.6)
+    }
+}
+
+/// Ardoise du jour : cadre de bois et lignes à la craie. Dos au mur, bas du cadre à `y`.
+pub fn chalkboard(s: &mut Set, w: f32, h: f32, y: f32) {
+    s.slab(
+        Skin::Matte,
+        [-w / 2.0 - 0.05, y - 0.05, 0.0],
+        [w / 2.0 + 0.05, y + h + 0.05, 0.03],
+        WALNUT,
+    );
+    s.slab(
+        Skin::Matte,
+        [-w / 2.0, y, 0.03],
+        [w / 2.0, y + h, 0.035],
+        [0.10, 0.12, 0.11],
+    );
+    let chalk = [0.86, 0.86, 0.82];
+    let lines = ((h - 0.2) / 0.11) as usize;
+    s.slab(
+        Skin::Matte,
+        [-w * 0.30, y + h - 0.14, 0.035],
+        [w * 0.30, y + h - 0.08, 0.037],
+        chalk,
+    );
+    for k in 1..lines {
+        let yy = y + h - 0.12 - 0.11 * k as f32;
+        let len = s.between(0.35, 0.62) * w;
+        s.slab(
+            Skin::Matte,
+            [-w / 2.0 + 0.08, yy, 0.035],
+            [-w / 2.0 + 0.08 + len, yy + 0.022, 0.037],
+            chalk,
+        );
+        s.slab(
+            Skin::Matte,
+            [w / 2.0 - 0.20, yy, 0.035],
+            [w / 2.0 - 0.08, yy + 0.022, 0.037],
+            chalk,
+        );
+    }
+}
+
+/// Porte-journaux mural : journaux pliés sur leurs baguettes de bois. Dos au mur.
+pub fn newspaper_poles(s: &mut Set, n: usize) {
+    let w = 0.42 * n as f32;
+    s.slab(
+        Skin::Matte,
+        [-w / 2.0, 1.62, 0.0],
+        [w / 2.0, 1.70, 0.05],
+        WALNUT,
+    );
+    for k in 0..n {
+        let x = -w / 2.0 + 0.42 * (k as f32 + 0.5);
+        s.bar(
+            Skin::Matte,
+            [x - 0.20, 1.58, 0.07],
+            [x + 0.20, 1.58, 0.07],
+            0.012,
+            OAK,
+        );
+        s.slab(
+            Skin::Matte,
+            [x - 0.17, 1.12, 0.06],
+            [x + 0.17, 1.57, 0.075],
+            [0.90, 0.89, 0.84],
+        );
+        s.picture(Skin::Print, [x, 1.40, 0.077], (0.30, 0.26), print::NEWS);
+    }
+}
+
+/// Gâteau sous cloche de verre, sur son pied. Repère : posé sur le plateau.
+pub fn cake_stand(s: &mut Set, cake: Rgb) {
+    s.lathe(
+        Skin::Satin,
+        [0.0; 3],
+        &[
+            (0.08, 0.0),
+            (0.03, 0.02),
+            (0.025, 0.10),
+            (0.16, 0.11),
+            (0.16, 0.12),
+            (0.0, 0.12),
+        ],
+        14,
+        WHITE,
+    );
+    s.lathe(
+        Skin::Satin,
+        [0.0, 0.12, 0.0],
+        &[(0.12, 0.0), (0.12, 0.08), (0.0, 0.08)],
+        14,
+        cake,
+    );
+    s.lathe(
+        Skin::Satin,
+        [0.0, 0.20, 0.0],
+        &[(0.12, 0.0), (0.11, 0.012), (0.0, 0.016)],
+        14,
+        [0.96, 0.93, 0.86],
+    );
+    s.lathe(
+        Skin::Glass,
+        [0.0, 0.12, 0.0],
+        &[(0.15, 0.0), (0.15, 0.18), (0.10, 0.25), (0.0, 0.27)],
+        14,
+        GLASS,
+    );
+}
+
+/// Table de restaurant dressée : nappe, et à chaque place assiette, verre, couverts ; carafe et
+/// bougie au milieu. Mêmes chaises que `bistro_table`.
+pub fn dinner_table(s: &mut Set, chairs: usize, cloth: Rgb, seat: Rgb) {
+    let top = 0.74;
+    s.lathe(
+        Skin::Metal,
+        [0.0; 3],
+        &[
+            (0.24, 0.0),
+            (0.22, 0.025),
+            (0.035, 0.05),
+            (0.035, top - 0.02),
+        ],
+        12,
+        BLACK,
+    );
+    s.lathe(
+        Skin::Matte,
+        [0.0; 3],
+        &[
+            (0.0, top + 0.004),
+            (0.40, top + 0.004),
+            (0.43, top - 0.03),
+            (0.45, top - 0.26),
+        ],
+        20,
+        cloth,
+    );
+    s.solid([-0.32, 0.0, -0.32], [0.32, top, 0.32]);
+    // Carafe d'eau et bougie.
+    bottle(s, [0.04, top, -0.04], 0.04, 0.22, GLASS);
+    s.tube(Skin::Satin, [-0.06, top, 0.05], 0.018, 0.10, WHITE);
+    s.ball(
+        Skin::Glow,
+        [-0.06, top + 0.12, 0.05],
+        0.012,
+        [2.4, 1.6, 0.6],
+    );
+    for k in 0..chairs {
+        let a = std::f32::consts::TAU * k as f32 / chairs as f32 + 0.5;
+        s.at(
+            [a.sin() * CHAIR_RING, 0.0, a.cos() * CHAIR_RING],
+            a + std::f32::consts::PI,
+            |s| chair(s, WALNUT, seat),
+        );
+        // La place : repère tourné vers l'assis, assiette devant lui.
+        s.at([0.0, top + 0.004, 0.0], a, |s| {
+            s.lathe(
+                Skin::Satin,
+                [0.0, 0.0, 0.26],
+                &[
+                    (0.0, 0.0),
+                    (0.075, 0.0),
+                    (0.11, 0.015),
+                    (0.115, 0.018),
+                    (0.0, 0.010),
+                ],
+                14,
+                WHITE,
+            );
+            s.cube(Skin::Metal, [-0.14, 0.0, 0.26], [0.016, 0.004, 0.17], STEEL);
+            s.cube(Skin::Metal, [0.14, 0.0, 0.26], [0.016, 0.004, 0.19], STEEL);
+            s.lathe(
+                Skin::Glass,
+                [0.12, 0.0, 0.12],
+                &[
+                    (0.03, 0.0),
+                    (0.005, 0.01),
+                    (0.005, 0.07),
+                    (0.035, 0.10),
+                    (0.04, 0.15),
+                ],
+                9,
+                GLASS,
+            );
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2327,7 +3096,7 @@ mod tests {
     #[test]
     fn furniture_is_light_and_never_dips_into_the_floor() {
         type Piece = (&'static str, fn(&mut Set));
-        let pieces: [Piece; 18] = [
+        let pieces: [Piece; 32] = [
             ("étagère", |s| {
                 shelf(s, [2.0, 2.2, 0.4], 5, OAK, &[Goods::Bottles])
             }),
@@ -2350,6 +3119,20 @@ mod tests {
             ("cuisine", |s| kitchen(s, 4.4, WHITE)),
             ("outils", |s| tool_wall(s, 3.0)),
             ("servante", |s| tool_chest(s, BLACK)),
+            ("magazines", |s| magazine_rack(s, 2.7, OAK)),
+            ("journaux", |s| newspaper_stand(s, 1.6)),
+            ("cartes", card_spinner),
+            ("manucure", |s| manicure_table(s, WHITE, BLACK)),
+            ("vernis", |s| polish_wall(s, 2.4, WHITE)),
+            ("soin", |s| treatment_bed(s, WHITE)),
+            ("parfums", |s| perfume_island(s, WHITE)),
+            ("cabine", |s| paint_booth(s, 3.9, 6.4, 3.0)),
+            ("compresseur", |s| compressor(s, BLACK)),
+            ("portière", |s| panel_stand(s, STEEL)),
+            ("nuancier", |s| color_chart(s, 1.8, 0.9, 2.5)),
+            ("ardoise", |s| chalkboard(s, 1.1, 0.85, 1.3)),
+            ("porte-journaux", |s| newspaper_poles(s, 3)),
+            ("table dressée", |s| dinner_table(s, 3, WHITE, BLACK)),
         ];
         for (name, build) in pieces {
             let mut s = Set::new(9);

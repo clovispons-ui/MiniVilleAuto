@@ -12,14 +12,14 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use super::layout::{CarSpot, Room};
+use super::layout::{CarSpot, Doing, Room};
 use super::print::{self, Floor};
 use super::set::Skin;
-use super::{InteriorPart, ORIGIN};
+use super::{Calm, InteriorPart, ORIGIN};
 use crate::combat::model::{WeaponKind, render::spawn_weapon_model};
 use crate::core::{GameLayer, VehicleKind};
 use crate::map::{MeshData, to_mesh};
-use crate::player::rig::{RigFactory, look::Look};
+use crate::player::rig::{RigFactory, look::Look, pose::Act};
 use crate::police::officers::facing;
 use crate::vehicle::catalog::SPECS;
 use crate::vehicle::fleet::Fleet;
@@ -241,16 +241,25 @@ impl Decorator<'_> {
         }
         for (i, p) in room.people.iter().enumerate() {
             let look = Look::civilian(seed + 13 * i as u64);
+            let place = |at: [f32; 2]| ORIGIN + Vec3::new(at[0], 0.0, at[1]);
             let client = people.spawn(
                 commands,
                 look,
                 0.31 * i as f32,
-                Transform::from_translation(ORIGIN + Vec3::new(p.at[0], 0.0, p.at[1]))
-                    .with_rotation(facing(p.yaw)),
+                Transform::from_translation(place(p.at)).with_rotation(facing(p.yaw)),
             );
+            let calm = Calm {
+                act: match p.doing {
+                    Doing::Stand => Act::Free,
+                    Doing::Sit => Act::Sit,
+                    Doing::Talk => Act::Talk,
+                    Doing::Phone => Act::Phone,
+                },
+                seat: (p.doing == Doing::Sit).then(|| [place(p.at), place(p.standing())]),
+            };
             commands
                 .entity(client)
-                .insert((Name::new("Client"), InteriorPart));
+                .insert((Name::new("Client"), InteriorPart, calm));
         }
         self.racks(commands, people, &room.racks);
         for (spot, show) in room.cars.iter().zip(shows) {

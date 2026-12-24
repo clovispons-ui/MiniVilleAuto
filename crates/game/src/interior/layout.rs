@@ -128,16 +128,86 @@ impl Size {
     }
 }
 
-/// Une personne présente : place, lacet (0 : regarde vers le nord, −Z).
+/// Ce que fait une personne présente quand personne ne la menace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Doing {
+    /// Debout, elle regarde autour d'elle.
+    #[default]
+    Stand,
+    /// Assise sur une chaise : `at` est le siège.
+    Sit,
+    /// Parle avec les mains (à un voisin, au vendeur).
+    Talk,
+    /// Téléphone à l'oreille.
+    Phone,
+}
+
+/// Une personne présente : place, lacet (0 : regarde vers le nord, −Z) et occupation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Person {
     pub at: [f32; 2],
     pub yaw: f32,
+    pub doing: Doing,
 }
 
-const fn person(x: f32, z: f32, yaw: f32) -> Person {
-    Person { at: [x, z], yaw }
+impl Person {
+    /// Où elle se tient debout quand elle se lève, les mains en l'air : à côté de sa chaise si
+    /// elle est assise, sinon là où elle est.
+    pub fn standing(&self) -> [f32; 2] {
+        if self.doing != Doing::Sit {
+            return self.at;
+        }
+        // Un pas de côté, sur sa droite : la table est devant, le dossier derrière.
+        let (s, c) = self.yaw.sin_cos();
+        [self.at[0] + c * STAND_ASIDE, self.at[1] - s * STAND_ASIDE]
+    }
 }
+
+/// Le pas de côté d'une personne assise qui se lève (m).
+pub const STAND_ASIDE: f32 = 0.55;
+
+const fn person(x: f32, z: f32, yaw: f32) -> Person {
+    Person {
+        at: [x, z],
+        yaw,
+        doing: Doing::Stand,
+    }
+}
+
+const fn busy(x: f32, z: f32, yaw: f32, doing: Doing) -> Person {
+    Person {
+        at: [x, z],
+        yaw,
+        doing,
+    }
+}
+
+/// Les chaises d'une table de bistrot posée en `at` et tournée de `yaw` (même calcul que
+/// `furniture::bistro_table`) : pour chacune, la place d'une personne assise, qui regarde la table.
+fn seats(at: [f32; 2], yaw: f32, chairs: usize) -> Vec<Person> {
+    let (s, c) = yaw.sin_cos();
+    (0..chairs)
+        .map(|k| {
+            let a = std::f32::consts::TAU * k as f32 / chairs as f32 + 0.5;
+            // Un peu en avant du centre de la chaise, vers la table : le bassin tombe sur l'assise.
+            let r = f::CHAIR_RING - SIT_INTO;
+            let (x, z) = (a.sin() * r, a.cos() * r);
+            busy(
+                at[0] + x * c + z * s,
+                at[1] - x * s + z * c,
+                a + yaw,
+                Doing::Sit,
+            )
+        })
+        .collect()
+}
+
+/// De combien une personne assise est posée en avant du centre de sa chaise (m).
+const SIT_INTO: f32 = 0.06;
+
+/// Institut de beauté : les tables de manucure, le long du mur ouest (z), et leur distance au mur.
+const MANICURE: [f32; 2] = [-1.1, 1.5];
+const MANICURE_OUT: f32 = 0.95;
 
 /// Une voiture exposée ou rangée : place, lacet, hauteur du support.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -579,13 +649,28 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
             glow = WARM_LIGHT;
             desk(
                 s,
-                6.4,
+                if bar { 6.4 } else { 4.0 },
                 f::WALNUT,
                 if bar { f::BLACK } else { [0.80, 0.78, 0.74] },
             );
-            on_desk(s, -1.0, f::beer_taps);
-            on_desk(s, -2.3, f::coffee_machine);
-            for x in [-2.8_f32, -1.9, 1.9, 2.8] {
+            if bar {
+                on_desk(s, -1.0, f::beer_taps);
+                on_desk(s, -2.3, f::coffee_machine);
+            } else {
+                // Le café : percolateur, gâteau sous cloche et vitrine de viennoiseries au bout
+                // du zinc, pas de pompe à bière.
+                on_desk(s, -0.9, f::coffee_machine);
+                on_desk(s, -1.72, |s| f::cake_stand(s, [0.42, 0.24, 0.14]));
+                s.at([3.0, 0.0, DESK_Z], 0.0, |s| {
+                    f::display_case(s, 1.8, f::WALNUT, &[Bread])
+                });
+            }
+            let stools: &[f32] = if bar {
+                &[-2.8, -1.9, 1.9, 2.8]
+            } else {
+                &[-1.9, 1.5]
+            };
+            for &x in stools {
                 s.at([x, 0.0, -2.25], 0.0, |s| f::stool(s, accent));
             }
             north(s, z, 0.0, |s| f::back_bar(s, 6.4));
@@ -605,10 +690,15 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
             east(s, z, 2.2, |s| {
                 f::framed(s, 1.2, 1.2, 1.4, print::ABSTRACT, f::BRASS)
             });
-            west(s, z, -1.6, |s| {
-                f::framed(s, 0.9, 0.9, 1.5, print::MENU, f::WALNUT)
-            });
-            east(s, z, -1.6, |s| f::wall_screen(s, 1.5, 1.75, print::NEWS));
+            if bar {
+                west(s, z, -1.6, |s| {
+                    f::framed(s, 0.9, 0.9, 1.5, print::MENU, f::WALNUT)
+                });
+                east(s, z, -1.6, |s| f::wall_screen(s, 1.5, 1.75, print::NEWS));
+            } else {
+                west(s, z, -1.6, |s| f::chalkboard(s, 1.1, 0.85, 1.3));
+                east(s, z, -1.6, |s| f::newspaper_poles(s, 3));
+            }
             if bar {
                 let tube = [1.8, 0.35, 1.2];
                 north(s, z, 0.0, |s| {
@@ -634,11 +724,24 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
                 1.3,
                 if bar { f::BLACK } else { accent },
             );
-            people = vec![
-                person(-1.2, -2.1, 0.0),
-                person(1.5, 2.6, 1.0),
-                person(-4.6, 0.2, 2.6),
-            ];
+            people = if bar {
+                vec![
+                    person(-1.2, -2.1, 0.0),
+                    person(1.5, 2.6, 1.0),
+                    person(-4.6, 0.2, 2.6),
+                ]
+            } else {
+                // Des habitués attablés, un client accoudé au zinc qui parle au patron, et le
+                // serveur debout entre les tables.
+                let mut all = vec![busy(-1.1, -2.2, 0.2, Doing::Talk), person(0.4, 2.7, 2.4)];
+                // Les tables du fond sont tournées de x, celles de la salle de x + z ; on ne
+                // garnit que les chaises d'où l'on peut se lever sans heurter un meuble.
+                let wall = seats([-5.3, -1.6], -5.3, 3);
+                let left = seats([-3.0, 1.2], -1.8, 3);
+                let window = seats([-3.4, 3.6], 0.2, 3);
+                all.extend([wall[0], left[0], window[1], window[2]]);
+                all
+            };
         }
         Trade::Restaurant => {
             plan.floor = Floor::Chevron;
@@ -661,7 +764,7 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
                 (3.0, 3.9),
             ] {
                 s.at([x, 0.0, t], x * 0.7 + t, |s| {
-                    f::bistro_table(s, 3, white, [0.52, 0.16, 0.14])
+                    f::dinner_table(s, 3, white, [0.52, 0.16, 0.14])
                 });
             }
             for t in [-1.2_f32, 1.8] {
@@ -672,9 +775,7 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
                     f::framed(s, 1.0, 1.0, 1.45, print::ABSTRACT, f::BRASS)
                 });
             }
-            north(s, z, -5.6, |s| {
-                f::framed(s, 1.6, 1.2, 1.4, print::MENU, f::WALNUT)
-            });
+            north(s, z, -5.6, |s| f::chalkboard(s, 1.5, 1.05, 1.3));
             north(s, z, 5.6, |s| f::mirror(s, 1.6, 1.4, 1.3, f::BRASS));
             for x in [-7.4_f32, 7.4] {
                 s.at([x, 0.0, 5.3], 0.0, |s| f::plant(s, 1.6));
@@ -693,11 +794,18 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
                 1.35,
                 [0.80, 0.62, 0.32],
             );
-            people = vec![
-                person(-4.4, 1.9, 1.2),
-                person(4.4, 2.0, -1.0),
-                person(1.5, -0.6, 0.0),
-            ];
+            // Des convives attablés (les tables sont tournées de x × 0,7 + z) et le serveur
+            // qui prend une commande.
+            let table = |x: f32, t: f32| seats([x, t], x * 0.7 + t, 3);
+            let mut all = vec![busy(-1.55, 1.55, 1.08, Doing::Talk)];
+            let (a, b, c, d) = (
+                table(-3.0, 0.8),
+                table(3.0, 0.8),
+                table(-5.8, 0.2),
+                table(5.6, -2.6),
+            );
+            all.extend([a[1], a[2], b[0], b[2], c[0], c[1], d[2]]);
+            people = all;
         }
         Trade::Butcher => {
             plan.floor = Floor::Checker;
@@ -785,21 +893,30 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
                 });
             }
             let chair = if hair { f::BLACK } else { [0.86, 0.62, 0.68] };
-            for t in [-1.2_f32, 1.0, 3.2] {
-                west(s, z, t, |s| f::salon_station(s, chair));
-                if hair {
+            if hair {
+                for t in [-1.2_f32, 1.0, 3.2] {
+                    west(s, z, t, |s| f::salon_station(s, chair));
                     east(s, z, t, |s| f::salon_station(s, chair));
                 }
-            }
-            if !hair {
-                for t in [-1.0_f32, 1.6] {
-                    east(s, z, t, |s| {
-                        f::shelf(s, [2.4, 2.1, 0.34], 5, white, &[Bottles, Jars])
+            } else {
+                // Institut de beauté : tables de manucure, mur de vernis, îlot de parfums et un
+                // lit de soin près de la vitrine.
+                for t in MANICURE {
+                    west(s, z, t, |s| {
+                        s.at([0.0, 0.0, MANICURE_OUT], 0.0, |s| {
+                            f::manicure_table(s, white, chair)
+                        })
                     });
                 }
-                s.at([3.0, 0.0, 1.0], 0.0, |s| {
-                    f::gondola(s, 2.2, 1.35, white, &[Jars, Medicine])
+                west(s, z, 3.6, |s| {
+                    f::shelf(s, [1.6, 2.1, 0.34], 5, white, &[Bottles, Jars])
                 });
+                east(s, z, -1.3, |s| f::polish_wall(s, 2.4, soft));
+                east(s, z, 1.6, |s| {
+                    f::shelf(s, [2.4, 2.1, 0.34], 5, white, &[Bottles, Jars])
+                });
+                s.at([3.0, 0.0, 0.4], 0.0, |s| f::perfume_island(s, white));
+                s.at([5.3, 0.0, 3.4], 0.0, |s| f::treatment_bed(s, chair));
             }
             south(s, z, 3.6, |s| {
                 s.at([0.0, 0.0, 0.35], 0.0, |s| f::sofa(s, 2.0, soft))
@@ -822,7 +939,21 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
                 0.95,
                 if hair { f::BLACK } else { [0.92, 0.72, 0.70] },
             );
-            people = vec![person(-4.2, 2.1, 1.2), person(1.2, 0.6, 0.4)];
+            people = if hair {
+                vec![person(-4.2, 2.1, 1.2), person(1.2, 0.6, 0.4)]
+            } else {
+                // Deux clientes à la manucure (une praticienne en face de la première), une
+                // autre qui hume les parfums.
+                let wall = -z.width / 2.0 + 0.03;
+                let client = wall + MANICURE_OUT + f::MANICURE_CLIENT - SIT_INTO;
+                let staff = wall + MANICURE_OUT - f::MANICURE_STAFF + SIT_INTO;
+                vec![
+                    busy(client, MANICURE[0], FRAC_PI_2, Doing::Sit),
+                    busy(staff, MANICURE[0], -FRAC_PI_2, Doing::Sit),
+                    busy(client, MANICURE[1], FRAC_PI_2, Doing::Sit),
+                    person(2.0, 1.5, -2.4),
+                ]
+            };
         }
         Trade::Fashion => {
             plan.floor = Floor::Chevron;
@@ -1039,30 +1170,36 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
             people = vec![person(-4.6, 0.8, 1.4), person(1.5, 1.6, -1.4)];
         }
         Trade::Press => {
+            // Maison de la presse : murs de magazines en gradins, présentoir de quotidiens,
+            // tourniquet de cartes postales ; derrière le comptoir, le tabac et les bonbons.
+            let wood = mix(f::WALNUT, f::OAK, 0.5);
             desk(s, 3.4, accent, f::OAK);
             on_desk(s, -1.0, |s| f::stock_shelf(s, Boxes, 0.9, 0.22, 0.16));
-            for x in [-4.8_f32, -2.0, 2.0, 4.8] {
+            on_desk(s, 0.1, |s| f::stock_shelf(s, Jars, 0.6, 0.22, 0.16));
+            for x in [-2.0_f32, 2.0] {
                 north(s, z, x, |s| {
-                    f::shelf(s, [2.7, 2.2, 0.32], 6, white, &[Books])
+                    f::shelf(s, [2.7, 2.2, 0.32], 6, white, &[Boxes])
                 });
+            }
+            for x in [-4.8_f32, 4.8] {
+                north(s, z, x, |s| f::magazine_rack(s, 2.7, wood));
             }
             for t in [-1.0_f32, 1.8] {
-                west(s, z, t, |s| {
-                    f::shelf(s, [2.7, 2.2, 0.32], 6, white, &[Books, Boxes])
-                });
+                west(s, z, t, |s| f::magazine_rack(s, 2.7, wood));
             }
-            for x in [-3.2_f32, 3.2] {
-                s.at([x, 0.0, 1.2], FRAC_PI_2, |s| {
-                    f::gondola(s, 2.8, 1.45, white, &[Books, Books, Boxes])
-                });
-            }
+            east(s, z, 2.6, |s| f::magazine_rack(s, 2.6, wood));
+            s.at([-2.4, 0.0, 0.7], 0.0, |s| f::newspaper_stand(s, 1.6));
+            s.at([3.4, 0.0, 0.3], 0.4, f::card_spinner);
             east(s, z, -1.0, |s| f::fridges(s, 2));
-            for (k, t) in [1.0_f32, 2.4, 3.8].into_iter().enumerate() {
-                let cell = [print::NEWS, print::TRAVEL, print::FILM][k];
-                east(s, z, t, |s| f::framed(s, 1.1, 1.1, 1.35, cell, f::BLACK));
-            }
+            east(s, z, -1.0, |s| {
+                f::framed(s, 1.1, 0.5, 2.3, print::NEWS, f::BLACK)
+            });
             lights = panels(s, z, 3, 2);
-            people = vec![person(-4.6, 0.6, 1.5), person(4.6, 2.2, -1.5)];
+            people = vec![
+                person(-4.6, 0.6, 1.5),
+                person(4.4, 2.4, -1.5),
+                busy(-2.4, 1.75, 0.1, Doing::Phone),
+            ];
         }
         Trade::Electronics => {
             plan.floor = Floor::Concrete;
@@ -1511,7 +1648,15 @@ fn workshop(size: Size, accent: Option<Rgb>, day: f32) -> Room {
                 )
             });
         }
+        // Un client qui attend et un peintre devant la portière en apprêt.
         people.push(person(-2.6, 0.6, 0.9));
+        people.push(person(-2.3, 3.6, 0.0));
+        s.at([5.2, 0.0, 1.0], 0.0, |s| f::paint_booth(s, 3.9, 6.4, 3.0));
+        s.at([2.6, 0.0, 3.6], -0.5, |s| f::compressor(s, red));
+        s.at([-2.3, 0.0, 2.8], 0.0, |s| {
+            f::panel_stand(s, [0.62, 0.63, 0.64])
+        });
+        north(s, z, 0.0, |s| f::color_chart(s, 1.8, 0.9, 2.55));
         [[-5.2, 1.4], [5.2, 1.4]]
     } else {
         for x in [-4.4_f32, 4.4] {
@@ -1740,7 +1885,8 @@ mod tests {
     #[test]
     fn people_and_cars_have_their_own_place() {
         for (name, kind, r) in all() {
-            let mut spots: Vec<[f32; 2]> = r.people.iter().map(|p| p.at).collect();
+            // Une personne assise est dans sa chaise : on vérifie la place où elle se lève.
+            let mut spots: Vec<[f32; 2]> = r.people.iter().map(Person::standing).collect();
             match kind {
                 Kind::Shop => spots.push(CASHIER),
                 Kind::Bank => spots.extend(HOSTAGES.map(|h| h.0)),
@@ -1755,6 +1901,39 @@ mod tests {
                 assert!(c.at[0].abs() < r.size.width / 2.0 - 1.4, "{name}");
             }
         }
+    }
+
+    /// Chaque personne assise l'est sur une chaise (assise vers 0,45 m, dossier vers 0,9 m), et
+    /// les métiers retravaillés ont des clients assis ou occupés.
+    #[test]
+    fn seated_people_sit_on_a_chair() {
+        for (name, _, r) in all() {
+            for p in r.people.iter().filter(|p| p.doing == Doing::Sit) {
+                let chair = r.set.solids.iter().any(|i| {
+                    (0.85..0.95).contains(&i.max[1])
+                        && (i.max[0] - i.min[0]) < 0.7
+                        && p.at[0] > i.min[0]
+                        && p.at[0] < i.max[0]
+                        && p.at[1] > i.min[2]
+                        && p.at[1] < i.max[2]
+                });
+                assert!(chair, "{name} : {p:?} assis dans le vide");
+            }
+        }
+        for trade in [Trade::Cafe, Trade::Restaurant, Trade::Beauty] {
+            let r = room(Kind::Shop, trade, [0.2, 0.4, 0.6], 1.0);
+            let seated = r.people.iter().filter(|p| p.doing == Doing::Sit).count();
+            assert!(seated >= 3, "{trade:?} : {seated} assis");
+        }
+    }
+
+    /// Une personne assise se lève sur sa droite, à un pas de sa chaise.
+    #[test]
+    fn standing_up_steps_aside() {
+        let p = busy(1.0, 2.0, FRAC_PI_2, Doing::Sit);
+        let [x, z] = p.standing();
+        assert!((x - 1.0).abs() < 1e-5 && (z - (2.0 - STAND_ASIDE)).abs() < 1e-5);
+        assert_eq!(person(1.0, 2.0, 0.3).standing(), [1.0, 2.0]);
     }
 
     #[test]
