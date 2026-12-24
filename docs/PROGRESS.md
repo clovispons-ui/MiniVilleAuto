@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 24/12/2026 (P85 : arbres et mobilier urbain).
+Dernière mise à jour : 24/12/2026 (P86 : voitures).
 
 ## Prompts
 
@@ -93,10 +93,10 @@ Dernière mise à jour : 24/12/2026 (P85 : arbres et mobilier urbain).
 | P83 | Paris reconnaissable | mergé (22/12/2026) — rendu à valider par l'humain |
 | P84 | Lumière, sols et façades | mergé (22/12/2026) — 45 fps à mesurer sur secteur |
 | P85 | Arbres et mobilier urbain | mergé (24/12/2026) — fps à mesurer sur l'Iris Xe |
-| P86 | Voitures | à faire — la forme et les détails sont faits hors plan (23/12/2026) ; restent peinture, salissures et reflets |
+| P86 | Voitures | mergé (24/12/2026) — fps à mesurer sur l'Iris Xe |
 | P87 | Personnages | à faire — fait en grande partie hors plan (23/12/2026) ; restent les captures à relire et les mesures sur Iris Xe |
 
-Prompts mergés sur `main` : 85/87 (Avancement — projet : 98 %). M18 (réalisme, P84 à P87) : P84 et P85 mergés. M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 86/87 (Avancement — projet : 99 %). M18 (réalisme, P84 à P87) : P84, P85 et P86 mergés. M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 ### P78 — Trafic, piétons et police v2
 
@@ -2902,3 +2902,40 @@ Chaque chunk n'est affiché qu'à la distance de détail. Banc (4 vues, `--bench
 - Les feuilles sont des cartes à transparence : de très près, on voit leur bord.
 - Kiosques seulement dans les places, pas sur les trottoirs larges ; pas d'Opéra ni de Madeleine détaillés ; la statue de la colonne est une silhouette.
 - La caméra du banc « Place Vendôme » est posée sur la tête du joueur (déjà le cas avant).
+
+## P86 — Voitures (24/12/2026)
+
+Branche `p86-voitures`. Troisième lot de la refonte graphique. Formes, phares, calandres, jantes et habitacle étaient faits hors plan le 23/12 ; la peinture en 15 teintes par modèle le 24/12 (lot 6). Restaient la peinture elle-même, les vitres, les salissures et les reflets.
+
+### Fait
+- **Matériau de carrosserie** (`vehicle/skin.rs`, `CarSkin` = `ExtendedMaterial<StandardMaterial, SkinExt>`, shader `assets/shaders/car_skin.wesl`) : le matériau standard (vernis, métallisé) plus trois effets. Il sert à la peinture et aux vitres ; le reste de la voiture (chromes, pneus, phares, plaques) garde le matériau standard.
+- **Reflets du ciel et de la rue** : la carte d'environnement de Bevy reste coupée par défaut (elle fait planter l'Iris Xe avec le HDR, voir `world/env.rs`). Le shader reflète un ciel calculé : couleur de l'horizon et du zénith de l'heure (`world::sky_at`), rue sombre sous l'horizon, dosé par Fresnel (Schlick). Les flancs et le capot vus de biais brillent, le toit vu d'en haut presque pas. Le reflet monte de 50 % quand la chaussée est mouillée. Il prend la couleur du ciel de l'heure, sombre la nuit.
+- **Salissures** : boue grise au bas de caisse, qui s'efface entre 0,12 et 0,75 m de haut. Le sol est plat à y = 0 : la hauteur suffit et la salissure ne glisse pas quand la voiture roule. Voile de poussière sur le toit et le capot des voitures sales. Là où c'est sale, le vernis et le métallisé disparaissent et le reflet s'éteint. Sous la pluie, la boue fonce.
+- **Trois niveaux** (`DIRT_LEVELS` 0,06 / 0,38 / 0,8) : 55 % des voitures propres, 30 % poussiéreuses, 15 % sales, tiré une fois par voiture. La police n'est jamais sale. Une voiture repeinte au garage repart propre (vitres comprises : elles gardent le voile de leur niveau).
+- **Vitres** : même shader, voile de poussière deux fois plus léger, Fresnel qui rend la vitre plus opaque et plus claire de biais.
+- **Mise à jour** (`vehicle/mod.rs`, `wet_paint`) : ciel et humidité poussés dans les matériaux seulement quand la couleur ou l'humidité bougent assez pour se voir.
+
+### Réglages
+`DIRT_LEVELS` [0,06 ; 0,38 ; 0,8], parts 55 % / 30 % / 15 %, `REFLECT_GAIN` 1,0 (`skin.rs`). Shader : boue `GRIME` (0,075 ; 0,066 ; 0,052), poussière `DUST` (0,30 ; 0,27 ; 0,22), bas de caisse de 0,12 à 0,75 m, F0 0,04 (vernis) et 0,05 (verre). Vernis inchangé : `CLEARCOAT` 1,0, rugosité 0,20 (0,05 sous la pluie).
+
+### Mesures
+Rendu logiciel (lavapipe, 1280×720, Haute, `--bench-fast --bench-only=5,6`) : les fps (4,5) ne disent rien de l'Iris Xe.
+
+| Vue | Jour | Nuit (22 h) | Pluie (14 h) |
+|---|---|---|---|
+| Voitures de luxe : meshes visibles / draw calls | 1 334 / 143 | 1 367 / 164 | 1 419 / 224 |
+| Camionnette : meshes visibles / draw calls | 905 / 81 | 922 / 99 | 1 024 / 169 |
+
+Il y a 3 fois plus de matériaux de peinture (un par niveau de salissure) : deux voitures de même teinte ne partagent plus forcément leur matériau, ce qui coupe un peu le regroupement des draw calls. Pas de mesure « avant » dans le même environnement : à mesurer sur l'Iris Xe.
+
+### Contrôles
+- `cargo test --workspace` : 627 tests du jeu (1 ignoré) et 63 de mapgen. Nouveaux : répartition des salissures (55/30/15 à 3 % près, stable par voiture), matériau qui porte salissure et drapeau de vitre.
+- `clippy -D warnings`, `fmt`, grep des noms de ville : propres.
+- Captures relues (`--scenario=drive:0`) de jour (11 h), de nuit (22 h, feux arrière et lampadaires) et sous la pluie (14 h, voiture grise à côté de la blanche). A/B avec un shader neutre : les petits points sombres le long des flancs existaient déjà. Ce sont des jours entre les panneaux de la coque, pas un défaut du shader.
+- Les tests qui lancent `setup_fleet` à la main (`world/lights.rs`, `interior/mod.rs`) déclarent maintenant `Assets<CarSkin>` : seule retouche hors de `vehicle/`, dans les tests.
+
+### Limites
+- Reflets calculés, pas une vraie carte d'environnement : pas de façades ni de lampadaires dans la carrosserie, juste ciel et rue. Avec `--env`, la carte de Bevy s'ajoute à ce reflet : la carrosserie peut alors paraître trop brillante.
+- Sur une voiture blanche vue d'en haut (caméra de conduite), l'effet est discret. Il se voit mieux sur les teintes sombres et de biais.
+- Les jours entre les panneaux de la coque (points sombres sur les flancs) restent : c'est la géométrie, hors de ce prompt.
+- Coût en fps inconnu sur l'Iris Xe ; le shader ajoute un calcul de Fresnel par pixel de carrosserie, rien de plus.

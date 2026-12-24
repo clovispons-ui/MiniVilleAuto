@@ -24,6 +24,7 @@ use crate::map::{
     hdr_on,
 };
 pub use look::{LookSettings, ScreenBlur, vignette};
+pub use sky::sky_at;
 pub use weather::{Weather, grip_factor};
 
 /// Traits de pluie en Medium (la moitié en Low), rayon et hauteur du volume autour de la caméra (m).

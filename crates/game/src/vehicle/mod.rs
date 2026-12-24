@@ -11,6 +11,7 @@ mod health;
 mod horn;
 mod lamps;
 mod parked;
+pub mod skin;
 mod visual;
 
 use avian3d::prelude::*;
@@ -40,6 +41,7 @@ pub struct VehiclePlugin;
 impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VehicleTuning>()
+            .add_plugins(bevy::pbr::MaterialPlugin::<skin::CarSkin>::default())
             .add_systems(Startup, visual::setup_fx)
             .add_systems(Update, prepare_fleet.run_if(in_state(AppState::Loading)))
             .add_systems(
@@ -101,13 +103,14 @@ fn prepare_fleet(
     commands: Commands,
     meshes: ResMut<Assets<Mesh>>,
     materials: ResMut<Assets<StandardMaterial>>,
+    skins: ResMut<Assets<skin::CarSkin>>,
     images: ResMut<Assets<Image>>,
     mut loading: ResMut<LoadingProgress>,
 ) {
     if !loading.scene_ready || loading.vehicles_ready {
         return;
     }
-    fleet::setup_fleet(commands, meshes, materials, images);
+    fleet::setup_fleet(commands, meshes, materials, skins, images);
     loading.vehicles_ready = true;
 }
 
@@ -250,19 +253,28 @@ pub(crate) struct Intended {
 /// Un déplacement plus grand que ça en un pas est une téléportation (touche R, police) : pas un choc.
 const TELEPORT_DIST: f32 = 2.0;
 
-/// Peinture mouillée : met à jour les matériaux de carrosserie quand l'humidité du sol change.
+/// Peinture mouillée et ciel reflété (P86) : met à jour les matériaux de carrosserie quand
+/// l'humidité du sol ou la couleur du ciel changent assez pour que ça se voie.
 fn wet_paint(
     weather: Res<crate::world::Weather>,
+    tod: Option<Res<crate::core::TimeOfDay>>,
     fleet: Option<Res<fleet::Fleet>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut last: Local<f32>,
+    skins: Option<ResMut<Assets<skin::CarSkin>>>,
+    mut last: Local<Option<[Vec4; 2]>>,
 ) {
-    let Some(fleet) = fleet else { return };
-    if (weather.wet - *last).abs() < 0.01 {
+    let (Some(fleet), Some(tod), Some(mut skins)) = (fleet, tod, skins) else {
+        return;
+    };
+    let s = crate::world::sky_at(tod.hours, weather.rain);
+    let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
+    let (low, high) = (linear(s.sky), linear(s.zenith));
+    let now = [low.extend(weather.wet), high.extend(0.0)];
+    if last.is_some_and(|l| (0..2).all(|i| (l[i] - now[i]).abs().max_element() < 0.005)) {
         return;
     }
-    *last = weather.wet;
-    fleet.apply_wet(&mut materials, weather.wet);
+    *last = Some(now);
+    fleet.apply_wet(&mut skins, weather.wet);
+    skin::set_sky(&mut skins, low, high, weather.wet);
 }
 
 /// Contrôleur : lit `VehicleInput` et écrit les vitesses du corps rigide (pas fixe). Mesure aussi

@@ -6,6 +6,7 @@ use super::car_physics;
 pub use super::catalog::Chic;
 use super::catalog::{self, SPECS};
 use super::fleet::{Fleet, PaintPart, SceneInfo};
+use super::skin::CarSkin;
 use crate::core::{MapData, Model, Vehicle, VehicleHealth, VehicleInput, XorShift64};
 
 /// Chic des quartiers : place, mairie, banques et quais (bords de l'eau, hors bords de zone).
@@ -94,7 +95,7 @@ pub(super) fn apply_repaint(
     fleet: Res<Fleet>,
     cars: Query<(Entity, &Model, &Repaint)>,
     children: Query<&Children>,
-    mut parts: Query<&mut MeshMaterial3d<StandardMaterial>, With<PaintPart>>,
+    mut parts: Query<&mut MeshMaterial3d<CarSkin>, With<PaintPart>>,
     mut scenes: Query<&mut SceneInfo>,
 ) {
     for (car, model, repaint) in &cars {
@@ -108,7 +109,8 @@ pub(super) fn apply_repaint(
         else {
             continue;
         };
-        let paint = fleet.repaint_material(repaint.0, metallic);
+        // La repeinture laisse la carrosserie propre (les vitres gardent leur voile).
+        let paint = fleet.repaint_material(repaint.0, metallic, 0);
         for e in children.iter_descendants(car) {
             if let Ok(mut scene) = scenes.get_mut(e) {
                 scene.paint = paint.clone();
