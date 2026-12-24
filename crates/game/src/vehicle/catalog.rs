@@ -37,21 +37,57 @@ pub const BRANDS: [Brand; 6] = [
     },
 ];
 
-/// Couleurs neutres (blanc, noir, gris) que n'importe quelle voiture peut avoir.
-const NEUTRALS: [[u8; 3]; 3] = [[236, 236, 238], [36, 37, 42], [120, 124, 132]];
+/// Une teinte courante que n'importe quelle voiture peut avoir, et sa part dans la rue.
+pub struct Shade {
+    pub name: &'static str,
+    pub color: [u8; 3],
+    /// Poids de tirage (les poids sont relatifs, leur somme n'a pas besoin de faire 1).
+    pub weight: f32,
+}
+
+const fn shade(name: &'static str, color: [u8; 3], weight: f32) -> Shade {
+    Shade {
+        name,
+        color,
+        weight,
+    }
+}
+
+/// Teintes de la rue, à peu près dans les proportions du parc européen (gris, blanc et noir en
+/// tête, puis bleu, argent, rouge, quelques verts et bruns). Les trois premières gardent leur
+/// indice d'avant (6, 7, 8) : les voitures sauvegardées au garage ne changent pas de couleur.
+pub const SHADES: [Shade; 15] = [
+    shade("Blanc", [236, 236, 238], 15.0),
+    shade("Noir", [36, 37, 42], 16.0),
+    shade("Gris", [120, 124, 132], 12.0),
+    shade("Argent", [178, 182, 188], 9.0),
+    shade("Gris anthracite", [62, 65, 71], 12.0),
+    shade("Blanc nacré", [242, 238, 226], 5.0),
+    shade("Bleu nuit", [24, 36, 72], 5.0),
+    shade("Bleu", [40, 84, 160], 4.0),
+    shade("Bleu ciel", [120, 160, 200], 1.5),
+    shade("Rouge", [170, 26, 28], 4.0),
+    shade("Bordeaux", [96, 20, 32], 2.0),
+    shade("Vert sapin", [30, 70, 50], 1.5),
+    shade("Beige", [196, 180, 150], 1.5),
+    shade("Marron", [92, 64, 44], 1.5),
+    shade("Orange", [214, 104, 32], 0.6),
+];
 
 /// Palette des peintures : d'abord la couleur signature de chaque marque (même indice que
-/// `BRANDS`), puis les neutres. Une peinture = un indice dans ce tableau.
+/// `BRANDS`), puis les teintes courantes (`SHADES`). Une peinture = un indice dans ce tableau.
 pub fn palette() -> Vec<[u8; 3]> {
     BRANDS
         .iter()
         .map(|b| b.color)
-        .chain(NEUTRALS)
+        .chain(SHADES.iter().map(|s| s.color))
         .collect::<Vec<_>>()
 }
 
-/// Part des voitures peintes dans la couleur de leur marque (les autres : un neutre).
-pub const SIGNATURE_SHARE: f32 = 0.6;
+/// Part des voitures peintes dans la couleur de leur marque (les autres : une teinte courante).
+/// Elle valait 0,6 avant : un même modèle sortait alors 6 fois sur 10 dans la même couleur, et
+/// seulement en 4 couleurs en tout.
+pub const SIGNATURE_SHARE: f32 = 0.12;
 
 /// Un modèle du catalogue.
 pub struct Spec {
@@ -210,13 +246,21 @@ pub fn pick_spec(specs: &[Spec], luxury: f32, roll: f32) -> usize {
     specs.len() - 1
 }
 
-/// Indice de peinture (voir `palette`) : la couleur de la marque, ou un neutre.
+/// Indice de peinture (voir `palette`) : la couleur de la marque, ou une teinte courante tirée
+/// selon son poids (`roll2` dans [0, 1[).
 pub fn pick_paint(brand: usize, roll: f32, roll2: f32) -> usize {
     if roll < SIGNATURE_SHARE {
-        brand
-    } else {
-        BRANDS.len() + ((roll2 * NEUTRALS.len() as f32) as usize).min(NEUTRALS.len() - 1)
+        return brand;
     }
+    let total: f32 = SHADES.iter().map(|s| s.weight).sum();
+    let mut left = roll2.clamp(0.0, 1.0) * total;
+    for (i, s) in SHADES.iter().enumerate() {
+        left -= s.weight;
+        if left < 0.0 {
+            return BRANDS.len() + i;
+        }
+    }
+    BRANDS.len() + SHADES.len() - 1
 }
 
 /// Points et segments qui rendent un quartier chic : place, mairie, banques, quais.
@@ -312,15 +356,38 @@ mod tests {
     }
 
     #[test]
-    fn paint_is_signature_or_neutral() {
+    fn paint_is_signature_or_shade() {
         let n = palette().len();
-        assert_eq!(n, BRANDS.len() + NEUTRALS.len());
-        assert_eq!(pick_paint(2, 0.1, 0.9), 2);
-        for r in [0.6, 0.9, 0.999] {
-            for r2 in [0.0, 0.5, 0.999_999] {
+        assert_eq!(n, BRANDS.len() + SHADES.len());
+        assert_eq!(pick_paint(2, 0.05, 0.9), 2);
+        for r in [0.2, 0.6, 0.9, 0.999] {
+            for r2 in [0.0, 0.5, 0.999_999, 1.0] {
                 let p = pick_paint(2, r, r2);
                 assert!((BRANDS.len()..n).contains(&p), "{p}");
             }
+        }
+        // Les anciennes peintures gardent leur indice (sauvegardes du garage).
+        assert_eq!(palette()[BRANDS.len()], [236, 236, 238]);
+        assert_eq!(palette()[BRANDS.len() + 2], [120, 124, 132]);
+    }
+
+    /// Lot 6 : un même modèle sort dans beaucoup de couleurs, aucune ne domine, et les teintes
+    /// sobres (blanc, noir, gris, argent) restent majoritaires, comme dans une vraie rue.
+    #[test]
+    fn one_model_comes_in_many_colors() {
+        let mut rng = crate::core::XorShift64::new(7);
+        for spec in SPECS.iter().filter(|s| s.paintable) {
+            let mut seen = vec![0usize; palette().len()];
+            const N: usize = 2000;
+            for _ in 0..N {
+                seen[pick_paint(spec.brand, rng.next_f32(), rng.next_f32())] += 1;
+            }
+            let colors = seen.iter().filter(|&&c| c > 0).count();
+            let top = *seen.iter().max().unwrap() as f32 / N as f32;
+            let sober: usize = (0..6).map(|i| seen[BRANDS.len() + i]).sum();
+            assert!(colors >= 12, "{} : {colors} couleurs", spec.name);
+            assert!(top < 0.22, "{} : une couleur fait {top:.2}", spec.name);
+            assert!(sober as f32 / N as f32 > 0.55, "{} : {sober}", spec.name);
         }
     }
 

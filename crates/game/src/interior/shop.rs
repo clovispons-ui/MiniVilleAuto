@@ -17,7 +17,7 @@ use crate::input::Action;
 use crate::session::SaveNow;
 use crate::session::estate::{Estate, Gear, MAX_ITEMS};
 use crate::session::logic::format_money;
-use crate::vehicle::catalog::{BRANDS, SPECS, Spec, palette};
+use crate::vehicle::catalog::{BRANDS, SHADES, SPECS, Spec, palette};
 use crate::vehicle::civilian::Repaint;
 
 /// Une tenue : nom et prix. Les vêtements eux-mêmes sont dans `rig::look::Look::player`.
@@ -130,9 +130,9 @@ pub fn car_price(spec: &Spec) -> u32 {
 pub fn paint_name(i: usize) -> String {
     match BRANDS.get(i) {
         Some(b) => format!("Teinte {}", b.name),
-        None => ["Blanc", "Noir", "Gris"]
+        None => SHADES
             .get(i - BRANDS.len())
-            .map_or_else(|| "Peinture".to_owned(), |n| (*n).to_owned()),
+            .map_or_else(|| "Peinture".to_owned(), |s| s.name.to_owned()),
     }
 }
 
