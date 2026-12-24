@@ -72,6 +72,7 @@ pub fn walkable_class(class: &str) -> bool {
 }
 
 /// Longueur d'une polyligne (m).
+#[cfg(test)]
 pub fn length(path: &[Vec2]) -> f32 {
     path.windows(2).map(|w| w[0].distance(w[1])).sum()
 }

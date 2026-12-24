@@ -5,7 +5,7 @@ use bevy::math::Vec2;
 use bevy::prelude::Resource;
 use mapgen::rng::XorShift64;
 
-use super::rules::{Crossing, EndIndex, LINK_RADIUS, length, route_onto};
+use super::rules::{Crossing, EndIndex, LINK_RADIUS, route_onto};
 use crate::traffic::rules::{WallGrid, closest, path_clearance};
 
 /// Pas d'échantillonnage (m) d'une ligne droite : plus fin que deux fois `BODY_MARGIN`, donc un
@@ -27,8 +27,6 @@ pub struct Strip {
 pub struct WalkMap {
     pub segs: Vec<Vec<Vec2>>,
     pub room: Vec<f32>,
-    /// Longueurs cumulées (pour tirer un tronçon au prorata de sa longueur).
-    cum: Vec<f32>,
     ends: EndIndex,
     walls: WallGrid,
     /// Passages piétons équipés de feux.
@@ -38,43 +36,24 @@ pub struct WalkMap {
 impl WalkMap {
     pub fn new(strips: Vec<Strip>, walls: WallGrid, signals: Vec<Crossing>) -> Self {
         let (segs, room): (Vec<_>, Vec<_>) = strips.into_iter().map(|s| (s.points, s.room)).unzip();
-        let mut total = 0.0;
-        let cum = segs
-            .iter()
-            .map(|s: &Vec<Vec2>| {
-                total += length(s);
-                total
-            })
-            .collect();
         let ends = EndIndex::new(&segs);
         Self {
             segs,
             room,
-            cum,
             ends,
             walls,
             signals,
         }
     }
 
-    /// Tronçon tiré au hasard (`roll` dans [0, 1[) parmi ceux qui passent à moins de `reach` de
-    /// `at`, au prorata de leur longueur.
-    pub fn pick_near(&self, at: Vec2, reach: f32, roll: f32) -> Option<usize> {
-        let near: Vec<(usize, f32)> = (0..self.segs.len())
-            .filter(|&i| {
-                let mut parts = self.segs[i].windows(2);
-                parts.any(|w| closest(w[0], w[1], at).distance(at) < reach)
-            })
-            .map(|i| (i, self.cum[i] - if i > 0 { self.cum[i - 1] } else { 0.0 }))
-            .collect();
-        let mut left = roll * near.iter().map(|n| n.1).sum::<f32>();
-        near.iter()
-            .find(|n| {
-                left -= n.1;
-                left <= 0.0
-            })
-            .or(near.last())
-            .map(|n| n.0)
+    /// Les tronçons, numérotés, pour un tirage au mètre (`density::Pieces`).
+    pub fn lines(&self) -> impl Iterator<Item = (usize, &[Vec2])> {
+        self.segs.iter().map(Vec::as_slice).enumerate()
+    }
+
+    /// Les murs de la ville : ce qui cache un passant à la caméra.
+    pub fn walls(&self) -> &WallGrid {
+        &self.walls
     }
 
     /// Peut-on aller tout droit de `a` à `b` sans frôler un mur ?

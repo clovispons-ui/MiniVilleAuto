@@ -3,13 +3,16 @@
 //! sécurité, et qu'on peut voler à l'arrêt (car-jacking). Elles conduisent via `VehicleInput`
 //! et les fonctions pures de `police::ai`.
 
+pub mod density;
 pub mod rules;
+#[cfg(test)]
+mod sim;
 
 use std::collections::HashSet;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use mapgen::types::RoadGraph as Graph;
+use mapgen::types::{MapFile, RoadGraph as Graph};
 
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, GameLayer, GameRng, GameSet, Health, MapData, Model,
@@ -19,26 +22,31 @@ use crate::interior::InTown;
 use crate::police::ai::{Stuck, aim_point, steer_throttle, unstick};
 use crate::vehicle::catalog::SPECS;
 use crate::vehicle::civilian;
+use density::{Motion, Pieces, View, spawn_center};
 use rules::{
     JUNCTION_SPEED, LaneRule, STOP_BEFORE_NODE, TWO_WAY_CLEAR, WallGrid, arm_group, arms,
     choose_turn, follow_speed, lane_rule, must_stop, offset_polyline, path_clearance, point_along,
-    remaining, road_speed, spawn_ok, stop_speed,
+    remaining, road_speed, stop_speed,
 };
 
 // --- Réglages -------------------------------------------------------------------------------
 
 /// Nombre de voitures civiles visé autour du joueur.
-const TARGET_CARS: usize = 32;
-/// Anneau d'apparition (m) : ni trop près, ni au-delà du brouillard (~250 m).
-const SPAWN_MIN: f32 = 110.0;
+const TARGET_CARS: usize = 36;
+/// Anneau d'apparition (m), autour d'un centre qui avance devant le joueur quand il roule
+/// (`density::spawn_center`). Une voiture n'apparaît que là où la caméra ne la voit pas
+/// (`density::View`) : derrière elle, trop loin, ou cachée par un immeuble.
+const SPAWN_MIN: f32 = 70.0;
 const SPAWN_MAX: f32 = 230.0;
-/// Les voitures apparaissent derrière la caméra, y compris au-delà du brouillard.
-const UNSEEN_DIST: f32 = SPAWN_MAX + 1.0;
-/// Sinon, elle apparaît derrière : angle minimal avec la direction de la caméra (rad).
-const BEHIND_ANGLE: f32 = 1.2;
-/// Disparition : plus loin que ça du joueur (m).
+/// Jamais plus près que ça du joueur lui-même (m), même cachée.
+const SPAWN_NEAR: f32 = 50.0;
+/// Avance du centre de l'anneau : secondes de route, au plus tant de mètres.
+const LEAD_SECS: f32 = 8.0;
+const LEAD_MAX: f32 = 120.0;
+/// Disparition : plus loin que ça du centre de l'anneau (m), et hors de vue.
 const DESPAWN_DIST: f32 = 260.0;
-const DESPAWN_VIEW_ANGLE: f32 = 1.15;
+/// Caméra plus haute que ça (m) : elle voit par-dessus les toits.
+const ABOVE_ROOFS: f32 = 15.0;
 /// Distance de rangement à l'approche d'une voiture de police avec sirène.
 const SIREN_RANGE: f32 = 55.0;
 const PULL_OVER_OFFSET: f32 = 2.0;
@@ -57,10 +65,9 @@ const SWITCH_DIST: f32 = 1.0;
 const JUNCTION_APPROACH: f32 = 28.0;
 /// Détection de la voiture de devant : portée du balayage (m).
 const LOOK_AHEAD: f32 = 24.0;
-/// Une voiture qui n'avance plus depuis ce temps (s) disparaît : pas de bouchon permanent.
+/// Une voiture qui n'avance plus depuis ce temps (s) disparaît dès qu'on ne la voit plus : pas de
+/// bouchon permanent.
 const BLOCKED_DESPAWN: f32 = 30.0;
-/// ... si on ne la voit pas, ou si elle est plus loin que ça (m).
-const BLOCKED_FAR: f32 = 120.0;
 /// Couloir devant la voiture où une personne la fait freiner : portée et demi-largeur (m), et
 /// distance (m) entre le centre de la voiture et son pare-chocs.
 const PERSON_AHEAD: f32 = 14.0;
@@ -82,6 +89,8 @@ struct Net {
     spawnable: Vec<usize>,
     /// Règle de voie de chaque arête (décalage, sens imposé, interdite).
     lanes: Vec<LaneRule>,
+    /// Murs des bâtiments : voies trop étroites, et ce qui cache une voiture à la caméra.
+    walls: WallGrid,
 }
 
 /// Un tronçon à suivre : arête, sens, trajectoire de la voie, nœud d'arrivée, groupe de feux.
@@ -217,10 +226,12 @@ fn pick_next(graph: &Graph, net: &Net, from: &Leg, roll: f32) -> Option<Leg> {
 }
 
 fn build_net(mut commands: Commands, graph: Res<RoadGraph>, map: Res<MapData>) {
-    let n = graph.nodes.len() as u32;
-    // Murs des bâtiments : une route trop proche d'un mur est interdite ou à sens imposé,
-    // sinon la voiture s'y coince.
-    let walls = WallGrid::new(
+    commands.insert_resource(Net::new(&graph, &map));
+}
+
+/// Murs des bâtiments de la carte (contours et cours intérieures).
+fn building_walls(map: &MapFile) -> WallGrid {
+    WallGrid::new(
         map.buildings
             .iter()
             .flat_map(|b| std::iter::once(&b.outer).chain(b.holes.iter()))
@@ -228,39 +239,104 @@ fn build_net(mut commands: Commands, graph: Res<RoadGraph>, map: Res<MapData>) {
                 (0..ring.len()).map(move |i| (to_v2(ring[i]), to_v2(ring[(i + 1) % ring.len()])))
             }),
         20.0,
-    );
-    let lanes: Vec<LaneRule> = graph
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let pts: Vec<Vec2> = e.points.iter().copied().map(to_v2).collect();
-            let clear = path_clearance(&walls, &pts, 3.0, TWO_WAY_CLEAR + 1.0);
-            lane_rule(clear, e.width, e.oneway, i)
-        })
-        .collect();
-    let allowed = |a: &rules::Arm| {
-        let lane = lanes[a.edge];
-        !lane.banned && lane.only.is_none_or(|fwd| fwd == a.forward)
-    };
-    commands.insert_resource(Net {
-        arms: (0..n)
-            .map(|node| {
-                let mut v = arms(&graph, node);
-                v.retain(|a| allowed(a));
-                v
-            })
-            .collect(),
-        signals: map.traffic_signals.iter().map(|s| s.node).collect(),
-        spawnable: graph
+    )
+}
+
+impl Net {
+    fn new(graph: &Graph, map: &MapFile) -> Self {
+        let n = graph.nodes.len() as u32;
+        // Murs des bâtiments : une route trop proche d'un mur est interdite ou à sens imposé,
+        // sinon la voiture s'y coince.
+        let walls = building_walls(map);
+        let lanes: Vec<LaneRule> = graph
             .edges
             .iter()
             .enumerate()
-            .filter(|(i, e)| e.points.len() >= 2 && e.length >= MIN_EDGE && !lanes[*i].banned)
-            .map(|(i, _)| i)
-            .collect(),
-        lanes,
-    });
+            .map(|(i, e)| {
+                let pts: Vec<Vec2> = e.points.iter().copied().map(to_v2).collect();
+                let clear = path_clearance(&walls, &pts, 3.0, TWO_WAY_CLEAR + 1.0);
+                lane_rule(clear, e.width, e.oneway, i)
+            })
+            .collect();
+        let allowed = |a: &rules::Arm| {
+            let lane = lanes[a.edge];
+            !lane.banned && lane.only.is_none_or(|fwd| fwd == a.forward)
+        };
+        Net {
+            arms: (0..n)
+                .map(|node| {
+                    let mut v = arms(graph, node);
+                    v.retain(|a| allowed(a));
+                    v
+                })
+                .collect(),
+            signals: map.traffic_signals.iter().map(|s| s.node).collect(),
+            spawnable: graph
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| e.points.len() >= 2 && e.length >= MIN_EDGE && !lanes[*i].banned)
+                .map(|(i, _)| i)
+                .collect(),
+            lanes,
+            walls,
+        }
+    }
+
+    /// Morceaux des routes ouvertes qui tombent dans l'anneau autour de `center`.
+    fn pieces(&self, graph: &Graph, center: Vec2) -> Pieces {
+        let lines: Vec<(usize, Vec<Vec2>)> = self
+            .spawnable
+            .iter()
+            .map(|&i| {
+                (
+                    i,
+                    graph.edges[i].points.iter().copied().map(to_v2).collect(),
+                )
+            })
+            .collect();
+        Pieces::in_ring(
+            lines.iter().map(|(i, p)| (*i, p.as_slice())),
+            center,
+            SPAWN_MIN,
+            SPAWN_MAX,
+        )
+    }
+
+    /// Une voiture à faire apparaître : tronçon de départ, position et cap, tirés au mètre dans
+    /// l'anneau autour de `center`, loin du joueur `me` et hors de la vue de la caméra.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_spot(
+        &self,
+        graph: &Graph,
+        pieces: &Pieces,
+        me: Vec2,
+        view: &View,
+        rolls: [f32; 2],
+        taken: &[Vec2],
+    ) -> Option<(Leg, Vec2, Vec2)> {
+        let (edge, along) = pieces.pick(rolls[0])?;
+        let e = &graph.edges[edge];
+        let forward = self.lanes[edge].only.unwrap_or(e.oneway || rolls[1] < 0.5);
+        let first = leg(graph, &self.lanes, edge, forward);
+        let total: f32 = first.path.windows(2).map(|w| w[0].distance(w[1])).sum();
+        // `along` est compté depuis `a` sur l'axe ; la voie peut aller dans l'autre sens.
+        let frac = (along / e.length.max(1.0)).clamp(0.0, 1.0);
+        let frac = if forward { frac } else { 1.0 - frac };
+        let (pos, dir) = point_along(&first.path, frac * total)?;
+        let ok = pos.distance(me) >= SPAWN_NEAR
+            && !view.sees_car(&self.walls, pos, dir)
+            && taken.iter().all(|t| t.distance(pos) >= SPAWN_CLEARANCE);
+        ok.then_some((first, pos, dir))
+    }
+
+    /// Faut-il retirer cette voiture ? Loin du centre de l'anneau ou bloquée depuis longtemps,
+    /// et jamais sous les yeux du joueur.
+    fn retire(&self, view: &View, center: Vec2, pos: Vec2, dir: Vec2, blocked: f32) -> bool {
+        let far = pos.distance(center) > DESPAWN_DIST;
+        let stuck = blocked > BLOCKED_DESPAWN;
+        (far || stuck) && !view.sees_car(&self.walls, pos, dir)
+    }
 }
 
 // --- Systèmes -------------------------------------------------------------------------------
@@ -282,6 +358,7 @@ fn manage_traffic(
     traffic: Query<(Entity, &Transform, &TrafficAi), With<Traffic>>,
     vehicles: Query<&Transform, With<Vehicle>>,
     mut chic: Local<Option<crate::vehicle::civilian::Chic>>,
+    mut motion: Local<Motion>,
 ) {
     if !timer.0.tick(time.delta()).just_finished() {
         return;
@@ -289,9 +366,9 @@ fn manage_traffic(
     let Some(me) = town.pos() else {
         return;
     };
-    let view = cam
-        .single()
-        .map_or(Vec2::NEG_Y, |c| c.forward().xz().normalize_or(Vec2::NEG_Y));
+    let vel = motion.update(me, SPAWN_TICK);
+    let center = spawn_center(me, vel, LEAD_SECS, LEAD_MAX);
+    let view = camera_view(&cam, me, town.indoors());
     let mut count = 0;
     let (mut slow, mut blocked) = (0, 0);
     for (e, tf, ai) in &traffic {
@@ -312,12 +389,9 @@ fn manage_traffic(
             );
         }
         slow += usize::from(ai.stuck.blocked > 25.0);
-        let to = Vec2::new(tf.translation.x, tf.translation.z) - me;
-        // Hors de vue seulement : une voiture bloquée ne s'efface pas sous les yeux du joueur.
-        let behind = town.indoors() || view.angle_to(to).abs() > DESPAWN_VIEW_ANGLE;
-        let far = to.length() > DESPAWN_DIST;
-        let stuck = ai.stuck.blocked > BLOCKED_DESPAWN;
-        if (behind && (far || stuck)) || (stuck && to.length() > BLOCKED_FAR) {
+        let pos = tf.translation.xz();
+        let dir = tf.forward().xz().normalize_or(Vec2::NEG_Y);
+        if net.retire(&view, center, pos, dir, ai.stuck.blocked) {
             commands.entity(e).despawn();
         } else {
             count += 1;
@@ -328,32 +402,15 @@ fn manage_traffic(
         return;
     }
     let chic = chic.get_or_insert_with(|| civilian::chic(&map));
+    let pieces = net.pieces(&graph, center);
+    let taken: Vec<Vec2> = vehicles.iter().map(|t| t.translation.xz()).collect();
     for _ in 0..SPAWN_TRIES {
-        let edge = net.spawnable
-            [(rng.next_f32() * net.spawnable.len() as f32) as usize % net.spawnable.len()];
-        let e = &graph.edges[edge];
-        // Une rue trop étroite pour deux voies n'a qu'un sens permis (`lane_rule`).
-        let coin = rng.next_f32() < 0.5;
-        let forward = net.lanes[edge].only.unwrap_or(e.oneway || coin);
-        let first = leg(&graph, &net.lanes, edge, forward);
-        let total: f32 = first.path.windows(2).map(|w| w[0].distance(w[1])).sum();
-        let Some((pos, dir)) = point_along(&first.path, rng.next_f32() * total) else {
+        let rolls = [rng.next_f32(), rng.next_f32()];
+        let Some((first, pos, dir)) = net.spawn_spot(&graph, &pieces, me, &view, rolls, &taken)
+        else {
             continue;
         };
-        let to_car = pos - me;
-        let angle = view.angle_to(to_car).abs();
-        if !spawn_ok(
-            to_car.length(),
-            angle,
-            SPAWN_MIN,
-            SPAWN_MAX,
-            UNSEEN_DIST,
-            BEHIND_ANGLE,
-        ) || vehicles
-            .iter()
-            .any(|t| Vec2::new(t.translation.x, t.translation.z).distance(pos) < SPAWN_CLEARANCE)
-            || !crate::map::is_playable(&map, pos.into(), 4.0)
-        {
+        if !crate::map::is_playable(&map, pos.into(), 4.0) {
             continue;
         }
         let (spec, paint) = civilian::random_car(chic, pos.into(), &mut rng);
@@ -373,6 +430,21 @@ fn manage_traffic(
         ));
         return; // une voiture par décision : l'anneau se remplit en quelques secondes
     }
+}
+
+/// La vue de la caméra, à plat. Sans caméra, on regarde vers le nord depuis le joueur.
+pub(crate) fn camera_view(
+    cam: &Query<&Transform, With<Camera3d>>,
+    me: Vec2,
+    indoors: bool,
+) -> View {
+    let mut view = cam.single().map_or(View::new(me, Vec2::NEG_Y), |c| {
+        let mut v = View::new(c.translation.xz(), c.forward().xz());
+        v.above_roofs = c.translation.y > ABOVE_ROOFS;
+        v
+    });
+    view.indoors = indoors;
+    view
 }
 
 fn update_warning_lights(
@@ -691,6 +763,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, e)| lane_rule(20.0, e.width, e.oneway, i))
                 .collect(),
+            walls: WallGrid::new([], 20.0),
         };
         (graph, net)
     }

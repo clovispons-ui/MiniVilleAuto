@@ -25,46 +25,56 @@ use crate::player::character::MODEL_FACING;
 use crate::player::logic::ease_angle;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::traffic::CarJackRequest;
-use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along, spawn_ok};
+use crate::traffic::density::{
+    Motion, Pieces, View, crowd_ok, crowded, ped_target, quiet_spot, spawn_center,
+};
+use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along};
 use crate::world::Weather;
+use mapgen::types::{MapFile, RoadGraph as Graph};
 use rules::{
     WALL_MARGIN, aimed_at, flee_dir, impact_damage, in_danger, launch_height, launch_velocity,
-    length, path_from, sidestep, sidewalk_offset, struck, walkable_class,
+    path_from, sidestep, sidewalk_offset, struck, walkable_class,
 };
 use walk::{Strip, WalkMap, turn_back};
 
 // --- Réglages -------------------------------------------------------------------------------
 
-/// Nombre de piétons visé autour du joueur.
-const TARGET_PEDS: usize = 44;
-/// Anneau d'apparition (m) ; en deçà de `UNSEEN_DIST`, seulement derrière le joueur.
-const SPAWN_MIN: f32 = 30.0;
+/// Anneau d'apparition (m) autour d'un centre qui avance devant le joueur quand il roule ; une
+/// apparition n'a lieu que hors de la vue de la caméra (`density::View`). Le nombre de piétons
+/// suit la longueur de trottoir à moins de `SPAWN_MAX` du joueur (`density::ped_target`).
+pub(crate) const SPAWN_MIN: f32 = 30.0;
 const SPAWN_MAX: f32 = 85.0;
-const UNSEEN_DIST: f32 = 60.0;
-const BEHIND_ANGLE: f32 = 1.2;
-/// Disparition : plus loin que ça du joueur (m).
+/// Jamais plus près que ça du joueur lui-même (m), même caché.
+const SPAWN_NEAR: f32 = 25.0;
+/// Avance du centre de l'anneau : secondes de marche ou de route, au plus tant de mètres.
+const LEAD_SECS: f32 = 3.0;
+const LEAD_MAX: f32 = 40.0;
+/// Disparition : plus loin que ça du centre (m), et hors de vue.
 const DESPAWN_DIST: f32 = 110.0;
+/// Au-delà du nombre visé plus cette marge, un piéton hors de vue et à plus de `SPAWN_MIN` du
+/// joueur s'en va (on arrive d'une rue animée dans un coin calme).
+pub(crate) const EXCESS_SLACK: usize = 4;
 /// Délai entre deux apparitions groupées (s) et essais de lieu par groupe.
-const SPAWN_TICK: f32 = 0.25;
+pub(crate) const SPAWN_TICK: f32 = 0.25;
 const SPAWN_TRIES: usize = 10;
 /// Part des groupes : deux personnes qui discutent sur place, deux qui marchent côte à côte.
-const CHAT_SHARE: f32 = 0.14;
-const PAIR_SHARE: f32 = 0.30;
+pub(crate) const CHAT_SHARE: f32 = 0.14;
+pub(crate) const PAIR_SHARE: f32 = 0.30;
 /// Écart entre deux personnes côte à côte (m, de part et d'autre du milieu du trottoir).
 const PAIR_SIDE: f32 = 0.38;
 /// Nombre d'apparences différentes (les corps sont gardés en mémoire et réutilisés).
 const LOOKS: usize = 56;
 /// Vitesse de marche (m/s).
-const WALK_RANGE: (f32, f32) = (1.05, 1.65);
+pub(crate) const WALK_RANGE: (f32, f32) = (1.05, 1.65);
 /// Part des passants qui téléphonent en marchant, et qui ont pensé au parapluie.
 const PHONE_SHARE: f32 = 0.13;
 /// Les gens à poste fixe (aérogare) sont là quand le joueur est à moins de cette distance (m).
 const POST_DIST: f32 = 85.0;
 const UMBRELLA_SHARE: f32 = 0.65;
 /// Pauses : probabilité par seconde de s'arrêter, durée (s).
-const PAUSE_RATE: f32 = 0.012;
-const PAUSE_RANGE: (f32, f32) = (4.0, 13.0);
-const CHAT_RANGE: (f32, f32) = (18.0, 60.0);
+pub(crate) const PAUSE_RATE: f32 = 0.012;
+pub(crate) const PAUSE_RANGE: (f32, f32) = (4.0, 13.0);
+pub(crate) const CHAT_RANGE: (f32, f32) = (18.0, 60.0);
 /// Au-delà de cette distance (m), les ombres de la carte n'atteignent plus les piétons : une
 /// tache sous leurs pieds les remplace.
 const CONTACT_SHADOW_DISTANCE: f32 = 22.0;
@@ -96,7 +106,6 @@ const LAUNCH_DRAG: f32 = 2.0;
 const KNOCKED_SECS: f32 = 4.5;
 const BODY_SECS: f32 = 20.0;
 const BODY_MAX_SECS: f32 = 60.0;
-const BODY_UNSEEN_DIST: f32 = 40.0;
 /// Un piéton frappé recule de cette distance (m) dans le sens du coup.
 const KNOCK_BACK: f32 = 0.6;
 /// Vivacité de la rotation du corps et des pas de côté (1/s).
@@ -181,6 +190,11 @@ impl Ped {
 
     fn alive(&self) -> bool {
         !matches!(self.state, State::Down { .. } | State::Flying { .. })
+    }
+
+    /// Tient une place pour toujours (employé, voyageur de l'aérogare).
+    fn posted(&self) -> bool {
+        matches!(self.state, State::Idle { left, .. } if left.is_infinite())
     }
 
     /// Occupé à marcher ou arrêté : quelque chose peut encore lui faire peur.
@@ -295,15 +309,9 @@ fn clear_peds(mut commands: Commands, peds: Query<Entity, With<Ped>>) {
     }
 }
 
-/// Trottoirs le long des routes (des deux côtés) et chemins piétons de la map. Un trottoir trop
-/// près d'un mur est rapproché de la chaussée, puis abandonné s'il n'y a vraiment pas de place.
-fn build_sidewalks(
-    mut commands: Commands,
-    graph: Res<RoadGraph>,
-    map: Res<MapData>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
+/// Le réseau des trottoirs, sans ECS. Un trottoir trop près d'un mur est rapproché de la
+/// chaussée, puis abandonné s'il n'y a vraiment pas de place.
+pub(crate) fn sidewalk_map(graph: &Graph, map: &MapFile) -> WalkMap {
     let walls = WallGrid::new(
         map.buildings
             .iter()
@@ -351,10 +359,23 @@ fn build_sidewalks(
         .crossings
         .iter()
         .filter(|c| map.traffic_signals.iter().any(|s| s.node == c.node))
-        .filter_map(|c| crossing(&graph, v2(c.pos), c.node))
+        .filter_map(|c| crossing(graph, v2(c.pos), c.node))
         .collect();
-    info!("piétons : {} tronçons de trottoir", strips.len());
-    commands.insert_resource(WalkMap::new(strips, walls, signals));
+    WalkMap::new(strips, walls, signals)
+}
+
+/// Trottoirs le long des routes (des deux côtés) et chemins piétons de la map, puis les
+/// ressources de la foule.
+fn build_sidewalks(
+    mut commands: Commands,
+    graph: Res<RoadGraph>,
+    map: Res<MapData>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let walks = sidewalk_map(&graph, &map);
+    info!("piétons : {} tronçons de trottoir", walks.segs.len());
+    commands.insert_resource(walks);
 
     let mut plain = |r: f32, g: f32, b: f32| {
         materials.add(StandardMaterial {
@@ -554,7 +575,7 @@ fn spawn_carjack_drivers(
 }
 
 /// Le passage à feux posé en `at` sur une des rues qui arrivent au nœud `node`.
-fn crossing(graph: &RoadGraph, at: Vec2, node: u32) -> Option<rules::Crossing> {
+fn crossing(graph: &Graph, at: Vec2, node: u32) -> Option<rules::Crossing> {
     let (edge, a, b, _) = graph
         .edges
         .iter()
@@ -577,6 +598,56 @@ fn crossing(graph: &RoadGraph, at: Vec2, node: u32) -> Option<rules::Crossing> {
     })
 }
 
+// --- Règles d'apparition, pures (partagées avec la simulation du lot 2, `traffic::sim`) ----
+
+/// Centre de l'anneau d'apparition des piétons.
+pub(crate) fn ped_center(me: Vec2, vel: Vec2) -> Vec2 {
+    spawn_center(me, vel, LEAD_SECS, LEAD_MAX)
+}
+
+/// Nombre de piétons visé : selon la longueur de trottoir à moins de `SPAWN_MAX` du joueur.
+pub(crate) fn ped_goal(walks: &WalkMap, me: Vec2) -> usize {
+    ped_target(Pieces::in_ring(walks.lines(), me, 0.0, SPAWN_MAX).total())
+}
+
+/// Trottoirs de l'anneau d'apparition, pour un tirage au mètre.
+pub(crate) fn ped_pieces(walks: &WalkMap, center: Vec2) -> Pieces {
+    Pieces::in_ring(walks.lines(), center, SPAWN_MIN, SPAWN_MAX)
+}
+
+/// Un groupe peut-il apparaître en `pos` : pas trop près du joueur, hors de vue, pas dans une
+/// foule (`people` : les passants déjà là).
+pub(crate) fn ped_spawn_ok(
+    view: &View,
+    walks: &WalkMap,
+    me: Vec2,
+    people: &[Vec2],
+    pos: Vec2,
+) -> bool {
+    pos.distance(me) >= SPAWN_NEAR && !view.sees_ped(walks.walls(), pos) && crowd_ok(people, pos)
+}
+
+/// Un passant en `pos` s'en va-t-il : loin du centre, et hors de vue (`unseen`) ?
+pub(crate) fn ped_leaves(center: Vec2, pos: Vec2, unseen: bool) -> bool {
+    pos.distance(center) > DESPAWN_DIST && unseen
+}
+
+/// Un passant hors de vue, au milieu d'un attroupement (hors aérogare), entre dans un immeuble
+/// (`people` : tout le monde). Un seul à la fois : l'attroupement se défait peu à peu.
+pub(crate) fn ped_thins_out(me: Vec2, pos: Vec2, unseen: bool, people: &[Vec2]) -> bool {
+    unseen
+        && pos.distance(me) > SPAWN_MIN
+        && !crate::airfield::under_roof(pos)
+        && crowded(pos, people)
+}
+
+/// Où en est la foule : vitesse du joueur, nombre visé.
+#[derive(Default)]
+struct Crowd {
+    motion: Motion,
+    target: usize,
+}
+
 /// Fait apparaître des piétons hors de vue et retire ceux qui s'éloignent.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn manage_peds(
@@ -593,36 +664,46 @@ fn manage_peds(
     mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
     models: Query<&Humanoid>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
+    mut state: Local<Crowd>,
 ) {
     let (Some(walks), Some(crowd), Some(me)) = (walks, crowd, town.pos()) else {
         return;
     };
-    let (eye, view) = cam.single().map_or((me, Vec2::NEG_Y), |c| {
-        (
-            // Dans un intérieur, la caméra est hors de la carte.
-            if town.indoors() {
-                me
-            } else {
-                c.translation.xz()
-            },
-            c.forward().xz().normalize_or(Vec2::NEG_Y),
-        )
-    });
+    let tick = timer.0.tick(time.delta()).just_finished();
+    if tick {
+        state.motion.update(me, SPAWN_TICK);
+        state.target = ped_goal(&walks, me);
+    }
+    let center = ped_center(me, state.motion.vel);
+    let view = crate::traffic::camera_view(&cam, me, town.indoors());
+    let alive_now = peds.iter().filter(|p| p.2.alive()).count();
+    let mut excess = alive_now.saturating_sub(state.target + EXCESS_SLACK);
+    let everyone: Vec<Vec2> = peds.iter().map(|p| p.1.translation.xz()).collect();
+    let mut thinned = false;
     let mut alive = 0;
+    let mut spots: Vec<Vec2> = Vec::new();
     for (e, tf, ped, mut visual) in &mut peds {
         let pos = tf.translation.xz();
         let distance = pos.distance(me);
+        let unseen = !view.sees_ped(walks.walls(), pos);
         let gone = match ped.state {
-            State::Down { left } if left <= 0.0 => {
-                let unseen = distance > BODY_UNSEEN_DIST || view.dot(pos - eye) < 0.0;
-                unseen || left < -BODY_MAX_SECS
-            }
+            State::Down { left } if left <= 0.0 => unseen || left < -BODY_MAX_SECS,
             _ => false,
         };
-        if distance > DESPAWN_DIST || gone {
+        let far = ped_leaves(center, pos, unseen);
+        let extra = excess > 0 && unseen && distance > SPAWN_MIN && ped.calm() && !ped.posted();
+        let thin = tick
+            && !thinned
+            && ped.calm()
+            && !ped.posted()
+            && ped_thins_out(me, pos, unseen, &everyone);
+        if far || gone || extra || thin {
+            excess = excess.saturating_sub(usize::from(extra && !far && !gone));
+            thinned |= thin && !far && !gone && !extra;
             commands.entity(e).despawn();
             continue;
         }
+        spots.push(pos);
         if ped.alive() {
             alive += 1;
         }
@@ -652,26 +733,18 @@ fn manage_peds(
             _ => {}
         }
     }
-    if !timer.0.tick(time.delta()).just_finished() || alive + 2 > TARGET_PEDS {
+    if !tick || alive + 2 > state.target {
         return;
     }
+    let pieces = ped_pieces(&walks, center);
     for _ in 0..SPAWN_TRIES {
-        let Some(seg) = walks.pick_near(me, SPAWN_MAX, rng.0.next_f32()) else {
+        let Some((seg, along)) = pieces.pick(rng.0.next_f32()) else {
             return;
         };
-        let pts = &walks.segs[seg];
-        let Some((pos, _)) = point_along(pts, rng.0.next_f32() * length(pts)) else {
+        let Some((pos, _)) = point_along(&walks.segs[seg], along) else {
             continue;
         };
-        let to = pos - me;
-        if !spawn_ok(
-            to.length(),
-            view.angle_to(to).abs(),
-            SPAWN_MIN,
-            SPAWN_MAX,
-            UNSEEN_DIST,
-            BEHIND_ANGLE,
-        ) {
+        if !ped_spawn_ok(&view, &walks, me, &spots, pos) {
             continue;
         }
         spawn_group(
@@ -696,28 +769,26 @@ fn fill_posts(
     mut people: RigFactory,
     crowd: Option<Res<CrowdAssets>>,
     town: InTown,
+    walks: Option<Res<WalkMap>>,
     cam: Query<&Transform, With<Camera3d>>,
     peds: Query<(), With<Ped>>,
     mut taken: Local<Vec<Option<Entity>>>,
 ) {
-    let (Some(posts), Some(crowd), Some(me)) = (posts, crowd, town.pos()) else {
+    let (Some(posts), Some(crowd), Some(me), Some(walks)) = (posts, crowd, town.pos(), walks)
+    else {
         return;
     };
     if !timer.0.just_finished() || town.indoors() {
         return;
     }
+    let view = crate::traffic::camera_view(&cam, me, false);
     taken.resize(posts.0.len(), None);
     for (i, (post, holder)) in posts.0.iter().zip(taken.iter_mut()).enumerate() {
         if post.at.distance(me) > POST_DIST || holder.is_some_and(|e| peds.contains(e)) {
             continue;
         }
-        if holder.is_some()
-            && let Ok(cam) = cam.single()
-        {
-            let to = post.at - cam.translation.xz();
-            if to.length() < UNSEEN_DIST && cam.forward().xz().dot(to) > 0.0 {
-                continue;
-            }
+        if holder.is_some() && view.sees_ped(walks.walls(), post.at) {
+            continue;
         }
         let idle = State::Idle {
             left: f32::INFINITY,
@@ -1079,6 +1150,7 @@ fn move_peds(
         .filter(|(_, _, p, _)| p.alive())
         .map(|(e, tf, ..)| (e, tf.translation.xz()))
         .collect();
+    let passers: Vec<Vec2> = bodies.iter().map(|b| b.1).collect();
     if let Ok(me) = player.single() {
         bodies.push((Entity::PLACEHOLDER, me.translation.xz()));
     }
@@ -1106,7 +1178,10 @@ fn move_peds(
                     if waiting {
                         continue;
                     }
-                    if ped.lane.abs() < 0.3 && rng.0.chance(PAUSE_RATE * dt) {
+                    if ped.lane.abs() < 0.3
+                        && rng.0.chance(PAUSE_RATE * dt)
+                        && quiet_spot(pos, &passers)
+                    {
                         ped.state = State::Idle {
                             left: range(&mut rng, PAUSE_RANGE),
                             act: if rng.0.chance(0.6) {

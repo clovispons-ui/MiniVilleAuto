@@ -314,19 +314,6 @@ pub fn closest(a: Vec2, b: Vec2, p: Vec2) -> Vec2 {
     a + ab * ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
 }
 
-/// Une apparition à `dist` mètres du joueur est-elle permise ? Dans l'anneau, et soit derrière
-/// le joueur (angle > `behind` rad avec sa vue), soit trop loin pour être vue (brouillard).
-pub fn spawn_ok(
-    dist: f32,
-    angle_to_view: f32,
-    min: f32,
-    max: f32,
-    unseen: f32,
-    behind: f32,
-) -> bool {
-    (min..=max).contains(&dist) && (dist >= unseen || angle_to_view >= behind)
-}
-
 /// Point à `dist` mètres du début de la polyligne `points` et direction du segment (borné aux extrémités).
 pub fn point_along(points: &[Vec2], dist: f32) -> Option<(Vec2, Vec2)> {
     let mut left = dist.max(0.0);
@@ -377,6 +364,48 @@ impl WallGrid {
         }
         best
     }
+
+    /// Un mur coupe-t-il le segment `a`-`b` ? Sert de ligne de vue : les bâtiments, plus hauts
+    /// qu'une voiture ou qu'un passant, cachent ce qui est derrière eux.
+    pub fn blocked(&self, a: Vec2, b: Vec2) -> bool {
+        let len = a.distance(b);
+        // Cellules traversées : pas d'un quart de cellule, plus les voisines en diagonale.
+        let steps = (len / (self.cell * 0.25)).ceil().max(1.0) as i32;
+        let mut seen: Vec<(i32, i32)> = Vec::with_capacity(steps as usize + 1);
+        for i in 0..=steps {
+            let p = a.lerp(b, i as f32 / steps as f32);
+            let key = (
+                (p.x / self.cell).floor() as i32,
+                (p.y / self.cell).floor() as i32,
+            );
+            if seen.last() != Some(&key) && !seen.contains(&key) {
+                seen.push(key);
+            }
+        }
+        seen.iter().any(|key| {
+            self.cells
+                .get(key)
+                .into_iter()
+                .flatten()
+                .any(|&(c, d)| segments_cross(a, b, c, d))
+        })
+    }
+}
+
+/// Les segments `a`-`b` et `c`-`d` se coupent-ils (contact aux extrémités compris) ?
+pub fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).perp_dot(r - p);
+    let (d1, d2) = (side(c, d, a), side(c, d, b));
+    let (d3, d4) = (side(a, b, c), side(a, b, d));
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
+        return true;
+    }
+    let on = |p: Vec2, q: Vec2, r: Vec2, s: f32| {
+        s.abs() < 1e-6 && r.cmpge(p.min(q) - 1e-6).all() && r.cmple(p.max(q) + 1e-6).all()
+    };
+    on(c, d, a, d1) || on(c, d, b, d2) || on(a, b, c, d3) || on(a, b, d, d4)
 }
 
 /// Distance minimale aux murs le long d'une polyligne (échantillonnée tous les `step` mètres).
@@ -608,6 +637,38 @@ mod tests {
         assert!(follow_speed(20.0) > follow_speed(8.0));
     }
 
+    /// Lot 2 : un immeuble cache ce qui est derrière lui, pas ce qui est à côté.
+    #[test]
+    fn walls_block_the_line_of_sight() {
+        // Un immeuble carré de 20 m, entre x = 40 et x = 60.
+        let ring = [v(40.0, -10.0), v(60.0, -10.0), v(60.0, 10.0), v(40.0, 10.0)];
+        let walls = WallGrid::new((0..4).map(|i| (ring[i], ring[(i + 1) % 4])), 20.0);
+        assert!(
+            walls.blocked(v(0.0, 0.0), v(100.0, 0.0)),
+            "derrière l'immeuble"
+        );
+        assert!(
+            walls.blocked(v(100.0, 3.0), v(-5.0, -4.0)),
+            "dans l'autre sens"
+        );
+        assert!(!walls.blocked(v(0.0, 0.0), v(100.0, 30.0)), "à côté");
+        assert!(!walls.blocked(v(0.0, 0.0), v(30.0, 0.0)), "devant");
+        assert!(!walls.blocked(v(0.0, 25.0), v(500.0, 25.0)), "rue dégagée");
+        // Ligne qui frôle un coin : il compte comme mur.
+        assert!(segments_cross(
+            v(0.0, 0.0),
+            v(2.0, 2.0),
+            v(1.0, 1.0),
+            v(3.0, 0.0)
+        ));
+        assert!(!segments_cross(
+            v(0.0, 0.0),
+            v(1.0, 0.0),
+            v(0.0, 1.0),
+            v(1.0, 1.0)
+        ));
+    }
+
     #[test]
     fn wall_clearance_and_lane_rules() {
         // Un mur droit à 3 m au sud de l'axe z = 0.
@@ -650,16 +711,5 @@ mod tests {
         assert!((remaining(&path, v(4.0, 3.0)) - 16.0).abs() < 1e-4);
         assert!((remaining(&path, v(10.0, 10.0))).abs() < 1e-4);
         assert_eq!(remaining(&[], v(0.0, 0.0)), 0.0);
-    }
-
-    #[test]
-    fn spawn_ring_hides_cars_from_the_player() {
-        // Dans l'anneau 110–230 m : derrière (> 1,2 rad de la vue) ou au-delà de 200 m.
-        let ok = |d, a| spawn_ok(d, a, 110.0, 230.0, 200.0, 1.2);
-        assert!(ok(150.0, 2.5));
-        assert!(!ok(150.0, 0.3), "devant le joueur, à portée de vue");
-        assert!(ok(215.0, 0.3), "devant mais dans le brouillard");
-        assert!(!ok(60.0, 3.0), "trop près");
-        assert!(!ok(300.0, 3.0), "trop loin");
     }
 }
