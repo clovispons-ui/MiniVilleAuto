@@ -22,6 +22,7 @@ use super::body::wheel::{WheelMount, wheel_mounts};
 use super::catalog;
 use super::doors::DoorPivot;
 use super::lamps::{self, LampPoints};
+use super::skin::{self, CarSkin};
 use super::visual::{CarScene, Rig, Wheel};
 use crate::core::VehicleKind;
 use crate::map::{MeshData, atlas_image, to_mesh};
@@ -249,10 +250,14 @@ fn vertex_color(c: Color) -> [f32; 3] {
 pub struct Fleet {
     kinds: Vec<Kind>,
     slots: Vec<Handle<StandardMaterial>>,
-    /// Par peinture de la palette : unie, métallisée.
-    paints: Vec<[Handle<StandardMaterial>; 2]>,
-    police_paint: Handle<StandardMaterial>,
-    taxi_paint: Handle<StandardMaterial>,
+    /// Par peinture de la palette, puis par niveau de salissure (`skin::DIRT_LEVELS`) : unie,
+    /// métallisée (P86 : reflets du ciel et salissures, `skin.rs`).
+    paints: Vec<[[Handle<CarSkin>; 2]; 3]>,
+    /// Police et taxi, par niveau de salissure.
+    police_paint: [Handle<CarSkin>; 3],
+    taxi_paint: [Handle<CarSkin>; 3],
+    /// Vitres, par niveau de salissure.
+    glass: [Handle<CarSkin>; 3],
     /// Pneu, jante, frein (niveau détaillé).
     wheel_mats: [Handle<StandardMaterial>; 3],
     /// Plaques d'immatriculation (niveau détaillé) : une par matériau, tirée au sort par voiture.
@@ -275,7 +280,9 @@ pub(super) struct SceneInfo {
     pub(super) paintable: bool,
     pub(super) metallic: bool,
     /// Peinture courante (change à la repeinture).
-    pub(super) paint: Handle<StandardMaterial>,
+    pub(super) paint: Handle<CarSkin>,
+    /// Niveau de salissure (indice dans `skin::DIRT_LEVELS`), tiré une fois pour toutes.
+    pub(super) dirt: usize,
     /// Numéro de la plaque d'immatriculation, dans `Fleet::plates`.
     plate: usize,
     /// Entité qui porte le niveau détaillé, tant qu'il existe.
@@ -397,11 +404,27 @@ fn add_mesh_part(
     }
 }
 
+/// Matériau d'une pièce : standard, ou à reflets et salissures.
+enum PartMaterial {
+    Plain(Handle<StandardMaterial>),
+    Skin(Handle<CarSkin>),
+}
+
+impl PartMaterial {
+    fn insert(self, e: &mut EntityCommands) {
+        match self {
+            PartMaterial::Plain(h) => e.insert(MeshMaterial3d(h)),
+            PartMaterial::Skin(h) => e.insert(MeshMaterial3d(h)),
+        };
+    }
+}
+
 /// Construit le parc au démarrage.
 pub(crate) fn setup_fleet(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut skins: ResMut<Assets<CarSkin>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let kinds = SHEETS
@@ -416,13 +439,21 @@ pub(crate) fn setup_fleet(
         .iter()
         .map(|s| materials.add(slot_material(*s)))
         .collect();
+    let mut skin_of =
+        |base: StandardMaterial, dirt: f32, glass: bool| skins.add(skin::skin(base, dirt, glass));
     let paints = catalog::palette()
         .into_iter()
-        .map(|rgb| [false, true].map(|m| materials.add(paint_material(rgb, m))))
+        .map(|rgb| {
+            skin::DIRT_LEVELS
+                .map(|dirt| [false, true].map(|m| skin_of(paint_material(rgb, m), dirt, false)))
+        })
         .collect();
     let to_u8 = |c: [f32; 3]| c.map(|v| (v * 255.0).round() as u8);
-    let police_paint = materials.add(paint_material([255, 255, 255], false));
-    let taxi_paint = materials.add(paint_material(to_u8(TAXI_YELLOW), false));
+    let police_paint =
+        skin::DIRT_LEVELS.map(|dirt| skin_of(paint_material([255, 255, 255], false), dirt, false));
+    let taxi_paint = skin::DIRT_LEVELS
+        .map(|dirt| skin_of(paint_material(to_u8(TAXI_YELLOW), false), dirt, false));
+    let glass = skin::DIRT_LEVELS.map(|dirt| skin_of(slot_material(Slot::Glass), dirt, true));
     let wheel_mats = wheel_materials().map(|m| materials.add(m));
     let plates = plate_materials(&mut images)
         .into_iter()
@@ -438,6 +469,7 @@ pub(crate) fn setup_fleet(
         paints,
         police_paint,
         taxi_paint,
+        glass,
         wheel_mats,
         plates,
         detail,
@@ -474,29 +506,31 @@ impl Fleet {
             .with_rotation(Quat::from_rotation_y(std::f32::consts::PI))
     }
 
-    fn paint_handle(&self, body: usize, paint: usize) -> Handle<StandardMaterial> {
+    fn paint_handle(&self, body: usize, paint: usize, dirt: usize) -> Handle<CarSkin> {
         match body {
-            POLICE => self.police_paint.clone(),
-            TAXI => self.taxi_paint.clone(),
+            POLICE => self.police_paint[dirt].clone(),
+            TAXI => self.taxi_paint[dirt].clone(),
             _ => {
                 let metallic = self.kinds[body].spec.metallic;
-                self.paints[paint % self.paints.len()][metallic as usize].clone()
+                self.paints[paint % self.paints.len()][dirt][metallic as usize].clone()
             }
         }
     }
 
     /// Peinture mouillée (P63) : plus l'humidité `wet` monte, plus le vernis est brillant et lisse.
-    pub fn apply_wet(&self, materials: &mut Assets<StandardMaterial>, wet: f32) {
+    pub fn apply_wet(&self, materials: &mut Assets<CarSkin>, wet: f32) {
         let wet = wet.clamp(0.0, 1.0);
         let all = self
             .paints
             .iter()
             .flatten()
-            .chain([&self.police_paint, &self.taxi_paint]);
+            .flatten()
+            .chain(self.police_paint.iter())
+            .chain(self.taxi_paint.iter());
         for h in all {
             if let Some(mut m) = materials.get_mut(h) {
-                m.clearcoat_perceptual_roughness = CLEARCOAT_ROUGHNESS * (1.0 - 0.75 * wet);
-                m.perceptual_roughness = 0.35 * (1.0 - 0.4 * wet);
+                m.base.clearcoat_perceptual_roughness = CLEARCOAT_ROUGHNESS * (1.0 - 0.75 * wet);
+                m.base.perceptual_roughness = 0.35 * (1.0 - 0.4 * wet);
             }
         }
     }
@@ -506,8 +540,22 @@ impl Fleet {
         &self,
         paint: usize,
         metallic: bool,
-    ) -> Handle<StandardMaterial> {
-        self.paints[paint % self.paints.len()][metallic as usize].clone()
+        dirt: usize,
+    ) -> Handle<CarSkin> {
+        self.paints[paint % self.paints.len()][dirt.min(2)][metallic as usize].clone()
+    }
+
+    /// Matériau d'une pièce de coque : peinture et vitres à reflets (`CarSkin`), le reste standard.
+    fn part_material(&self, slot: Option<Slot>, info: &SceneInfo) -> PartMaterial {
+        match slot {
+            None => PartMaterial::Plain(self.detail.clone()),
+            Some(Slot::Paint) => PartMaterial::Skin(info.paint.clone()),
+            Some(Slot::Glass) => PartMaterial::Skin(self.glass[info.dirt].clone()),
+            Some(Slot::SirenRed) => PartMaterial::Plain(self.siren_red.clone()),
+            Some(Slot::SirenBlue) => PartMaterial::Plain(self.siren_blue.clone()),
+            Some(Slot::Plate) => PartMaterial::Plain(self.plates[info.plate].clone()),
+            Some(s) => PartMaterial::Plain(self.slots[s as usize].clone()),
+        }
     }
 
     /// Crée la scène de la voiture `car` (le corps physique) : coque aux niveaux simple et moyen
@@ -519,11 +567,17 @@ impl Fleet {
         let kind = &self.kinds[body];
         let spec = &kind.spec;
         let base = self.scene_transform(body);
+        // Salissure tirée de l'entité : stable tant que la voiture existe. La police reste propre.
+        let dirt = match body {
+            POLICE => skin::dirt_level(car.to_bits()).min(1),
+            _ => skin::dirt_level(car.to_bits()),
+        };
         let info = SceneInfo {
             body,
             paintable: !matches!(body, POLICE | TAXI),
             metallic: spec.metallic,
-            paint: self.paint_handle(body, paint),
+            paint: self.paint_handle(body, paint, dirt),
+            dirt,
             plate: car.to_bits() as usize % self.plates.len(),
             detail: None,
         };
@@ -566,20 +620,12 @@ impl Fleet {
     ) {
         let vis = range(lvl);
         for (part, mesh) in &kind.body[lvl] {
-            let mat = match part {
-                Part::Detail => self.detail.clone(),
-                Part::Slot(Slot::Paint) => info.paint.clone(),
-                Part::Slot(Slot::SirenRed) => self.siren_red.clone(),
-                Part::Slot(Slot::SirenBlue) => self.siren_blue.clone(),
-                Part::Slot(Slot::Plate) => self.plates[info.plate].clone(),
-                Part::Slot(s) => self.slots[*s as usize].clone(),
+            let slot = match part {
+                Part::Detail => None,
+                Part::Slot(s) => Some(*s),
             };
-            let mut e = scene.spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(mat),
-                Transform::default(),
-                vis.clone(),
-            ));
+            let mut e = scene.spawn((Mesh3d(mesh.clone()), Transform::default(), vis.clone()));
+            self.part_material(slot, info).insert(&mut e);
             if *part == Part::Slot(Slot::Paint) {
                 if info.paintable {
                     e.insert(PaintPart);
@@ -626,18 +672,12 @@ impl Fleet {
                     ))
                     .with_children(|pivot| {
                         for (slot, mesh) in &door.parts {
-                            let material = match slot {
-                                Slot::Paint => info.paint.clone(),
-                                Slot::SirenRed => self.siren_red.clone(),
-                                Slot::SirenBlue => self.siren_blue.clone(),
-                                slot => self.slots[*slot as usize].clone(),
-                            };
                             let mut part = pivot.spawn((
                                 Mesh3d(mesh.clone()),
-                                MeshMaterial3d(material),
                                 Transform::from_translation(-hinge),
                                 range(2),
                             ));
+                            self.part_material(Some(*slot), info).insert(&mut part);
                             if *slot == Slot::Paint {
                                 if info.paintable {
                                     part.insert(PaintPart);

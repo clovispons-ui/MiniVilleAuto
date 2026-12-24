@@ -543,12 +543,12 @@ fn repeat_mask_image((data, levels): (Vec<u8>, u32), size: u32) -> Image {
     image
 }
 
-/// Rue dense (`clutter.rs`, qualité Haute et au-delà) : le solide avec le matériau du décor ; en
-/// Cinéma (`trees`), le feuillage des platanes avec des cartes de feuilles à transparence, qui
-/// laissent un peu passer le soleil.
+/// Rue dense (`clutter.rs`, qualité Haute et au-delà) : le solide avec le matériau du décor, et le
+/// feuillage des platanes (`trees`) avec des cartes de feuilles à transparence, qui laissent un
+/// peu passer le soleil.
 fn spawn_clutter(
     map: &MapData,
-    trees: bool,
+    trees: clutter::Trees,
     decor: &Handle<StandardMaterial>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -566,17 +566,18 @@ fn spawn_clutter(
         m.values().map(|d| d.indices.len() / 3).sum()
     };
     let (solid_tris, leaf_tris) = (count(&clutter.solid), count(&clutter.leaves));
-    // Hors Cinéma (sans platanes), le petit mobilier ne projette pas d'ombre : il reste léger.
+    // Sans platanes (ville sans arbres ronds), le petit mobilier ne projette pas d'ombre.
+    let shade = trees != clutter::Trees::Off;
     for ((cx, cz), d) in clutter.solid {
         spawn_lod(
             &format!("Clutter {cx},{cz}"),
             d,
             decor,
-            trees,
+            shade,
             Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
         );
     }
-    if trees {
+    if shade {
         let leaf_material = materials.add(StandardMaterial {
             base_color_texture: Some(images.add(repeat_mask_image(
                 clutter::leaf_atlas(),
@@ -1186,8 +1187,13 @@ fn spawn_map(
         started.elapsed().as_secs_f64() * 1000.0
     );
 
-    // Cinéma : enseignes 4 fois plus fines, noms en capitales à empattements.
-    let fine_signs = cinema.is_some_and(|c| c.fine_signs);
+    // Enseignes 4 fois plus fines, noms en capitales à empattements : dès la qualité Haute (P85),
+    // si la ville les demande. Elles ne coûtent qu'une texture plus grande.
+    let fine_signs = crate::city::profile()
+        .cinema
+        .as_ref()
+        .is_some_and(|c| c.fine_signs)
+        && quality::street_clutter_on(*quality);
     let shop_image = images.add(atlas_image(if fine_signs {
         shops::atlas_hd(SIGN_ATLAS_SCALE)
     } else {
@@ -1223,8 +1229,13 @@ fn spawn_map(
         .is_some_and(|c| c.street_clutter);
     let clutter_on = city_clutter && quality::street_clutter_on(*quality);
     let round = crate::city::profile().round_trees;
-    let plane_trees = cinema.is_some_and(|c| c.street_clutter) && round;
-    let mut props = props::build(&map, !plane_trees);
+    // Platanes à vrai feuillage (P85) : allégés en Haute et Ultra, complets en Cinéma.
+    let plane_trees = match (clutter_on && round, cinema.is_some()) {
+        (false, _) => clutter::Trees::Off,
+        (true, false) => clutter::Trees::Light,
+        (true, true) => clutter::Trees::Full,
+    };
+    let mut props = props::build(&map, plane_trees == clutter::Trees::Off);
     let mut street_solids = std::mem::take(&mut props.solids);
     let mut loose = Vec::new();
     let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();

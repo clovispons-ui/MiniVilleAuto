@@ -1251,6 +1251,7 @@ mod tests {
             .init_resource::<ButtonInput<Action>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<crate::vehicle::skin::CarSkin>>()
             .init_resource::<Assets<Image>>()
             .init_resource::<RoomSkins>()
             .init_resource::<Assets<SkinnedMeshInverseBindposes>>()

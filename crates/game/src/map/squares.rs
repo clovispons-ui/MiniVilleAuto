@@ -51,6 +51,9 @@ const PLAZA_WOODED: f32 = 15.0;
 /// Bacs plantés : recul depuis le bord de la place, pas entre deux bacs (m).
 const PLANTER_IN: f32 = 3.5;
 const PLANTER_STEP: f32 = 12.0;
+/// Kiosque à journaux (P85) : un seul, à la place du premier bac, dans une place d'au moins
+/// cette surface (m²).
+const KIOSK_MIN_AREA: f32 = 2500.0;
 /// Distances libres (m) : au bord d'une chaussée, à un chemin piéton, à un point du jeu.
 const ROAD_CLEAR: f32 = 2.5;
 const PATH_CLEAR: f32 = 1.8;
@@ -67,14 +70,28 @@ const BUSH: [[f32; 4]; 3] = [
     [0.08, 0.22, 0.10, 1.0],
 ];
 const STEM: [f32; 4] = [0.28, 0.20, 0.12, 1.0];
+const COUNTER: [f32; 4] = [0.36, 0.25, 0.15, 1.0];
+const SIGN_CREAM: [f32; 4] = [0.80, 0.74, 0.55, 1.0];
+/// Couvertures de magazines et affiches (couleurs de sommet, linéaires).
+const COVERS: [[f32; 4]; 8] = [
+    [0.70, 0.08, 0.06, 1.0],
+    [0.80, 0.78, 0.74, 1.0],
+    [0.06, 0.14, 0.45, 1.0],
+    [0.85, 0.55, 0.05, 1.0],
+    [0.08, 0.08, 0.09, 1.0],
+    [0.55, 0.10, 0.35, 1.0],
+    [0.10, 0.40, 0.25, 1.0],
+    [0.65, 0.65, 0.20, 1.0],
+];
 
 /// Ce qu'on ajoute : arbres (dessinés avec les autres arbres), bancs (repère : on regarde vers
-/// +z) et bacs plantés.
+/// +z), bacs plantés et kiosques (repère : le comptoir est vers +z).
 #[derive(Default)]
 pub struct Extra {
     pub trees: Vec<[f32; 2]>,
     pub benches: Vec<Frame>,
     pub planters: Vec<[f32; 2]>,
+    pub kiosks: Vec<Frame>,
 }
 
 /// Grille de points pour chercher vite le plus proche.
@@ -348,9 +365,16 @@ pub(super) fn furnish(map: &MapFile, blocked: &Blocked) -> Extra {
             .into_iter()
             .filter(|&(p, _)| !trees.near(p, 3.0) && free(p))
             .collect();
-        // En alternance : un bac, un banc tourné vers le centre, un bac…
+        // En alternance : un bac, un banc tourné vers le centre, un bac… Dans une grande place,
+        // le premier bac laisse sa place à un kiosque, comptoir vers le centre.
+        let mut kiosk = area >= KIOSK_MIN_AREA;
         for (k, &(p, n)) in row.iter().enumerate() {
-            if k % 2 == 0 {
+            if k % 2 == 0 && kiosk {
+                kiosk = false;
+                trees.add(p);
+                benches.add(p);
+                out.kiosks.push(facing(p, n));
+            } else if k % 2 == 0 {
                 trees.add(p);
                 out.planters.push(p);
             } else if !benches.near(p, BENCH_GAP / 2.0) {
@@ -370,6 +394,64 @@ pub(super) fn planter_solid(p: [f32; 2]) -> super::solids::Solid {
         z: [0.0, 1.0],
     };
     super::solids::Solid::boxed(f, (0.0, 0.0), (1.0, 1.0), 1.0)
+}
+
+/// Emprise d'un kiosque (`add_kiosk`) : son socle, 2,8 × 2 m, toit compris (3,1 m).
+pub(super) fn kiosk_solid(f: Frame) -> super::solids::Solid {
+    super::solids::Solid::boxed(f, (0.0, 0.0), (2.8, 2.0), 3.1)
+}
+
+/// Kiosque à journaux (2,6 × 1,8 m, 3,5 m de haut) : socle, parois de fonte peinte `iron`,
+/// affiches sur les côtés, comptoir ouvert vers +z avec un mur de magazines au fond, auvent,
+/// bandeau d'enseigne crème et toit en gradins coiffé d'un épi.
+pub(super) fn add_kiosk(d: &mut MeshData, f: Frame, iron: [f32; 4]) {
+    let h = spot_hash(f.origin);
+    let cover = |k: u64| COVERS[((h >> (k % 48)) as usize + k as usize) % COVERS.len()];
+    let dark = [iron[0] * 0.6, iron[1] * 0.6, iron[2] * 0.6, 1.0];
+    add_box(d, f, (0.0, 0.0), 0.0, (2.8, 0.12, 2.0), dark);
+    add_box(d, f, (0.0, -0.87), 0.12, (2.6, 2.2, 0.06), iron);
+    for sx in [-1.27, 1.27] {
+        add_box(d, f, (sx, 0.0), 0.12, (0.06, 2.2, 1.8), iron);
+        add_box(d, f, (sx, 0.87), 0.12, (0.14, 2.2, 0.14), iron);
+        // Affiche sous verre sur le flanc.
+        let out = sx + 0.04 * sx.signum();
+        add_box(
+            d,
+            f,
+            (out, -0.05),
+            0.75,
+            (0.02, 1.2, 1.3),
+            cover(sx as u64 + 3),
+        );
+    }
+    add_box(d, f, (0.0, 0.87), 0.12, (2.4, 0.83, 0.06), iron);
+    add_box(d, f, (0.0, 0.98), 0.95, (2.5, 0.05, 0.32), COUNTER);
+    // Mur de magazines au fond, trois rangées ; une pile de quotidiens sur le comptoir.
+    for (row, y) in [1.05, 1.42, 1.79].into_iter().enumerate() {
+        for k in 0..8 {
+            let x = -1.05 + 0.3 * k as f32;
+            add_box(
+                d,
+                f,
+                (x, -0.82),
+                y,
+                (0.26, 0.34, 0.025),
+                cover((row * 8 + k) as u64),
+            );
+        }
+    }
+    for k in 0..5 {
+        let x = -0.9 + 0.45 * k as f32;
+        add_box(d, f, (x, 1.0), 1.0, (0.36, 0.05, 0.26), cover(30 + k));
+    }
+    // Auvent, bandeau, toit en gradins et épi.
+    add_box(d, f, (0.0, 1.2), 2.2, (2.7, 0.05, 0.6), iron);
+    add_box(d, f, (0.0, 0.0), 2.32, (2.9, 0.36, 2.1), iron);
+    add_box(d, f, (0.0, 1.06), 2.39, (2.3, 0.2, 0.02), SIGN_CREAM);
+    add_box(d, f, (0.0, 0.0), 2.68, (2.7, 0.16, 1.9), iron);
+    add_box(d, f, (0.0, 0.0), 2.84, (2.2, 0.15, 1.45), iron);
+    add_box(d, f, (0.0, 0.0), 2.99, (1.5, 0.12, 0.9), iron);
+    add_frustum(d, f.origin, 3.11, (0.13, 0.0, 0.45), 6, iron);
 }
 
 /// Bac planté : caisse vert sombre à montants, terre et arbuste taillé en boule sur sa tige.
@@ -496,6 +578,18 @@ mod tests {
             assert!((edge_distance(&area, **p) - PLANTER_IN).abs() < 0.6);
         }
         assert!(extra.benches.iter().any(|b| near(b.origin, plaza, 30.0)));
+        // 0,36 ha : un kiosque, au bord, comptoir vers le centre, loin des bacs.
+        let kiosks: Vec<_> = extra
+            .kiosks
+            .iter()
+            .filter(|k| near(k.origin, plaza, 30.0))
+            .collect();
+        assert_eq!(kiosks.len(), 1);
+        let k = kiosks[0];
+        assert!((edge_distance(&area, k.origin) - PLANTER_IN).abs() < 0.6);
+        let to_center = [plaza[0] - k.origin[0], plaza[1] - k.origin[1]];
+        assert!(to_center[0] * k.z[0] + to_center[1] * k.z[1] > 0.0);
+        assert!(planters.iter().all(|p| dist(**p, k.origin) > 4.0));
         // Les bancs de la place regardent vers son centre.
         for b in extra.benches.iter().filter(|b| near(b.origin, plaza, 30.0)) {
             let to_center = [plaza[0] - b.origin[0], plaza[1] - b.origin[1]];
@@ -550,17 +644,47 @@ mod tests {
 
     /// Sur la vraie carte : des ajouts, mais raisonnables pour le budget.
     #[test]
+    fn a_kiosk_stands_in_its_footprint() {
+        let f = Frame {
+            origin: [5.0, -3.0],
+            x: [0.0, 1.0],
+            z: [-1.0, 0.0],
+        };
+        let mut d = MeshData::default();
+        add_kiosk(&mut d, f, [0.1, 0.2, 0.15, 1.0]);
+        assert!(!d.is_empty());
+        for p in &d.positions {
+            assert!(p[1] >= 0.0 && p[1] <= 3.6, "hauteur {}", p[1]);
+            assert!(dist([p[0], p[2]], f.origin) < 2.1, "{p:?}");
+        }
+        // Le comptoir (et l'auvent) dépassent du côté +z local, ici vers -x.
+        let front = d
+            .positions
+            .iter()
+            .map(|p| -(p[0] - 5.0))
+            .fold(0.0f32, f32::max);
+        let back = d
+            .positions
+            .iter()
+            .map(|p| p[0] - 5.0)
+            .fold(0.0f32, f32::max);
+        assert!(front > back + 0.2, "avant {front}, arrière {back}");
+    }
+
+    #[test]
     fn real_map_gets_a_reasonable_amount() {
         let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
         let blocked = Blocked::new(&map);
         let extra = furnish(&map, &blocked);
         println!(
-            "ajouts : {} arbres, {} bancs, {} bacs",
+            "ajouts : {} arbres, {} bancs, {} bacs, {} kiosques",
             extra.trees.len(),
             extra.benches.len(),
-            extra.planters.len()
+            extra.planters.len(),
+            extra.kiosks.len()
         );
+        assert!(!extra.kiosks.is_empty() && extra.kiosks.len() < 120);
         assert!(!extra.trees.is_empty() && !extra.benches.is_empty());
         assert!(
             extra.trees.len() < map.trees.len(),

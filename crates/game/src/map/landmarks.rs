@@ -185,6 +185,7 @@ fn monument_solid(m: &Monument) -> Solid {
     match &m.style {
         Some(MonumentStyle::Lattice(l)) => Solid::Boxes(monuments::lattice_feet(l)),
         Some(MonumentStyle::Arch(a)) => Solid::Boxes(monuments::arch_piers(a)),
+        Some(MonumentStyle::Column(c)) => Solid::Boxes(monuments::column_base(c)),
         Some(MonumentStyle::Fountain(f)) => Solid::Round {
             radius: f.basin + 0.6,
             height: 2.0 * f.rim,
@@ -241,6 +242,9 @@ fn spawn_monuments(
             ),
             Some(MonumentStyle::Fountain(f)) => {
                 (m.feet().collect(), monuments::fountain(f, m.color), turn)
+            }
+            Some(MonumentStyle::Column(c)) => {
+                (m.feet().collect(), monuments::column(c, m.color), turn)
             }
         };
         let handle = meshes.add(super::to_mesh(mesh));
