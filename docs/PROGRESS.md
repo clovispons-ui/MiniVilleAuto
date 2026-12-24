@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 24/12/2026 (hors plan : trafic mieux réparti, boutiques, mobilier et feux, peinture des voitures).
+Dernière mise à jour : 24/12/2026 (P85 : arbres et mobilier urbain).
 
 ## Prompts
 
@@ -92,11 +92,11 @@ Dernière mise à jour : 24/12/2026 (hors plan : trafic mieux réparti, boutique
 | P82 | Paris devient la ville par défaut | mergé (22/12/2026) — missions non jouées à la main |
 | P83 | Paris reconnaissable | mergé (22/12/2026) — rendu à valider par l'humain |
 | P84 | Lumière, sols et façades | mergé (22/12/2026) — 45 fps à mesurer sur secteur |
-| P85 | Arbres et mobilier urbain | à faire |
+| P85 | Arbres et mobilier urbain | mergé (24/12/2026) — fps à mesurer sur l'Iris Xe |
 | P86 | Voitures | à faire — la forme et les détails sont faits hors plan (23/12/2026) ; restent peinture, salissures et reflets |
 | P87 | Personnages | à faire — fait en grande partie hors plan (23/12/2026) ; restent les captures à relire et les mesures sur Iris Xe |
 
-Prompts mergés sur `main` : 83/83 (Avancement — projet : 100 %). M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
+Prompts mergés sur `main` : 85/87 (Avancement — projet : 98 %). M18 (réalisme, P84 à P87) : P84 et P85 mergés. M9 (manette, P51 à P54), M10 (ville et rendu, P55 à P57), M11 (voitures générées, P58 à P60), M12 (la nuit, la ville et ses détails, P61 à P66) et M13 (personnages, armes et sensations, P67 à P74) terminés. M14 (interface et mise en scène, P75 à P77) terminé. M15 (ville plus vivante, P78 et P79) et M16 (livraison, P80) terminés. Phases 1 (P01 à P25) et 2 (P26 à P50) terminées ; phase 3 (P51 à P80) planifiée le 19/12/2026, voir `docs/PLAN3.md`.
 
 ### P78 — Trafic, piétons et police v2
 
@@ -2861,3 +2861,44 @@ Les cinq plus faibles (presse, beauté, carrosserie, café, restaurant) sont ref
 - Lot 4 : les clients restent sur place (pas de déambulation ni de file au comptoir). Le cinéma n'a toujours pas de porte sur les cartes. Coiffure, opticien, commerce et les autres métiers gardent des clients debout et immobiles.
 - Lot 5 : bancs et bacs n'ont pas de collision (comme le reste du décor) : piétons et voitures passent au travers. Un bac peut tomber sur un endroit de la place qu'OSM ne dit pas (fontaine, marché, terrasse). Les feux n'ont qu'un phasage à deux groupes : pas de flèche de tourne-à-gauche ni de feu vélo.
 - Le texte officiel de l'IISR n'a pas pu être ouvert (site du Cerema bloqué par le réseau de la session) : les cotes viennent d'extraits de recherche et de fiches fabricant.
+
+## P85 — Arbres et mobilier urbain (24/12/2026)
+
+Branche `p85-arbres-mobilier`. Deuxième lot de la refonte graphique (`docs/PROMPTS.md`). Une partie était déjà faite hors plan : platanes à feuillage et enseignes fines en Cinéma (23/12), feux à la française, mobilier dense dès Haute, jardins et places garnis, terrasses de café (24/12, voir « Hors plan — trafic mieux réparti… »).
+
+### Fait
+- **Arbres à vrai feuillage dès Haute** (`map/clutter.rs`, `Trees`) : les platanes à cartes de feuilles n'existaient qu'en Cinéma. En Haute et Ultra, une version allégée : 44 cartes au lieu de 72 (plus grandes, même houppier), pas de rameaux, moins de facettes au tronc, aux branches et à la grille. Elle remplace les arbres en losange du décor de base. Le Cinéma garde la version complète.
+- **Lampadaires** (`map/props.rs`) : socle, fût annelé, crosse avec sa console, lanterne à chapeau pointu ; la vitre, plus large en haut, est la partie qui s'allume la nuit. La lumière de nuit est descendue au centre de la vitre.
+- **Bancs à lattes** : trois lattes d'assise, deux de dossier incliné, flasques de fonte (pied, montant, accoudoir), au lieu de deux planches sur deux pieds.
+- **Kiosques à journaux** (`map/squares.rs`, `add_kiosk`) : un par place minérale d'au moins 2 500 m², à la place du premier bac, comptoir vers le centre. Parois peintes, affiches sous verre sur les flancs, mur de magazines au fond, pile de quotidiens, auvent, bandeau crème, toit en gradins et épi. 11 sur Paris.
+- **Peinture du mobilier** (`street_paint` du profil) : bancs, lampadaires et kiosques prennent la couleur de la ville (vert sombre à Paris) ; sans elle, gris anthracite (Libourne).
+- **Colonne commémorative** (`MonumentStyle::Column`, `map/monuments.rs`, `column`) : trois marches de pierre, socle de bronze à bas-reliefs (cadres et trophées) et aigles aux angles, fût à bande en spirale de 22 tours avec des figures entre deux tours, chapiteau à tailloir et garde-corps, lanterne à dôme, statue. 44,3 m, 6 060 triangles. Collisions sur les marches et le socle. La colonne Vendôme passe de la pile de cylindres au style `column` (bronze assombri).
+- **Enseignes fines dès Haute** : l'atlas des enseignes 4 fois plus net, avec les capitales à empattements, n'était qu'en Cinéma. Il ne coûte qu'une texture plus grande.
+- Les terrasses de café (tables, chaises, parasol) et les feux étaient déjà faits ; pas retouchés.
+
+### Réglages
+`LIGHT_LEAF_CARDS` 44, `LIGHT_LEAF_CARD` 2,9 m (`clutter.rs`) ; `LAMP_REACH` 1,35 m, vitre de 5,05 à 5,55 m (`props.rs`) ; `KIOSK_MIN_AREA` 2 500 m² (`squares.rs`) ; profil Paris : `street_paint` [0,14 ; 0,24 ; 0,19], style `column` de la colonne Vendôme.
+
+### Mesures
+Rendu logiciel (lavapipe, 1280×720, Haute) : les fps (4,5) ne disent rien de l'Iris Xe. Ce qui se compte :
+
+| | Avant (Haute) | Après (Haute) |
+|---|---|---|
+| Décor de base (arbres simples, lampadaires, bancs, feux…) | 745 955 triangles | 492 288 (les arbres simples partent) |
+| Rue dense, solide (mobilier, troncs, grilles) | 900 520 | 1 567 442 |
+| Feuillage des platanes | 0 | 667 392 |
+| Total sur la carte | 1,65 million | 2,73 millions (+65 %) |
+
+Chaque chunk n'est affiché qu'à la distance de détail. Banc (4 vues, `--bench-fast`) : place Vendôme 1 497 meshes visibles et 80 draw calls ; vitrines rue Saint-Honoré 1 077 et 82 ; Arc de Triomphe depuis les Champs-Élysées 554 et 55 ; Concorde 641 et 42. Pas de mesure « avant » de ces vues dans le même environnement.
+
+### Contrôles
+- `cargo test --workspace` : 625 tests du jeu (1 ignoré) et 63 de mapgen. Nouveaux : platane allégé (moins de 70 % des triangles, même houppier), kiosque (dans son emprise, comptoir devant), kiosque dans la place de test, colonne (hauteur, saillie de la spirale, collisions). Le profil de Paris passe la validation avec le style `column` et `street_paint`.
+- `clippy -D warnings`, `fmt`, grep des noms de ville : propres.
+- Captures relues de loin (banc : Vendôme, Saint-Honoré, Arc, Concorde) et de près (`plaza:2` : kiosque, bancs, lanterne à l'Étoile ; `fronts:1` : terrasse du café et enseigne à empattements).
+- Carte non régénérée : aucun arbre OSM à moins de 144 m de la colonne, le nouveau rayon dégagé (7,2 m) ne change rien.
+
+### Limites
+- Coût en images par seconde inconnu : rendu logiciel seulement. Les triangles du décor augmentent de 65 % en Haute (arbres à feuillage, mobilier détaillé). Si l'Iris Xe passe sous 45 fps, les premiers leviers sont `LIGHT_LEAF_CARDS` et la distance de détail des chunks.
+- Les feuilles sont des cartes à transparence : de très près, on voit leur bord.
+- Kiosques seulement dans les places, pas sur les trottoirs larges ; pas d'Opéra ni de Madeleine détaillés ; la statue de la colonne est une silhouette.
+- La caméra du banc « Place Vendôme » est posée sur la tête du joueur (déjà le cas avant).

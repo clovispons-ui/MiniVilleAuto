@@ -162,9 +162,9 @@ pub fn cinema_on(q: Quality) -> bool {
     q == Quality::Cinema
 }
 
-/// Mobilier de rue dense (potelets, corbeilles, horodateurs, deux-roues, panneaux, colonnes) :
-/// Haute, Ultra et Cinéma (24/12/2026 : les rues paraissaient vides en Haute). Les platanes à vrai
-/// feuillage restent réservés au Cinéma.
+/// Mobilier de rue dense (potelets, corbeilles, horodateurs, deux-roues, panneaux, colonnes),
+/// platanes à vrai feuillage et enseignes fines : Haute, Ultra et Cinéma (24/12/2026 : les rues
+/// paraissaient vides en Haute ; P85). Les platanes sont allégés hors Cinéma.
 pub fn street_clutter_on(q: Quality) -> bool {
     matches!(q, Quality::High | Quality::Ultra | Quality::Cinema)
 }

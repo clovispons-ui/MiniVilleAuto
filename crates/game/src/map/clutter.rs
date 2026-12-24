@@ -51,6 +51,9 @@ const TREE_H_SPREAD: f32 = 3.5;
 /// Cartes de feuilles par arbre et leur taille (m).
 const LEAF_CARDS: usize = 72;
 const LEAF_CARD: f32 = 2.3;
+/// Platane allégé (qualités Haute et Ultra) : moins de cartes, plus grandes, et pas de rameaux.
+const LIGHT_LEAF_CARDS: usize = 44;
+const LIGHT_LEAF_CARD: f32 = 2.9;
 /// Grille d'arbre en fonte au pied (rayon, m).
 const GRATE_R: f32 = 0.75;
 /// Potelets : rangée de `BOLLARD_ROW` à chaque bras de carrefour, tous les `BOLLARD_STEP` m.
@@ -219,14 +222,28 @@ fn rnd(h: u64, salt: u64) -> f32 {
 
 // --- Les objets -----------------------------------------------------------------------------------
 
+/// Détail des platanes de la rue dense.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trees {
+    /// Pas de platanes : `props.rs` garde ses arbres simples.
+    Off,
+    /// Haute et Ultra : 44 cartes de feuilles, sans rameaux (environ 40 % de triangles en moins).
+    Light,
+    /// Cinéma : 72 cartes et deux rameaux par charpentière.
+    Full,
+}
+
 /// Platane : tronc, charpentières et rameaux, puis le houppier en cartes de feuilles. Les normales
 /// des feuilles partent du centre du houppier : il s'éclaire comme un volume, pas carte par carte.
-fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u64) {
+/// `full` : rameaux et 72 cartes ; sinon la version allégée.
+fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u64, full: bool) {
     let height = TREE_H + TREE_H_SPREAD * rnd(h, 1);
     let base = [p[0], 0.0, p[1]];
     let lean = [(rnd(h, 2) - 0.5) * 0.5, 0.0, (rnd(h, 3) - 0.5) * 0.5];
     let fork = add3(add3(base, [0.0, 0.38 * height, 0.0]), lean);
-    add_tube(wood, base, fork, (0.24, 0.17), 9, true, BARK);
+    // Version allégée : moins de facettes sur le tronc, les branches et la grille.
+    let (trunk_sides, branch_sides, grate_sides) = if full { (9, 6, 14) } else { (7, 4, 8) };
+    add_tube(wood, base, fork, (0.24, 0.17), trunk_sides, true, BARK);
     // Charpentières : 4 ou 5 grosses branches qui montent en biais, deux rameaux chacune.
     let main = 4 + (h % 2) as usize;
     for i in 0..main {
@@ -235,7 +252,18 @@ fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u6
         let dir = [az.cos() * el.cos(), el.sin(), az.sin() * el.cos()];
         let len = 0.30 * height * (0.85 + 0.3 * rnd(h, 30 + i as u64));
         let end = add3(fork, mul(dir, len));
-        add_tube(wood, fork, end, (0.12, 0.06), 6, false, BARK_LIGHT);
+        add_tube(
+            wood,
+            fork,
+            end,
+            (0.12, 0.06),
+            branch_sides,
+            false,
+            BARK_LIGHT,
+        );
+        if !full {
+            continue;
+        }
         let mid = add3(fork, mul(dir, len * 0.6));
         for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let a2 = az + side * 0.45;
@@ -261,7 +289,12 @@ fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u6
         0.31 * height * (0.9 + 0.2 * rnd(h, 5)),
     ];
     let green = LEAF_GREENS[(h >> 7) as usize % LEAF_GREENS.len()];
-    for k in 0..LEAF_CARDS as u64 {
+    let (cards, card) = if full {
+        (LEAF_CARDS, LEAF_CARD)
+    } else {
+        (LIGHT_LEAF_CARDS, LIGHT_LEAF_CARD)
+    };
+    for k in 0..cards as u64 {
         let (r1, r2, r3) = (
             rnd(h, 100 + 5 * k),
             rnd(h, 101 + 5 * k),
@@ -286,7 +319,7 @@ fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u6
             [rnd(h, 103 + 5 * k) - 0.5, 0.3, rnd(h, 104 + 5 * k) - 0.5],
         ));
         let (u, v) = basis(facing);
-        let size = LEAF_CARD * (0.75 + 0.5 * rnd(h, 105 + 5 * k));
+        let size = card * (0.75 + 0.5 * rnd(h, 105 + 5 * k));
         let (u, v) = (mul(u, size / 2.0), mul(v, size / 2.0));
         let corners = [
             sub(sub(at, u), v),
@@ -322,7 +355,14 @@ fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u6
         leaves.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
     }
     // Grille d'arbre au ras du trottoir.
-    add_frustum(wood, p, CURB_H, (GRATE_R, GRATE_R, 0.012), 14, IRON);
+    add_frustum(
+        wood,
+        p,
+        CURB_H,
+        (GRATE_R, GRATE_R, 0.012),
+        grate_sides,
+        IRON,
+    );
 }
 
 /// Potelet : fût, bague et tête arrondie.
@@ -662,8 +702,8 @@ fn length(points: &[[f32; 2]]) -> f32 {
     points.windows(2).map(|w| dist(w[0], w[1])).sum()
 }
 
-/// Toute la rue dense de la map. `trees` : poser les platanes (sinon `props.rs` garde ses arbres).
-pub fn build(map: &MapFile, trees: bool) -> Clutter {
+/// Toute la rue dense de la map. `trees` : détail des platanes (`Off` : `props.rs` garde ses arbres).
+pub fn build(map: &MapFile, trees: Trees) -> Clutter {
     let blocked = Blocked::new(map);
     let junctions = junctions(&map.graph);
     let mut out = Clutter::default();
@@ -688,14 +728,18 @@ pub fn build(map: &MapFile, trees: bool) -> Clutter {
     {
         taken.add(*p, 1.5);
     }
+    for k in &extra.kiosks {
+        taken.add(k.origin, 2.5);
+    }
     for &p in &tree_list {
         taken.add(p, GRATE_R);
     }
-    if trees {
+    if trees != Trees::Off {
         for &p in &tree_list {
             let c = road_chunk_of(p);
             let mut wood = std::mem::take(out.solid.entry(c).or_default());
-            add_plane_tree(&mut wood, out.leaves.entry(c).or_default(), p, spot_hash(p));
+            let leaves = out.leaves.entry(c).or_default();
+            add_plane_tree(&mut wood, leaves, p, spot_hash(p), trees == Trees::Full);
             out.solid.insert(c, wood);
             out.counts.trees += 1;
         }
@@ -1054,8 +1098,28 @@ mod tests {
     #[test]
     fn plane_tree_has_a_trunk_a_crown_and_a_grate() {
         let (mut wood, mut leaves) = (MeshData::default(), MeshData::default());
-        add_plane_tree(&mut wood, &mut leaves, [10.0, 20.0], 12345);
+        add_plane_tree(&mut wood, &mut leaves, [10.0, 20.0], 12345, true);
         assert_eq!(leaves.positions.len(), 4 * LEAF_CARDS);
+        // La version allégée garde le même houppier avec moins de triangles.
+        let (mut wood_l, mut leaves_l) = (MeshData::default(), MeshData::default());
+        add_plane_tree(&mut wood_l, &mut leaves_l, [10.0, 20.0], 12345, false);
+        assert_eq!(leaves_l.positions.len(), 4 * LIGHT_LEAF_CARDS);
+        let tris = |w: &MeshData, l: &MeshData| (w.indices.len() + l.indices.len()) / 3;
+        let (full, light) = (tris(&wood, &leaves), tris(&wood_l, &leaves_l));
+        assert!(
+            light * 10 < full * 7,
+            "allégé : {light} triangles, complet : {full}"
+        );
+        let reach = |l: &MeshData| {
+            l.positions
+                .iter()
+                .map(|p| dist([p[0], p[2]], [10.0, 20.0]))
+                .fold(0.0f32, f32::max)
+        };
+        assert!(
+            reach(&leaves_l) > reach(&leaves) * 0.9,
+            "même largeur de houppier"
+        );
         assert_eq!(leaves.uvs.len(), leaves.positions.len());
         assert_eq!(leaves.colors.len(), leaves.positions.len());
         let top = leaves.positions.iter().map(|p| p[1]).fold(0.0f32, f32::max);
@@ -1112,7 +1176,7 @@ mod tests {
     fn real_map_gets_a_dense_street() {
         let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
-        let c = build(&map, true);
+        let c = build(&map, Trees::Full);
         let n = c.counts;
         assert!(n.trees > 50 && n.bollards > 100 && n.bins > 50, "{n:?}");
         assert!(
@@ -1128,7 +1192,7 @@ mod tests {
             "{solid} pleins, {leaves} feuilles"
         );
         // Sans platanes, aucune feuille.
-        let bare = build(&map, false);
+        let bare = build(&map, Trees::Off);
         assert!(bare.leaves.values().all(MeshData::is_empty));
         println!(
             "rue dense : {solid} pleins, {leaves} feuilles ; sans platanes {} pleins, {:?}",

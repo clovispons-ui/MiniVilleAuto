@@ -379,6 +379,30 @@ pub enum MonumentStyle {
     Arch(ArchSpec),
     /// Fontaine à vasques dans un bassin rond.
     Fountain(FountainSpec),
+    /// Colonne commémorative : socle à bas-reliefs, fût à bande en spirale, chapiteau, lanterne
+    /// et statue.
+    Column(ColumnSpec),
+}
+
+/// Colonne commémorative (m). La couleur du monument est celle du bronze ; `stone` celle des
+/// marches.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct ColumnSpec {
+    /// Marches : demi-côté et hauteur totale.
+    pub steps: [f32; 2],
+    /// Socle carré : demi-côté et hauteur au-dessus des marches.
+    pub pedestal: [f32; 2],
+    /// Fût : rayon en bas, rayon en haut, hauteur de son sommet (depuis le sol).
+    pub shaft: [f32; 3],
+    /// Tours de la bande sculptée en spirale.
+    pub turns: f32,
+    /// Chapiteau : demi-côté du tailloir et hauteur.
+    pub capital: [f32; 2],
+    /// Lanterne au-dessus du chapiteau : rayon et hauteur (dôme compris).
+    pub lantern: [f32; 2],
+    /// Hauteur de la statue au sommet.
+    pub statue: f32,
+    pub stone: [f32; 3],
 }
 
 /// Tour en treillis. Les profils sont des points `[hauteur, valeur]` (m), interpolés.
@@ -446,6 +470,7 @@ impl Monument {
             Some(MonumentStyle::Lattice(l)) => l.outline.first().map_or(base, |p| p[1] * 1.45),
             Some(MonumentStyle::Arch(a)) => a.width.hypot(a.depth) / 2.0 + 3.0,
             Some(MonumentStyle::Fountain(f)) => f.basin + 2.0,
+            Some(MonumentStyle::Column(c)) => c.steps[0] * std::f32::consts::SQRT_2 + 1.0,
             None => base + 1.0,
         }
     }
@@ -508,6 +533,27 @@ impl Monument {
             {
                 return fail("fontaine : bassin, margelle, colonne et vasques > 0");
             }
+            Some(MonumentStyle::Column(c)) => {
+                let base = c.steps[1] + c.pedestal[1];
+                let fits = c.steps.iter().chain(&c.pedestal).all(|v| *v > 0.0)
+                    && c.pedestal[0] < c.steps[0]
+                    && c.shaft[0] < c.pedestal[0]
+                    && c.shaft[1] > 0.0
+                    && c.shaft[1] <= c.shaft[0]
+                    && c.shaft[2] > base
+                    && c.turns > 0.0
+                    && c.capital[0] > c.shaft[1]
+                    && c.capital[1] > 0.0
+                    && c.lantern.iter().all(|v| *v > 0.0)
+                    && c.lantern[0] < c.capital[0]
+                    && c.statue > 0.0
+                    && unit(&c.stone);
+                if !fits {
+                    return fail(
+                        "colonne : marches > socle > fût, chapiteau plus large que le fût, tailles > 0",
+                    );
+                }
+            }
             Some(MonumentStyle::Fountain(_)) | None => {}
         }
         Ok(())
@@ -537,6 +583,10 @@ pub struct CityProfile {
     /// Arbres à couronne ronde (platanes) au lieu de conifères.
     #[serde(default)]
     pub round_trees: bool,
+    /// Peinture du mobilier en fonte (bancs, lampadaires, kiosques), sRGB de 0 à 1. Absent :
+    /// gris anthracite.
+    #[serde(default)]
+    pub street_paint: Option<[f32; 3]>,
     pub garage: LonLat,
     pub hospital: LonLat,
     /// Source des bâtiments : `bdtopo` (France). Les autres sources viendront avec la ville.
@@ -699,6 +749,12 @@ impl CityProfile {
         }
         self.facade_style.validate()?;
         self.monuments.iter().try_for_each(Monument::validate)?;
+        if self
+            .street_paint
+            .is_some_and(|c| !c.iter().all(|v| (0.0..=1.0).contains(v)))
+        {
+            return Err("street_paint : trois composantes de 0 à 1".into());
+        }
         if let Some(h) = &self.horizon {
             h.validate()?;
         }

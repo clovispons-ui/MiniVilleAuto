@@ -1,12 +1,12 @@
 //! Monuments générés par le code (hors plan), géométrie pure : tour en treillis, arc de triomphe,
-//! fontaine à vasques, pont à arches. Les dimensions viennent du profil de ville
+//! fontaine à vasques, colonne commémorative (P85), pont à arches. Les dimensions viennent du profil de ville
 //! (`MonumentStyle`, `Bridge`) ; rien ici n'est propre à une ville.
 //!
 //! Repère local du monument : pied à l'origine, Y vers le haut ; le jeu tourne l'entité de
 //! `yaw_deg`. Les couleurs sont peintes par sommet (sRGB du profil converti en linéaire).
 
 use bevy::math::{Vec2, Vec3};
-use mapgen::city::{ArchSpec, FountainSpec, LatticeSpec};
+use mapgen::city::{ArchSpec, ColumnSpec, FountainSpec, LatticeSpec};
 use mapgen::district::{Bridge, inside};
 use mapgen::types::Area;
 
@@ -815,6 +815,149 @@ pub fn fountain(f: &FountainSpec, stone: [f32; 3]) -> MeshData {
     d
 }
 
+/// Colonne commémorative : trois marches de pierre, socle de bronze à bas-reliefs et aigles aux
+/// angles, fût à bande sculptée en spirale (une saillie et des figures entre deux tours),
+/// chapiteau à tailloir et garde-corps, lanterne à dôme, statue au sommet.
+pub fn column(c: &ColumnSpec, bronze: [f32; 3]) -> MeshData {
+    let mut d = MeshData::default();
+    let o = Vec3::ZERO;
+    let [sw, sh] = c.steps;
+    let [pw, ph] = c.pedestal;
+    let (r0, r1, top) = (c.shaft[0], c.shaft[1], c.shaft[2]);
+    let box_at = |d: &mut MeshData, half: f32, y0: f32, y1: f32| {
+        cuboid(d, Vec3::new(-half, y0, -half), Vec3::new(half, y1, half));
+    };
+    paint(&mut d, c.stone, |d| {
+        for k in 0..3 {
+            let half = sw - (sw - pw - 0.2) * k as f32 / 3.0;
+            box_at(d, half, sh * k as f32 / 3.0, sh * (k + 1) as f32 / 3.0);
+        }
+    });
+    let base = sh + ph;
+    paint(&mut d, bronze, |d| {
+        // Socle : plinthe, dé, corniche.
+        box_at(d, pw + 0.2, sh, sh + 0.5);
+        box_at(d, pw, sh + 0.5, base - 0.45);
+        box_at(d, pw + 0.25, base - 0.45, base);
+        // Bas-reliefs : sur chaque face, un cadre et des trophées en saillie.
+        for face in 0..4 {
+            let a = std::f32::consts::FRAC_PI_2 * face as f32;
+            let (n, t) = (
+                Vec3::new(a.cos(), 0.0, a.sin()),
+                Vec3::new(-a.sin(), 0.0, a.cos()),
+            );
+            let at = |u: f32, y: f32, out: f32| n * (pw + out) + t * u + Vec3::Y * y;
+            let (y0, y1) = (sh + 0.8, base - 0.8);
+            for (u, y) in [(-pw + 0.35, y0), (pw - 0.35, y0)] {
+                beam(d, at(u, y, 0.04), at(u, y1, 0.04), 0.14);
+            }
+            beam(d, at(-pw + 0.3, y1, 0.04), at(pw - 0.3, y1, 0.04), 0.14);
+            beam(d, at(-pw + 0.3, y0, 0.04), at(pw - 0.3, y0, 0.04), 0.14);
+            for row in 0..3 {
+                for k in 0..5 {
+                    let u = -pw + 0.8 + (2.0 * pw - 1.6) * k as f32 / 4.0;
+                    let y = y0 + 0.6 + (y1 - y0 - 1.2) * row as f32 / 2.0;
+                    let s = 0.18 + 0.08 * ((face + row + k) % 3) as f32;
+                    beam(d, at(u, y - s, 0.08), at(u, y + s, 0.08), 0.2 + 0.1 * s);
+                }
+            }
+        }
+        // Aigles aux quatre angles de la corniche.
+        for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let at = Vec3::new(x * (pw - 0.1), base, z * (pw - 0.1));
+            cuboid(
+                d,
+                at - Vec3::new(0.3, 0.0, 0.3),
+                at + Vec3::new(0.3, 0.35, 0.3),
+            );
+            beam(d, at + Vec3::Y * 0.35, at + Vec3::Y * 0.95, 0.32);
+        }
+        // Base du fût (tore), fût et bande en spirale.
+        cylinder(d, o, r0 + 0.3, r0 + 0.2, base, base + 0.35, true);
+        annulus(d, o + Vec3::Y * (base + 0.35), r0, r0 + 0.2, true);
+        cylinder(d, o, r0, r1, base + 0.35, top, true);
+        let radius = |y: f32| r0 + (r1 - r0) * (y - base) / (top - base);
+        let rise = (top - base - 0.6) / c.turns;
+        let steps = (c.turns * 18.0).ceil() as usize;
+        let helix = |i: f32| {
+            let a = std::f32::consts::TAU * c.turns * i / steps as f32;
+            let y = base + 0.5 + (top - base - 0.6) * i / steps as f32;
+            Vec3::new(a.cos(), 0.0, a.sin()) * (radius(y) + 0.04) + Vec3::Y * y
+        };
+        for i in 0..steps {
+            beam(d, helix(i as f32), helix(i as f32 + 1.0), 0.13);
+            // Figures (soldats en marche) dans la bande, entre ce tour et le suivant.
+            if i % 2 == 0 {
+                let p = helix(i as f32 + 0.5);
+                let out = Vec3::new(p.x, 0.0, p.z).normalize_or_zero() * 0.03;
+                beam(
+                    d,
+                    p + out + Vec3::Y * 0.12,
+                    p + out + Vec3::Y * (rise * 0.75),
+                    0.16,
+                );
+            }
+        }
+        // Chapiteau : échine, tailloir, garde-corps.
+        let [cw, chh] = c.capital;
+        cylinder(d, o, r1, r1 + 0.35, top, top + chh * 0.4, true);
+        box_at(d, cw, top + chh * 0.4, top + chh);
+        let deck = top + chh;
+        for (a, b) in [
+            (Vec3::new(-cw, 0.0, -cw), Vec3::new(cw, 0.0, -cw)),
+            (Vec3::new(cw, 0.0, -cw), Vec3::new(cw, 0.0, cw)),
+            (Vec3::new(cw, 0.0, cw), Vec3::new(-cw, 0.0, cw)),
+            (Vec3::new(-cw, 0.0, cw), Vec3::new(-cw, 0.0, -cw)),
+        ] {
+            let y = Vec3::Y * (deck + 0.9);
+            beam(d, a * 0.95 + y, b * 0.95 + y, 0.06);
+            beam(d, a * 0.95 + Vec3::Y * deck, a * 0.95 + y, 0.08);
+        }
+        // Lanterne à dôme, puis la statue sur son petit socle.
+        let [lr, lh] = c.lantern;
+        cylinder(d, o, lr, lr, deck, deck + lh * 0.7, true);
+        cylinder(d, o, lr + 0.1, lr * 0.35, deck + lh * 0.7, deck + lh, true);
+        let foot = deck + lh;
+        let s = c.statue;
+        cylinder(d, o, 0.45, 0.4, foot, foot + 0.12 * s, true);
+        let hip = foot + 0.12 * s;
+        // Manteau en cloche, buste, tête, bras tendu.
+        cylinder(d, o, 0.42, 0.26, hip, hip + 0.55 * s, true);
+        beam(
+            d,
+            Vec3::Y * (hip + 0.5 * s),
+            Vec3::Y * (hip + 0.75 * s),
+            0.42,
+        );
+        beam(
+            d,
+            Vec3::Y * (hip + 0.75 * s),
+            Vec3::Y * (hip + 0.88 * s),
+            0.24,
+        );
+        beam(
+            d,
+            Vec3::new(0.2, hip + 0.68 * s, 0.0),
+            Vec3::new(0.55, hip + 0.6 * s, 0.25),
+            0.12,
+        );
+    });
+    d
+}
+
+/// Collisions de la colonne : marches et socle, `(centre, demi-taille)`.
+pub fn column_base(c: &ColumnSpec) -> Vec<(Vec3, Vec3)> {
+    let [sw, sh] = c.steps;
+    let [pw, ph] = c.pedestal;
+    vec![
+        (Vec3::Y * (sh / 2.0), Vec3::new(sw, sh / 2.0, sw)),
+        (
+            Vec3::Y * (sh + ph / 2.0),
+            Vec3::new(pw + 0.25, ph / 2.0, pw + 0.25),
+        ),
+    ]
+}
+
 /// Plan d'eau du bassin.
 pub fn fountain_water(f: &FountainSpec) -> MeshData {
     let mut d = MeshData::default();
@@ -1174,6 +1317,49 @@ mod tests {
             small: [8.4, 18.7],
             cornice: [37.0, 39.0],
         }
+    }
+
+    fn column_spec() -> ColumnSpec {
+        ColumnSpec {
+            steps: [4.4, 0.9],
+            pedestal: [3.1, 5.6],
+            shaft: [1.83, 1.62, 37.6],
+            turns: 22.0,
+            capital: [2.3, 1.4],
+            lantern: [1.0, 2.6],
+            statue: 2.7,
+            stone: [0.6, 0.58, 0.55],
+        }
+    }
+
+    #[test]
+    fn column_rises_to_its_statue_and_spirals() {
+        let c = column_spec();
+        let d = column(&c, [0.3, 0.38, 0.33]);
+        let (lo, hi) = bounds(&d);
+        let tip = c.shaft[2] + c.capital[1] + c.lantern[1] + c.statue;
+        assert!(lo.y >= -1e-4 && (hi.y - tip).abs() < 0.05, "{lo} {hi}");
+        assert!(hi.x <= c.steps[0] + 1e-3 && lo.z >= -c.steps[0] - 1e-3);
+        // La spirale fait saillie sur le fût sur toute sa hauteur.
+        let mid = (c.steps[1] + c.pedestal[1] + c.shaft[2]) / 2.0;
+        let bulge = d
+            .positions
+            .iter()
+            .filter(|p| (p[1] - mid).abs() < 2.0)
+            .map(|p| p[0].hypot(p[2]))
+            .fold(0.0f32, f32::max);
+        let radius = (c.shaft[0] + c.shaft[1]) / 2.0;
+        assert!(bulge > radius + 0.05 && bulge < radius + 0.35, "{bulge}");
+        println!("colonne : {} triangles", d.indices.len() / 3);
+        assert!(
+            d.indices.len() / 3 < 20_000,
+            "{} triangles",
+            d.indices.len() / 3
+        );
+        // Les collisions couvrent marches et socle, sans dépasser les marches.
+        let solid = column_base(&c);
+        assert_eq!(solid.len(), 2);
+        assert!(solid.iter().all(|(_, h)| h.x <= c.steps[0] + 1e-3));
     }
 
     fn bounds(d: &MeshData) -> (Vec3, Vec3) {

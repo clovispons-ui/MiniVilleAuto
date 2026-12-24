@@ -477,32 +477,71 @@ fn lamp_frame(p: [f32; 2], toward: [f32; 2]) -> Frame {
     }
 }
 
-/// Lampadaire : mât et bras vers la rue.
-fn add_lamp_pole(d: &mut MeshData, p: [f32; 2], toward: [f32; 2]) {
-    add_frustum(d, p, 0.0, (0.08, 0.05, LAMP_H), 6, METAL);
-    let f = lamp_frame(p, toward);
-    add_box(d, f, (0.0, 0.7), LAMP_H - 0.1, (0.08, 0.08, 1.5), METAL);
+/// Lanterne : à `LAMP_REACH` m du mât, côté rue ; vitre de `LAMP_GLASS_LOW` à `LAMP_GLASS_TOP` m.
+const LAMP_REACH: f32 = 1.35;
+const LAMP_GLASS_LOW: f32 = LAMP_H - 0.95;
+const LAMP_GLASS_TOP: f32 = LAMP_H - 0.45;
+
+/// Peinture du mobilier en fonte : celle du profil de ville, sinon gris anthracite.
+fn iron() -> [f32; 4] {
+    crate::city::profile()
+        .street_paint
+        .map_or(METAL, super::monuments::linear)
 }
 
-/// Tête du lampadaire (la partie qui brille la nuit).
-fn add_lamp_head(d: &mut MeshData, p: [f32; 2], toward: [f32; 2]) {
+/// Lampadaire à lanterne (P85) : socle, fût annelé, crosse vers la rue avec sa console, chapeau et
+/// fond de la lanterne. La vitre, qui brille la nuit, est dans `add_lamp_head`.
+fn add_lamp_pole(d: &mut MeshData, p: [f32; 2], toward: [f32; 2], iron: [f32; 4]) {
+    add_frustum(d, p, 0.0, (0.17, 0.12, 0.9), 6, iron);
+    add_frustum(d, p, 0.9, (0.14, 0.13, 0.08), 6, iron);
+    add_frustum(d, p, 0.98, (0.075, 0.055, LAMP_H - 1.2), 6, iron);
+    add_frustum(d, p, LAMP_H - 0.22, (0.07, 0.0, 0.4), 6, iron);
     let f = lamp_frame(p, toward);
+    // Crosse : bras horizontal et console en biais (trois tronçons) qui le soutient.
     add_box(
         d,
         f,
-        (0.0, 1.35),
-        LAMP_H - 0.15,
-        (0.3, 0.12, 0.6),
+        (0.0, LAMP_REACH / 2.0),
+        LAMP_H - 0.2,
+        (0.05, 0.05, LAMP_REACH + 0.05),
+        iron,
+    );
+    for (z, y) in [(0.15, LAMP_H - 0.66), (0.45, LAMP_H - 0.4)] {
+        add_box(d, f, (0.0, z), y, (0.035, 0.26, 0.3), iron);
+    }
+    // Lanterne : chapeau en pointe (jusqu'au bras) et fond.
+    let l = f.at(0.0, LAMP_REACH);
+    add_frustum(d, l, LAMP_GLASS_TOP, (0.27, 0.03, 0.26), 6, iron);
+    add_frustum(d, l, LAMP_GLASS_LOW - 0.08, (0.05, 0.12, 0.08), 6, iron);
+}
+
+/// Vitre de la lanterne (la partie qui brille la nuit), plus large en haut.
+fn add_lamp_head(d: &mut MeshData, p: [f32; 2], toward: [f32; 2]) {
+    let l = lamp_frame(p, toward).at(0.0, LAMP_REACH);
+    add_frustum(
+        d,
+        l,
+        LAMP_GLASS_LOW,
+        (0.12, 0.22, LAMP_GLASS_TOP - LAMP_GLASS_LOW),
+        6,
         LAMP_HEAD,
     );
 }
 
-/// Banc : assise, dossier et deux pieds. Le dossier est du côté opposé à la rue.
-fn add_bench(d: &mut MeshData, f: Frame) {
-    add_box(d, f, (0.0, 0.0), 0.42, (1.6, 0.06, 0.45), WOOD);
-    add_box(d, f, (0.0, -0.2), 0.48, (1.6, 0.4, 0.05), WOOD);
-    for sx in [-0.7, 0.7] {
-        add_box(d, f, (sx, 0.0), 0.0, (0.06, 0.42, 0.4), METAL);
+/// Banc à lattes (P85) : trois lattes d'assise, deux de dossier incliné, et deux flasques de
+/// fonte (pied avant, montant arrière, accoudoir). Le dossier est du côté opposé à la rue (`-z`).
+fn add_bench(d: &mut MeshData, f: Frame, iron: [f32; 4]) {
+    for k in 0..3 {
+        let z = -0.14 + 0.14 * k as f32;
+        add_box(d, f, (0.0, z), 0.42, (1.7, 0.035, 0.11), WOOD);
+    }
+    for (z, y) in [(-0.225, 0.54), (-0.26, 0.7)] {
+        add_box(d, f, (0.0, z), y, (1.7, 0.11, 0.03), WOOD);
+    }
+    for sx in [-0.78, 0.78] {
+        add_box(d, f, (sx, 0.15), 0.0, (0.055, 0.62, 0.06), iron);
+        add_box(d, f, (sx, -0.25), 0.0, (0.055, 0.84, 0.06), iron);
+        add_box(d, f, (sx, -0.04), 0.62, (0.06, 0.04, 0.44), iron);
     }
 }
 
@@ -802,24 +841,30 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
             put(p, &|d| add_tree(d, p, spot_hash(p), round));
         }
     }
+    let iron = iron();
     for &f in &extra.benches {
-        put(f.origin, &|d| add_bench(d, f));
+        put(f.origin, &|d| add_bench(d, f, iron));
+    }
+    for &f in &extra.kiosks {
+        put(f.origin, &|d| super::squares::add_kiosk(d, f, iron));
     }
     for &p in &extra.planters {
         put(p, &|d| super::squares::add_planter(d, p));
     }
     for (p, toward) in lamp_spots(&map.roads, &junctions(&map.graph)) {
         if !blocked.in_building(p) {
-            put(p, &|d| add_lamp_pole(d, p, toward));
+            put(p, &|d| add_lamp_pole(d, p, toward, iron));
             add_lamp_head(props.heads.entry(road_chunk_of(p)).or_default(), p, toward);
-            let at = lamp_frame(p, toward).at(0.0, 1.35);
-            props.lamps.push([at[0], LAMP_H - 0.05, at[1]]);
+            let at = lamp_frame(p, toward).at(0.0, LAMP_REACH);
+            props
+                .lamps
+                .push([at[0], (LAMP_GLASS_LOW + LAMP_GLASS_TOP) / 2.0, at[1]]);
         }
     }
     for &p in &map.benches {
         if !blocked.in_building(p) {
             let f = frame_facing_road(&map.roads, p);
-            put(p, &|d| add_bench(d, f));
+            put(p, &|d| add_bench(d, f, iron));
         }
     }
     for &p in &map.bus_stops {
@@ -1147,8 +1192,10 @@ mod tests {
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
         let p = build(&map, true);
         let tris: usize = p.chunks.values().map(|d| d.indices.len() / 3).sum();
-        // Avec les avenues ajoutées (Champs-Élysées, Kléber…) : environ 540 000.
-        assert!(tris > 20_000 && tris < 800_000, "{tris} triangles");
+        // Avec les avenues ajoutées et le mobilier de P85 (lanternes, bancs à lattes, kiosques) :
+        // environ 960 000 avec les arbres simples (qui disparaissent en Haute, Ultra et Cinéma).
+        println!("décor : {tris} triangles");
+        assert!(tris > 20_000 && tris < 1_100_000, "{tris} triangles");
         assert!(!p.lenses.is_empty() && !p.heads.is_empty());
         assert!(p.chunks.len() < 200, "{} chunks", p.chunks.len());
     }
