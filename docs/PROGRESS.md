@@ -3045,4 +3045,21 @@ Demande de l'humain : appliquer au mode Cinéma les 12 effets d'une vidéo (brui
 - `look.rs` : `CINEMA_CONTRAST` 1,10 ; `CINEMA_SATURATION` 1,07.
 - `fine.wesl` : `FLESH_GAIN`, `CLOTH_THROUGH`, `RIM_GAIN`. `fine.rs` : `RIVER_WAVES`, `BASIN_WAVES`, `CAUSTICS`.
 
-@@CONTROLES@@
+### Contrôles
+- `cargo test --workspace` : 658 tests du jeu (1 ignoré) et 63 de mapgen, verts. Nouveaux : choix du miroir, symétrie et plan de coupe, distance à la rivière (`mirror`), échange des matériaux (`fine`), heure dorée (`sky`), carte refusée sur Intel et teinte (`env`), lecture de `--cam` (`scenario`).
+- `cargo clippy --workspace --all-targets --features game/dev -- -D warnings` et `cargo fmt --all` propres ; `cargo check` sans la feature `dev` aussi ; grep des noms de ville propre.
+- Captures relues (rendu logiciel, 960×540, Cinéma) : Seine à 16 h et au couchant, dessous des ponts, fontaine, place Vendôme de jour, au couchant et sous la pluie de nuit, personnage face au soleil et de dos, devantures, dessous d'un store, `--aces`.
+
+### Mesures
+Rendu logiciel seulement, build dev : ces temps ne prédisent pas ceux d'une vraie carte.
+- Vue de la Seine : environ 1,3 s par image avant, 1,3 s après sans le miroir, 1,9 à 3,0 s avec le miroir. **Le reflet double à peu près le travail au bord de l'eau et dans la rue sous la pluie** (la ville et ses ombres sont dessinées deux fois).
+- Banc, place Vendôme : 163 draw calls avant, 230 après (3 162 meshes visibles dans les deux cas).
+- Le banc en `--release` n'a pas été lancé.
+
+### Limites
+- **Aucune mesure sur une vraie carte graphique**, et rien n'a été joué à la main.
+- La carte du ciel fait planter l'Iris Xe ; elle est coupée sur toute carte Intel, mais n'a pas été essayée sur NVIDIA ou AMD.
+- Un seul plan reflété à la fois : près de la Seine, les flaques n'ont pas le vrai reflet. Le miroir ne contient pas la brume volumétrique.
+- La carte du ciel ignore les immeubles : une ruelle à l'ombre reçoit un peu trop de lumière.
+- La Seine de nuit est très sombre.
+- `noised` et `caustics` sont copiés dans les deux shaders : les modifier ensemble.

@@ -50,7 +50,9 @@ fn window_size(args: &[String]) -> WindowResolution {
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits),
 /// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--dry` (temps sec),
 /// `--size=1920x1080` (fenêtre), `--city=<id>` (profil de ville),
-/// `--quality=low|medium|high|ultra` (qualité graphique), `--blur=<px>` (flou de l'écran, essais),
+/// `--quality=low|medium|high|ultra|cinema` (qualité graphique), `--blur=<px>` (flou de l'écran,
+/// essais), `--aces` (tonemapping ACES au lieu d'AgX), `--no-mirror` (sans reflet miroir),
+/// `--env` / `--no-env` (force ou coupe la carte du ciel),
 /// `--scenario=<nom>:<nombre>` (situations de mise au point, voir `hud::scenario`),
 /// `--showroom` (les voitures générées côte à côte, voir `vehicle::body::showroom`),
 /// `--characters` (les personnages générés, voir `player::rig::showroom`).
