@@ -63,7 +63,7 @@ impl Wall {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
         let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
         let len = dx.hypot(dz);
-        (len >= 1e-4).then(|| Wall {
+        (len >= 1e-4).then_some(Wall {
             a,
             dir: [dx / len, dz / len],
             n: [-dz / len, dx / len],
