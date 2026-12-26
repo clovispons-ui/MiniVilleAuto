@@ -259,6 +259,7 @@ const TELEPORT_DIST: f32 = 2.0;
 fn wet_paint(
     weather: Res<crate::world::Weather>,
     tod: Option<Res<crate::core::TimeOfDay>>,
+    quality: Option<Res<crate::map::Quality>>,
     fleet: Option<Res<fleet::Fleet>>,
     skins: Option<ResMut<Assets<skin::CarSkin>>>,
     mut last: Local<Option<[Vec4; 2]>>,
@@ -266,7 +267,8 @@ fn wet_paint(
     let (Some(fleet), Some(tod), Some(mut skins)) = (fleet, tod, skins) else {
         return;
     };
-    let s = crate::world::sky_at(tod.hours, weather.rain);
+    let cinema = quality.is_some_and(|q| crate::map::cinema_on(*q));
+    let s = crate::world::sky_for(tod.hours, weather.rain, cinema);
     let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
     let (low, high) = (linear(s.sky), linear(s.zenith));
     let now = [low.extend(weather.wet), high.extend(0.0)];

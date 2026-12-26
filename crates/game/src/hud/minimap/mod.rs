@@ -258,7 +258,7 @@ type DrivenQuery<'w, 's> =
 struct Locator<'w, 's> {
     player: PlayerQuery<'w, 's>,
     cars: DrivenQuery<'w, 's>,
-    cam: Query<'w, 's, &'static Transform, With<Camera3d>>,
+    cam: Query<'w, 's, &'static Transform, crate::core::MainCamera>,
     inside: Res<'w, Inside>,
 }
 
@@ -271,7 +271,7 @@ impl Locator<'_, '_> {
 fn locate(
     player: &PlayerQuery,
     cars: &DrivenQuery,
-    cam: &Query<&Transform, With<Camera3d>>,
+    cam: &Query<&Transform, crate::core::MainCamera>,
     inside: &Inside,
 ) -> Option<Me> {
     let (me, on_foot) = player.single().ok()?;

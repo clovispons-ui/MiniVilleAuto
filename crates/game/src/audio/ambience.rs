@@ -83,7 +83,7 @@ fn set_levels(
     weather: Res<Weather>,
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
-    cam: Query<&Transform, With<Camera3d>>,
+    cam: Query<&Transform, crate::core::MainCamera>,
     mut beds: Query<(&Bed, &mut Level, &mut AudioSink)>,
 ) {
     let playing = *state.get() == AppState::Playing;

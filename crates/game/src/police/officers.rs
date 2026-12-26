@@ -444,7 +444,7 @@ pub(super) fn officer_ai(
         (&Transform, &VehicleHealth, &mut PoliceAi),
         (Without<Officer>, Without<Player>, Without<DrivenBy>),
     >,
-    cam: Single<&Transform, (With<Camera3d>, Without<Officer>)>,
+    cam: Single<&Transform, (crate::core::MainCamera, Without<Officer>)>,
     spatial: SpatialQuery,
     mut custody: ResMut<Custody>,
     mut gun: Gunfire,

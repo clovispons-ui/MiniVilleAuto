@@ -176,6 +176,35 @@ pub fn sky_at(hours: f32, rain: f32) -> Sky {
     }
 }
 
+/// Part d'heure dorée (0 à 1) : 1 quand le soleil frôle l'horizon, 0 en plein jour et la nuit.
+pub fn golden_hour(hours: f32) -> f32 {
+    let ramp = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let y = sun_dir(hours)[1];
+    ramp(-0.10, 0.02, y) * (1.0 - ramp(0.12, 0.42, y))
+}
+
+/// Le ciel de `sky_at`, avec en Cinéma une heure dorée plus marquée : horizon orangé, zénith
+/// violet, soleil bas plus fort et plus chaud. Midi et la nuit ne changent pas.
+pub fn sky_for(hours: f32, rain: f32, cinema: bool) -> Sky {
+    let mut s = sky_at(hours, rain);
+    if !cinema {
+        return s;
+    }
+    let g = golden_hour(hours) * (1.0 - rain.clamp(0.0, 1.0));
+    s.sky = lerp3(s.sky, [1.0, 0.58, 0.36], 0.55 * g);
+    s.zenith = lerp3(s.zenith, [0.26, 0.26, 0.50], 0.55 * g);
+    // Jamais plus froid que le soleil de `sky_at`, déjà très orangé à l'horizon.
+    let warm = [1.0, s.light_color[1].min(0.56), s.light_color[2].min(0.26)];
+    s.light_color = lerp3(s.light_color, warm, 0.45 * g);
+    s.ambient_color = lerp3(s.ambient_color, [0.78, 0.68, 0.88], 0.45 * g);
+    s.lux *= 1.0 + 0.6 * g;
+    s.ambient *= 1.0 - 0.15 * g;
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +229,29 @@ mod tests {
         for h in [0.0, 3.3, 9.0, 15.5, 21.7] {
             let d = sun_dir(h);
             assert!((d.iter().map(|c| c * c).sum::<f32>() - 1.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn the_golden_hour_only_touches_sunrise_and_sunset() {
+        assert!(golden_hour(18.0) > 0.9 && golden_hour(6.0) > 0.9);
+        assert!(golden_hour(12.0) == 0.0 && golden_hour(0.0) == 0.0);
+        for h in [12.0, 0.0, 22.0] {
+            assert_eq!(sky_for(h, 0.0, true), sky_at(h, 0.0), "{h} h");
+        }
+        let (plain, gold) = (sky_for(18.0, 0.0, false), sky_for(18.0, 0.0, true));
+        assert_eq!(plain, sky_at(18.0, 0.0));
+        let warmth = |s: &Sky| s.light_color[0] / s.light_color[2];
+        assert!(gold.lux > plain.lux && warmth(&gold) >= warmth(&plain));
+        // Sous la pluie, pas de coucher de soleil.
+        assert_eq!(sky_for(18.0, 1.0, true), sky_at(18.0, 1.0));
+        // Pas de saut d'une minute à l'autre.
+        for i in 0..1440 {
+            let (a, b) = (
+                golden_hour(i as f32 / 60.0),
+                golden_hour((i + 1) as f32 / 60.0),
+            );
+            assert!((a - b).abs() < 0.05, "saut à la minute {i}");
         }
     }
 

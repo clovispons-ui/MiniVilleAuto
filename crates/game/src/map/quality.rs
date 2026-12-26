@@ -27,7 +27,8 @@ use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::view::{ColorGrading, Msaa, Tonemapping};
 
 use crate::combat::LifeCinematic;
-use crate::world::{LookSettings, vignette};
+use crate::core::{MainCamera, TimeOfDay};
+use crate::world::{LookSettings, golden_hour, tonemapper, vignette};
 
 /// Couleur du ciel et du brouillard (nuit tombante, bleu-gris).
 pub const FOG_COLOR: Color = Color::srgb(0.16, 0.18, 0.27);
@@ -48,6 +49,9 @@ const MOTION_BLUR_SAMPLES: u32 = 3;
 /// Cinéma : ombres de contact (pieds, roues, mobilier posé au sol), rayon court.
 const CONTACT_SHADOW_STEPS: u32 = 24;
 const CONTACT_SHADOW_LENGTH: f32 = 0.45;
+/// Cinéma : largeur du soleil pour les ombres (réglage de Bevy, sans unité). L'ombre est nette au
+/// contact de l'objet et s'adoucit en s'éloignant (PCSS), comme sous un vrai soleil.
+const SUN_SOFTNESS: f32 = 6.0;
 /// Haute et Ultra : le brouillard s'éclaire de la couleur du soleil quand on le regarde en face
 /// (halo chaud), concentré par l'exposant.
 /// L'alpha dose le halo : le dôme du ciel (`world/dome.rs`) applique la même formule, pour que le
@@ -205,7 +209,7 @@ impl Default for ViewReach {
 pub fn follow_height(
     quality: Res<Quality>,
     mut reach: ResMut<ViewReach>,
-    mut camera: Single<(&Transform, &mut Projection), With<Camera3d>>,
+    mut camera: Single<(&Transform, &mut Projection), MainCamera>,
 ) {
     let now = view_reach(*quality, camera.0.translation.y);
     if (now - reach.0).abs() < 0.5 {
@@ -277,6 +281,11 @@ const VOLUMETRIC_DENSITY: f32 = 0.006;
 /// Boîte de brouillard autour de la caméra : large dans le plan, haute comme les toits.
 const VOLUMETRIC_BOX: Vec3 = Vec3::new(400.0, 60.0, 400.0);
 
+/// Cinéma : densité de l'air en plein jour (part de `VOLUMETRIC_DENSITY`), et ce qui s'y ajoute au
+/// lever et au coucher du soleil, quand les rayons prennent sa couleur.
+const CINEMA_HAZE: f32 = 0.65;
+const GOLDEN_HAZE: f32 = 1.0;
+
 /// Boîte de brouillard volumétrique, recentrée sur la caméra à chaque image.
 #[derive(Component)]
 pub struct SunFogVolume;
@@ -320,8 +329,8 @@ pub fn spawn_lights(mut commands: Commands) {
 pub fn apply_quality(
     mut commands: Commands,
     quality: Res<Quality>,
-    new_cameras: Query<(), Added<Camera3d>>,
-    mut cameras: Query<(Entity, &mut Projection), With<Camera3d>>,
+    new_cameras: Query<(), (Added<Camera3d>, MainCamera)>,
+    mut cameras: Query<(Entity, &mut Projection), MainCamera>,
     mut suns: Query<(Entity, &mut DirectionalLight), With<Sun>>,
     volumes: Query<Entity, With<SunFogVolume>>,
 ) {
@@ -351,6 +360,7 @@ pub fn apply_quality(
     for (sun, mut light) in &mut suns {
         light.shadow_maps_enabled = shadows_on(q);
         light.contact_shadows_enabled = cinema_on(q);
+        light.soft_shadow_size = cinema_on(q).then_some(SUN_SOFTNESS);
         if volumetric_on(q) {
             commands.entity(sun).insert(VolumetricLight);
         } else {
@@ -391,7 +401,7 @@ pub fn apply_quality(
             // `Bloom` exige déjà `Hdr`, on l'écrit quand même pour que ce soit lisible.
             cam.insert((
                 Hdr,
-                Tonemapping::AgX,
+                tonemapper(),
                 Bloom::NATURAL,
                 vignette(),
                 LookSettings::new(),
@@ -480,10 +490,29 @@ pub fn apply_quality(
     }
 }
 
+/// Densité de l'air selon l'heure (Cinéma) : rayons marqués à l'heure dorée, discrets à midi.
+pub fn thicken_haze(
+    quality: Res<Quality>,
+    tod: Res<TimeOfDay>,
+    mut volumes: Query<&mut FogVolume, With<SunFogVolume>>,
+) {
+    let haze = if cinema_on(*quality) {
+        CINEMA_HAZE + GOLDEN_HAZE * golden_hour(tod.hours)
+    } else {
+        1.0
+    };
+    let density = VOLUMETRIC_DENSITY * haze;
+    for mut v in &mut volumes {
+        if (v.density_factor - density).abs() > VOLUMETRIC_DENSITY * 0.02 {
+            v.density_factor = density;
+        }
+    }
+}
+
 /// La mort et l'arrestation passent en noir et blanc via l'étalonnage global existant.
 pub fn sync_life_grading(
     cinematic: Res<LifeCinematic>,
-    mut cameras: Query<&mut ColorGrading, With<Camera3d>>,
+    mut cameras: Query<&mut ColorGrading, MainCamera>,
 ) {
     let saturation = if cinematic.0.outcome().is_some() {
         0.0
@@ -499,7 +528,7 @@ pub fn sync_life_grading(
 
 /// Garde la boîte de brouillard centrée sur la caméra (Y = mi-hauteur de la boîte).
 pub fn follow_camera(
-    camera: Single<&GlobalTransform, With<Camera3d>>,
+    camera: Single<&GlobalTransform, MainCamera>,
     mut volumes: Query<&mut Transform, With<SunFogVolume>>,
 ) {
     let c = camera.translation();

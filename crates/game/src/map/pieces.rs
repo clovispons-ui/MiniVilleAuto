@@ -451,7 +451,7 @@ pub(super) fn fly_pieces(
     mut commands: Commands,
     time: Res<Time>,
     kerb: Option<Res<Kerb>>,
-    camera: Query<&Transform, (With<Camera3d>, Without<Loose>)>,
+    camera: Query<&Transform, (crate::core::MainCamera, Without<Loose>)>,
     mut pieces: Query<(Entity, &mut Loose, &mut Transform)>,
 ) {
     let dt = time.delta_secs().min(0.05);

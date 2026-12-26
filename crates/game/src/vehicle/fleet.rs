@@ -739,7 +739,7 @@ const DETAIL_OFF: f32 = 10.0;
 pub(super) fn update_detail(
     mut commands: Commands,
     fleet: Res<Fleet>,
-    cam: Single<&GlobalTransform, With<Camera3d>>,
+    cam: Single<&GlobalTransform, crate::core::MainCamera>,
     mut scenes: Query<(Entity, &GlobalTransform, &mut SceneInfo, &Rig)>,
 ) {
     let eye = cam.translation();

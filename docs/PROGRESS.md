@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 24/12/2026 (P87 : personnages ; P84 à P87 terminés ; puis hors plan : décor en dur, mobilier arrachable, trottoirs en relief).
+Dernière mise à jour : 26/12/2026 (P84 à P87 terminés ; puis hors plan : décor en dur, mobilier arrachable, trottoirs en relief ; effets de lumière de la qualité Cinéma).
 
 ## Prompts
 
@@ -3019,3 +3019,30 @@ Demande de l'humain : arbres, poteaux et trottoirs se traversaient en fonçant d
 - `knock:0` ne trouve aucun couloir libre (objets trop serrés ou voitures garées devant) : utiliser `knock:3`. La limite du lot 5 du 24/12 (« bancs et bacs n'ont pas de collision ») est levée.
 - Rien n'a été joué à la main.
 
+## Hors plan — effets de lumière et de matière, qualité Cinéma (26/12/2026)
+
+Demande de l'humain : appliquer au mode Cinéma les 12 effets d'une vidéo (bruit, relief, rugosité, occlusion, ombres douces, lumière à travers les objets minces, reflet miroir, caustiques, Fresnel, brouillard, bloom, tonemapping), pour se rapprocher de GTA VI. Sept existaient déjà ; les autres étaient absents ou partiels. Les autres qualités ne changent pas.
+
+### Fait
+- **Reflet miroir** (`map/mirror.rs`, nouveau, testé) : une seconde caméra, symétrique de celle du joueur sous le plan de l'eau, dessine la ville dans une image. L'eau et la chaussée mouillée la lisent. Un seul miroir à la fois : la rivière si elle est proche, sinon la rue sous la pluie, sinon rien (et aucun coût). Coupé dans les intérieurs.
+- **Eau** (`assets/shaders/water.wesl`, nouveau) : vagues, Fresnel, éclat du soleil. Les bassins des fontaines laissent voir un fond de pierre et ses caustiques.
+- **Matières fines** (`map/fine.rs` et `assets/shaders/fine.wesl`, nouveaux) : en Cinéma, un système remplace le matériau standard des entités inscrites, et le remet dans les autres qualités (changement possible en jeu).
+  - Pierre des quais, ponts et monuments : grain, coulures, patine ; le soleil renvoyé par la Seine danse sur les quais et sous les arches.
+  - Zinc des toits, bronze et fer : oxydation et rugosité inégale.
+  - Stores et parasols : le soleil traverse la toile.
+  - Personnages : peau où la lumière diffuse, plis et trame du tissu, contre-jour visible seulement face au soleil.
+- **Ombres du soleil à flou variable** (PCSS) : nettes au contact, floues au loin. Demande la feature `experimental_pbr_pcss` de Bevy (même version, aucune dépendance ajoutée).
+- **Carte du ciel** (`world/env.rs`) : allumée d'office en Cinéma, sauf sur une carte Intel (plantage connu de l'Iris Xe) ; teintée selon l'heure. `--env` la force, `--no-env` la coupe.
+- **Heure dorée** (`world/sky.rs`, `golden_hour` et `sky_for`) : horizon orangé, zénith violet, soleil bas plus fort, brume plus dense. Midi et la nuit ne changent pas.
+- **Étalonnage** (`world/look.rs`) : AgX gardé, plus contrasté. `--aces` pour comparer avec ACES.
+- **Filtre de caméra** (`core.rs`) : `MainCamera` remplace `With<Camera3d>` dans tout le jeu, sinon la caméra miroir casserait une quarantaine de systèmes.
+- **Outils** (`hud/scenario.rs`) : `--cam=x,y,z,tx,ty,tz` (plusieurs vues séparées par `;`) et `--shots=<dossier>`.
+
+### Réglages
+- `mirror.rs` : `MIRROR_SCALE` 0,6 ; rivière à moins de 70 m, plus 8 m par mètre de hauteur ; rue à partir de 0,25 d'humidité et sous 25 m. `--no-mirror` coupe le reflet.
+- `quality.rs` : `SUN_SOFTNESS` 6 ; `CINEMA_HAZE` 0,65 ; `GOLDEN_HAZE` 1.
+- `env.rs` : `ENV_GAIN_CINEMA` 1,2 (à 3, les murs à l'ombre devenaient blancs) ; `TINT_SHARE` 0,55.
+- `look.rs` : `CINEMA_CONTRAST` 1,10 ; `CINEMA_SATURATION` 1,07.
+- `fine.wesl` : `FLESH_GAIN`, `CLOTH_THROUGH`, `RIM_GAIN`. `fine.rs` : `RIVER_WAVES`, `BASIN_WAVES`, `CAUSTICS`.
+
+@@CONTROLES@@

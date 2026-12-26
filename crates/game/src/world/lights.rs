@@ -284,7 +284,7 @@ fn gather(
     ambience: Res<Ambience>,
     fleet: Option<Res<Fleet>>,
     posts: Option<Res<LampPosts>>,
-    cam: Single<&GlobalTransform, With<Camera3d>>,
+    cam: Single<&GlobalTransform, crate::core::MainCamera>,
     cars: CarQuery,
     mut src: ResMut<Sources>,
 ) {
@@ -851,7 +851,7 @@ fn apply_halos(
     pools: Res<Pools>,
     assets: Res<HaloAssets>,
     weather: Res<Weather>,
-    cam: Single<&GlobalTransform, With<Camera3d>>,
+    cam: Single<&GlobalTransform, crate::core::MainCamera>,
     mut halos: Query<(
         &HaloSlot,
         &mut Transform,
@@ -900,7 +900,7 @@ fn apply_streaks(
     pools: Res<Pools>,
     assets: Res<StreakAssets>,
     weather: Res<Weather>,
-    cam: Single<&GlobalTransform, With<Camera3d>>,
+    cam: Single<&GlobalTransform, crate::core::MainCamera>,
     mut streaks: Query<(
         &Streak,
         &mut Transform,

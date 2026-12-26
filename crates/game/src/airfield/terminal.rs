@@ -1724,7 +1724,7 @@ fn spawn(
 
 /// Mobilier, lampes et bagages ne sont dessinés qu'aux abords du bâtiment.
 fn show_when_near(
-    cam: Query<&Transform, With<Camera3d>>,
+    cam: Query<&Transform, crate::core::MainCamera>,
     mut rooms: Query<(&Furnished, &mut Visibility)>,
 ) {
     let Ok(cam) = cam.single() else { return };

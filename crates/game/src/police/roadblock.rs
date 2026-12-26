@@ -60,7 +60,7 @@ fn manage_roadblocks(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     driven: Query<DrivenCar>,
     inside: Res<crate::interior::Inside>,
-    cam: Single<&Transform, (With<Camera3d>, Without<Roadblock>)>,
+    cam: Single<&Transform, (crate::core::MainCamera, Without<Roadblock>)>,
     blocks: Query<(Entity, &Transform, &VehicleHealth), With<Roadblock>>,
     spatial: SpatialQuery,
     zone: Res<SearchZone>,

@@ -12,6 +12,7 @@ use bevy::math::{Quat, Vec3};
 
 use super::look::{BottomStyle, HairStyle, Headwear, Look, Rgb, Shoes, TopStyle};
 use super::skeleton::{JOINTS, Skeleton, j};
+use crate::map::FLAG;
 
 /// Poids d'un sommet : jusqu'à quatre articulations.
 type Weights = [(usize, f32); 4];
@@ -40,6 +41,8 @@ pub struct BodyGeometry {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
+    /// Teinte de peau du personnage : ses sommets de peau sont marqués dans l'alpha.
+    pub skin: Rgb,
 }
 
 /// Un point de grille : position et poids.
@@ -69,11 +72,23 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// `c` est-elle la peau `skin`, un peu plus claire ou plus sombre ? (Mêmes proportions de rouge,
+/// vert et bleu.) Les lèvres, les cheveux et les vêtements répondent non.
+fn is_skin(c: Rgb, skin: Rgb) -> bool {
+    let k = c[0] / skin[0].max(1e-3);
+    (0.8..=1.05).contains(&k) && (0..3).all(|i| (c[i] - skin[i] * k).abs() < 0.004)
+}
+
 impl BodyGeometry {
     fn push(&mut self, p: Vec3, n: Vec3, c: Rgb, w: &Weights) -> u32 {
         self.positions.push(p.to_array());
         self.normals.push(n.normalize_or(Vec3::Y).to_array());
-        self.colors.push(linear(c));
+        let mut colour = linear(c);
+        if is_skin(c, self.skin) {
+            // Lu par `fine.wesl` (Cinéma) ; le matériau standard, opaque, ignore l'alpha.
+            colour[3] = FLAG;
+        }
+        self.colors.push(colour);
         let total: f32 = w.iter().map(|(_, v)| v).sum();
         self.joints.push(w.map(|(k, _)| k as u16));
         self.weights.push(w.map(|(_, v)| v / total.max(1e-6)));
@@ -339,7 +354,10 @@ pub fn sculpt(look: &Look, sk: &Skeleton) -> BodyGeometry {
         look,
         k,
         torso: torso_table(look, k),
-        out: BodyGeometry::default(),
+        out: BodyGeometry {
+            skin: look.skin,
+            ..Default::default()
+        },
         rest: sk.model_rest(),
     };
     s.hips();

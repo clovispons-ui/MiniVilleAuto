@@ -393,7 +393,7 @@ fn title_camera(
     state: Res<State<AppState>>,
     time: Res<Time<Real>>,
     mut tour: ResMut<TitleTour>,
-    mut camera: Single<&mut Transform, With<Camera3d>>,
+    mut camera: Single<&mut Transform, crate::core::MainCamera>,
 ) {
     if !matches!(*state.get(), AppState::Loading | AppState::MainMenu) || tour.shots.is_empty() {
         return;
@@ -1208,7 +1208,7 @@ fn orbit_camera(
         ),
         DrivenCar,
     >,
-    mut cam: Single<&mut Transform, With<Camera3d>>,
+    mut cam: Single<&mut Transform, crate::core::MainCamera>,
     spatial: SpatialQuery,
     boundaries: Query<Entity, With<crate::map::Boundary>>,
 ) {

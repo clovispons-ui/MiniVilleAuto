@@ -72,6 +72,7 @@ crates/mapgen/   lib + bin, SANS Bevy. Données brutes -> assets/map/<ville>.jso
 crates/game/     binaire Bevy. Un plugin par dossier :
   src/core.rs      contrat partagé : composants, messages, ressources, états, SystemSets
   src/map/         chargement de la map, meshes par chunk, colliders, bords
+                   (Cinéma : reflet miroir dans mirror, matières fines dans fine)
   src/vehicle/     voitures (conduite arcade), voitures garées
   src/player/      joueur à pied, monter/descendre, caméra 3e personne
   src/player/rig/  personnages générés par le code : squelette, corps, vêtements, animations

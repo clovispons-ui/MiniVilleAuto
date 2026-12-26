@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use mapgen::types::{MapFile, Road};
 
+use super::fine::FLAG;
 use super::geometry::{MeshData, chunk_of, ring_centroid};
 use super::pieces::{Piece, PieceKind};
 use super::roads::{CURB_H, dist, junctions, point_at, project, road_chunk_of};
@@ -725,11 +726,12 @@ const CHAIR_SEAT: f32 = 0.46;
 const PARASOL_R: f32 = 1.25;
 const TABLE_TOP: [f32; 4] = [0.60, 0.56, 0.48, 1.0];
 const CHAIR_COLOR: [f32; 4] = [0.14, 0.15, 0.16, 1.0];
+/// L'alpha marque la toile : en Cinéma, le soleil la traverse (`fine.wesl`).
 const PARASOLS: [[f32; 4]; 4] = [
-    [0.70, 0.12, 0.10, 1.0],
-    [0.10, 0.38, 0.22, 1.0],
-    [0.88, 0.80, 0.62, 1.0],
-    [0.12, 0.22, 0.48, 1.0],
+    [0.70, 0.12, 0.10, FLAG],
+    [0.10, 0.38, 0.22, FLAG],
+    [0.88, 0.80, 0.62, FLAG],
+    [0.12, 0.22, 0.48, FLAG],
 ];
 /// Sacs-poubelles : un commerce sur `BAG_ONE_IN` en a, posés à côté de l'enseigne.
 const BAG_ONE_IN: u64 = 3;

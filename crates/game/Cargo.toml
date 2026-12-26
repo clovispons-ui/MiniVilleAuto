@@ -7,7 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-bevy = "0.20.1"
+# `experimental_pbr_pcss` : ombres du soleil dont le flou grandit avec la distance (qualité Cinéma).
+bevy = { version = "0.20.1", features = ["experimental_pbr_pcss"] }
 mapgen = { path = "../mapgen" }
 earcut = "0.4"
 geo = "0.34"

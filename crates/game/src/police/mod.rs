@@ -573,7 +573,7 @@ fn spawn_police(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     inside: Res<Inside>,
-    cam: Single<&Transform, With<Camera3d>>,
+    cam: Single<&Transform, crate::core::MainCamera>,
     cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
     zone: Res<SearchZone>,
     mut wait: Local<f32>,
@@ -691,7 +691,7 @@ fn despawn_police(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     inside: Res<Inside>,
-    cam: Single<&Transform, With<Camera3d>>,
+    cam: Single<&Transform, crate::core::MainCamera>,
     spatial: SpatialQuery,
     mut cops: Query<(
         Entity,
@@ -739,7 +739,7 @@ fn chase(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     inside: Res<Inside>,
-    cam: Single<&Transform, With<Camera3d>>,
+    cam: Single<&Transform, crate::core::MainCamera>,
     mut cops: Query<(
         Entity,
         &Transform,
@@ -1049,7 +1049,7 @@ fn spawn_test_police(
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     cars: Query<DrivenCar>,
     inside: Res<Inside>,
-    cam: Single<&Transform, With<Camera3d>>,
+    cam: Single<&Transform, crate::core::MainCamera>,
     fleet: Res<Fleet>,
 ) {
     const AHEAD: f32 = 15.0;

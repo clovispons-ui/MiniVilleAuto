@@ -9,7 +9,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, globals},
     pbr_ambient::ambient_light,
 };
 
@@ -19,7 +19,7 @@ struct Road {
     wet: vec4<f32>,
     // rgb = ciel à l'horizon (reflets du sol mouillé), w = côté d'une répétition de texture (m).
     sky_low: vec4<f32>,
-    // rgb = ciel au zénith.
+    // rgb = ciel au zénith, w = 1 si l'image du miroir montre la chaussée (Cinéma, sol mouillé).
     sky_high: vec4<f32>,
 }
 
@@ -28,6 +28,13 @@ struct Road {
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var colour_sampler: sampler;
 // R, V = relief (normale OpenGL), B = rugosité, A = couleur en gris.
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var relief_texture: texture_2d<f32>;
+// Reflet de la rue vu par la caméra miroir (`crates/game/src/map/mirror.rs`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var mirror_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var mirror_sampler: sampler;
+
+// Distance (m) à laquelle on suppose les objets reflétés, et flou du bitume mouillé sans flaque.
+const REFLECT_AT: f32 = 9.0;
+const WET_BLUR: f32 = 0.16;
 
 // Bruit blanc pseudo-aléatoire entre 0 et 1 (hash de Dave Hoskins).
 fn hash12(p: vec2<f32>) -> f32 {
@@ -113,8 +120,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let r = reflect(dir, pbr_input.N);
         let sky = mix(road.sky_low.rgb, road.sky_high.rgb, 1.0 - exp(-3.2 * max(r.y, 0.0)));
         let street = road.sky_low.rgb * vec3<f32>(0.42, 0.38, 0.32);
+        var seen = mix(street, sky, smoothstep(0.12, 0.5, r.y));
+        if road.sky_high.w > 0.5 && flat_ground {
+            // Vrai reflet. Le grain du bitume disperse les rayons, surtout en hauteur : une prise
+            // tirée au sort par pixel et par image, que l'anti-crénelage temporel lisse.
+            let salt = f32(globals.frame_count % 64u) * 5.588;
+            let blur = WET_BLUR * (1.0 - p);
+            let jolt = vec2<f32>(hash12(in.position.xy + salt), hash12(in.position.yx + salt + 31.7)) - 0.5;
+            var q = r;
+            q.y = max(q.y * (1.0 + jolt.x * blur * 5.0) + jolt.x * blur, 0.01);
+            q.x += jolt.y * blur * 0.35;
+            q.z -= jolt.y * blur * 0.35;
+            let reach = REFLECT_AT + dist * 0.5;
+            let clip = view.clip_from_world * vec4<f32>(world.x + q.x * reach, world.y - q.y * reach, world.z + q.z * reach, 1.0);
+            let at_screen = clip.xy / max(clip.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5;
+            let edge = max(abs(at_screen.x - 0.5), abs(at_screen.y - 0.5));
+            let image = textureSampleLevel(mirror_texture, mirror_sampler, clamp(at_screen, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0).rgb;
+            seen = mix(image, seen, smoothstep(0.5, 0.58, edge));
+        }
         let f = 0.03 + 0.97 * pow(1.0 - clamp(dot(-dir, pbr_input.N), 0.0, 1.0), 5.0);
-        out.color = vec4<f32>(mix(out.color.rgb, mix(street, sky, smoothstep(0.12, 0.5, r.y)), f * shine), out.color.a);
+        out.color = vec4<f32>(mix(out.color.rgb, seen, f * shine), out.color.a);
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

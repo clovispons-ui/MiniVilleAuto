@@ -10,12 +10,14 @@ mod decals;
 mod dynres;
 mod facade;
 mod facade_mat;
+mod fine;
 mod geometry;
 mod horizon;
 pub(crate) mod kerb;
 mod landmarks;
 mod lettering;
 mod mansard;
+mod mirror;
 mod monuments;
 mod neon;
 pub(crate) mod pieces;
@@ -31,10 +33,12 @@ pub(crate) mod shops;
 pub(crate) mod solids;
 mod squares;
 
+pub use fine::{FLAG, FineLooks, Kind as FineKind};
 pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, update_lod_cells};
 pub use kerb::{Kerb, feet_on_kerb};
 pub use quality::{
-    Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, ViewReach, city_has_cinema, fog_start, hdr_on,
+    Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, ViewReach, cinema_on, city_has_cinema, fog_start,
+    hdr_on,
 };
 use quality::{apply_quality, clamp_to_city, follow_camera, spawn_lights, sync_life_grading};
 
@@ -158,6 +162,10 @@ pub fn is_playable(map: &MapData, p: [f32; 2], margin: f32) -> bool {
 
 pub struct MapPlugin;
 
+/// Ce qui pose la caméra en `PostUpdate` (banc, vues fixes) : la caméra miroir passe après.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CameraPlaced;
+
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Quality>()
@@ -169,6 +177,7 @@ impl Plugin for MapPlugin {
                 (
                     apply_quality,
                     follow_camera,
+                    quality::thicken_haze,
                     quality::follow_height,
                     sync_life_grading,
                     update_lenses,
@@ -189,7 +198,12 @@ impl Plugin for MapPlugin {
                 (horizon::update_lod_cells, horizon::update_relief_visibility)
                     .before(TransformSystems::Propagate),
             )
-            .add_plugins((neon::plugin, dynres::DynResPlugin))
+            .add_plugins((
+                neon::plugin,
+                dynres::DynResPlugin,
+                fine::plugin,
+                mirror::plugin,
+            ))
             .add_plugins(MaterialPlugin::<RoadMaterial>::default())
             .add_plugins(MaterialPlugin::<FacadeMaterial>::default())
             .add_systems(
@@ -668,7 +682,7 @@ fn spawn_map(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut facade_materials: ResMut<Assets<FacadeMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    (mut images, mut fine): (ResMut<Assets<Image>>, ResMut<FineLooks>),
     quality: Res<Quality>,
 ) {
     // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche. Le style des façades
@@ -684,11 +698,9 @@ fn spawn_map(
     // Matières scannées (Cinéma) : un dossier de textures 2K à la place de `textures/`.
     let looks = cinema.and_then(|c| c.materials.as_ref());
     let (stone_dir, stone_tile) = texture_set(looks, "stone", STONE_TILE);
-    let mut facade_ext = facade_mat::FacadeExt::from_style(
-        style,
-        Some(images.add(tiled_texture(&format!("{stone_dir}/stone_nrm.png"), false))),
-        relief_on,
-    );
+    let stone_grain = images.add(tiled_texture(&format!("{stone_dir}/stone_nrm.png"), false));
+    fine.set_grain(stone_grain.clone());
+    let mut facade_ext = facade_mat::FacadeExt::from_style(style, Some(stone_grain), relief_on);
     if stone_dir != NORMAL_TEXTURES {
         facade_ext.params.style.w = stone_tile;
     }
@@ -745,6 +757,11 @@ fn spawn_map(
         perceptual_roughness: 0.55,
         ..default()
     });
+    // En Cinéma, ces matériaux reçoivent leur version fine (`fine.rs`).
+    fine.register(&water, FineKind::River);
+    fine.register(&quay, FineKind::Stone { tile: 1.8 });
+    fine.register(&roof, FineKind::Metal);
+    fine.register(&decor, FineKind::Decor);
     // Sols (P84) : un seul shader, une texture de couleur et une de relief par matière.
     let mut ground_material = |name: &str, tint, tile: f32, puddles, relief, stains| {
         let (dir, tile) = texture_set(looks, name, tile);
@@ -764,6 +781,7 @@ fn spawn_map(
                 },
                 colour: Some(texture("", true)),
                 relief: Some(texture("_nrm", false)),
+                mirror: None,
             },
         })
     };

@@ -112,7 +112,7 @@ fn update_ripples(
     time: Res<Time>,
     weather: Res<Weather>,
     inside: Option<Res<crate::interior::Inside>>,
-    cam: Single<&GlobalTransform, With<Camera3d>>,
+    cam: Single<&GlobalTransform, crate::core::MainCamera>,
     rng: Option<ResMut<RippleRng>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ripples: Query<(&mut Ripple, &mut Transform, &mut Visibility)>,

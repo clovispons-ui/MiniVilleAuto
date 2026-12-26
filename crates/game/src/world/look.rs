@@ -18,11 +18,12 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::ShaderType;
-use bevy::render::view::ColorGrading;
+use bevy::render::view::{ColorGrading, Tonemapping};
 use bevy::shader::ShaderRef;
 
-use super::sky::sun_dir;
+use super::sky::{golden_hour, sun_dir};
 use crate::core::TimeOfDay;
+use crate::map::{Quality, cinema_on};
 
 /// Un point clé d'étalonnage. `exposure` est un multiplicateur (1 = neutre).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,6 +104,16 @@ const VIGNETTE_SMOOTHNESS: f32 = 2.5;
 /// Ombres : facteur de couleur bleuté et force ; hautes lumières : chaud.
 const SHADOW_TINT: [f32; 4] = [0.96, 0.99, 1.04, 0.6];
 const HIGHLIGHT_TINT: [f32; 4] = [1.03, 1.01, 0.97, 0.6];
+/// Cinéma : image plus contrastée et plus colorée, ombres plus froides et hautes lumières plus
+/// chaudes, surtout à l'heure dorée.
+const CINEMA_CONTRAST: f32 = 1.10;
+const CINEMA_SATURATION: f32 = 1.07;
+const CINEMA_SHADOWS: [f32; 4] = [0.93, 0.99, 1.07, 0.7];
+const CINEMA_HIGHLIGHTS: [f32; 4] = [1.05, 1.01, 0.94, 0.7];
+const GOLDEN_HIGHLIGHTS: [f32; 4] = [1.10, 1.00, 0.88, 0.8];
+/// `--aces` : la courbe est déjà contrastée, et plus sombre qu'AgX : on compense.
+const ACES_CONTRAST: f32 = 0.88;
+const ACES_EV: f32 = 0.35;
 /// Amplitude du grain.
 const GRAIN: f32 = 0.010;
 /// Le compteur d'images revient à zéro après ce nombre (précision des flottants du shader).
@@ -172,12 +183,44 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (apply_grade, update_look));
 }
 
+/// `--aces` : courbe ACES au lieu d'AgX, pour comparer. ACES est plus contrastée, mais vire les
+/// couleurs vives (gyrophares, néons).
+fn aces() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::args().any(|a| a == "--aces"))
+}
+
+/// La courbe qui ramène les intensités réelles à celles de l'écran (Haute, Ultra et Cinéma).
+pub fn tonemapper() -> Tonemapping {
+    if aces() {
+        Tonemapping::AcesFitted
+    } else {
+        Tonemapping::AgX
+    }
+}
+
 /// Étalonnage et bloom de la caméra selon l'heure.
 fn apply_grade(
     tod: Res<TimeOfDay>,
-    mut cameras: Query<(&mut ColorGrading, &mut Bloom, &mut LookSettings), With<Camera3d>>,
+    quality: Res<Quality>,
+    mut cameras: Query<(&mut ColorGrading, &mut Bloom, &mut LookSettings), crate::core::MainCamera>,
 ) {
-    let g = grade_at(tod.hours);
+    let mut g = grade_at(tod.hours);
+    let (mut shadow_tint, mut highlight_tint) =
+        (Vec4::from(SHADOW_TINT), Vec4::from(HIGHLIGHT_TINT));
+    if cinema_on(*quality) {
+        // La nuit, plus de contraste boucherait les noirs.
+        let day = ((sun_dir(tod.hours)[1] + 0.1) / 0.3).clamp(0.0, 1.0);
+        g.contrast *= 1.0 + (CINEMA_CONTRAST - 1.0) * day;
+        g.saturation *= CINEMA_SATURATION;
+        shadow_tint = Vec4::from(CINEMA_SHADOWS);
+        highlight_tint = Vec4::from(CINEMA_HIGHLIGHTS)
+            .lerp(Vec4::from(GOLDEN_HIGHLIGHTS), golden_hour(tod.hours));
+    }
+    if aces() {
+        g.contrast *= ACES_CONTRAST;
+        g.ev_bias += ACES_EV;
+    }
     for (mut grading, mut bloom, mut look) in &mut cameras {
         let grading = &mut *grading;
         grading.global.exposure = g.exposure.log2() + g.ev_bias;
@@ -190,6 +233,8 @@ fn apply_grade(
         }
         // Le contraste se règle dans notre passe (voir `look.wesl`), pas dans `ColorGrading`.
         look.contrast = g.contrast;
+        look.shadow_tint = shadow_tint;
+        look.highlight_tint = highlight_tint;
         bloom.intensity = g.bloom;
     }
 }

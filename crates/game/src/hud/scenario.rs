@@ -54,6 +54,8 @@ const GATE_LENGTH: f32 = 50.0;
 /// `boat` aussi : un bateau-mouche met du temps à prendre son erre.
 const BOAT_LENGTH: f32 = 60.0;
 const SHOT_EVERY: f32 = 2.0;
+/// Délai entre une capture et le changement de vue de `--cam` (s).
+const VIEW_LAG: f32 = 0.4;
 const SETUP: f32 = 1.5;
 /// Les lieux de `tour`, le temps passé dans chacun, et leur nombre par lancement.
 const TOUR: [&str; 25] = [
@@ -89,6 +91,13 @@ const CRASH_HALF_WIDTH: f32 = 0.9;
 const TOUR_STAY: f32 = 4.4;
 const TOUR_STOPS: usize = 4;
 const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/scenario");
+
+/// Dossier des captures : `target/scenario/`, ou `--shots=<dossier>` (plusieurs essais à la fois).
+fn shots_dir() -> String {
+    std::env::args()
+        .find_map(|a| a.strip_prefix("--shots=").map(str::to_owned))
+        .unwrap_or_else(|| SHOTS_DIR.into())
+}
 
 /// La partie est mise en scène (banc de mesure ou scénario) : ni sauvegarde ni télémétrie.
 pub(crate) fn staged() -> bool {
@@ -139,6 +148,7 @@ impl Plugin for ScenarioPlugin {
         .add_systems(
             PostUpdate,
             hold_view
+                .in_set(crate::map::CameraPlaced)
                 .before(TransformSystems::Propagate)
                 .run_if(in_state(AppState::Playing)),
         );
@@ -620,8 +630,37 @@ fn airfield(
     }
 }
 
+/// `--cam=x,y,z,tx,ty,tz` : œil et cible fixes, pour comparer deux captures d'un même endroit.
+/// Plusieurs vues séparées par `;` : une par capture, à tour de rôle.
+fn fixed_views() -> &'static [(Vec3, Vec3)] {
+    static VIEWS: std::sync::OnceLock<Vec<(Vec3, Vec3)>> = std::sync::OnceLock::new();
+    VIEWS.get_or_init(|| {
+        std::env::args()
+            .find_map(|a| a.strip_prefix("--cam=").map(str::to_owned))
+            .map(|arg| arg.split(';').filter_map(parse_view).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn parse_view(arg: &str) -> Option<(Vec3, Vec3)> {
+    let v: Vec<f32> = arg
+        .split(',')
+        .filter_map(|n| n.trim().parse().ok())
+        .collect();
+    let v: [f32; 6] = v.try_into().ok()?;
+    Some((Vec3::new(v[0], v[1], v[2]), Vec3::new(v[3], v[4], v[5])))
+}
+
 /// Pose la caméra des vues fixes, après la caméra du jeu.
-fn hold_view(script: Res<Script>, mut cam: Single<&mut Transform, With<Camera3d>>) {
+fn hold_view(script: Res<Script>, mut cam: Single<&mut Transform, crate::core::MainCamera>) {
+    let fixed = fixed_views();
+    if !fixed.is_empty() {
+        // On change de vue juste après une capture : l'image a le temps de se poser avant la suivante.
+        let turn = ((script.t - VIEW_LAG) / SHOT_EVERY).max(0.0) as usize;
+        let (eye, to) = fixed[turn % fixed.len()];
+        **cam = Transform::from_translation(eye).looking_at(to, Vec3::Y);
+        return;
+    }
     let views: &[([f32; 3], [f32; 3])] = match script.name.as_str() {
         "airfield" => &VIEWS,
         "terminal" if script.stars < 20 => &HALL_VIEWS,
@@ -681,8 +720,8 @@ fn tour(
         cam.yaw = std::f32::consts::PI + 0.5;
     }
     let mut shoot = |k: u32| {
-        if std::fs::create_dir_all(SHOTS_DIR).is_ok() {
-            let file = format!("{SHOTS_DIR}/{}_{name}_{k}.png", script.name);
+        if std::fs::create_dir_all(shots_dir()).is_ok() {
+            let file = format!("{}/{}_{name}_{k}.png", shots_dir(), script.name);
             commands
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(file));
@@ -876,7 +915,7 @@ fn report(
     }
     if script.t > SHOT_EVERY * (script.shots + 1) as f32 {
         script.shots += 1;
-        if std::fs::create_dir_all(SHOTS_DIR).is_ok() {
+        if std::fs::create_dir_all(shots_dir()).is_ok() {
             let n = if solo(&script.name)
                 || matches!(script.name.as_str(), "signal" | "plaza" | "crash" | "knock")
             {
@@ -884,7 +923,7 @@ fn report(
             } else {
                 String::new()
             };
-            let file = format!("{SHOTS_DIR}/{}{n}_{:02}.png", script.name, script.shots);
+            let file = format!("{}/{}{n}_{:02}.png", shots_dir(), script.name, script.shots);
             commands
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(file));
@@ -903,6 +942,17 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_fixed_view() {
+        let v = parse_view("1,2.5,-3, 4,5,6");
+        assert_eq!(
+            v,
+            Some((Vec3::new(1.0, 2.5, -3.0), Vec3::new(4.0, 5.0, 6.0)))
+        );
+        assert_eq!(parse_view("1,2,3"), None);
+        assert_eq!(parse_view("a,b,c,d,e,f"), None);
+    }
 
     #[test]
     fn reads_the_name_and_the_number() {

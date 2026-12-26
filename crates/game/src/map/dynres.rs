@@ -188,7 +188,7 @@ fn apply_scale(
     quality: Res<Quality>,
     mut images: ResMut<Assets<Image>>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    camera: Option<Single<(Entity, &RenderTarget), With<Camera3d>>>,
+    camera: Option<Single<(Entity, &RenderTarget), crate::core::MainCamera>>,
     sprite: Option<Single<Entity, With<BlitSprite>>>,
 ) {
     let (Some(window), Some(camera)) = (window, camera) else {

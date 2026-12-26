@@ -433,7 +433,7 @@ fn attach_guns(
     arms: Query<(Entity, &Name)>,
     parents: Query<&ChildOf>,
     player: Query<Entity, With<Player>>,
-    cameras: Query<Entity, With<Camera3d>>,
+    cameras: Query<Entity, crate::core::MainCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -693,7 +693,7 @@ fn fire_weapon(
     mut fire: ResMut<Fire>,
     mut action: ResMut<PlayerAction>,
     mut orbit: ResMut<OrbitCamera>,
-    cam: Single<&Transform, (With<Camera3d>, Without<ParticleSlot>)>,
+    cam: Single<&Transform, (crate::core::MainCamera, Without<ParticleSlot>)>,
     player: Single<
         (Entity, &Transform, &LinearVelocity),
         (With<Player>, Without<Camera3d>, Without<ParticleSlot>),

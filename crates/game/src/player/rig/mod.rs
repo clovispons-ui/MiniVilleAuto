@@ -25,6 +25,8 @@ use look::Look;
 use pose::{Act, Pose, PoseInput};
 use skeleton::{JOINTS, NAMES, PARENT, Skeleton, j};
 
+use crate::map::{FineKind, FineLooks};
+
 // --- Réglages ---
 /// Vivacité (1/s) de la vitesse lissée et du passage marche ↔ arrêt.
 const SPEED_RATE: f32 = 12.0;
@@ -256,12 +258,18 @@ impl RigFactory<'_> {
 }
 
 fn skinned_mesh(g: mesh::BodyGeometry) -> Mesh {
+    // Position de repos dans les UV : le shader de Cinéma y accroche plis, trame et pores, qui
+    // suivent ainsi le corps au lieu de glisser dessus.
+    let rest_xy: Vec<_> = g.positions.iter().map(|p| [p[0], p[1]]).collect();
+    let rest_z: Vec<_> = g.positions.iter().map(|p| [p[2], 0.0]).collect();
     let mut m = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, g.positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, g.normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, rest_xy)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, rest_z)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, g.colors)
     .with_inserted_attribute(
         Mesh::ATTRIBUTE_JOINT_INDEX,
@@ -277,7 +285,23 @@ fn skinned_mesh(g: mesh::BodyGeometry) -> Mesh {
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<RigCache>()
-        .add_systems(PostUpdate, animate.before(TransformSystems::Propagate));
+        .add_systems(PostUpdate, animate.before(TransformSystems::Propagate))
+        .add_systems(Update, refine_skin.run_if(resource_changed::<RigCache>));
+}
+
+/// Inscrit le matériau commun des personnages : en Cinéma, il gagne peau, tissu et contre-jour.
+fn refine_skin(
+    cache: Res<RigCache>,
+    looks: Option<ResMut<FineLooks>>,
+    mut done: Local<Option<AssetId<StandardMaterial>>>,
+) {
+    let (Some(material), Some(mut looks)) = (&cache.material, looks) else {
+        return;
+    };
+    if *done != Some(material.id()) {
+        *done = Some(material.id());
+        looks.register(material, FineKind::Person);
+    }
 }
 
 /// Écart d'angle ramené dans [−π, π].
@@ -296,7 +320,7 @@ fn update_step(distance: f32) -> u32 {
 /// Fait avancer les pas selon le déplacement réel, calcule la pose et l'écrit dans les os.
 fn animate(
     time: Res<Time>,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    camera: Query<&GlobalTransform, crate::core::MainCamera>,
     mut people: Query<(Entity, &mut Humanoid, &GlobalTransform)>,
     seen: Query<&ViewVisibility>,
     mut joints: Query<&mut Transform, With<Joint>>,

@@ -1,8 +1,8 @@
 //! Carte d'environnement (P57) : un ciel HDRI (Poly Haven, CC0) converti en cubemap puis
 //! pré-filtré une seule fois sur le CPU au chargement (lumière diffuse 32 × 32 et reflets flous
 //! par niveau de rugosité). Il donne les reflets du ciel sur les vitres et les carrosseries, et
-//! une lumière ambiante qui vient d'en haut. Haute et Ultra seulement, et seulement avec `--env`
-//! (voir `enabled` : bug du pilote Intel sur l'Iris Xe).
+//! une lumière ambiante qui vient d'en haut. En Cinéma, elle est allumée d'office, sauf sur une carte
+//! Intel (voir `EnvGate` : bug du pilote sur l'Iris Xe). En Haute et Ultra, seulement avec `--env`.
 //!
 //! Pourquoi pas `GeneratedEnvironmentMapLight` de Bevy ? Il refiltre la carte sur le GPU à chaque
 //! image (il est fait pour des sondes de reflet temps réel) : -4 fps sur l'Iris Xe, et la carte
@@ -20,11 +20,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
+use bevy::render::renderer::RenderAdapterInfo;
 
 use super::Weather;
-use super::sky::sky_at;
+use super::sky::sky_for;
 use crate::core::TimeOfDay;
-use crate::map::{Quality, hdr_on};
+use crate::map::{Quality, cinema_on, hdr_on};
 
 /// Le ciel HDRI (image panoramique 2:1, valeurs linéaires).
 const SKY_PATH: &str = "hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr";
@@ -40,37 +41,86 @@ const SAMPLE_FACE: u32 = 16;
 const MAX_RADIANCE: f32 = 6.0;
 /// Intensité de la carte = ce facteur × luminosité ambiante du ciel de P30 (cd/m²).
 const ENV_GAIN: f32 = 3.0;
+/// En Cinéma, la carte éclaire moins : dans une rue, les immeubles cachent la moitié du ciel, ce que
+/// la carte ignore. Plus fort, les murs à l'ombre deviennent blancs.
+const ENV_GAIN_CINEMA: f32 = 1.2;
+/// Part de la couleur du ciel dans la teinte de la carte (le reste est neutre) : à 1, les murs à
+/// l'ombre virent au bleu.
+const TINT_SHARE: f32 = 0.55;
 /// Avec la carte, la lumière ambiante plate de P30 est réduite d'autant en Haute et Ultra.
 pub const AMBIENT_SCALE: f32 = 0.5;
+
+/// Écart de teinte à partir duquel les cubemaps sont recolorées (l'heure dorée dure des minutes).
+const TINT_STEP: f32 = 0.03;
+/// Identifiant du fabricant Intel sur le bus PCI.
+const INTEL: u32 = 0x8086;
 
 /// Poignée du panorama, puis (une fois filtrées) des deux cubemaps.
 #[derive(Resource)]
 struct SkyImages {
     panorama: Handle<Image>,
     maps: Option<(Handle<Image>, Handle<Image>)>,
+    /// Valeurs filtrées (diffuse, reflets) et couleur moyenne du ciel, avant la teinte de l'heure.
+    raw: Option<(Vec<f32>, Vec<f32>, Vec3)>,
+    /// Teinte déjà appliquée.
+    tint: Vec3,
     /// Le chargement a échoué : on n'essaie plus.
     failed: bool,
 }
 
-/// La carte n'est active qu'avec `--env` : sur l'Iris Xe (Mesa), un `EnvironmentMapLight` combiné à
+/// Dit si la carte d'environnement est permise. Sur l'Iris Xe (Mesa), un `EnvironmentMapLight` combiné à
 /// la cible HDR (`Hdr`, donc Haute et Ultra) fait « perdre le périphérique » (DeviceLost) en
 /// quelques secondes. Le plantage ne dépend ni de la carte, ni de son intensité, ni de SSAO, du
 /// bloom ou de la passe look : `Hdr` seul avec la carte suffit. Sans `Hdr` (Moyenne), ça passe.
-pub fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::args().any(|a| a == "--env"))
+///
+/// Donc : `--env` force la carte partout, `--no-env` la coupe, et sans option elle ne s'allume qu'en
+/// Cinéma, sur une carte graphique connue qui n'est pas d'Intel.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct EnvGate {
+    forced: bool,
+    cinema: bool,
+}
+
+impl EnvGate {
+    fn new(forced: bool, refused: bool, vendor: Option<u32>) -> Self {
+        Self {
+            forced: forced && !refused,
+            cinema: !refused && vendor.is_some_and(|v| v != INTEL),
+        }
+    }
+
+    pub fn on(self, q: Quality) -> bool {
+        hdr_on(q) && (self.forced || (self.cinema && cinema_on(q)))
+    }
 }
 
 pub fn plugin(app: &mut App) {
-    if !enabled() {
-        return;
-    }
-    app.add_systems(Startup, load_panorama)
-        .add_systems(Update, (build_cubemaps, apply_env).chain());
+    app.init_resource::<EnvGate>()
+        .add_systems(Startup, open_gate)
+        .add_systems(
+            Update,
+            (load_panorama, build_cubemaps, tint_cubemaps, apply_env).chain(),
+        );
 }
 
-fn load_panorama(mut commands: Commands, assets: Res<AssetServer>) {
+fn open_gate(mut gate: ResMut<EnvGate>, adapter: Option<Res<RenderAdapterInfo>>) {
+    let has = |flag: &str| std::env::args().any(|a| a == flag);
+    *gate = EnvGate::new(has("--env"), has("--no-env"), adapter.map(|a| a.vendor));
+}
+
+/// Charge le panorama la première fois qu'on en a besoin.
+fn load_panorama(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    (gate, quality): (Res<EnvGate>, Res<Quality>),
+    sky: Option<Res<SkyImages>>,
+) {
+    if sky.is_some() || !gate.on(*quality) {
+        return;
+    }
     commands.insert_resource(SkyImages {
+        raw: None,
+        tint: Vec3::ONE,
         panorama: assets.load(SKY_PATH),
         maps: None,
         failed: false,
@@ -278,7 +328,8 @@ fn cube_image(size: u32, mips: u32, data: &[f32]) -> Image {
 }
 
 /// Quand le panorama est chargé, calcule une fois les deux cubemaps filtrées.
-fn build_cubemaps(mut sky: ResMut<SkyImages>, mut images: ResMut<Assets<Image>>) {
+fn build_cubemaps(sky: Option<ResMut<SkyImages>>, mut images: ResMut<Assets<Image>>) {
+    let Some(mut sky) = sky else { return };
     if sky.maps.is_some() || sky.failed {
         return;
     }
@@ -308,24 +359,81 @@ fn build_cubemaps(mut sky: ResMut<SkyImages>, mut images: ResMut<Assets<Image>>)
         .map(|p| [p[0], p[1], p[2]])
         .collect();
     let samples = sky_samples(&rgb, w, h, SAMPLE_FACE, MAX_RADIANCE);
-    let diffuse = cube_image(DIFFUSE_SIZE, 1, &diffuse_cube(&samples, DIFFUSE_SIZE));
+    let soft = diffuse_cube(&samples, DIFFUSE_SIZE);
+    let diffuse = cube_image(DIFFUSE_SIZE, 1, &soft);
     let chain = specular_chain(&rgb, w, h, &samples, SPECULAR_SIZE, MAX_RADIANCE);
     let specular = cube_image(SPECULAR_SIZE, mip_count(SPECULAR_SIZE), &chain);
     sky.maps = Some((images.add(diffuse), images.add(specular)));
+    let mean = Vec3::from(lobe(&samples, Vec3::Y, 1.0));
+    sky.raw = Some((soft, chain, mean));
+}
+
+fn luma(c: Vec3) -> f32 {
+    c.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-4)
+}
+
+/// Facteur qui donne à un ciel de couleur moyenne `mean` la teinte `hue`, à luminosité égale.
+fn tint_for(mean: Vec3, hue: Vec3) -> Vec3 {
+    (hue / luma(hue)) * (luma(mean) / mean.max(Vec3::splat(1e-3)))
+}
+
+/// Recolore les cubemaps selon le ciel de l'heure : bleu à midi, orangé au couchant.
+fn tint_cubemaps(
+    sky: Option<ResMut<SkyImages>>,
+    mut images: ResMut<Assets<Image>>,
+    (gate, quality): (Res<EnvGate>, Res<Quality>),
+    (tod, weather): (Res<TimeOfDay>, Res<Weather>),
+) {
+    let Some(mut sky) = sky.filter(|_| gate.on(*quality)) else {
+        return;
+    };
+    let s = sky_for(tod.hours, weather.rain, cinema_on(*quality));
+    let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
+    let hue = linear(s.sky).lerp(linear(s.zenith), 0.5);
+    let hue = Vec3::splat(luma(hue)).lerp(hue, TINT_SHARE);
+    let sky = sky.bypass_change_detection();
+    let (Some((soft, chain, mean)), Some((diffuse, specular))) = (&sky.raw, &sky.maps) else {
+        return;
+    };
+    let tint = tint_for(*mean, hue);
+    if (tint - sky.tint).abs().max_element() < TINT_STEP {
+        return;
+    }
+    let paint = |data: &[f32]| -> Vec<f32> {
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0] * tint.x, p[1] * tint.y, p[2] * tint.z, 1.0])
+            .collect()
+    };
+    let soft = cube_image(DIFFUSE_SIZE, 1, &paint(soft));
+    let sharp = cube_image(SPECULAR_SIZE, mip_count(SPECULAR_SIZE), &paint(chain));
+    for (handle, image) in [(diffuse, soft), (specular, sharp)] {
+        if images.insert(handle.id(), image).is_err() {
+            return;
+        }
+    }
+    sky.tint = tint;
 }
 
 /// Pose, règle ou retire la carte d'environnement sur la caméra selon la qualité et l'heure.
 fn apply_env(
     mut commands: Commands,
-    sky: Res<SkyImages>,
-    quality: Res<Quality>,
+    sky: Option<Res<SkyImages>>,
+    (gate, quality): (Res<EnvGate>, Res<Quality>),
     tod: Res<TimeOfDay>,
     weather: Res<Weather>,
-    mut cameras: Query<(Entity, Option<&mut EnvironmentMapLight>), With<Camera3d>>,
+    mut cameras: Query<(Entity, Option<&mut EnvironmentMapLight>), crate::core::MainCamera>,
 ) {
-    let intensity = ENV_GAIN * sky_at(tod.hours, weather.rain).ambient;
+    let Some(sky) = sky else { return };
+    let gain = if cinema_on(*quality) {
+        ENV_GAIN_CINEMA
+    } else {
+        ENV_GAIN
+    };
+    let intensity = gain * sky_for(tod.hours, weather.rain, cinema_on(*quality)).ambient;
     for (camera, env) in &mut cameras {
-        let on = hdr_on(*quality);
+        let on = gate.on(*quality);
         match (on, sky.maps.as_ref(), env) {
             (true, Some(_), Some(mut env)) => env.intensity = intensity,
             (true, Some((diffuse, specular)), None) => {
@@ -361,6 +469,25 @@ mod tests {
             }
         }
         v
+    }
+
+    #[test]
+    fn the_gate_refuses_intel_in_cinema() {
+        let nvidia = EnvGate::new(false, false, Some(0x10de));
+        assert!(nvidia.on(Quality::Cinema) && !nvidia.on(Quality::High));
+        assert!(!EnvGate::new(false, false, Some(INTEL)).on(Quality::Cinema));
+        assert!(!EnvGate::new(false, false, None).on(Quality::Cinema));
+        assert!(EnvGate::new(true, false, Some(INTEL)).on(Quality::High));
+        assert!(!EnvGate::new(true, true, Some(0x10de)).on(Quality::Cinema));
+    }
+
+    #[test]
+    fn the_tint_changes_the_hue_not_the_brightness() {
+        let mean = Vec3::new(0.4, 0.6, 1.0);
+        let hue = Vec3::new(1.0, 0.5, 0.2);
+        let out = mean * tint_for(mean, hue);
+        assert!((luma(out) - luma(mean)).abs() < 1e-3);
+        assert!((out / luma(out) - hue / luma(hue)).abs().max_element() < 1e-3);
     }
 
     #[test]

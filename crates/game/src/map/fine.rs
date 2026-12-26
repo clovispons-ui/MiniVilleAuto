@@ -1,0 +1,388 @@
+//! Matières fines de la qualité Cinéma : l'eau (`water.wesl`) et les surfaces (`fine.wesl` :
+//! pierre, métal des toits, décor de rue, personnages).
+//!
+//! Le décor est construit avec le matériau standard de Bevy. En Cinéma, un système remplace ce
+//! matériau, sur chaque entité qui le porte, par sa version fine ; dans les autres qualités, il
+//! remet l'original. Rien ne change donc hors Cinéma, et on peut changer de qualité en jeu.
+
+use std::collections::HashMap;
+
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
+
+use super::quality::{Quality, cinema_on};
+use super::water_y;
+use crate::core::TimeOfDay;
+use crate::world::{Weather, sky_for};
+
+pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, SurfaceExt>;
+pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExt>;
+
+/// Eau de la rivière : vert sombre, trouble (linéaire). Hauteur des vagues : 1 = rivière calme.
+const RIVER_BODY: [f32; 3] = [0.030, 0.046, 0.036];
+const RIVER_WAVES: f32 = 1.5;
+/// Bassin de fontaine : eau claire, fond de pierre (linéaire) à `BASIN_DEPTH` m, petites rides.
+const BASIN_BODY: [f32; 3] = [0.10, 0.22, 0.22];
+const BASIN_BOTTOM: [f32; 3] = [0.42, 0.44, 0.40];
+const BASIN_DEPTH: f32 = 0.4;
+const BASIN_WAVES: f32 = 0.9;
+/// Force des reflets de l'eau qui dansent sur les quais et sous les ponts.
+const CAUSTICS: f32 = 1.0;
+
+/// Ce que devient un matériau standard en Cinéma.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// Pierre taillée : quais, ponts, monuments. `tile` : côté d'une répétition du grain (m).
+    Stone { tile: f32 },
+    /// Zinc des toits, bronze et fer des monuments.
+    Metal,
+    /// Décor de rue en couleurs de sommet. Un alpha de sommet de `FLAG` marque la toile (stores,
+    /// parasols), que le soleil traverse.
+    Decor,
+    /// Personnages. Un alpha de sommet de `FLAG` marque la peau.
+    Person,
+    /// La rivière, avec son reflet miroir.
+    River,
+    /// Un bassin d'eau claire : on voit le fond et ses caustiques.
+    Basin,
+}
+
+/// Alpha de sommet qui marque la toile ou la peau. Le matériau standard, opaque, l'ignore.
+pub const FLAG: f32 = 0.5;
+
+/// Réglages de `fine.wesl` (même disposition que `struct Fine`).
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct SurfaceParams {
+    /// x : côté du grain (m) ; y : force du relief ; z : force des taches ; w : variation de
+    /// rugosité.
+    pub detail: Vec4,
+    /// x : genre (0 pierre, 1 métal, 2 décor, 3 personnage) ; y : hauteur de l'eau ; z : force
+    /// des caustiques ; w : humidité.
+    pub look: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
+pub struct SurfaceExt {
+    #[uniform(100)]
+    pub params: SurfaceParams,
+    /// Grain de la pierre (R, V = relief, B = rugosité, A = couleur en gris).
+    #[texture(101)]
+    #[sampler(102)]
+    pub grain: Option<Handle<Image>>,
+}
+
+impl MaterialExtension for SurfaceExt {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/fine.wesl".into()
+    }
+}
+
+/// Réglages de `water.wesl` (même disposition que `struct Water`).
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct WaterParams {
+    /// rgb : ciel à l'horizon ; w : 1 si l'image du miroir montre cette eau.
+    pub sky_low: Vec4,
+    /// rgb : ciel au zénith ; w : hauteur des vagues.
+    pub sky_high: Vec4,
+    /// rgb : couleur de l'eau ; w : profondeur (m).
+    pub body: Vec4,
+    /// rgb : couleur du fond ; w : 1 si on voit le fond (bassin), 0 sinon.
+    pub bottom: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
+pub struct WaterExt {
+    #[uniform(100)]
+    pub params: WaterParams,
+    #[texture(101)]
+    #[sampler(102)]
+    pub mirror: Option<Handle<Image>>,
+}
+
+impl MaterialExtension for WaterExt {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/water.wesl".into()
+    }
+}
+
+/// La version fine d'un matériau, fabriquée à la première entrée en Cinéma.
+#[derive(Clone, Debug)]
+enum Upgrade {
+    Surface(Handle<SurfaceMaterial>),
+    Water(Handle<WaterMaterial>),
+}
+
+/// Matériaux standard à raffiner en Cinéma. Le propriétaire d'un matériau l'inscrit une fois.
+#[derive(Resource, Default)]
+pub struct FineLooks {
+    kinds: HashMap<AssetId<StandardMaterial>, (Handle<StandardMaterial>, Kind)>,
+    upgrades: HashMap<AssetId<StandardMaterial>, Upgrade>,
+    grain: Option<Handle<Image>>,
+}
+
+impl FineLooks {
+    pub fn register(&mut self, material: &Handle<StandardMaterial>, kind: Kind) {
+        self.kinds.insert(material.id(), (material.clone(), kind));
+    }
+
+    /// Texture du grain de la pierre.
+    pub fn set_grain(&mut self, grain: Handle<Image>) {
+        self.grain = Some(grain);
+    }
+}
+
+/// Le matériau standard d'une entité passée en version fine, pour revenir en arrière.
+#[derive(Component)]
+struct Plain(Handle<StandardMaterial>);
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<FineLooks>()
+        .add_plugins((
+            MaterialPlugin::<SurfaceMaterial>::default(),
+            MaterialPlugin::<WaterMaterial>::default(),
+        ))
+        .add_systems(PostUpdate, dress_up)
+        .add_systems(Update, follow_weather);
+}
+
+/// Réglages du shader des surfaces pour un genre donné (`None` : c'est de l'eau).
+fn surface_params(kind: Kind) -> Option<SurfaceParams> {
+    let (code, detail, caustics) = match kind {
+        Kind::Stone { tile } => (0.0, Vec4::new(tile, 0.9, 0.55, 0.30), CAUSTICS),
+        Kind::Metal => (1.0, Vec4::new(1.5, 0.12, 0.45, 0.35), 0.0),
+        Kind::Decor => (2.0, Vec4::new(0.7, 0.25, 0.25, 0.20), 0.0),
+        Kind::Person => (3.0, Vec4::new(1.0, 1.0, 0.0, 0.0), 0.0),
+        Kind::River | Kind::Basin => return None,
+    };
+    Some(SurfaceParams {
+        detail,
+        look: Vec4::new(code, water_y(), caustics, 0.0),
+    })
+}
+
+fn water_params(kind: Kind) -> WaterParams {
+    let rgb = |c: [f32; 3], w: f32| Vec3::from(c).extend(w);
+    let (waves, body, bottom) = if kind == Kind::Basin {
+        (
+            BASIN_WAVES,
+            rgb(BASIN_BODY, BASIN_DEPTH),
+            rgb(BASIN_BOTTOM, 1.0),
+        )
+    } else {
+        (RIVER_WAVES, rgb(RIVER_BODY, 0.0), Vec4::ZERO)
+    };
+    WaterParams {
+        sky_low: Vec4::new(0.45, 0.55, 0.70, 0.0),
+        sky_high: Vec4::new(0.05, 0.13, 0.40, waves),
+        body,
+        bottom,
+    }
+}
+
+/// Remplace les matériaux inscrits par leur version fine en Cinéma, et les remet sinon.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // système Bevy
+fn dress_up(
+    mut commands: Commands,
+    quality: Res<Quality>,
+    mut looks: ResMut<FineLooks>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut surfaces: ResMut<Assets<SurfaceMaterial>>,
+    mut waters: ResMut<Assets<WaterMaterial>>,
+    all: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
+    changed: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>),
+        Changed<MeshMaterial3d<StandardMaterial>>,
+    >,
+    dressed: Query<(Entity, &Plain)>,
+) {
+    if !cinema_on(*quality) {
+        for (e, plain) in &dressed {
+            commands
+                .entity(e)
+                .insert(MeshMaterial3d(plain.0.clone()))
+                .remove::<(
+                    Plain,
+                    MeshMaterial3d<SurfaceMaterial>,
+                    MeshMaterial3d<WaterMaterial>,
+                )>();
+        }
+        return;
+    }
+    let mut dress = |looks: &mut FineLooks, e: Entity, m: &MeshMaterial3d<StandardMaterial>| {
+        let Some((plain, kind)) = looks.kinds.get(&m.0.id()).cloned() else {
+            return;
+        };
+        let upgrade = match looks.upgrades.get(&plain.id()) {
+            Some(u) => u.clone(),
+            None => {
+                let Some(base) = standard.get(&plain) else {
+                    return;
+                };
+                let u = upgrade(base, kind, looks.grain.clone(), &mut surfaces, &mut waters);
+                looks.upgrades.insert(plain.id(), u.clone());
+                u
+            }
+        };
+        let mut e = commands.entity(e);
+        e.remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(Plain(plain));
+        match upgrade {
+            Upgrade::Surface(h) => e.insert(MeshMaterial3d(h)),
+            Upgrade::Water(h) => e.insert(MeshMaterial3d(h)),
+        };
+    };
+    // Tout revoir si la qualité ou la liste a changé ; sinon, seulement les nouveaux venus.
+    if quality.is_changed() || looks.is_changed() {
+        let looks = looks.bypass_change_detection();
+        for (e, m) in &all {
+            dress(looks, e, m);
+        }
+    } else {
+        let looks = looks.bypass_change_detection();
+        for (e, m) in &changed {
+            dress(looks, e, m);
+        }
+    }
+}
+
+fn upgrade(
+    base: &StandardMaterial,
+    kind: Kind,
+    grain: Option<Handle<Image>>,
+    surfaces: &mut Assets<SurfaceMaterial>,
+    waters: &mut Assets<WaterMaterial>,
+) -> Upgrade {
+    match surface_params(kind) {
+        Some(params) => Upgrade::Surface(surfaces.add(ExtendedMaterial {
+            base: base.clone(),
+            extension: SurfaceExt { params, grain },
+        })),
+        None => {
+            let params = water_params(kind);
+            let [r, g, b, _] = params.body.to_array();
+            Upgrade::Water(waters.add(ExtendedMaterial {
+                base: StandardMaterial {
+                    base_color: Color::linear_rgb(r, g, b),
+                    // Le shader fait lui-même les reflets : le matériau ne garde que la couleur.
+                    reflectance: 0.0,
+                    perceptual_roughness: 1.0,
+                    ..base.clone()
+                },
+                extension: WaterExt {
+                    params,
+                    mirror: None,
+                },
+            }))
+        }
+    }
+}
+
+/// Ciel reflété par l'eau et humidité des surfaces, envoyés seulement quand cela se voit.
+fn follow_weather(
+    tod: Res<TimeOfDay>,
+    weather: Res<Weather>,
+    quality: Res<Quality>,
+    mut surfaces: ResMut<Assets<SurfaceMaterial>>,
+    mut waters: ResMut<Assets<WaterMaterial>>,
+    mut last: Local<Option<(Vec4, Vec3, usize)>>,
+) {
+    if !cinema_on(*quality) {
+        return;
+    }
+    let s = sky_for(tod.hours, weather.rain, true);
+    let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
+    let (low, high) = (linear(s.sky), linear(s.zenith));
+    let now = (low.extend(weather.wet), high, surfaces.len() + waters.len());
+    if last.is_some_and(|l| {
+        (l.0 - now.0).abs().max_element() < 0.005
+            && (l.1 - now.1).abs().max_element() < 0.005
+            && l.2 == now.2
+    }) {
+        return;
+    }
+    *last = Some(now);
+    for (_, m) in surfaces.iter_mut() {
+        m.extension.params.look.w = weather.wet;
+    }
+    for (_, m) in waters.iter_mut() {
+        let p = &mut m.extension.params;
+        p.sky_low = low.extend(p.sky_low.w);
+        p.sky_high = high.extend(p.sky_high.w);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Resource)]
+    struct Two(Handle<StandardMaterial>, Handle<StandardMaterial>);
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<SurfaceMaterial>()
+            .init_asset::<WaterMaterial>()
+            .insert_resource(Quality::Cinema)
+            .init_resource::<FineLooks>()
+            .add_systems(PostUpdate, dress_up);
+        let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let two = Two(mats.add(Color::WHITE), mats.add(Color::BLACK));
+        let mut looks = app.world_mut().resource_mut::<FineLooks>();
+        looks.register(&two.0, Kind::Stone { tile: 2.0 });
+        app.insert_resource(two);
+        app
+    }
+
+    #[test]
+    fn cinema_swaps_the_listed_materials_and_other_levels_put_them_back() {
+        let mut app = app();
+        let (a, b) = {
+            let two = app.world().resource::<Two>();
+            (two.0.clone(), two.1.clone())
+        };
+        let stone = app.world_mut().spawn(MeshMaterial3d(a.clone())).id();
+        let other = app.world_mut().spawn(MeshMaterial3d(b)).id();
+        app.update();
+        // Un nouveau venu, une fois la liste établie.
+        let late = app.world_mut().spawn(MeshMaterial3d(a.clone())).id();
+        app.update();
+        let fine = |app: &App, e| {
+            app.world()
+                .get::<MeshMaterial3d<SurfaceMaterial>>(e)
+                .is_some()
+        };
+        let plain = |app: &App, e| {
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(e)
+                .map(|m| m.0.clone())
+        };
+        assert!(fine(&app, stone) && fine(&app, late) && !fine(&app, other));
+        assert!(plain(&app, stone).is_none() && plain(&app, other).is_some());
+        assert_eq!(app.world().resource::<Assets<SurfaceMaterial>>().len(), 1);
+
+        app.insert_resource(Quality::High);
+        app.update();
+        assert!(!fine(&app, stone));
+        assert_eq!(plain(&app, stone), Some(a));
+    }
+
+    #[test]
+    fn water_is_not_a_surface_and_only_the_basin_shows_its_bottom() {
+        assert!(surface_params(Kind::River).is_none() && surface_params(Kind::Basin).is_none());
+        assert_eq!(water_params(Kind::River).bottom.w, 0.0);
+        let basin = water_params(Kind::Basin);
+        assert!(basin.bottom.w == 1.0 && basin.body.w > 0.0);
+        let codes = [
+            Kind::Stone { tile: 1.0 },
+            Kind::Metal,
+            Kind::Decor,
+            Kind::Person,
+        ]
+        .map(|k| surface_params(k).map(|p| p.look.x));
+        assert_eq!(codes, [Some(0.0), Some(1.0), Some(2.0), Some(3.0)]);
+    }
+}

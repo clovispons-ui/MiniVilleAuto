@@ -497,7 +497,11 @@ fn spin(time: Res<Time>, room: Res<Showroom>, mut plates: Query<&mut Transform, 
     }
 }
 
-fn camera(time: Res<Time>, room: Res<Showroom>, mut cam: Single<&mut Transform, With<Camera3d>>) {
+fn camera(
+    time: Res<Time>,
+    room: Res<Showroom>,
+    mut cam: Single<&mut Transform, crate::core::MainCamera>,
+) {
     let (eye, look) = if room.weapons_view {
         match room.weapon_focus {
             Some(i) => {

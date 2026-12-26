@@ -278,7 +278,7 @@ fn walkers(
 fn camera(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
-    mut cam: Single<&mut Transform, With<Camera3d>>,
+    mut cam: Single<&mut Transform, crate::core::MainCamera>,
 ) {
     let axis = |plus: KeyCode, minus: KeyCode| {
         f32::from(u8::from(keys.pressed(plus))) - f32::from(u8::from(keys.pressed(minus)))
@@ -291,7 +291,7 @@ fn camera(
 fn take_shots(
     mut commands: Commands,
     mut shots: ResMut<Shots>,
-    mut cam: Single<&mut Transform, With<Camera3d>>,
+    mut cam: Single<&mut Transform, crate::core::MainCamera>,
     mut exit: MessageWriter<AppExit>,
     mut placed: Local<bool>,
 ) {

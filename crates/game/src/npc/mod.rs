@@ -660,7 +660,7 @@ fn manage_peds(
     weather: Res<Weather>,
     mut rng: ResMut<GameRng>,
     town: InTown,
-    cam: Query<&Transform, With<Camera3d>>,
+    cam: Query<&Transform, crate::core::MainCamera>,
     mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
     models: Query<&Humanoid>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
@@ -770,7 +770,7 @@ fn fill_posts(
     crowd: Option<Res<CrowdAssets>>,
     town: InTown,
     walks: Option<Res<WalkMap>>,
-    cam: Query<&Transform, With<Camera3d>>,
+    cam: Query<&Transform, crate::core::MainCamera>,
     peds: Query<(), With<Ped>>,
     mut taken: Local<Vec<Option<Entity>>>,
 ) {

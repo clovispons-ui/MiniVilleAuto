@@ -92,7 +92,7 @@ fn honks(
     mut requests: MessageReader<Honk>,
     foley: Res<Foley>,
     mut rng: ResMut<GameRng>,
-    cam: Query<&Transform, With<Camera3d>>,
+    cam: Query<&Transform, crate::core::MainCamera>,
     playing: Query<(), With<HonkSound>>,
     mut next_honk: Local<f32>,
 ) {

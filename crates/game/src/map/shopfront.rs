@@ -115,7 +115,13 @@ fn front(s: &mut Set, p: &Placed) {
     }
     fascia(s, half, paint, trim);
     if has_awning(p.slot) {
+        let cloth = Skin::Matte as usize;
+        let from = s.parts[cloth].colors.len();
         awning(s, half - 0.05, paint, WHITE);
+        // L'alpha marque la toile : en Cinéma, le soleil la traverse (`fine.wesl`).
+        for c in &mut s.parts[cloth].colors[from..] {
+            c[3] = super::fine::FLAG;
+        }
     } else if p.slot != CAFE {
         for x in [-half * 0.5, 0.0, half * 0.5] {
             sconce(s, x);

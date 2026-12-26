@@ -162,6 +162,14 @@ impl TrafficLights {
     }
 }
 
+/// Caméra miroir (`map/mirror.rs`) : elle dessine le reflet de l'eau et des flaques.
+#[derive(Component)]
+pub struct MirrorCamera;
+
+/// Filtre de requête : la caméra du joueur, jamais la caméra miroir. À utiliser partout à la place
+/// de `With<Camera3d>`.
+pub type MainCamera = (With<Camera3d>, Without<MirrorCamera>);
+
 /// Couches de collision avian : qui touche quoi (voir `CollisionLayers`).
 #[derive(PhysicsLayer, Default, Clone, Copy, Debug)]
 pub enum GameLayer {

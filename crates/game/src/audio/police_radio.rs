@@ -34,7 +34,7 @@ fn police_radio(
     mut commands: Commands,
     time: Res<Time>,
     state: Res<State<AppState>>,
-    camera: Query<&Transform, With<Camera3d>>,
+    camera: Query<&Transform, crate::core::MainCamera>,
     signal: Res<RadioSignal>,
     mut rng: ResMut<GameRng>,
     mut police: Query<(Entity, &Transform, &LinearVelocity, Option<&mut RadioTimer>), With<Police>>,

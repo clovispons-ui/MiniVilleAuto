@@ -186,7 +186,7 @@ pub(super) fn drive(
     time: Res<Time>,
     keys: Res<ButtonInput<Action>>,
     mut scene: ResMut<Cutscene>,
-    mut cam: Single<&mut Transform, With<Camera3d>>,
+    mut cam: Single<&mut Transform, crate::core::MainCamera>,
 ) {
     if !scene.playing() {
         return;

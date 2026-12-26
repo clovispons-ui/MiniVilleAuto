@@ -20,11 +20,11 @@ use bevy::prelude::*;
 
 use crate::core::{Pause, TimeOfDay};
 use crate::map::{
-    DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, ViewReach, fog_start,
-    hdr_on,
+    DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, ViewReach, cinema_on,
+    fog_start,
 };
-pub use look::{LookSettings, ScreenBlur, vignette};
-pub use sky::sky_at;
+pub use look::{LookSettings, ScreenBlur, tonemapper, vignette};
+pub use sky::{golden_hour, sky_for};
 pub use weather::{Weather, grip_factor};
 
 /// Traits de pluie en Medium (la moitié en Low), rayon et hauteur du volume autour de la caméra (m).
@@ -126,7 +126,7 @@ fn advance_weather(
 fn apply_sky(
     tod: Res<TimeOfDay>,
     weather: Res<Weather>,
-    (quality, reach): (Res<Quality>, Res<ViewReach>),
+    (quality, reach, env_gate): (Res<Quality>, Res<ViewReach>, Res<env::EnvGate>),
     mut ambience: ResMut<Ambience>,
     sun: Single<(&mut Transform, &mut DirectionalLight), With<Sun>>,
     mut ambient: ResMut<GlobalAmbientLight>,
@@ -135,7 +135,7 @@ fn apply_sky(
     horizon: Option<Res<HorizonVisuals>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let s = sky::sky_at(tod.hours, weather.rain);
+    let s = sky_for(tod.hours, weather.rain, cinema_on(*quality));
     let (mut tf, mut light) = sun.into_inner();
     tf.look_to(-Vec3::from(s.light_dir), Vec3::Y);
     let rgb = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]);
@@ -143,7 +143,7 @@ fn apply_sky(
     light.illuminance = s.lux;
     ambient.color = rgb(s.ambient_color);
     ambient.brightness = s.ambient
-        * if hdr_on(*quality) && env::enabled() {
+        * if env_gate.on(*quality) {
             env::AMBIENT_SCALE
         } else {
             1.0
@@ -227,15 +227,14 @@ fn show_distant_lights(
 /// ciel reflété par les sols et les vitres. Le shader des sols fait le reste (`road.wesl`). Rien n'est
 /// envoyé tant que le changement ne se voit pas.
 fn apply_wet(
-    tod: Res<TimeOfDay>,
-    weather: Res<Weather>,
+    (tod, weather, quality): (Res<TimeOfDay>, Res<Weather>, Res<Quality>),
     lit: Option<Res<NightLit>>,
     mut grounds: ResMut<Assets<crate::map::RoadMaterial>>,
     mut walls: ResMut<Assets<FacadeMaterial>>,
     mut last: Local<Option<[Vec4; 3]>>,
 ) {
     let Some(lit) = lit else { return };
-    let s = sky::sky_at(tod.hours, weather.rain);
+    let s = sky_for(tod.hours, weather.rain, cinema_on(*quality));
     let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
     let (low, high) = (linear(s.sky), linear(s.zenith));
     let sun = Vec3::from(s.light_dir);
@@ -249,7 +248,8 @@ fn apply_wet(
             let p = &mut m.extension.params;
             p.wet.x = weather.wet;
             p.sky_low = low.extend(p.sky_low.w);
-            p.sky_high = now[2];
+            // `w` appartient au miroir (`map/mirror.rs`).
+            p.sky_high = high.extend(p.sky_high.w);
         }
     }
     if let Some(mut m) = walls.get_mut(&lit.walls) {
@@ -307,7 +307,7 @@ fn update_rain(
     rain_material: Option<Res<RainMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     inside: Res<crate::interior::Inside>,
-    camera: Single<&Transform, (With<Camera3d>, Without<RainDrop>)>,
+    camera: Single<&Transform, (crate::core::MainCamera, Without<RainDrop>)>,
     mut drops: Query<(&mut RainDrop, &mut Transform, &mut Visibility)>,
     mut last_night: Local<f32>,
 ) {

@@ -98,6 +98,7 @@ impl Plugin for BenchPlugin {
             PostUpdate,
             run_bench
                 .before(crate::map::update_lod_cells)
+                .in_set(crate::map::CameraPlaced)
                 .before(TransformSystems::Propagate),
         )
         .add_systems(Update, demo_cars)
@@ -181,7 +182,7 @@ fn run_bench(
     mut bench: ResMut<Bench>,
     state: Res<State<crate::core::AppState>>,
     time: Res<Time>,
-    mut cameras: Query<&mut Transform, With<Camera3d>>,
+    mut cameras: Query<&mut Transform, crate::core::MainCamera>,
     scene: Res<crate::player::Cutscene>,
     meshes: Query<(&ViewVisibility, Has<NotShadowCaster>), With<Mesh3d>>,
     draws: Res<DrawCalls>,

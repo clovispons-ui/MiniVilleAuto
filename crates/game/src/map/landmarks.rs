@@ -9,6 +9,7 @@ use mapgen::city::{Monument, MonumentStyle, Section};
 use mapgen::types::{Building, MapFile};
 
 use super::bounds::in_ring;
+use super::fine::{FineLooks, Kind as FineKind};
 use super::geometry::{MeshData, ring_centroid};
 use super::monuments;
 use super::roof::min_area_rect;
@@ -212,6 +213,7 @@ fn spawn_monuments(
     river: &[mapgen::types::Area],
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    fine: &mut FineLooks,
 ) {
     let profile = crate::city::profile();
     for m in &profile.monuments {
@@ -225,6 +227,16 @@ fn spawn_monuments(
             fog_enabled: false,
             ..default()
         });
+        // En Cinéma : grain de pierre, ou patine pour le bronze et le fer.
+        let iron = m.metallic > 0.2 || matches!(m.style, Some(MonumentStyle::Lattice(_)));
+        fine.register(
+            &material,
+            if iron {
+                FineKind::Metal
+            } else {
+                FineKind::Stone { tile: 1.5 }
+            },
+        );
         let turn = Quat::from_rotation_y(m.yaw_deg.to_radians());
         // Troncs empilés : un seul maillage pour tous les pieds. Formes générées : une entité
         // par pied, tournée de `yaw_deg`.
@@ -264,6 +276,7 @@ fn spawn_monuments(
                     reflectance: 0.6,
                     ..default()
                 });
+                fine.register(&water, FineKind::Basin);
                 e.with_child((
                     Name::new("Fountain Water"),
                     Mesh3d(meshes.add(super::to_mesh(monuments::fountain_water(f)))),
@@ -315,6 +328,7 @@ fn spawn_monuments(
             perceptual_roughness: 0.85,
             ..default()
         });
+        fine.register(&material, FineKind::Stone { tile: 1.8 });
         let plan = monuments::BridgePlan::new(b, super::water_y(), river);
         let mesh = monuments::bridge(&plan, BRIDGE_STONE);
         commands.spawn((
@@ -367,6 +381,7 @@ pub(super) fn spawn_landmarks(
     map: Res<MapData>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut fine: ResMut<FineLooks>,
 ) {
     spawn_monuments(
         &mut commands,
@@ -374,6 +389,7 @@ pub(super) fn spawn_landmarks(
         map.navigable(),
         &mut meshes,
         &mut materials,
+        &mut fine,
     );
     let church = crate::city::profile().church_spire.as_deref();
     if let Some(d) = church.and_then(|name| church_mesh(&map, name)) {

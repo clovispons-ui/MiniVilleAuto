@@ -63,7 +63,7 @@ pub(super) fn camera_feel(
     car: Query<&LinearVelocity, DrivenCar>,
     car_positions: Query<(Entity, &Transform, &DrivenBy), DrivenCar>,
     player: Single<(Entity, &Transform), With<Player>>,
-    mut cam: Single<(&mut Transform, &mut Projection), (With<Camera3d>, Without<Player>)>,
+    mut cam: Single<(&mut Transform, &mut Projection), (crate::core::MainCamera, Without<Player>)>,
 ) {
     let dt = time.delta_secs();
     for crash in crashes.read() {

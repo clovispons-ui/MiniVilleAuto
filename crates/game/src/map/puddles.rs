@@ -24,7 +24,7 @@ pub struct RoadParams {
     pub wet: Vec4,
     /// rgb : ciel à l'horizon (reflets du sol mouillé) ; w : côté d'une répétition (m).
     pub sky_low: Vec4,
-    /// rgb : ciel au zénith.
+    /// rgb : ciel au zénith ; w : 1 si l'image du miroir montre la chaussée (`mirror.rs`).
     pub sky_high: Vec4,
 }
 
@@ -39,6 +39,10 @@ pub struct RoadExt {
     pub colour: Option<Handle<Image>>,
     #[texture(103)]
     pub relief: Option<Handle<Image>>,
+    /// Reflet de la rue (qualité Cinéma, sol mouillé).
+    #[texture(104)]
+    #[sampler(105)]
+    pub mirror: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for RoadExt {

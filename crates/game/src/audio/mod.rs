@@ -162,7 +162,10 @@ fn sync_global_volume(
 }
 
 /// Les oreilles du joueur sont sur la caméra : on entend ce qu'on voit, à gauche comme à droite.
-fn add_listener(mut commands: Commands, cameras: Query<Entity, Added<Camera3d>>) {
+fn add_listener(
+    mut commands: Commands,
+    cameras: Query<Entity, (Added<Camera3d>, crate::core::MainCamera)>,
+) {
     for cam in &cameras {
         commands.entity(cam).insert(SpatialListener::new(EAR_GAP));
     }
@@ -188,7 +191,7 @@ fn add_sirens(
 fn siren_volume(
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
-    camera: Single<&Transform, With<Camera3d>>,
+    camera: Single<&Transform, crate::core::MainCamera>,
     police: Query<(&Transform, &LinearVelocity), With<Police>>,
     mut sirens: Query<(&ChildOf, &mut SpatialAudioSink), With<Siren>>,
 ) {

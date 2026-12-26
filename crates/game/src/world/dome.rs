@@ -11,9 +11,9 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
 use super::Weather;
-use super::sky::sky_at;
+use super::sky::sky_for;
 use crate::core::TimeOfDay;
-use crate::map::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, hdr_on};
+use crate::map::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, cinema_on, hdr_on};
 
 /// Rayon du dôme (m) : derrière tout ce qui se voit de loin (relief, tour, lumières), qui dépasse
 /// le plan lointain de la caméra. Celui-ci ne sert qu'à trier ce qu'on dessine, il ne coupe rien.
@@ -96,11 +96,11 @@ fn update_dome(
     tod: Res<TimeOfDay>,
     weather: Res<Weather>,
     quality: Res<Quality>,
-    exposure: Query<&bevy::camera::Exposure, With<Camera3d>>,
+    exposure: Query<&bevy::camera::Exposure, crate::core::MainCamera>,
     dome: Single<&MeshMaterial3d<SkyMaterial>, With<SkyDome>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
-    let s = sky_at(tod.hours, weather.rain);
+    let s = sky_for(tod.hours, weather.rain, cinema_on(*quality));
     let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
     let light = linear(s.light_color);
     let cover = CLOUDS.0 + (CLOUDS.1 - CLOUDS.0) * weather.rain;
@@ -126,7 +126,7 @@ fn update_dome(
 
 /// Garde le dôme centré sur la caméra.
 fn follow_camera(
-    eye: Single<&GlobalTransform, (With<Camera3d>, Without<SkyDome>)>,
+    eye: Single<&GlobalTransform, (crate::core::MainCamera, Without<SkyDome>)>,
     mut dome: Single<(&mut Transform, &mut GlobalTransform), With<SkyDome>>,
 ) {
     let t = Transform::from_translation(eye.translation()).with_scale(Vec3::splat(-RADIUS));

@@ -294,7 +294,7 @@ pub fn spawn_horizon(
 /// avec 24 m d'hystérésis.
 pub fn update_lod_cells(
     reach: Res<ViewReach>,
-    camera: Query<&Transform, With<Camera3d>>,
+    camera: Query<&Transform, crate::core::MainCamera>,
     mut cells: Query<(&mut LodCell, &mut Visibility)>,
 ) {
     let Ok(cam) = camera.single() else { return };
@@ -326,7 +326,7 @@ pub fn update_lod_cells(
 /// sol à mesure que la caméra monte, et seules les collines dépassent encore.
 pub fn update_relief_visibility(
     quality: Res<Quality>,
-    camera: Query<&Transform, (With<Camera3d>, Without<HorizonReliefTag>)>,
+    camera: Query<&Transform, (crate::core::MainCamera, Without<HorizonReliefTag>)>,
     mut reliefs: Query<(&mut Visibility, &mut Transform), With<HorizonReliefTag>>,
 ) {
     let height = camera.single().map_or(0.0, |c| c.translation.y);

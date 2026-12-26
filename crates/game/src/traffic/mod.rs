@@ -354,7 +354,7 @@ fn manage_traffic(
     fleet: Res<crate::vehicle::fleet::Fleet>,
     mut rng: ResMut<GameRng>,
     town: InTown,
-    cam: Query<&Transform, With<Camera3d>>,
+    cam: Query<&Transform, crate::core::MainCamera>,
     traffic: Query<(Entity, &Transform, &TrafficAi), With<Traffic>>,
     vehicles: Query<&Transform, With<Vehicle>>,
     mut chic: Local<Option<crate::vehicle::civilian::Chic>>,
@@ -434,7 +434,7 @@ fn manage_traffic(
 
 /// La vue de la caméra, à plat. Sans caméra, on regarde vers le nord depuis le joueur.
 pub(crate) fn camera_view(
-    cam: &Query<&Transform, With<Camera3d>>,
+    cam: &Query<&Transform, crate::core::MainCamera>,
     me: Vec2,
     indoors: bool,
 ) -> View {
