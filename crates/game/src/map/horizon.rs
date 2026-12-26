@@ -19,6 +19,16 @@ pub const HORIZON_CELL_SIZE: f32 = 200.0;
 pub const LOD_HYSTERESIS: f32 = 24.0;
 /// Portée d'affichage du décor fin (balcons, mobilier, décalques, affiches, terrasses).
 pub const DETAIL_LOD_DIST: f32 = 260.0;
+/// Petit objet : distance d'affichage par mètre de hauteur. À 130 m par mètre, il s'efface quand il
+/// ne fait plus que 7 ou 8 pixels de haut (image de 1080 lignes, champ de 58°).
+pub const SMALL_LOD_PER_METRE: f32 = 130.0;
+/// Même très bas, un objet reste affiché jusqu'à cette distance (m).
+const SMALL_LOD_MIN: f32 = 80.0;
+/// Distance (m) du centre d'un chunk au-delà de laquelle il prend son maillage allégé. Un chunk fait
+/// 100 m de côté : son point le plus proche est alors à 60 m au moins.
+pub const FAR_MESH_DIST: f32 = 131.0;
+/// Côté des cases où les sommets se fondent (m) : moins de deux pixels à 60 m.
+pub const FAR_MESH_CELL: f32 = 0.08;
 /// Marge au-delà du brouillard pour garder les cellules de bâtiments visibles avant disparition.
 pub const BUILDING_LOD_MARGIN: f32 = 120.0;
 
@@ -36,10 +46,16 @@ const LIGHT_STRIDE: usize = 4;
 const LIGHT_HALF: f32 = 0.55;
 
 /// Catégorie d'une cellule LOD.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LodKind {
     /// Détails de rue proches (balcons, mobilier, terrasses, décalques, affiches, vitrines).
     Detail,
+    /// Comme `Detail`, avec un maillage allégé (`FarMesh`) au-delà de `FAR_MESH_DIST` : décor en
+    /// couleurs de sommet, sans texture.
+    DetailLight,
+    /// Petit objet isolé (chaise, corbeille, vélo), de cette hauteur (m) : plus il est petit, plus
+    /// il disparaît tôt, et son ombre avec lui.
+    Small(f32),
     /// Murs et toits des bâtiments de la carte.
     Buildings,
     /// Boîtes simplifiées de l'anneau extérieur.
@@ -52,6 +68,15 @@ pub struct LodCell {
     pub center: Vec2,
     pub kind: LodKind,
     pub visible: bool,
+}
+
+/// Les deux maillages d'un chunk de décor : complet de près, allégé de loin.
+#[derive(Component)]
+pub struct FarMesh {
+    pub near: Handle<Mesh>,
+    pub far: Handle<Mesh>,
+    /// Le maillage allégé est affiché.
+    pub shown: bool,
 }
 
 /// Entité racine du nuage de lumières lointaines, basculée selon le niveau de nuit.
@@ -73,6 +98,29 @@ pub fn step_lod_hysteresis(was_visible: bool, dist: f32, show_dist: f32, hystere
     } else {
         dist < show_dist
     }
+}
+
+/// Champ de vision vertical (rad) pour lequel les distances de détail sont réglées : joueur à pied.
+const LOD_FOV: f32 = 58.0 * std::f32::consts::PI / 180.0;
+
+/// Rapprochement dû au zoom : 1 à l'œil nu, environ 0,17 dans la lunette du fusil de précision. Une
+/// distance multipliée par ce facteur dit à quelle distance l'objet *paraît* être. Un champ plus
+/// large que `LOD_FOV` ne change rien.
+pub fn zoom_factor(fov: f32) -> f32 {
+    ((fov / 2.0).tan() / (LOD_FOV / 2.0).tan()).min(1.0)
+}
+
+/// `zoom_factor` de la caméra du jeu (1 sans perspective).
+pub fn camera_zoom(projection: &Projection) -> f32 {
+    match projection {
+        Projection::Perspective(p) => zoom_factor(p.fov),
+        _ => 1.0,
+    }
+}
+
+/// Distance d'affichage (m) d'un petit objet de hauteur `h`, jamais au-delà du décor fin.
+pub fn small_reach(h: f32) -> f32 {
+    (h * SMALL_LOD_PER_METRE).clamp(SMALL_LOD_MIN, DETAIL_LOD_DIST)
 }
 
 /// Centre `[x, z]` d'une cellule carrée `(cx, cz)` de côté `cell_size`.
@@ -294,16 +342,24 @@ pub fn spawn_horizon(
 /// avec 24 m d'hystérésis.
 pub fn update_lod_cells(
     reach: Res<ViewReach>,
-    camera: Query<&Transform, crate::core::MainCamera>,
-    mut cells: Query<(&mut LodCell, &mut Visibility)>,
+    camera: Query<(&Transform, &Projection), crate::core::MainCamera>,
+    mut cells: Query<(
+        &mut LodCell,
+        &mut Visibility,
+        Option<(&mut FarMesh, &mut Mesh3d)>,
+    )>,
 ) {
-    let Ok(cam) = camera.single() else { return };
+    let Ok((cam, projection)) = camera.single() else {
+        return;
+    };
+    let zoom = camera_zoom(projection);
     let cam_xz = Vec2::new(cam.translation.x, cam.translation.z);
     let building_dist = reach.0 + BUILDING_LOD_MARGIN;
     let detail_dist = DETAIL_LOD_DIST.min(building_dist);
-    for (mut cell, mut vis) in &mut cells {
+    for (mut cell, mut vis, swap) in &mut cells {
         let limit = match cell.kind {
-            LodKind::Detail => detail_dist,
+            LodKind::Detail | LodKind::DetailLight => detail_dist,
+            LodKind::Small(h) => (small_reach(h) / zoom).min(detail_dist),
             LodKind::Buildings | LodKind::Horizon => building_dist,
         };
         let dist = cam_xz.distance(cell.center);
@@ -315,6 +371,14 @@ pub fn update_lod_cells(
             } else {
                 Visibility::Hidden
             };
+        }
+        // `visible` de la règle d'hystérésis = « le maillage complet est affiché ».
+        if let Some((mut swap, mut mesh)) = swap {
+            let near = step_lod_hysteresis(!swap.shown, dist * zoom, FAR_MESH_DIST, LOD_HYSTERESIS);
+            if near == swap.shown {
+                swap.shown = !near;
+                mesh.0 = if near { &swap.near } else { &swap.far }.clone();
+            }
         }
     }
 }
@@ -393,6 +457,30 @@ mod tests {
         assert!(step_lod_hysteresis(true, 235.0, show, hyst));
         assert!(step_lod_hysteresis(true, 253.0, show, hyst));
         assert!(!step_lod_hysteresis(true, 255.0, show, hyst));
+    }
+
+    #[test]
+    fn a_scope_brings_things_closer_but_a_wide_view_changes_nothing() {
+        assert_eq!(zoom_factor(LOD_FOV), 1.0);
+        assert_eq!(zoom_factor(64_f32.to_radians()), 1.0);
+        let scope = zoom_factor(11_f32.to_radians());
+        assert!((0.15..0.20).contains(&scope), "{scope}");
+    }
+
+    #[test]
+    fn small_things_vanish_before_big_ones() {
+        assert_eq!(
+            small_reach(0.3),
+            SMALL_LOD_MIN,
+            "un sac reste visible de près"
+        );
+        assert!(small_reach(0.9) < small_reach(1.4));
+        assert_eq!(
+            small_reach(2.6),
+            DETAIL_LOD_DIST,
+            "un panneau suit le décor fin"
+        );
+        assert!(small_reach(1.05) + LOD_HYSTERESIS < DETAIL_LOD_DIST);
     }
 
     #[test]

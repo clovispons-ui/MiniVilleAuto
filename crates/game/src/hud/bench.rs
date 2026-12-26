@@ -7,7 +7,11 @@
 //! statistiques de shaders. On compte donc, dans le monde de rendu, les commandes de dessin
 //! préparées dans les phases 3D (opaque, alpha mask, transparent, ombres) : un appel par lot
 //! multidraw, par bin regroupable et par entité non regroupable, comme `BinnedRenderPhase::render`.
+//!
+//! `--bench-detail` ajoute les triangles visibles par famille d'objets (nom sans numéro) : ce que
+//! le processeur graphique reçoit après le tri par le champ de vision, avant l'occlusion.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -31,7 +35,9 @@ const MEASURE: f32 = 8.0;
 /// Attente et mesure avec `--bench-fast` (s) : un tour de captures en une minute environ.
 const FAST: (f32, f32) = (1.5, 2.0);
 /// Attente avant de quitter, le temps d'écrire la dernière capture (s).
-const EXIT_DELAY: f32 = 1.0;
+const EXIT_DELAY: f32 = 4.0;
+/// Images lentes ignorées pendant l'attente, au plus : en rendu logiciel, elles le sont toutes.
+const MAX_SKIPPED: u32 = 6;
 /// Dossier des captures d'écran du banc.
 const SHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/bench");
 
@@ -160,6 +166,10 @@ struct Bench {
     /// Temps écoulé à l'endroit courant (warm-up inclus).
     t: f32,
     frames: u32,
+    /// Images de plus de 0,5 s ignorées pendant l'attente.
+    skipped: u32,
+    /// Durée de chaque image mesurée (ms).
+    times: Vec<f32>,
     min_fps: f32,
     window: FpsWindow,
     /// Faux tant que l'écran de chargement est affiché : le chrono n'a pas commencé.
@@ -176,15 +186,45 @@ fn next_spot(spot: usize, only: &[usize]) -> usize {
     only.get(after).copied().unwrap_or(usize::MAX)
 }
 
+/// Triangles d'un maillage.
+fn triangles(m: &Mesh) -> usize {
+    m.indices().map_or_else(|| m.count_vertices(), |i| i.len()) / 3
+}
+
+/// Famille d'un objet : son nom sans numéro ni coordonnées (« Walls 3,-2 » donne « Walls »).
+fn family(name: &str) -> String {
+    name.split_whitespace()
+        .take_while(|w| !w.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '#'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Valeur sous laquelle se trouve la part `p` d'une liste triée (0 si elle est vide).
+fn percentile(sorted: &[f32], p: f32) -> f32 {
+    let last = sorted.len().saturating_sub(1);
+    sorted
+        .get((last as f32 * p).round() as usize)
+        .copied()
+        .unwrap_or(0.0)
+}
+
 /// Déplace la caméra (après la logique de la caméra en `Update`) et relève les fps.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn run_bench(
     mut bench: ResMut<Bench>,
     state: Res<State<crate::core::AppState>>,
-    time: Res<Time>,
+    // Temps réel : le temps du jeu est plafonné à 250 ms par image, ce qui donnait « 4 fps »
+    // partout en rendu logiciel, quel que soit le réglage.
+    time: Res<Time<Real>>,
     mut cameras: Query<&mut Transform, crate::core::MainCamera>,
     scene: Res<crate::player::Cutscene>,
-    meshes: Query<(&ViewVisibility, Has<NotShadowCaster>), With<Mesh3d>>,
+    meshes: Query<(
+        &ViewVisibility,
+        Has<NotShadowCaster>,
+        &Mesh3d,
+        Option<&Name>,
+    )>,
+    assets: Res<Assets<Mesh>>,
     draws: Res<DrawCalls>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
@@ -206,8 +246,10 @@ fn run_bench(
         return;
     }
     let dt = time.delta_secs();
-    // Une frame de plus de 0,5 s = compilation de shaders au premier passage : ignorée.
-    if dt > 0.5 {
+    // Une image de plus de 0,5 s pendant l'attente = compilation de shaders : elle ne compte pas.
+    // Pendant la mesure, elle compte : c'est une vraie saccade (ou un rendu logiciel).
+    if dt > 0.5 && bench.t < bench.warmup && bench.skipped < MAX_SKIPPED {
+        bench.skipped += 1;
         return;
     }
     bench.t += dt;
@@ -215,6 +257,7 @@ fn run_bench(
         return;
     }
     bench.frames += 1;
+    bench.times.push(dt * 1000.0);
     if let Some((_, min)) = bench.window.push(dt) {
         bench.min_fps = bench.min_fps.min(min);
     }
@@ -224,12 +267,29 @@ fn run_bench(
     }
     let avg = bench.frames as f32 / measured;
     let (mut visible, mut casters) = (0, 0);
-    for (v, no_shadow) in &meshes {
+    let (mut tris, mut shadow_tris) = (0, 0);
+    let mut families: HashMap<String, (usize, usize)> = HashMap::new();
+    for (v, no_shadow, mesh, label) in &meshes {
         if v.get() {
+            let n = assets.get(&mesh.0).map_or(0, triangles);
             visible += 1;
-            casters += usize::from(!no_shadow);
+            tris += n;
+            if !no_shadow {
+                casters += 1;
+                shadow_tris += n;
+            }
+            let f = families
+                .entry(family(label.map_or("?", |l| l.as_str())))
+                .or_default();
+            f.0 += 1;
+            f.1 += n;
         }
     }
+    bench.times.sort_by(f32::total_cmp);
+    let (p50, p99) = (
+        percentile(&bench.times, 0.5),
+        percentile(&bench.times, 0.99),
+    );
     info!(
         "BENCH {name} : moyen {avg:.1} fps, min {:.1} fps, meshes visibles {visible}, \
          draw calls {} (borne haute {} = {visible} + {casters} ombres)",
@@ -237,6 +297,22 @@ fn run_bench(
         draws.0.load(Ordering::Relaxed),
         visible + casters
     );
+    info!(
+        "BENCH {name} : image médiane {p50:.1} ms, 99 % sous {p99:.1} ms, triangles {} k dont {} k \
+         qui portent une ombre",
+        tris / 1000,
+        shadow_tris / 1000
+    );
+    if std::env::args().any(|a| a == "--bench-detail") {
+        let mut list: Vec<_> = families.into_iter().collect();
+        list.sort_by_key(|(_, (_, t))| std::cmp::Reverse(*t));
+        for (label, (n, t)) in list.into_iter().take(16) {
+            info!(
+                "BENCH   {label:<24} {n:>5} meshes {:>6} k triangles",
+                t / 1000
+            );
+        }
+    }
     let file = format!("{SHOTS_DIR}/{}.png", bench.spot + 1);
     if let Err(e) = std::fs::create_dir_all(SHOTS_DIR) {
         warn!("capture du banc impossible ({SHOTS_DIR}) : {e}");
@@ -248,6 +324,8 @@ fn run_bench(
     bench.spot = next_spot(bench.spot, &bench.only);
     bench.t = 0.0;
     bench.frames = 0;
+    bench.skipped = 0;
+    bench.times.clear();
     bench.min_fps = f32::INFINITY;
     bench.window = FpsWindow::default();
 }
@@ -362,12 +440,28 @@ fn demo_cars(
 
 #[cfg(test)]
 mod tests {
-    use super::next_spot;
+    use super::{family, next_spot, percentile};
 
     #[test]
     fn bench_visits_every_spot_or_only_the_listed_ones() {
         assert_eq!(next_spot(3, &[]), 4);
         assert_eq!(next_spot(1, &[1, 9, 4]), 9);
         assert_eq!(next_spot(4, &[1, 9, 4]), usize::MAX);
+    }
+
+    #[test]
+    fn names_group_by_family() {
+        assert_eq!(family("Walls 3,-2"), "Walls");
+        assert_eq!(family("Lamp heads -1,4"), "Lamp heads");
+        assert_eq!(family("Neon 0,1 #2"), "Neon");
+        assert_eq!(family("Chair"), "Chair");
+    }
+
+    #[test]
+    fn percentile_reads_a_sorted_list() {
+        let v = [1.0, 2.0, 3.0, 4.0, 50.0];
+        assert_eq!(percentile(&v, 0.5), 3.0);
+        assert_eq!(percentile(&v, 0.99), 50.0);
+        assert_eq!(percentile(&[], 0.5), 0.0);
     }
 }

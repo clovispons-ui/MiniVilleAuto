@@ -47,7 +47,12 @@ impl Plugin for VehiclePlugin {
             .add_systems(Update, prepare_fleet.run_if(in_state(AppState::Loading)))
             .add_systems(
                 Update,
-                (civilian::apply_repaint, fleet::update_detail, wet_paint)
+                (
+                    civilian::apply_repaint,
+                    fleet::update_detail,
+                    fleet::scope_ranges,
+                    wet_paint,
+                )
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(

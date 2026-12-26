@@ -53,6 +53,7 @@ fn window_size(args: &[String]) -> WindowResolution {
 /// `--quality=low|medium|high|ultra|cinema` (qualité graphique), `--blur=<px>` (flou de l'écran,
 /// essais), `--aces` (tonemapping ACES au lieu d'AgX), `--no-mirror` (sans reflet miroir),
 /// `--env` / `--no-env` (force ou coupe la carte du ciel),
+/// `--occlusion` (saute les objets cachés par les immeubles, essai),
 /// `--scenario=<nom>:<nombre>` (situations de mise au point, voir `hud::scenario`),
 /// `--showroom` (les voitures générées côte à côte, voir `vehicle::body::showroom`),
 /// `--characters` (les personnages générés, voir `player::rig::showroom`).

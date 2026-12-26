@@ -364,7 +364,7 @@ pub(super) fn spawn_pieces(
             Visibility::Visible,
             LodCell {
                 center: Vec2::new(p.at[0], p.at[1]),
-                kind: LodKind::Detail,
+                kind: LodKind::Small(p.h),
                 visible: true,
             },
             Loose {

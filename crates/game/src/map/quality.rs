@@ -24,6 +24,7 @@ use bevy::post_process::effect_stack::Vignette;
 use bevy::post_process::motion_blur::MotionBlur;
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
+use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::render::view::{ColorGrading, Msaa, Tonemapping};
 
 use crate::combat::LifeCinematic;
@@ -234,6 +235,15 @@ pub fn hdr_on(q: Quality) -> bool {
 /// Ultra et Cinéma : netteté adaptative au contraste (CAS).
 pub fn sharpen_on(q: Quality) -> bool {
     q >= Quality::Ultra
+}
+
+/// Avec `--occlusion`, en Haute et au-delà : la carte graphique saute les objets cachés derrière les
+/// immeubles (occlusion culling, deux passes de profondeur). Il faut la prépasse de profondeur, que
+/// la SSAO apporte, et pas de MSAA : Basse et Moyenne ne l'ont donc pas. Coupé par défaut : aucun
+/// gain mesurable en rendu logiciel (PROGRESS, 26/12/2026), à juger sur la vraie carte graphique.
+pub fn occlusion_on(q: Quality) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    hdr_on(q) && *ON.get_or_init(|| std::env::args().any(|a| a == "--occlusion"))
 }
 
 /// Nombre de cascades d'ombre du soleil.
@@ -451,6 +461,11 @@ pub fn apply_quality(
                 DepthPrepass,
                 NormalPrepass,
             )>();
+        }
+        if occlusion_on(q) {
+            cam.insert(OcclusionCulling);
+        } else {
+            cam.remove::<OcclusionCulling>();
         }
         if cinema_on(q) {
             // Filtrage des ombres qui varie d'une image à l'autre : le TAA le lisse en pénombre douce.

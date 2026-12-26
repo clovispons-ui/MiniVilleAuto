@@ -40,6 +40,13 @@ use crate::map::{MeshData, atlas_image, to_mesh};
 /// jusqu'à `FAR`, simple au-delà.
 pub const LOD_NEAR: f32 = 20.0;
 pub const LOD_FAR: f32 = 66.0;
+/// Côté des cases où se fondent les sommets d'une voiture lointaine (m) : un pixel et demi à
+/// `LOD_FAR`.
+const FAR_CAR_CELL: f32 = 0.07;
+/// Zoom (voir `map::camera_zoom`) sous lequel on regarde dans la lunette, et portée du niveau moyen
+/// dans ce cas (m) : `LOD_FAR` divisé par le zoom de la lunette.
+const SCOPE_ZOOM: f32 = 0.5;
+const SCOPE_FAR: f32 = 380.0;
 /// Les deux couches de vernis de la peinture : intensité et rugosité.
 const CLEARCOAT: f32 = 1.0;
 const CLEARCOAT_ROUGHNESS: f32 = 0.20;
@@ -393,8 +400,17 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
         } else {
             let (apart, rest): (Vec<_>, Vec<_>) =
                 b.into_parts().partition(|(s, _)| stays_apart(*s));
+            // Le niveau simple ne se voit qu'au-delà de `LOD_FAR` : ses détails de moins d'un pixel
+            // ou deux se fondent.
+            let light = |d: MeshData| {
+                if lvl == 0 {
+                    d.simplified(FAR_CAR_CELL)
+                } else {
+                    d
+                }
+            };
             for (slot, data) in apart {
-                add_mesh_part(parts, meshes, Part::Slot(slot), data);
+                add_mesh_part(parts, meshes, Part::Slot(slot), light(data));
             }
             let mut detail = merge_tinted(rest.into_iter());
             for m in &mounts {
@@ -408,7 +424,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
                     append(&mut detail, d, at, Some(vertex_color(c)));
                 }
             }
-            add_mesh_part(parts, meshes, Part::Detail, detail);
+            add_mesh_part(parts, meshes, Part::Detail, light(detail));
         }
     }
     Kind {
@@ -601,12 +617,46 @@ pub(crate) fn setup_fleet(
     });
 }
 
-/// Visibilité d'un niveau de détail (0 simple, 1 moyen, 2 détaillé).
+/// Niveau de détail (0 simple, 1 moyen) d'une pièce de coque, pour déplacer sa plage de visibilité.
+#[derive(Component, Clone, Copy)]
+pub(super) struct ShellLevel(usize);
+
+/// Dans la lunette, le niveau moyen des voitures porte plus loin : sans cela, une voiture à 100 m
+/// remplirait l'écran avec son maillage simple. Les plages ne sont réécrites qu'à l'entrée et à la
+/// sortie de la visée, et pour les voitures créées pendant la visée.
+pub(super) fn scope_ranges(
+    camera: Query<&Projection, crate::core::MainCamera>,
+    mut shells: Query<(Ref<ShellLevel>, &mut VisibilityRange)>,
+    mut was_scoped: Local<bool>,
+) {
+    let scoped = camera
+        .iter()
+        .next()
+        .is_some_and(|lens| crate::map::camera_zoom(lens) < SCOPE_ZOOM);
+    let toggled = scoped != *was_scoped;
+    *was_scoped = scoped;
+    if !toggled && !scoped {
+        return;
+    }
+    let far = if scoped { SCOPE_FAR } else { LOD_FAR };
+    for (level, mut range) in &mut shells {
+        if toggled || level.is_added() {
+            *range = range_to(level.0, far);
+        }
+    }
+}
+
+/// Visibilité d'un niveau de détail (0 simple, 1 moyen, 2 détaillé) à l'œil nu.
 fn range(lvl: usize) -> VisibilityRange {
+    range_to(lvl, LOD_FAR)
+}
+
+/// Même règle, avec le niveau moyen affiché jusqu'à `far` (m).
+fn range_to(lvl: usize, far: f32) -> VisibilityRange {
     match lvl {
         2 => VisibilityRange::abrupt(0.0, LOD_NEAR),
-        1 => VisibilityRange::abrupt(LOD_NEAR, LOD_FAR),
-        _ => VisibilityRange::abrupt(LOD_FAR, f32::MAX),
+        1 => VisibilityRange::abrupt(LOD_NEAR, far),
+        _ => VisibilityRange::abrupt(far, f32::MAX),
     }
 }
 
@@ -779,7 +829,12 @@ impl Fleet {
     ) {
         let vis = range(lvl);
         for (part, mesh) in &kind.body[lvl] {
-            let mut e = scene.spawn((Mesh3d(mesh.clone()), Transform::default(), vis.clone()));
+            let mut e = scene.spawn((
+                Mesh3d(mesh.clone()),
+                Transform::default(),
+                vis.clone(),
+                ShellLevel(lvl),
+            ));
             self.dress(&mut e, *part, info);
         }
     }
@@ -904,6 +959,40 @@ mod tests {
     use super::*;
 
     /// Les fiches embarquées sont celles du disque, dans l'ordre de `KINDS`.
+    #[test]
+    fn the_scope_pushes_the_simple_level_back_and_releasing_it_restores_the_ranges() {
+        let mut app = App::new();
+        app.add_systems(Update, scope_ranges);
+        let lens = |fov: f32| {
+            Projection::Perspective(PerspectiveProjection {
+                fov: fov.to_radians(),
+                ..default()
+            })
+        };
+        let cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), lens(58.0)))
+            .id();
+        let shell = |app: &mut App, lvl| app.world_mut().spawn((ShellLevel(lvl), range(lvl))).id();
+        let (simple, medium) = (shell(&mut app, 0), shell(&mut app, 1));
+        let read = |app: &App, e| app.world().get::<VisibilityRange>(e).cloned();
+        app.update();
+        assert!(read(&app, simple) == Some(range(0)));
+
+        app.world_mut().entity_mut(cam).insert(lens(11.0));
+        app.update();
+        assert!(read(&app, simple) == Some(range_to(0, SCOPE_FAR)));
+        assert!(read(&app, medium) == Some(range_to(1, SCOPE_FAR)));
+        // Une voiture créée pendant la visée suit la même règle.
+        let late = shell(&mut app, 0);
+        app.update();
+        assert!(read(&app, late) == Some(range_to(0, SCOPE_FAR)));
+
+        app.world_mut().entity_mut(cam).insert(lens(58.0));
+        app.update();
+        assert!(read(&app, simple) == Some(range(0)) && read(&app, medium) == Some(range(1)));
+    }
+
     #[test]
     fn embedded_sheets_match_the_files() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/vehicles");

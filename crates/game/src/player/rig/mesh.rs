@@ -1815,10 +1815,109 @@ fn radius(p: [f32; 3]) -> f32 {
     p[0].hypot(p[2])
 }
 
+/// Os qui porte le plus de poids sur un sommet.
+fn main_joint(joints: [u16; 4], weights: [f32; 4]) -> u16 {
+    let mut best = 0;
+    for i in 1..4 {
+        if weights[i] > weights[best] {
+            best = i;
+        }
+    }
+    joints[best]
+}
+
+/// Version allégée d'un personnage, pour le voir de loin : les sommets d'une même case de `cell` m
+/// se fondent en un seul, et les triangles aplatis disparaissent.
+///
+/// Deux sommets ne se fondent que s'ils ont la même couleur (un bord de manche reste net) et le
+/// même os principal (sinon les deux cuisses, voisines au repos, se colleraient à la marche).
+pub fn simplify(g: &BodyGeometry, cell: f32) -> BodyGeometry {
+    let mut out = BodyGeometry::default();
+    let mut slots: HashMap<([i32; 3], [u8; 3], u16), u32> = HashMap::new();
+    let mut remap = Vec::with_capacity(g.positions.len());
+    let mut counts: Vec<f32> = Vec::new();
+    for i in 0..g.positions.len() {
+        let c = g.colors[i];
+        let key = (
+            g.positions[i].map(|v| (v / cell).floor() as i32),
+            [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8),
+            main_joint(g.joints[i], g.weights[i]),
+        );
+        let slot = *slots.entry(key).or_insert_with(|| {
+            out.positions.push([0.0; 3]);
+            out.normals.push([0.0; 3]);
+            out.colors.push(c);
+            out.joints.push(g.joints[i]);
+            out.weights.push(g.weights[i]);
+            counts.push(0.0);
+            counts.len() as u32 - 1
+        });
+        let s = slot as usize;
+        for k in 0..3 {
+            out.positions[s][k] += g.positions[i][k];
+            out.normals[s][k] += g.normals[i][k];
+        }
+        // Normale de secours si la somme s'annule (deux faces opposées d'un tissu mince).
+        if counts[s] > 0.0 && Vec3::from(out.normals[s]).length_squared() < 1e-4 {
+            out.normals[s] = g.normals[i];
+        }
+        counts[s] += 1.0;
+        remap.push(slot);
+    }
+    for (s, n) in counts.iter().enumerate() {
+        out.positions[s] = out.positions[s].map(|v| v / n);
+        out.normals[s] = Vec3::from(out.normals[s]).normalize_or(Vec3::Y).into();
+    }
+    for t in g.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| remap[i as usize]);
+        if a != b && b != c && a != c {
+            out.indices.extend([a, b, c]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::player::rig::skeleton::Skeleton;
+
+    #[test]
+    fn far_bodies_are_much_lighter_and_keep_their_shape() {
+        let (mut near, mut far) = (0, 0);
+        for look in all_looks() {
+            let g = sculpt(&look, &Skeleton::new(look.build));
+            let s = simplify(&g, super::super::FAR_CELL);
+            near += g.indices.len() / 3;
+            far += s.indices.len() / 3;
+            let n = s.positions.len();
+            assert!(s.indices.iter().all(|i| (*i as usize) < n));
+            for i in 0..n {
+                assert!((Vec3::from(s.normals[i]).length() - 1.0).abs() < 1e-3);
+                assert!((s.weights[i].iter().sum::<f32>() - 1.0).abs() < 1e-4);
+            }
+            let size = |g: &BodyGeometry, k: usize| {
+                let of = |p: &[f32; 3]| p[k];
+                let hi = g.positions.iter().map(of).fold(f32::MIN, f32::max);
+                hi - g.positions.iter().map(of).fold(f32::MAX, f32::min)
+            };
+            for k in 0..3 {
+                assert!(
+                    (size(&g, k) - size(&s, k)).abs() < 2.0 * super::super::FAR_CELL,
+                    "axe {k} : {} puis {}",
+                    size(&g, k),
+                    size(&s, k)
+                );
+            }
+        }
+        let people = all_looks().len();
+        println!(
+            "de loin : {} triangles au lieu de {}",
+            far / people,
+            near / people
+        );
+        assert!(far * 5 < near * 2, "{far} / {near}");
+    }
 
     fn all_looks() -> Vec<Look> {
         (0..60)
