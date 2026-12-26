@@ -6,16 +6,20 @@
 //    donc la hauteur du point suffit, et la salissure ne glisse pas quand la voiture roule), un
 //    voile de poussière sur le capot et le toit des voitures sales ;
 //  - la pluie : vernis plus lisse, salissure plus sombre.
+//  - la teinte des voitures importées : un seul matériau par modèle, la couleur et la salissure de
+//    chaque voiture sont dans son `MeshTag` (voir `vehicle/imported.rs`). L'alpha de la texture
+//    marque la peinture, où la couleur n'est qu'un ombrage gris.
 // Base : exemple `extended_material` de Bevy 0.20.1 (MIT / Apache-2.0).
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_functions::get_tag,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
 struct Skin {
-    // Ciel reflété : horizon et zénith (rgb linéaire).
+    // Ciel reflété : horizon et zénith (rgb linéaire). sky_low.w = 1 : voiture importée.
     sky_low: vec4<f32>,
     sky_high: vec4<f32>,
     // x = salissure (0 à 1), y = humidité (0 à 1), z = vitre (0 ou 1), w = force des reflets.
@@ -28,6 +32,14 @@ struct Skin {
 const GRIME: vec3<f32> = vec3<f32>(0.075, 0.066, 0.052);
 const DUST: vec3<f32> = vec3<f32>(0.30, 0.27, 0.22);
 
+// Salissure des trois niveaux (`DIRT_LEVELS` de `skin.rs`) et métal d'une peinture métallisée.
+const DIRT: vec3<f32> = vec3<f32>(0.06, 0.38, 0.8);
+const METALLIC_PAINT: f32 = 0.35;
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
 // Ce que reflète la carrosserie dans la direction `r` : le ciel en haut, la rue en bas.
 fn reflected(r: vec3<f32>) -> vec3<f32> {
     let sky = mix(skin.sky_low.rgb, skin.sky_high.rgb, 1.0 - exp(-3.2 * max(r.y, 0.0)));
@@ -38,6 +50,22 @@ fn reflected(r: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    var filth = skin.look.x;
+    if skin.sky_low.w > 0.5 {
+        let tag = get_tag(in.instance_index);
+        let rgb = vec3<f32>(f32(tag & 255u), f32((tag >> 8u) & 255u), f32((tag >> 16u) & 255u)) / 255.0;
+        let paint = pbr_input.material.base_color.a;
+        let tint = mix(vec3<f32>(1.0), to_linear(rgb), paint);
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * tint, 1.0);
+        pbr_input.material.metallic = mix(
+            pbr_input.material.metallic,
+            METALLIC_PAINT * f32((tag >> 26u) & 1u),
+            paint,
+        );
+        // Le vernis ne couvre que la peinture : ni plastique, ni pneu, ni habitacle.
+        pbr_input.material.clearcoat = pbr_input.material.clearcoat * paint;
+        filth = DIRT[min((tag >> 24u) & 3u, 2u)];
+    }
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
@@ -52,8 +80,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Salissure : bas de caisse (plus sur les faces de côté et vers le bas), voile sur le dessus.
     let low = 1.0 - smoothstep(0.12, 0.75, height);
     let side = 1.0 - 0.6 * max(n.y, 0.0);
-    var grime = skin.look.x * low * side;
-    var dust = skin.look.x * 0.45 * smoothstep(0.55, 0.95, n.y);
+    var grime = filth * low * side;
+    var dust = filth * 0.45 * smoothstep(0.55, 0.95, n.y);
     if glass {
         // Vitres : seulement le voile, plus léger (les essuie-glaces passent).
         grime = 0.0;

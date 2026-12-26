@@ -3085,4 +3085,28 @@ Demande de l'humain : les personnages générés par le code n'étaient pas réa
 - Ni fps ni mémoire mesurés sur une vraie carte ; le banc n'a pas été lancé. Un matériau par modèle : un peu plus de draw calls dans la foule.
 - 24 passants : des sosies se croisent. `no_twins_in_a_crowd` ne contrôle que les personnages générés.
 - Doigts et visage figés. Les vêtements choisis par le code (tablier, veste de service) ne se voient plus.
-- Les voitures restent générées par le code.
+- Les voitures restent générées par le code (des modèles importés s'y ajoutent, section suivante).
+
+## Hors plan — voitures importées (26/12/2026)
+Demande de l'humain : ajouter le lot « Generic passenger car pack » de Comrade1280 (Sketchfab, CC BY 4.0), pouvoir y monter et les conduire, avec plusieurs couleurs par modèle, sans retirer les voitures existantes.
+
+### Fait
+- **10 modèles** (`assets/models/cars/`, 31 Mo) : citadine, compacte, berline, break, coupé, sportive, SUV, 4×4, monospace, pick-up. Noms inventés, à la suite du catalogue (`SPECS`, indices 10 à 19 : les garages sauvegardés gardent leurs indices). Près d'une voiture civile sur deux est importée. Les 10 voitures générées restent ; police et taxi ne changent pas.
+- **Couleurs** : un seul matériau par modèle. La texture porte un ombrage gris et un masque de peinture (alpha) ; la teinte, la salissure et le vernis métallisé de chaque voiture sont dans son `MeshTag` (`vehicle/imported.rs`, `car_skin.wesl`). La carrosserie repeint en changeant cette étiquette.
+- **Conversion** (`tools/cars_mesh.py`, `tools/cars_textures.py`, réglages dans `tools/cars_cast.json`) : portières avant découpées (elles n'étaient que dessinées), doublure, plancher et sièges, siège conducteur à la bonne place, plaques, position des feux, trois niveaux de détail.
+- **Parc** (`vehicle/fleet.rs`) : `Kind` ne dépend plus d'une fiche ; portes, roues, feux, conducteur et niveaux de détail suivent le même chemin pour les deux sortes de voitures.
+- **Hors du module voitures** : `player/mod.rs`, le joueur reste debout à côté de la voiture pendant que la portière se referme (il se rasseyait dans le vide, avec toutes les voitures) ; `hud/scenario.rs`, scénarios `cars` et `ride:N` ; `hud/menu.rs` et `interior/mod.rs`, tests seulement.
+
+### Refaire la conversion
+1. Télécharger le lot au format glTF, le décompresser. Outils : `bpy` (Python 3.13), `pillow`, `numpy`, `etcpak`.
+2. `python -I tools/cars_mesh.py <dossier>`, puis `python3 -I tools/cars_textures.py <dossier>`.
+
+### Contrôles
+- Tests, clippy (`-D warnings`) et fmt propres. Nouveaux tests : catalogue et fichiers présents, roues au sol, place du conducteur, feux du bon côté, étiquette de couleur, part des voitures importées dans la rue.
+- `--scenario=ride:N` pour N de 10 à 19 : le joueur monte avec E, roule, freine et descend, avec les dix modèles.
+- Captures relues en rendu logiciel : `cars` (Haute, trois couleurs par modèle), `street`, `ride` de jour et de nuit (Cinéma sans miroir pour la sportive).
+
+### Limites
+- Fps non mesurés sur une vraie carte ; le banc n'a pas été lancé.
+- **Mémoire en Cinéma** : ici, en rendu logiciel, le jeu occupe environ 11,6 Go en Cinéma contre 4,5 Go en Haute. C'était déjà vrai avant ces voitures (11,6 Go sur la version précédente) ; elles ajoutent environ 0,3 Go. Le miroir n'y est pour rien. Certains essais Cinéma ont dépassé la mémoire du conteneur (16 Go). La cause n'est pas cherchée, et la part prise sur une vraie carte graphique est inconnue.
+- Modèles simples (4 000 à 5 000 triangles de près) : bien dans le trafic, sobres vus de très près. Habitacle sombre, sans tableau de bord détaillé. Pas de dégâts visibles sur la tôle.

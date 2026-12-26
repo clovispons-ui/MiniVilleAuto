@@ -1,6 +1,6 @@
 # Crédits des assets
 
-Chaque asset tiers ajouté au dépôt est listé ici avec sa licence (CC0 ou MIT).
+Chaque asset tiers ajouté au dépôt est listé ici avec sa licence (CC0, MIT ou CC BY).
 
 | Asset | Auteur | Source (URL) | Licence | Fichiers |
 |---|---|---|---|---|
@@ -8,6 +8,7 @@ Chaque asset tiers ajouté au dépôt est listé ici avec sa licence (CC0 ou MIT
 | Universal Base Characters Standard (plus utilisé : les personnages sont générés par le code ; fichiers conservés) | Quaternius | https://quaternius.com/packs/universalbasecharacters.html | CC0 1.0 | `models/characters/male/`, `models/characters/female/`, `models/characters/LICENSE-CHARACTERS.txt` |
 | Universal Animation Library Standard (plus utilisé : la marche est calculée par le code ; fichiers conservés) | Quaternius | https://quaternius.itch.io/universal-animation-library | CC0 1.0 | `models/characters/UAL1_Standard.glb`, `models/characters/LICENSE-ANIMATIONS.txt` |
 | Rocketbox Avatars (34 modèles : joueur, passants, police, soldats), squelette réduit à 19 os, textures réunies et compressées, marquages retirés | Microsoft Corporation | https://github.com/microsoft/Microsoft-Rocketbox | MIT | `models/people/` (notice : `LICENSE-ROCKETBOX.md`) |
+| Generic passenger car pack (10 voitures : citadine, compacte, berline, break, coupé, sportive, SUV, 4×4, monospace, pick-up), modifié : portières découpées, sièges avancés, niveaux de détail, couleur rendue variable | Comrade1280 (https://sketchfab.com/comrade1280) | https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5 | CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/) | `models/cars/` |
 | « car idle » (boucle moteur) | seth-m (freesound) | https://freesound.org/people/seth-m/sounds/269771/ | CC0 1.0 | `sounds/engine_loop.ogg` |
 | « Parisian fire truck siren » (sirène de police) | Mxsmanic (freesound) | https://freesound.org/people/Mxsmanic/sounds/139324/ | CC0 1.0 | `sounds/siren_loop.ogg` |
 | « Car Alarm in Parking Structure » (alarme de voiture) | erkanozan (freesound) | https://freesound.org/people/erkanozan/sounds/51747/ | CC0 1.0 | `sounds/car_alarm.ogg` |

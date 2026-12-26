@@ -1,5 +1,6 @@
 //! Voitures civiles du catalogue (P31) créées hors du stationnement : celles du trafic (P34).
 
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
 use super::car_physics;
@@ -95,7 +96,7 @@ pub(super) fn apply_repaint(
     fleet: Res<Fleet>,
     cars: Query<(Entity, &Model, &Repaint)>,
     children: Query<&Children>,
-    mut parts: Query<&mut MeshMaterial3d<CarSkin>, With<PaintPart>>,
+    mut parts: Query<(&mut MeshMaterial3d<CarSkin>, Option<&mut MeshTag>), With<PaintPart>>,
     mut scenes: Query<&mut SceneInfo>,
 ) {
     for (car, model, repaint) in &cars {
@@ -111,12 +112,19 @@ pub(super) fn apply_repaint(
         };
         // La repeinture laisse la carrosserie propre (les vitres gardent leur voile).
         let paint = fleet.repaint_material(repaint.0, metallic, 0);
+        // Voiture importée : la teinte est dans l'étiquette, le matériau ne change pas.
+        let tag = fleet.tag(SPECS[model.spec].body(), repaint.0, 0);
         for e in children.iter_descendants(car) {
             if let Ok(mut scene) = scenes.get_mut(e) {
-                scene.paint = paint.clone();
+                if tag == 0 {
+                    scene.paint = paint.clone();
+                }
+                scene.tag = tag;
             }
-            if let Ok(mut mat) = parts.get_mut(e) {
-                mat.0 = paint.clone();
+            match parts.get_mut(e) {
+                Ok((_, Some(mut t))) => *t = MeshTag::new(tag),
+                Ok((mut mat, None)) => mat.0 = paint.clone(),
+                Err(_) => {}
             }
         }
         commands.entity(car).insert(Model {

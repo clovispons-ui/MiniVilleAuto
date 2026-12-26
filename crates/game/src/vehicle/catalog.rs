@@ -2,6 +2,7 @@
 //! Données et tirages purs (sans ECS), testés ; `parked` et `paint` les appliquent.
 
 use super::control::Handling;
+use super::imported;
 use crate::core::VehicleKind;
 
 /// Une marque inventée (aucun rapport avec un constructeur réel) et sa couleur signature (sRGB).
@@ -95,6 +96,8 @@ pub struct Spec {
     pub brand: usize,
     pub name: &'static str,
     pub kind: VehicleKind,
+    /// Modèle importé (indice dans `imported::catalog`) ; `None` : voiture générée par le code.
+    pub import: Option<usize>,
     /// Faux pour le taxi : il garde sa peinture jaune d'origine.
     pub paintable: bool,
     /// Prix de recel (€) : plus la voiture est rare, plus elle rapporte.
@@ -115,11 +118,12 @@ const fn handling(speed: f32, accel: f32, brake: f32, grip: f32, steer: f32) -> 
     }
 }
 
-pub const SPECS: [Spec; 10] = [
+pub const SPECS: [Spec; 20] = [
     Spec {
         brand: 0,
         name: "Pia",
         kind: VehicleKind::City,
+        import: None,
         paintable: true,
         value: 800,
         handling: handling(1.0, 1.0, 1.0, 1.0, 1.0),
@@ -130,6 +134,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 5,
         name: "Cité",
         kind: VehicleKind::City,
+        import: None,
         paintable: true,
         value: 900,
         handling: handling(1.0, 1.0, 1.0, 1.0, 1.0),
@@ -140,6 +145,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 1,
         name: "Altis",
         kind: VehicleKind::Sedan,
+        import: None,
         paintable: true,
         value: 1500,
         handling: handling(1.05, 0.95, 1.0, 1.0, 1.0),
@@ -150,6 +156,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 2,
         name: "Terra",
         kind: VehicleKind::Suv,
+        import: None,
         paintable: true,
         value: 2500,
         handling: handling(0.95, 0.9, 1.0, 0.9, 0.9),
@@ -160,6 +167,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 5,
         name: "Cité Taxi",
         kind: VehicleKind::Taxi,
+        import: None,
         paintable: false,
         value: 1200,
         handling: handling(1.0, 1.0, 1.0, 1.0, 1.0),
@@ -170,6 +178,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 1,
         name: "Fret",
         kind: VehicleKind::Van,
+        import: None,
         paintable: true,
         value: 2000,
         handling: handling(0.85, 0.7, 0.9, 0.85, 0.8),
@@ -180,6 +189,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 2,
         name: "Cargo",
         kind: VehicleKind::Truck,
+        import: None,
         paintable: true,
         value: 3000,
         handling: handling(0.75, 0.55, 0.8, 0.75, 0.7),
@@ -190,6 +200,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 0,
         name: "Vela",
         kind: VehicleKind::Sports,
+        import: None,
         paintable: true,
         value: 6000,
         handling: handling(1.35, 1.5, 1.1, 1.2, 1.05),
@@ -200,6 +211,7 @@ pub const SPECS: [Spec; 10] = [
         brand: 3,
         name: "Royal",
         kind: VehicleKind::LuxurySuv,
+        import: None,
         paintable: true,
         value: 8000,
         handling: handling(1.15, 1.2, 1.0, 1.0, 0.95),
@@ -210,18 +222,133 @@ pub const SPECS: [Spec; 10] = [
         brand: 4,
         name: "R1",
         kind: VehicleKind::Race,
+        import: None,
         paintable: true,
         value: 15000,
         handling: handling(1.6, 1.9, 1.2, 1.3, 1.1),
         common: 0.004,
         luxe: 0.10,
     },
+    // Voitures importées. À la suite : les garages sauvegardés gardent leurs indices.
+    Spec {
+        brand: 0,
+        name: "Mina",
+        kind: VehicleKind::City,
+        import: Some(imported::COMPACT),
+        paintable: true,
+        value: 700,
+        handling: handling(0.92, 0.92, 1.0, 1.0, 1.1),
+        common: 0.16,
+        luxe: 0.03,
+    },
+    Spec {
+        brand: 5,
+        name: "Orée",
+        kind: VehicleKind::City,
+        import: Some(imported::HATCHBACK),
+        paintable: true,
+        value: 1100,
+        handling: handling(1.03, 1.02, 1.0, 1.0, 1.0),
+        common: 0.2,
+        luxe: 0.06,
+    },
+    Spec {
+        brand: 1,
+        name: "Séane",
+        kind: VehicleKind::Sedan,
+        import: Some(imported::SEDAN),
+        paintable: true,
+        value: 1700,
+        handling: handling(1.08, 1.0, 1.0, 1.0, 0.98),
+        common: 0.15,
+        luxe: 0.08,
+    },
+    Spec {
+        brand: 5,
+        name: "Vallon",
+        kind: VehicleKind::Sedan,
+        import: Some(imported::WAGON),
+        paintable: true,
+        value: 1800,
+        handling: handling(1.04, 0.95, 1.0, 1.0, 0.95),
+        common: 0.1,
+        luxe: 0.06,
+    },
+    Spec {
+        brand: 4,
+        name: "Rive",
+        kind: VehicleKind::Sports,
+        import: Some(imported::COUPE),
+        paintable: true,
+        value: 6200,
+        handling: handling(1.22, 1.3, 1.02, 1.05, 1.0),
+        common: 0.05,
+        luxe: 0.06,
+    },
+    Spec {
+        brand: 4,
+        name: "Furia",
+        kind: VehicleKind::Race,
+        import: Some(imported::SPORT),
+        paintable: true,
+        value: 16000,
+        handling: handling(1.6, 1.85, 1.2, 1.3, 1.1),
+        common: 0.003,
+        luxe: 0.08,
+    },
+    Spec {
+        brand: 3,
+        name: "Baron",
+        kind: VehicleKind::LuxurySuv,
+        import: Some(imported::SUV),
+        paintable: true,
+        value: 8500,
+        handling: handling(1.1, 1.1, 1.0, 0.95, 0.9),
+        common: 0.04,
+        luxe: 0.18,
+    },
+    Spec {
+        brand: 2,
+        name: "Rocaille",
+        kind: VehicleKind::Suv,
+        import: Some(imported::OFFROAD),
+        paintable: true,
+        value: 2800,
+        handling: handling(0.95, 1.0, 1.0, 1.0, 0.95),
+        common: 0.06,
+        luxe: 0.05,
+    },
+    Spec {
+        brand: 0,
+        name: "Tribu",
+        kind: VehicleKind::Van,
+        import: Some(imported::MINIVAN),
+        paintable: true,
+        value: 2200,
+        handling: handling(0.95, 0.8, 0.95, 0.9, 0.85),
+        common: 0.07,
+        luxe: 0.04,
+    },
+    Spec {
+        brand: 2,
+        name: "Ranch",
+        kind: VehicleKind::Truck,
+        import: Some(imported::PICKUP),
+        paintable: true,
+        value: 3200,
+        handling: handling(1.0, 0.95, 0.95, 0.88, 0.82),
+        common: 0.03,
+        luxe: 0.01,
+    },
 ];
 
 impl Spec {
     /// Fiche de proportions (indice dans `fleet`) de ce modèle.
     pub const fn body(&self) -> usize {
-        super::fleet::body_of(self.kind)
+        match self.import {
+            Some(i) => super::fleet::IMPORTED + i,
+            None => super::fleet::body_of(self.kind),
+        }
     }
 
     /// « Aurelle Pia ».
@@ -389,6 +516,24 @@ mod tests {
             assert!(top < 0.22, "{} : une couleur fait {top:.2}", spec.name);
             assert!(sober as f32 / N as f32 > 0.55, "{} : {sober}", spec.name);
         }
+    }
+
+    /// Les dix modèles importés roulent à côté des dix voitures d'origine, et près d'une voiture
+    /// sur deux dans la rue est importée.
+    #[test]
+    fn imported_cars_join_the_original_ones() {
+        assert!(SPECS[..10].iter().all(|s| s.import.is_none()));
+        let models: Vec<_> = SPECS[10..].iter().filter_map(|s| s.import).collect();
+        assert_eq!(models, (0..10).collect::<Vec<_>>());
+        for luxury in [0.0, 1.0] {
+            let n = (0..10_000)
+                .filter(|i| pick_spec(&SPECS, luxury, *i as f32 / 10_000.0) >= 10)
+                .count();
+            assert!((3_500..6_000).contains(&n), "{n} importées sur 10 000");
+        }
+        // Garage du joueur, prix, missions : un nom désigne un seul modèle.
+        let names: std::collections::HashSet<_> = SPECS.iter().map(Spec::full_name).collect();
+        assert_eq!(names.len(), SPECS.len());
     }
 
     #[test]

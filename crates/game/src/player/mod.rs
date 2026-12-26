@@ -510,7 +510,9 @@ fn animate_player(
         slide.t += dt;
         *tf = slide.at();
         person.act = slide.act;
-        model.slide = (slide.t < SEAT_SLIDE_SECS).then_some(slide);
+        // Sorti de la voiture, il reste debout à côté le temps que la portière se referme.
+        let hold = slide.t < SEAT_SLIDE_SECS || slide.act == Act::Free;
+        model.slide = hold.then_some(slide);
     }
     for hit in hits.read().filter(|hit| hit.target == body.0) {
         person.hit(hit.dir);

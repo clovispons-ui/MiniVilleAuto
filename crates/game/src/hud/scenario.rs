@@ -27,6 +27,8 @@
 //! | `signal:N` | à pied sur le trottoir du N-ième carrefour à feux de la carte |
 //! | `plaza:N` | au milieu de la N-ième plus grande place piétonne de la carte |
 //! | `crash:N` | au volant, lancé plein gaz contre un tronc ou un mât (le N-ième essai) : la voiture doit s'arrêter dessus |
+//! | `cars` | les voitures importées sur la piste, chacune en trois couleurs |
+//! | `ride:N` | à pied devant la voiture N du catalogue : le joueur monte avec E, roule, freine et descend |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 use avian3d::prelude::{
@@ -46,6 +48,9 @@ use crate::map::StreetSolids;
 use crate::map::pieces::Loose;
 use crate::map::solids::Shape;
 use crate::player::OrbitCamera;
+use crate::vehicle::catalog::SPECS;
+use crate::vehicle::civilian;
+use crate::vehicle::fleet::Fleet;
 
 /// Durée d'un scénario, temps entre deux captures, mise en place (s de jeu).
 const LENGTH: f32 = 26.0;
@@ -140,7 +145,7 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, airfield, boat, crash, report)
+            (play, tour, airfield, boat, cars, crash, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
@@ -331,6 +336,91 @@ fn boat(
     axes.throttle = 1.0;
 }
 
+/// `cars` et `ride` : premier emplacement sur la piste (plan du terrain), écarts (m) et teintes.
+const CARS_AT: [f32; 2] = [600.0, 105.0];
+const CARS_STEP: [f32; 2] = [3.6, 7.0];
+const CARS_PAINTS: [usize; 3] = [0, 7, 13];
+/// `ride` : le joueur part à cette distance du flanc gauche, freine puis descend à ces instants (s).
+const RIDE_SIDE: f32 = 1.2;
+const RIDE_BRAKE: f32 = 9.0;
+const RIDE_OUT: f32 = 14.0;
+const RIDE_LENGTH: f32 = 19.0;
+/// En dessous de cette vitesse, la voiture de `ride` est considérée à l'arrêt (m/s).
+const RIDE_ROLLING: f32 = 1.0;
+
+/// `cars` : les modèles importés rangés sur la piste, une rangée par couleur. `ride:N` : la voiture
+/// N du catalogue seule ; le joueur y monte avec E, roule, freine et redescend.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+fn cars(
+    mut commands: Commands,
+    script: Res<Script>,
+    time: Res<Time>,
+    fleet: Option<Res<Fleet>>,
+    mut axes: ResMut<Axes>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut player: Single<(&mut Position, &mut Transform), With<Player>>,
+    driven: Query<(&Name, &LinearVelocity, &Transform), (With<DrivenBy>, Without<Player>)>,
+    mut stopped: Local<bool>,
+) {
+    let ride = script.name == "ride";
+    if !ride && script.name != "cars" {
+        return;
+    }
+    let (Some(p), Some(fleet)) = (crate::airfield::profile(), fleet) else {
+        return;
+    };
+    let t = script.t - SETUP;
+    let now = |at: f32| t >= at && t - time.delta_secs() < at;
+    let at = |u: f32, v: f32| Vec2::from(p.at([u, v]));
+    // La voiture regarde vers les v croissants pour `cars`, le long de la piste pour `ride`.
+    let origin = at(0.0, 0.0);
+    let (along, across) = (at(1.0, 0.0) - origin, at(0.0, 1.0) - origin);
+    if now(0.0) {
+        let mut stand = at(CARS_AT[0], CARS_AT[1]);
+        if ride {
+            let n = script.stars as usize % SPECS.len();
+            civilian::spawn(&mut commands, &fleet, n, CARS_PAINTS[1], stand, along);
+            let left = Vec2::new(along.y, -along.x);
+            stand += left * (fleet.size(SPECS[n].body()).x / 2.0 + RIDE_SIDE);
+        } else {
+            let imports = SPECS.iter().enumerate().filter(|(_, s)| s.import.is_some());
+            for (i, (spec, _)) in imports.enumerate() {
+                for (j, paint) in CARS_PAINTS.into_iter().enumerate() {
+                    let spot = at(
+                        CARS_AT[0] + CARS_STEP[0] * i as f32,
+                        CARS_AT[1] + CARS_STEP[1] * j as f32,
+                    );
+                    civilian::spawn(&mut commands, &fleet, spec, paint + i, spot, -across);
+                }
+            }
+            stand = at(CARS_AT[0] - 6.0, CARS_AT[1]);
+        }
+        player.0.0.x = stand.x;
+        player.0.0.z = stand.y;
+        player.1.translation = player.0.0;
+    }
+    if !ride {
+        return;
+    }
+    keys.release(Action::Interact);
+    if now(1.5) || now(RIDE_OUT) {
+        keys.press(Action::Interact);
+    }
+    if let Ok((name, vel, tf)) = driven.single() {
+        if now(5.0) || now(RIDE_BRAKE) {
+            info!("SCENARIO au volant : {name}");
+        }
+        if t > RIDE_BRAKE {
+            // Le frein tenu à l'arrêt ferait reculer : une fois arrêtée, on n'y touche plus.
+            *stopped |= vel.dot(*tf.forward()) < RIDE_ROLLING;
+            axes.brake = if *stopped { 0.0 } else { 1.0 };
+        } else if t > 5.0 {
+            axes.throttle = 0.6;
+            axes.steer = (t * 0.8).sin() * 0.3;
+        }
+    }
+}
+
 /// Vues de `terminal`, dans le plan du terrain.
 const HALL_VIEWS: [([f32; 3], [f32; 3]); 12] = [
     ([884.0, 1.8, 478.0], [884.0, 3.2, 456.0]),
@@ -414,7 +504,7 @@ fn plaza_spot(map: &MapData, n: usize) -> Option<[f32; 2]> {
 }
 
 fn solo(name: &str) -> bool {
-    AIRFIELD.contains(&name) || name == "boat"
+    AIRFIELD.contains(&name) || matches!(name, "boat" | "cars" | "ride")
 }
 /// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
 const VIEWS: [([f32; 3], [f32; 3]); 16] = [
@@ -932,6 +1022,7 @@ fn report(
     let length = match script.name.as_str() {
         "gate" => GATE_LENGTH,
         "boat" => BOAT_LENGTH,
+        "ride" => RIDE_LENGTH,
         _ => LENGTH,
     };
     if script.t > length {

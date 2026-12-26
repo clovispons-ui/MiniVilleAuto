@@ -953,7 +953,11 @@ mod tests {
         let lines = credit_lines(md);
         let rows = md
             .lines()
-            .filter(|l| l.contains("| CC0") || l.contains("| MIT |"))
+            .filter(|l| {
+                ["| CC0", "| MIT |", "| CC BY"]
+                    .iter()
+                    .any(|k| l.contains(k))
+            })
             .count();
         assert_eq!(lines.len(), rows);
         // La police Kenney n'a ni « ★ » ni « œ » (ce dernier est réécrit par `fix_glyphs`).

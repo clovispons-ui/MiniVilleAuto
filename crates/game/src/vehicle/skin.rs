@@ -24,7 +24,8 @@ pub const REFLECT_GAIN: f32 = 1.0;
 /// Réglages envoyés au shader : même disposition que `struct Skin` de `car_skin.wesl`.
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct SkinParams {
-    /// Ciel reflété : horizon et zénith (linéaire).
+    /// Ciel reflété : horizon et zénith (linéaire). `sky_low.w` vaut 1 pour une voiture importée :
+    /// teinte et salissure viennent alors du `MeshTag` (`imported::tag`).
     pub sky_low: Vec4,
     pub sky_high: Vec4,
     /// x : salissure (0 à 1) ; y : humidité (0 à 1) ; z : vitre (0 ou 1) ; w : force des reflets.
@@ -59,6 +60,17 @@ pub fn skin(base: StandardMaterial, dirt: f32, glass: bool) -> CarSkin {
     }
 }
 
+/// Matériau d'une voiture importée : le shader lit la teinte et la salissure dans son étiquette.
+pub fn imported(base: StandardMaterial) -> CarSkin {
+    let mut m = skin(base, DIRT_LEVELS[0], false);
+    m.extension.params.sky_low.w = 1.0;
+    m
+}
+
+pub fn is_imported(m: &CarSkin) -> bool {
+    m.extension.params.sky_low.w > 0.5
+}
+
 /// Niveau de salissure (indice dans `DIRT_LEVELS`) d'une voiture, tiré de `seed` (stable) :
 /// 55 % propres, 30 % poussiéreuses, 15 % sales.
 pub fn dirt_level(seed: u64) -> usize {
@@ -76,7 +88,7 @@ pub fn dirt_level(seed: u64) -> usize {
 pub fn set_sky(skins: &mut Assets<CarSkin>, low: Vec3, high: Vec3, wet: f32) {
     for (_, m) in skins.iter_mut() {
         let p = &mut m.extension.params;
-        p.sky_low = low.extend(0.0);
+        p.sky_low = low.extend(p.sky_low.w);
         p.sky_high = high.extend(0.0);
         p.look.y = wet;
     }
@@ -98,6 +110,17 @@ mod tests {
         assert!((share(2) - 0.15).abs() < 0.03, "{count:?}");
         // Stable : la même voiture garde sa salissure.
         assert_eq!(dirt_level(42), dirt_level(42));
+    }
+
+    /// Le ciel change, la voiture reste importée (ou générée).
+    #[test]
+    fn the_sky_keeps_the_imported_flag() {
+        let mut skins = Assets::<CarSkin>::default();
+        let made = skins.add(skin(StandardMaterial::default(), 0.0, false));
+        let real = skins.add(imported(StandardMaterial::default()));
+        set_sky(&mut skins, Vec3::ONE, Vec3::ZERO, 0.5);
+        assert!(is_imported(skins.get(&real).unwrap()));
+        assert!(!is_imported(skins.get(&made).unwrap()));
     }
 
     #[test]

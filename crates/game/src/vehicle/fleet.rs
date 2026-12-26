@@ -7,10 +7,16 @@
 //! Repère : la voiture générée regarde vers +Z, son origine est au sol au centre de l'empreinte.
 //! Dans le jeu l'avant est -Z et le corps physique est centré sur son collider : la scène reçoit
 //! donc un demi-tour autour de Y et une descente de la demi-hauteur du collider.
+//!
+//! Les voitures importées (`imported.rs`) suivent les fiches dans le parc, avec les mêmes trois
+//! niveaux de détail, portes et roues ; leur teinte est dans un `MeshTag` et non dans un matériau.
 
 use bevy::camera::visibility::VisibilityRange;
+use bevy::gltf::GltfAssetLabel;
+use bevy::image::{ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
 use bevy::math::Affine2;
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
 use super::body::details::{build_car, driver_seat};
@@ -21,6 +27,7 @@ use super::body::spec::{BodySpec, KINDS};
 use super::body::wheel::{WheelMount, wheel_mounts};
 use super::catalog;
 use super::doors::DoorPivot;
+use super::imported::{self, Import, Piece};
 use super::lamps::{self, LampPoints};
 use super::skin::{self, CarSkin};
 use super::visual::{CarScene, Rig, Wheel};
@@ -40,6 +47,8 @@ const CLEARCOAT_ROUGHNESS: f32 = 0.20;
 const METALLIC_PAINT: f32 = 0.35;
 /// Jaune du taxi (sRGB) et blanc de la police (la livrée noire et blanche vient des sommets).
 const TAXI_YELLOW: [f32; 3] = [0.95, 0.72, 0.08];
+/// Textures des voitures importées : filtrage des surfaces vues de biais.
+const ANISOTROPY: u16 = 8;
 
 /// Indices des fiches dans `KINDS` (même ordre que le showroom).
 pub const CITY: usize = 0;
@@ -52,6 +61,8 @@ pub const TAXI: usize = 6;
 pub const POLICE: usize = 7;
 pub const VAN: usize = 8;
 pub const TRUCK: usize = 9;
+/// Première voiture importée : la fiche `IMPORTED + i` est le modèle `i` de `imported::catalog`.
+pub const IMPORTED: usize = KINDS.len();
 
 /// Les fiches sont embarquées dans le binaire, comme la police et la palette : rien à lire sur le
 /// disque. Un test vérifie qu'elles sont identiques aux fichiers.
@@ -191,15 +202,29 @@ pub fn plate_materials(images: &mut Assets<Image>) -> Vec<StandardMaterial> {
 
 // --- Le parc --------------------------------------------------------------------------------
 
+/// Mesures d'un type utiles en jeu.
+struct Frame {
+    /// Collider : largeur, hauteur, longueur (m).
+    size: Vec3,
+    metallic: bool,
+    wheel_radius: f32,
+    /// Hauteur du nez : d'où sort la fumée du capot.
+    nose_height: f32,
+}
+
 /// Les trois niveaux de détail d'un type : 0 simple, 1 moyen, 2 détaillé.
 struct Kind {
-    spec: BodySpec,
+    frame: Frame,
+    /// Matériau d'une voiture importée ; `None` pour une voiture générée.
+    import: Option<Handle<CarSkin>>,
     /// Par niveau : les pièces de la coque. Les portes du niveau détaillé sont fondues dans la
     /// coque (P74 les détachera). Aux niveaux simple et moyen, les quatre roues sont fondues dans
     /// la pièce `Detail` : à plus de 20 m, on ne voit ni leur rotation ni leur braquage.
     body: [Vec<(Part, Handle<Mesh>)>; 3],
-    /// Roues du niveau détaillé : (indice du matériau, maillage) du pneu, de la jante, du frein.
+    /// Roues du niveau détaillé : (indice du matériau, maillage) du pneu, de la jante, du frein. Une
+    /// voiture importée n'a qu'une pièce, avec le matériau de sa caisse.
     wheel: Vec<(usize, Handle<Mesh>)>,
+    wheel_scales: [f32; 4],
     doors: Vec<DoorMeshes>,
     mounts: [WheelMount; 4],
     lamps: LampPoints,
@@ -218,7 +243,7 @@ pub struct DriverSeat {
 struct DoorMeshes {
     side: f32,
     hinge: [f32; 3],
-    parts: Vec<(Slot, Handle<Mesh>)>,
+    parts: Vec<(Part, Handle<Mesh>)>,
 }
 
 /// Une pièce de la coque. Aux niveaux simple et moyen, tout ce qui n'est ni peinture, ni vitre,
@@ -229,6 +254,8 @@ struct DoorMeshes {
 enum Part {
     Slot(Slot),
     Detail,
+    /// Tôle, optiques, habitacle et roues d'une voiture importée : un seul atlas de textures.
+    Import,
 }
 
 /// Emplacements qui gardent leur propre maillage aux niveaux simple et moyen.
@@ -285,6 +312,8 @@ pub(super) struct SceneInfo {
     pub(super) dirt: usize,
     /// Numéro de la plaque d'immatriculation, dans `Fleet::plates`.
     plate: usize,
+    /// Teinte et salissure d'une voiture importée (`imported::tag`), nulles pour les autres.
+    pub(super) tag: u32,
     /// Entité qui porte le niveau détaillé, tant qu'il existe.
     detail: Option<Entity>,
 }
@@ -344,7 +373,7 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
                     .mesh
                     .into_parts()
                     .filter(|(_, data)| !data.is_empty())
-                    .map(|(slot, data)| (slot, meshes.add(to_mesh(data))))
+                    .map(|(slot, data)| (Part::Slot(slot), meshes.add(to_mesh(data))))
                     .collect();
                 doors.push(DoorMeshes {
                     side: door.side,
@@ -383,13 +412,96 @@ fn build_kind(spec: BodySpec, meshes: &mut Assets<Mesh>) -> Kind {
         }
     }
     Kind {
-        spec,
+        frame: Frame {
+            size: Vec3::new(spec.width, spec.top(), spec.length),
+            metallic: spec.metallic,
+            wheel_radius: spec.wheel_radius,
+            nose_height: spec.nose_height,
+        },
+        import: None,
         body,
         wheel,
+        wheel_scales: [1.0; 4],
         doors,
         mounts,
         lamps,
         driver,
+    }
+}
+
+/// Texture `<id>_<name>.ktx2` d'une voiture importée.
+fn import_texture(assets: &AssetServer, id: &str, name: &str, srgb: bool) -> Handle<Image> {
+    assets
+        .load_builder()
+        .with_settings(move |s: &mut ImageLoaderSettings| {
+            s.is_srgb = srgb;
+            let mut sampler = ImageSamplerDescriptor::linear();
+            sampler.set_anisotropic_filter(ANISOTROPY);
+            s.sampler = ImageSampler::Descriptor(sampler);
+        })
+        .load(format!("{}/{id}_{name}.ktx2", imported::DIR))
+}
+
+/// Matériau d'une voiture importée : son atlas, et le vernis que le shader réserve à la peinture.
+/// Sans serveur d'assets (tests), la voiture existe sans image.
+fn import_material(car: &Import, assets: Option<&AssetServer>) -> StandardMaterial {
+    let texture = |name: &str, srgb| assets.map(|a| import_texture(a, &car.id, name, srgb));
+    StandardMaterial {
+        base_color_texture: texture("color", true),
+        metallic_roughness_texture: texture("surface", false),
+        metallic: 1.0,
+        perceptual_roughness: 1.0,
+        clearcoat: CLEARCOAT,
+        clearcoat_perceptual_roughness: CLEARCOAT_ROUGHNESS,
+        ..default()
+    }
+}
+
+/// Un modèle importé, rangé comme une voiture générée.
+fn import_kind(car: &Import, material: Handle<CarSkin>, assets: Option<&AssetServer>) -> Kind {
+    let mesh = |piece: Piece| {
+        let label = GltfAssetLabel::Primitive {
+            mesh: piece.index(),
+            primitive: 0,
+        };
+        assets.map_or_else(Handle::default, |a| {
+            a.load(label.from_asset(format!("{}/{}.glb", imported::DIR, car.id)))
+        })
+    };
+    let glass = Part::Slot(Slot::Glass);
+    let mut body = [0, 1, 2].map(|lvl| {
+        vec![
+            (Part::Import, mesh(Piece::Body(lvl))),
+            (glass, mesh(Piece::Glass(lvl))),
+        ]
+    });
+    body[2].push((Part::Slot(Slot::Plate), mesh(Piece::Plates)));
+    Kind {
+        frame: Frame {
+            size: car.size,
+            metallic: true,
+            wheel_radius: car.wheel_radius,
+            nose_height: car.hood,
+        },
+        import: Some(material),
+        body,
+        wheel: vec![(0, mesh(Piece::Wheel))],
+        wheel_scales: car.wheel_scales(),
+        doors: [1.0, -1.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, side)| DoorMeshes {
+                side,
+                hinge: car.hinges[i].to_array(),
+                parts: vec![
+                    (Part::Import, mesh(Piece::Door(i))),
+                    (glass, mesh(Piece::DoorGlass(i))),
+                ],
+            })
+            .collect(),
+        mounts: car.mounts(),
+        lamps: car.lamps(),
+        driver: (car.hip, car.roof),
     }
 }
 
@@ -426,8 +538,9 @@ pub(crate) fn setup_fleet(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut skins: ResMut<Assets<CarSkin>>,
     mut images: ResMut<Assets<Image>>,
+    assets: Option<Res<AssetServer>>,
 ) {
-    let kinds = SHEETS
+    let mut kinds: Vec<Kind> = SHEETS
         .iter()
         .zip(KINDS)
         .map(|(text, id)| {
@@ -435,6 +548,16 @@ pub(crate) fn setup_fleet(
             build_kind(spec, &mut meshes)
         })
         .collect();
+    let assets = assets.as_deref();
+    kinds.extend(
+        imported::catalog()
+            .expect("catalogue des voitures importées (assets/models/cars/cars.json) illisible")
+            .iter()
+            .map(|car| {
+                let material = skins.add(skin::imported(import_material(car, assets)));
+                import_kind(car, material, assets)
+            }),
+    );
     let slots = Slot::ALL
         .iter()
         .map(|s| materials.add(slot_material(*s)))
@@ -490,8 +613,7 @@ fn range(lvl: usize) -> VisibilityRange {
 impl Fleet {
     /// Dimensions du collider (largeur × hauteur × longueur, m) d'une fiche.
     pub fn size(&self, body: usize) -> Vec3 {
-        let s = &self.kinds[body].spec;
-        Vec3::new(s.width, s.top(), s.length)
+        self.kinds[body].frame.size
     }
 
     /// Emplacements des feux d'une fiche (repère de la fiche : avant +Z).
@@ -507,11 +629,14 @@ impl Fleet {
     }
 
     fn paint_handle(&self, body: usize, paint: usize, dirt: usize) -> Handle<CarSkin> {
+        if let Some(material) = &self.kinds[body].import {
+            return material.clone();
+        }
         match body {
             POLICE => self.police_paint[dirt].clone(),
             TAXI => self.taxi_paint[dirt].clone(),
             _ => {
-                let metallic = self.kinds[body].spec.metallic;
+                let metallic = self.kinds[body].frame.metallic;
                 self.paints[paint % self.paints.len()][dirt][metallic as usize].clone()
             }
         }
@@ -526,11 +651,14 @@ impl Fleet {
             .flatten()
             .flatten()
             .chain(self.police_paint.iter())
-            .chain(self.taxi_paint.iter());
+            .chain(self.taxi_paint.iter())
+            .chain(self.kinds.iter().filter_map(|k| k.import.as_ref()));
         for h in all {
             if let Some(mut m) = materials.get_mut(h) {
                 m.base.clearcoat_perceptual_roughness = CLEARCOAT_ROUGHNESS * (1.0 - 0.75 * wet);
-                m.base.perceptual_roughness = 0.35 * (1.0 - 0.4 * wet);
+                // Importée : la rugosité est dans la texture, ceci la multiplie.
+                let dry = if skin::is_imported(&m) { 1.0 } else { 0.35 };
+                m.base.perceptual_roughness = dry * (1.0 - 0.4 * wet);
             }
         }
     }
@@ -546,15 +674,19 @@ impl Fleet {
     }
 
     /// Matériau d'une pièce de coque : peinture et vitres à reflets (`CarSkin`), le reste standard.
-    fn part_material(&self, slot: Option<Slot>, info: &SceneInfo) -> PartMaterial {
+    fn part_material(&self, part: Part, info: &SceneInfo) -> PartMaterial {
+        let slot = match part {
+            Part::Detail => return PartMaterial::Plain(self.detail.clone()),
+            Part::Import => return PartMaterial::Skin(info.paint.clone()),
+            Part::Slot(s) => s,
+        };
         match slot {
-            None => PartMaterial::Plain(self.detail.clone()),
-            Some(Slot::Paint) => PartMaterial::Skin(info.paint.clone()),
-            Some(Slot::Glass) => PartMaterial::Skin(self.glass[info.dirt].clone()),
-            Some(Slot::SirenRed) => PartMaterial::Plain(self.siren_red.clone()),
-            Some(Slot::SirenBlue) => PartMaterial::Plain(self.siren_blue.clone()),
-            Some(Slot::Plate) => PartMaterial::Plain(self.plates[info.plate].clone()),
-            Some(s) => PartMaterial::Plain(self.slots[s as usize].clone()),
+            Slot::Paint => PartMaterial::Skin(info.paint.clone()),
+            Slot::Glass => PartMaterial::Skin(self.glass[info.dirt].clone()),
+            Slot::SirenRed => PartMaterial::Plain(self.siren_red.clone()),
+            Slot::SirenBlue => PartMaterial::Plain(self.siren_blue.clone()),
+            Slot::Plate => PartMaterial::Plain(self.plates[info.plate].clone()),
+            s => PartMaterial::Plain(self.slots[s as usize].clone()),
         }
     }
 
@@ -565,7 +697,7 @@ impl Fleet {
     /// `catalog::palette()` (ignoré par la police et le taxi).
     pub fn scene(&self, commands: &mut Commands, car: Entity, body: usize, paint: usize) -> Entity {
         let kind = &self.kinds[body];
-        let spec = &kind.spec;
+        let frame = &kind.frame;
         let base = self.scene_transform(body);
         // Salissure tirée de l'entité : stable tant que la voiture existe. La police reste propre.
         let dirt = match body {
@@ -575,19 +707,20 @@ impl Fleet {
         let info = SceneInfo {
             body,
             paintable: !matches!(body, POLICE | TAXI),
-            metallic: spec.metallic,
+            metallic: frame.metallic,
             paint: self.paint_handle(body, paint, dirt),
             dirt,
             plate: car.to_bits() as usize % self.plates.len(),
+            tag: self.tag(body, paint, dirt),
             detail: None,
         };
         // Points de contact des roues arrière avec le sol et capot, dans le repère de la voiture.
-        let (z_front, z_rear) = spec.axles();
+        let (z_front, z_rear) = (kind.mounts[0].pos.z, kind.mounts[2].pos.z);
         let rear = [kind.mounts[2], kind.mounts[3]]
             .map(|m| base.transform_point(Vec3::new(m.pos.x, 0.0, z_rear)));
         let front = [kind.mounts[0], kind.mounts[1]]
             .map(|m| base.transform_point(Vec3::new(m.pos.x, 0.0, z_front)));
-        let hood = base.transform_point(Vec3::new(0.0, spec.nose_height, z_front + 0.3));
+        let hood = base.transform_point(Vec3::new(0.0, frame.nose_height, z_front + 0.3));
         let root = commands
             .spawn((
                 Name::new("Carrosserie"),
@@ -610,6 +743,32 @@ impl Fleet {
         root
     }
 
+    /// Matériau d'une pièce, repère de peinture et ombre portée.
+    fn dress(&self, e: &mut EntityCommands, part: Part, info: &SceneInfo) {
+        self.part_material(part, info).insert(e);
+        if part == Part::Import {
+            e.insert((MeshTag::new(info.tag), PaintPart));
+        } else if part == Part::Slot(Slot::Paint) {
+            if info.paintable {
+                e.insert(PaintPart);
+            }
+        } else {
+            // Seule la peinture projette l'ombre de la carrosserie : le reste coûterait un lot
+            // de dessin de plus dans chaque cascade d'ombres.
+            e.insert(NotShadowCaster);
+        }
+    }
+
+    /// Étiquette d'une voiture importée peinte de la teinte `paint` ; 0 pour une voiture générée.
+    pub(super) fn tag(&self, body: usize, paint: usize, dirt: usize) -> u32 {
+        let kind = &self.kinds[body];
+        if kind.import.is_none() {
+            return 0;
+        }
+        let palette = catalog::palette();
+        imported::tag(palette[paint % palette.len()], dirt, kind.frame.metallic)
+    }
+
     /// Les pièces de la coque d'un niveau, chacune avec sa plage de visibilité.
     fn spawn_parts(
         &self,
@@ -620,21 +779,8 @@ impl Fleet {
     ) {
         let vis = range(lvl);
         for (part, mesh) in &kind.body[lvl] {
-            let slot = match part {
-                Part::Detail => None,
-                Part::Slot(s) => Some(*s),
-            };
             let mut e = scene.spawn((Mesh3d(mesh.clone()), Transform::default(), vis.clone()));
-            self.part_material(slot, info).insert(&mut e);
-            if *part == Part::Slot(Slot::Paint) {
-                if info.paintable {
-                    e.insert(PaintPart);
-                }
-            } else {
-                // Seule la peinture projette l'ombre de la carrosserie : le reste coûterait un lot
-                // de dessin de plus dans chaque cascade d'ombres.
-                e.insert(NotShadowCaster);
-            }
+            self.dress(&mut e, *part, info);
         }
     }
 
@@ -647,7 +793,6 @@ impl Fleet {
         info: &SceneInfo,
     ) -> Entity {
         let kind = &self.kinds[info.body];
-        let spec = &kind.spec;
         let set = commands
             .spawn((
                 Name::new("Détail"),
@@ -671,44 +816,37 @@ impl Fleet {
                         Visibility::default(),
                     ))
                     .with_children(|pivot| {
-                        for (slot, mesh) in &door.parts {
-                            let mut part = pivot.spawn((
+                        for (part, mesh) in &door.parts {
+                            let mut e = pivot.spawn((
                                 Mesh3d(mesh.clone()),
                                 Transform::from_translation(-hinge),
                                 range(2),
                             ));
-                            self.part_material(Some(*slot), info).insert(&mut part);
-                            if *slot == Slot::Paint {
-                                if info.paintable {
-                                    part.insert(PaintPart);
-                                }
-                            } else {
-                                part.insert(NotShadowCaster);
-                            }
+                            self.dress(&mut e, *part, info);
                         }
                     });
             }
             for (i, mount) in kind.mounts.iter().enumerate() {
-                let rest = if mount.flip {
-                    Quat::from_rotation_y(std::f32::consts::PI)
-                } else {
-                    Quat::IDENTITY
-                };
+                let rest = imported::wheel_rest(mount);
+                let scale = kind.wheel_scales[i];
                 scene
                     .spawn((
                         Name::new("Roue"),
-                        Wheel::new(car, i < 2, spec.wheel_radius, rest),
-                        Transform::from_translation(mount.pos).with_rotation(rest),
+                        Wheel::new(car, i < 2, kind.frame.wheel_radius * scale, rest),
+                        Transform::from_translation(mount.pos)
+                            .with_rotation(rest)
+                            .with_scale(Vec3::splat(scale)),
                         Visibility::default(),
                     ))
                     .with_children(|w| {
                         for (mat, mesh) in &kind.wheel {
-                            let mut e = w.spawn((
-                                Mesh3d(mesh.clone()),
-                                MeshMaterial3d(self.wheel_mats[*mat].clone()),
-                                Transform::default(),
-                                range(2),
-                            ));
+                            let mut e =
+                                w.spawn((Mesh3d(mesh.clone()), Transform::default(), range(2)));
+                            if kind.import.is_some() {
+                                self.dress(&mut e, Part::Import, info);
+                                continue;
+                            }
+                            e.insert(MeshMaterial3d(self.wheel_mats[*mat].clone()));
                             // Le pneu projette son ombre ; la jante et le frein non.
                             if *mat != 0 {
                                 e.insert(NotShadowCaster);
@@ -794,7 +932,7 @@ mod tests {
             assert_eq!(KINDS[i], id);
         }
         for spec in &catalog::SPECS {
-            assert!(spec.body() < KINDS.len());
+            assert!(spec.body() < KINDS.len() + imported::catalog().unwrap().len());
         }
     }
 

@@ -9,6 +9,7 @@ mod explosion;
 pub mod fleet;
 mod health;
 mod horn;
+pub mod imported;
 mod lamps;
 mod parked;
 pub mod skin;
@@ -105,12 +106,13 @@ fn prepare_fleet(
     materials: ResMut<Assets<StandardMaterial>>,
     skins: ResMut<Assets<skin::CarSkin>>,
     images: ResMut<Assets<Image>>,
+    assets: Option<Res<AssetServer>>,
     mut loading: ResMut<LoadingProgress>,
 ) {
     if !loading.scene_ready || loading.vehicles_ready {
         return;
     }
-    fleet::setup_fleet(commands, meshes, materials, skins, images);
+    fleet::setup_fleet(commands, meshes, materials, skins, images, assets);
     loading.vehicles_ready = true;
 }
 

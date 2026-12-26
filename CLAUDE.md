@@ -73,7 +73,7 @@ crates/game/     binaire Bevy. Un plugin par dossier :
   src/core.rs      contrat partagé : composants, messages, ressources, états, SystemSets
   src/map/         chargement de la map, meshes par chunk, colliders, bords
                    (Cinéma : reflet miroir dans mirror, matières fines dans fine)
-  src/vehicle/     voitures (conduite arcade), voitures garées
+  src/vehicle/     voitures (conduite arcade), voitures garées, voitures importées (imported)
   src/player/      joueur à pied, monter/descendre, caméra 3e personne
   src/player/rig/  personnages : squelette, animations calculées, modèles importés (avatar) et,
                    à défaut, corps générés par le code (mesh)
@@ -95,6 +95,7 @@ crates/game/     binaire Bevy. Un plugin par dossier :
 data/raw/        snapshots bruts (OSM via Overpass, BD TOPO via WFS IGN), commités ; Paris dans data/raw/paris/
 assets/          map générée, modèles, sons (licences dans CREDITS.md)
 assets/models/people/  personnages Rocketbox convertis (tools/people_mesh.py, people_textures.py)
+assets/models/cars/  voitures importées converties (tools/cars_mesh.py, cars_textures.py, cars_cast.json)
 assets/cities/   profils de ville (créé en P55)
 assets/vehicles/ fiches de proportions des voitures (créé en P58)
 tools/           scripts de récupération des données, relais de la manette (phone_pad.py)
