@@ -1,10 +1,14 @@
-//! Personnages générés par le code : squelette, corps, vêtements et animation.
+//! Personnages : squelette, corps, vêtements et animation.
+//!
+//! Le corps est un modèle importé (`avatar`) quand le catalogue en a un pour ce rôle, sinon il est
+//! généré par le code (`mesh`). Les deux ont le même squelette et les mêmes animations.
 //!
 //! `skeleton` (os), `look` (apparence), `mesh` (géométrie habillée) et `pose` (animation) sont
 //! purs. Ce fichier les relie à Bevy : il fabrique le mesh lié aux os (« skinning »), pose les
 //! entités et, à chaque image, mesure le déplacement réel du personnage pour faire avancer ses pas
 //! d'autant. C'est ce qui empêche les pieds de glisser, quelle que soit la vitesse.
 
+mod avatar;
 pub mod look;
 mod mesh;
 pub mod pose;
@@ -16,11 +20,13 @@ use std::f32::consts::{PI, TAU};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::DynamicSkinnedMeshBounds;
 use bevy::ecs::system::SystemParam;
+use bevy::image::{ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 
+use avatar::Avatar;
 use look::Look;
 use pose::{Act, Pose, PoseInput};
 use skeleton::{JOINTS, NAMES, PARENT, Skeleton, j};
@@ -45,6 +51,10 @@ const FAR_STEP: u32 = 5;
 const HIDDEN_STEP: u32 = 8;
 /// Prise de l'arme par rapport au poignet droit (m) : dans la paume.
 const GRIP: Vec3 = Vec3::new(0.018, -0.085, 0.012);
+/// Modèles importés : transparence sous laquelle une mèche disparaît, et netteté des textures vues
+/// de biais.
+const HAIR_CUTOFF: f32 = 0.4;
+const ANISOTROPY: u16 = 8;
 
 /// Un personnage : posé sur la racine du modèle (pieds à l'origine, regard vers +Z).
 #[derive(Component)]
@@ -104,17 +114,47 @@ impl Humanoid {
 #[derive(Component)]
 pub struct Joint;
 
+/// Ce qui habille un squelette : maillage, matrices des os, matériau.
+#[derive(Clone)]
 struct Body {
-    look: Look,
     mesh: Handle<Mesh>,
     bind: Handle<SkinnedMeshInverseBindposes>,
+    material: Handle<StandardMaterial>,
 }
 
-/// Corps déjà fabriqués (partagés entre personnages identiques) et matériau commun.
+/// Corps déjà fabriqués (partagés entre personnages identiques) et matériaux.
 #[derive(Resource, Default)]
 pub struct RigCache {
-    bodies: Vec<Body>,
+    /// Catalogue des modèles importés (vide : tout le monde est généré par le code).
+    people: Vec<Avatar>,
+    /// Corps importés, par rang dans le catalogue et taille (mm).
+    avatars: Vec<((usize, u32), Body)>,
+    bodies: Vec<(Look, Body)>,
     material: Option<Handle<StandardMaterial>>,
+    /// Matériaux à inscrire pour la qualité Cinéma.
+    looks: Vec<(Handle<StandardMaterial>, FineKind)>,
+}
+
+impl RigCache {
+    /// Lit le catalogue des modèles importés ; `--old-people` garde les personnages d'avant.
+    fn with_people() -> Self {
+        let path = crate::map::asset_file(&format!("{}/people.json", avatar::DIR));
+        let people = if std::env::args().any(|a| a == "--old-people") {
+            Vec::new()
+        } else {
+            std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| avatar::parse(&text).map_err(|e| e.to_string()))
+                .unwrap_or_else(|e| {
+                    warn!("catalogue des personnages ({}) : {e}", path.display());
+                    Vec::new()
+                })
+        };
+        Self {
+            people,
+            ..default()
+        }
+    }
 }
 
 /// Tout ce qu'il faut pour créer ou rhabiller un personnage.
@@ -124,18 +164,80 @@ pub struct RigFactory<'w> {
     pub materials: ResMut<'w, Assets<StandardMaterial>>,
     bind: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
     cache: ResMut<'w, RigCache>,
+    assets: Option<Res<'w, AssetServer>>,
+}
+
+/// Texture d'un personnage importé ; `srgb` : couleur, sinon données.
+fn avatar_texture(assets: &AssetServer, id: &str, name: &str, srgb: bool) -> Handle<Image> {
+    assets
+        .load_builder()
+        .with_settings(move |s: &mut ImageLoaderSettings| {
+            s.is_srgb = srgb;
+            let mut sampler = ImageSamplerDescriptor::linear();
+            sampler.set_anisotropic_filter(ANISOTROPY);
+            s.sampler = ImageSampler::Descriptor(sampler);
+        })
+        .load(format!("{}/{id}_{name}.ktx2", avatar::DIR))
 }
 
 impl RigFactory<'_> {
-    fn body(
-        &mut self,
-        look: &Look,
-        skeleton: &Skeleton,
-    ) -> (Handle<Mesh>, Handle<SkinnedMeshInverseBindposes>) {
-        if let Some(b) = self.cache.bodies.iter().find(|b| b.look == *look) {
-            return (b.mesh.clone(), b.bind.clone());
+    /// Squelette et corps de `look` : modèle importé si possible, sinon généré.
+    fn body(&mut self, look: &Look) -> (Skeleton, Body) {
+        if let Some(assets) = self.assets.as_deref()
+            && let Some(i) = avatar::cast(&self.cache.people, look)
+        {
+            let person = &self.cache.people[i];
+            let skeleton = person.skeleton(&look.build);
+            let key = (i, (skeleton.build.stature * 1000.0).round() as u32);
+            if let Some((_, body)) = self.cache.avatars.iter().find(|(k, _)| *k == key) {
+                return (skeleton, body.clone());
+            }
+            let bind = self.bind.add(SkinnedMeshInverseBindposes::from(
+                person.inverse_bind(&look.build),
+            ));
+            // Autre taille du même modèle : seules les matrices changent.
+            let same = self.cache.avatars.iter().find(|((k, _), _)| *k == i);
+            let body = if let Some((_, b)) = same {
+                Body { bind, ..b.clone() }
+            } else {
+                let id = &person.id;
+                let material = self.materials.add(StandardMaterial {
+                    base_color_texture: Some(avatar_texture(assets, id, "color", true)),
+                    normal_map_texture: Some(avatar_texture(assets, id, "normal", false)),
+                    metallic_roughness_texture: Some(avatar_texture(assets, id, "surface", false)),
+                    perceptual_roughness: 1.0,
+                    metallic: 0.0,
+                    reflectance: 0.35,
+                    // Mèches de cheveux et franges découpées dans la texture.
+                    alpha_mode: AlphaMode::Mask(HAIR_CUTOFF),
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                });
+                let mesh = GltfAssetLabel::Primitive {
+                    mesh: 0,
+                    primitive: 0,
+                }
+                .from_asset(format!("{}/{id}.glb", avatar::DIR));
+                Body {
+                    mesh: assets.load(mesh),
+                    bind,
+                    material,
+                }
+            };
+            if !self.cache.looks.iter().any(|(m, _)| *m == body.material) {
+                self.cache
+                    .looks
+                    .push((body.material.clone(), FineKind::Avatar));
+            }
+            self.cache.avatars.push((key, body.clone()));
+            return (skeleton, body);
         }
-        let mesh = self.meshes.add(skinned_mesh(mesh::sculpt(look, skeleton)));
+        let skeleton = Skeleton::new(look.build);
+        if let Some((_, b)) = self.cache.bodies.iter().find(|(l, _)| l == look) {
+            return (skeleton, b.clone());
+        }
+        let mesh = self.meshes.add(skinned_mesh(mesh::sculpt(look, &skeleton)));
         let bind = self.bind.add(SkinnedMeshInverseBindposes::from(
             skeleton
                 .model_rest()
@@ -143,28 +245,31 @@ impl RigFactory<'_> {
                 .map(|p| Mat4::from_translation(-*p))
                 .collect::<Vec<_>>(),
         ));
-        self.cache.bodies.push(Body {
-            look: *look,
-            mesh: mesh.clone(),
-            bind: bind.clone(),
-        });
-        (mesh, bind)
+        let body = Body {
+            mesh,
+            bind,
+            material: self.material(),
+        };
+        self.cache.bodies.push((*look, body.clone()));
+        (skeleton, body)
     }
 
+    /// Matériau commun des personnages générés.
     fn material(&mut self) -> Handle<StandardMaterial> {
-        self.cache
-            .material
-            .get_or_insert_with(|| {
-                self.materials.add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    perceptual_roughness: 0.82,
-                    reflectance: 0.28,
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                })
-            })
-            .clone()
+        if let Some(m) = &self.cache.material {
+            return m.clone();
+        }
+        let m = self.materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.82,
+            reflectance: 0.28,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        self.cache.material = Some(m.clone());
+        self.cache.looks.push((m.clone(), FineKind::Person));
+        m
     }
 
     /// Crée un personnage et renvoie sa racine (à placer avec `transform`, pieds à l'origine).
@@ -175,9 +280,7 @@ impl RigFactory<'_> {
         seed: f32,
         transform: Transform,
     ) -> Entity {
-        let skeleton = Skeleton::new(look.build);
-        let (mesh, bind) = self.body(&look, &skeleton);
-        let material = self.material();
+        let (skeleton, body) = self.body(&look);
         let root = commands
             .spawn((Name::new("Personnage"), transform, Visibility::Inherited))
             .id();
@@ -196,7 +299,7 @@ impl RigFactory<'_> {
         let hand = commands
             .spawn((
                 Name::new("hand_r"),
-                Transform::from_translation(GRIP * (look.build.stature / 1.8)),
+                Transform::from_translation(GRIP * (skeleton.build.stature / 1.8)),
                 Visibility::Inherited,
                 ChildOf(joints[j::HAND_R]),
             ))
@@ -204,10 +307,10 @@ impl RigFactory<'_> {
         let skin = commands
             .spawn((
                 Name::new("Corps"),
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
+                Mesh3d(body.mesh),
+                MeshMaterial3d(body.material),
                 SkinnedMesh {
-                    inverse_bindposes: bind,
+                    inverse_bindposes: body.bind,
                     joints: joints.to_vec(),
                 },
                 DynamicSkinnedMeshBounds,
@@ -242,7 +345,7 @@ impl RigFactory<'_> {
         root
     }
 
-    /// Change de tenue (même carrure : les os ne bougent pas).
+    /// Change de tenue, à carrure égale.
     pub fn dress(&mut self, commands: &mut Commands, person: &mut Humanoid, look: Look) {
         if person.look == look {
             return;
@@ -251,8 +354,24 @@ impl RigFactory<'_> {
             build: person.look.build,
             ..look
         };
-        let (mesh, _) = self.body(&look, &person.skeleton);
-        commands.entity(person.skin).insert(Mesh3d(mesh));
+        let (skeleton, body) = self.body(&look);
+        commands.entity(person.skin).insert((
+            Mesh3d(body.mesh),
+            MeshMaterial3d(body.material),
+            SkinnedMesh {
+                inverse_bindposes: body.bind,
+                joints: person.joints.to_vec(),
+            },
+        ));
+        // Un autre modèle peut avoir d'autres proportions : les os se replacent.
+        if skeleton.rest != person.skeleton.rest {
+            for (joint, rest) in person.joints.iter().zip(skeleton.rest) {
+                commands
+                    .entity(*joint)
+                    .insert(Transform::from_translation(rest));
+            }
+        }
+        person.skeleton = skeleton;
         person.look = look;
     }
 }
@@ -284,23 +403,21 @@ fn skinned_mesh(g: mesh::BodyGeometry) -> Mesh {
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<RigCache>()
+    app.insert_resource(RigCache::with_people())
         .add_systems(PostUpdate, animate.before(TransformSystems::Propagate))
         .add_systems(Update, refine_skin.run_if(resource_changed::<RigCache>));
 }
 
-/// Inscrit le matériau commun des personnages : en Cinéma, il gagne peau, tissu et contre-jour.
-fn refine_skin(
-    cache: Res<RigCache>,
-    looks: Option<ResMut<FineLooks>>,
-    mut done: Local<Option<AssetId<StandardMaterial>>>,
-) {
-    let (Some(material), Some(mut looks)) = (&cache.material, looks) else {
+/// Inscrit les matériaux des personnages : en Cinéma, ils gagnent peau, tissu et contre-jour.
+fn refine_skin(cache: Res<RigCache>, looks: Option<ResMut<FineLooks>>, mut done: Local<usize>) {
+    let Some(mut looks) = looks else {
         return;
     };
-    if *done != Some(material.id()) {
-        *done = Some(material.id());
-        looks.register(material, FineKind::Person);
+    if *done < cache.looks.len() {
+        for (material, kind) in &cache.looks[*done..] {
+            looks.register(material, *kind);
+        }
+        *done = cache.looks.len();
     }
 }
 

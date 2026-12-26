@@ -43,6 +43,8 @@ pub enum Kind {
     Decor,
     /// Personnages. Un alpha de sommet de `FLAG` marque la peau.
     Person,
+    /// Personnages importés, texturés : la texture de rugosité du matériau porte la peau (rouge).
+    Avatar,
     /// La rivière, avec son reflet miroir.
     River,
     /// Un bassin d'eau claire : on voit le fond et ses caustiques.
@@ -58,7 +60,8 @@ pub struct SurfaceParams {
     /// x : côté du grain (m) ; y : force du relief ; z : force des taches ; w : variation de
     /// rugosité.
     pub detail: Vec4,
-    /// x : genre (0 pierre, 1 métal, 2 décor, 3 personnage) ; y : hauteur de l'eau ; z : force
+    /// x : genre (0 pierre, 1 métal, 2 décor, 3 personnage, 4 personnage
+    /// importé) ; y : hauteur de l'eau ; z : force
     /// des caustiques ; w : humidité.
     pub look: Vec4,
 }
@@ -67,7 +70,8 @@ pub struct SurfaceParams {
 pub struct SurfaceExt {
     #[uniform(100)]
     pub params: SurfaceParams,
-    /// Grain de la pierre (R, V = relief, B = rugosité, A = couleur en gris).
+    /// Grain de la pierre (R, V = relief, B = rugosité, A = couleur en gris). Personnage importé :
+    /// sa texture de rugosité, dont le rouge marque la peau.
     #[texture(101)]
     #[sampler(102)]
     pub grain: Option<Handle<Image>>,
@@ -154,6 +158,7 @@ fn surface_params(kind: Kind) -> Option<SurfaceParams> {
         Kind::Metal => (1.0, Vec4::new(1.5, 0.12, 0.45, 0.35), 0.0),
         Kind::Decor => (2.0, Vec4::new(0.7, 0.25, 0.25, 0.20), 0.0),
         Kind::Person => (3.0, Vec4::new(1.0, 1.0, 0.0, 0.0), 0.0),
+        Kind::Avatar => (4.0, Vec4::new(1.0, 1.0, 0.0, 0.0), 0.0),
         Kind::River | Kind::Basin => return None,
     };
     Some(SurfaceParams {
@@ -257,7 +262,13 @@ fn upgrade(
     match surface_params(kind) {
         Some(params) => Upgrade::Surface(surfaces.add(ExtendedMaterial {
             base: base.clone(),
-            extension: SurfaceExt { params, grain },
+            extension: SurfaceExt {
+                params,
+                grain: match kind {
+                    Kind::Avatar => base.metallic_roughness_texture.clone(),
+                    _ => grain,
+                },
+            },
         })),
         None => {
             let params = water_params(kind);
@@ -381,8 +392,12 @@ mod tests {
             Kind::Metal,
             Kind::Decor,
             Kind::Person,
+            Kind::Avatar,
         ]
         .map(|k| surface_params(k).map(|p| p.look.x));
-        assert_eq!(codes, [Some(0.0), Some(1.0), Some(2.0), Some(3.0)]);
+        assert_eq!(
+            codes,
+            [Some(0.0), Some(1.0), Some(2.0), Some(3.0), Some(4.0)]
+        );
     }
 }

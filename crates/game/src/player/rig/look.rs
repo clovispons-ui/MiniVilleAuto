@@ -64,8 +64,26 @@ pub enum Headwear {
     Helmet(Rgb),
 }
 
+/// Ce qu'est la personne dans le jeu : décide de son modèle importé (voir `avatar::cast`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Le joueur et sa tenue (indice dans `interior::shop::OUTFITS`).
+    Player(usize),
+    Civilian,
+    Officer,
+    /// Unité d'intervention.
+    Elite,
+    Soldier,
+    Thug,
+    Staff,
+    Shopkeeper,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
+    pub role: Role,
+    /// Graine : choisit entre plusieurs modèles importés du même rôle.
+    pub seed: u64,
     pub build: Build,
     pub skin: Rgb,
     pub hair: HairStyle,
@@ -270,6 +288,8 @@ impl Look {
             Headwear::None
         };
         Self {
+            role: Role::Civilian,
+            seed,
             build: Build {
                 stature,
                 female,
@@ -300,6 +320,8 @@ impl Look {
     /// Le joueur, selon la tenue portée (indice dans `interior::shop::OUTFITS`).
     pub fn player(outfit: usize) -> Self {
         let base = Self {
+            role: Role::Player(outfit),
+            seed: 0,
             build: Build {
                 stature: 1.80,
                 female: false,
@@ -369,6 +391,7 @@ impl Look {
         let black = [0.045, 0.047, 0.055];
         let cloth = if elite { black } else { navy };
         Self {
+            role: if elite { Role::Elite } else { Role::Officer },
             hair: if civil.build.female {
                 HairStyle::Bun
             } else {
@@ -409,6 +432,7 @@ impl Look {
         let mut d = Dice(seed ^ 0x7A7A);
         let civil = Self::civilian(seed);
         Self {
+            role: Role::Thug,
             top: if d.chance(0.6) {
                 TopStyle::Hoodie
             } else {
@@ -433,6 +457,7 @@ impl Look {
     pub fn staff(seed: u64, color: Rgb) -> Self {
         let civil = Self::civilian(seed);
         Self {
+            role: Role::Staff,
             top: TopStyle::Jacket,
             top_color: color,
             accent: [0.86, 0.86, 0.84],
@@ -450,6 +475,7 @@ impl Look {
     pub fn shopkeeper(seed: u64, apron: Rgb) -> Self {
         let civil = Self::civilian(seed);
         Self {
+            role: Role::Shopkeeper,
             top: TopStyle::Shirt,
             top_color: [0.84, 0.83, 0.80],
             bottom: BottomStyle::Trousers,

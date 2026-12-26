@@ -75,7 +75,8 @@ crates/game/     binaire Bevy. Un plugin par dossier :
                    (Cinéma : reflet miroir dans mirror, matières fines dans fine)
   src/vehicle/     voitures (conduite arcade), voitures garées
   src/player/      joueur à pied, monter/descendre, caméra 3e personne
-  src/player/rig/  personnages générés par le code : squelette, corps, vêtements, animations
+  src/player/rig/  personnages : squelette, animations calculées, modèles importés (avatar) et,
+                   à défaut, corps générés par le code (mesh)
   src/police/      niveau de recherche, voitures, agents à pied (officers), arrestation (custody), tirs (fire)
   src/hud/         HUD, menus, crédits
   src/session/     timer, score, garage de recel, télémétrie
@@ -92,7 +93,8 @@ crates/game/     binaire Bevy. Un plugin par dossier :
   src/vehicle/body/  voitures générées par le code (créé en P58)
   src/combat/model/  armes générées par le code (créé en P70)
 data/raw/        snapshots bruts (OSM via Overpass, BD TOPO via WFS IGN), commités ; Paris dans data/raw/paris/
-assets/          map générée, modèles CC0, sons CC0
+assets/          map générée, modèles, sons (licences dans CREDITS.md)
+assets/models/people/  personnages Rocketbox convertis (tools/people_mesh.py, people_textures.py)
 assets/cities/   profils de ville (créé en P55)
 assets/vehicles/ fiches de proportions des voitures (créé en P58)
 tools/           scripts de récupération des données, relais de la manette (phone_pad.py)
@@ -135,7 +137,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
   La hauteur totale vaut `altitude_maximale_toit - altitude_minimale_sol` (présente pour 4 128, médiane 8,9 m).
 - Les fichiers dérivés (`data/raw/*`, `assets/map/*`) sont sous ODbL. Le code est sous MIT.
 - Le jeu affiche l'attribution en permanence (petit texte) et dans l'écran de crédits.
-- Assets tiers : CC0 uniquement (Kenney, Quaternius, ambientCG, Poly Haven). Chaque asset est listé dans `assets/CREDITS.md`.
+- Assets tiers (modèles, textures, animations, sons) : toutes les licences sont acceptées si le téléchargement est gratuit (décision de l'humain du 26/12/2026, à la place de « CC0 uniquement »). Chaque asset est listé dans `assets/CREDITS.md` avec son auteur, sa source et sa licence.
 - Code tiers porté : licence MIT seulement. En phase 3, le code du dépôt `pattssun/GTA-Times-Square` (commit `46247fd`) sert de base pour la manette, les voitures et les armes. Sa notice MIT va dans `assets/CREDITS.md`, et chaque module porté cite son fichier d'origine. Ses assets et ses noms de marques ne sont pas repris.
 - La police du jeu est générique (« POLICE », livrée fictive). Pas de logo réel de la ville ni de la police municipale.
 
@@ -146,7 +148,7 @@ Limites levées par l'humain le 19/12/2026 (phase 3) : on vise la plus belle ima
 - Modifier un module hors du périmètre du prompt sans le signaler.
 - Accès réseau au runtime du jeu. Seule exception, décidée le 19/12/2026 : la manette. Le jeu n'écoute qu'en UDP sur `127.0.0.1`. Seul le relais `tools/phone_pad.py` est exposé au Wi-Fi local, en HTTPS avec un code d'appairage. Rien ne sort vers Internet.
 - `git push --force`, réécrire l'historique de `main`.
-- Lancer `sudo`, télécharger des assets sans demander : indique l'URL et laisse l'humain le faire. Exception accordée le 22/12/2026 pour P84 à P87 : textures et modèles CC0 de Poly Haven et ambientCG, listés dans `assets/CREDITS.md`.
+- Lancer `sudo`, télécharger des assets sans demander : indique l'URL et laisse l'humain le faire. Exception accordée le 22/12/2026 pour P84 à P87 : textures et modèles CC0 de Poly Haven et ambientCG, listés dans `assets/CREDITS.md`. Exception élargie le 26/12/2026 : modèles gratuits de personnages et de voitures.
 - Modifier `data/raw/` à la main.
 
 ## 11. Protocole de chaque session (à suivre pour chaque prompt)

@@ -1,7 +1,7 @@
-//! Mode `--characters` : les personnages générés, alignés sur un plateau, pour les juger à l'œil.
+//! Mode `--characters` : les personnages, alignés sur un plateau, pour les juger à l'œil.
 //! Pas de monde ni de physique, comme `--showroom` pour les voitures.
 //!
-//! Rangée 1 : tenues du joueur, agents, voyou, commerçant. Rangée 2 : passants. Rangée 3 : la même
+//! Rangée 1 : tenues du joueur, agents, voyou, commerçant, soldat. Rangée 2 : passants. Rangée 3 : la même
 //! personne à six vitesses, sur place (le sol défile). Rangée 4 : les actions.
 //! `--shot=<dossier>` capture tout et quitte (`--only=visage,marche` : une partie).
 
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
-use super::look::Look;
+use super::look::{Look, Role};
 use super::pose::Act;
 use super::{Humanoid, RigFactory};
 use crate::combat::model::{WeaponKind, render::spawn_weapon_model};
@@ -171,6 +171,17 @@ fn setup(mut commands: Commands, mut factory: RigFactory) {
             Transform::from_translation(at),
         );
     }
+    // Un soldat, au bout de la première rangée.
+    let soldier = Look {
+        role: Role::Soldier,
+        ..Look::officer(true, 1)
+    };
+    factory.spawn(
+        &mut commands,
+        soldier,
+        0.7,
+        Transform::from_xyz(column(count, count), 0.0, ROWS_Z[0]),
+    );
     for i in 0..12 {
         let at = Vec3::new(column(i, 12), 0.0, ROWS_Z[1]);
         factory.spawn(

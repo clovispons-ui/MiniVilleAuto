@@ -3063,3 +3063,26 @@ Rendu logiciel seulement, build dev : ces temps ne prédisent pas ceux d'une vra
 - La carte du ciel ignore les immeubles : une ruelle à l'ombre reçoit un peu trop de lumière.
 - La Seine de nuit est très sombre.
 - `noised` et `caustics` sont copiés dans les deux shaders : les modifier ensemble.
+
+## Hors plan — personnages réalistes importés (26/12/2026)
+Demande de l'humain : les personnages générés par le code n'étaient pas réalistes. Ils sont remplacés par des modèles texturés Microsoft Rocketbox (licence MIT). Toutes les licences gratuites sont désormais acceptées (`CLAUDE.md` §9).
+
+### Fait
+- **34 modèles** (`assets/models/people/`, 115 Mo) : le joueur et ses 5 tenues (même tête, corps différents), 24 passants (12 hommes, 12 femmes), 2 agents, 2 policiers d'intervention, 1 soldat. Voyous, employés et commerçants reprennent des passants.
+- **Conversion** (`tools/people_mesh.py`, `tools/people_textures.py`, distribution dans `tools/people_cast.json`) : 80 os ramenés à nos 19, doigts à demi fermés, corps + tête + cheveux dans un maillage et un atlas (1536 × 1024 ; 3072 × 2048 pour la tenue d'origine), KTX2 BC7/BC5 avec mipmaps. « S.W.A.T. », drapeau et écusson de division effacés.
+- **Jeu** (`player/rig/avatar.rs`, `rig/mod.rs`) : `Look` porte un `role` et une `seed` qui choisissent le modèle. Nos animations calculées servent sans changement, grâce aux matrices du catalogue `people.json`. Sans catalogue, ou avec `--old-people`, les anciens personnages reviennent.
+- **Cinéma** (`fine.rs`, `fine.wesl`, genre 4) : peau repérée par le rouge de la texture de rugosité, grain vu de près, contre-jour discret.
+
+### Refaire la conversion
+1. Cloner https://github.com/microsoft/Microsoft-Rocketbox, installer `bpy` (Python 3.13), `pillow`, `numpy`, `etcpak`, `archspec`, `zstandard`.
+2. `python -I tools/people_mesh.py <clone>`, puis `python3 -I tools/people_textures.py <clone>`.
+
+### Contrôles
+- Tests, clippy (`-D warnings`) et fmt propres. Nouveaux tests (`avatar`) : fichiers présents, membres droits au repos, matrices justes, modèle trouvé pour chaque rôle, même squelette pour toutes les tenues.
+- Captures relues en rendu logiciel : `--characters` (tenues, métiers, passants, actions, marche), scénarios `street` (Cinéma), `arrest:3`, `plaza` et `base` (Haute).
+
+### Limites
+- Ni fps ni mémoire mesurés sur une vraie carte ; le banc n'a pas été lancé. Un matériau par modèle : un peu plus de draw calls dans la foule.
+- 24 passants : des sosies se croisent. `no_twins_in_a_crowd` ne contrôle que les personnages générés.
+- Doigts et visage figés. Les vêtements choisis par le code (tablier, veste de service) ne se voient plus.
+- Les voitures restent générées par le code.

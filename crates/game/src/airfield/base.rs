@@ -15,7 +15,11 @@ use crate::input::feedback::Notice;
 use crate::interior::Inside;
 use crate::npc::rules::{impact_damage, struck};
 use crate::player::logic::ease_angle;
-use crate::player::rig::{Humanoid, RigFactory, look::Headwear, look::Look, pose::Act};
+use crate::player::rig::{
+    Humanoid, RigFactory,
+    look::{Headwear, Look, Role},
+    pose::Act,
+};
 use crate::police::fire::{Gunfire, Shot, Target};
 use crate::police::officers::{NeedsWeapon, facing, steer, yaw_to};
 use crate::police::rules::hit_chance;
@@ -279,6 +283,7 @@ fn watch_zone(
 fn enlist(commands: &mut Commands, people: &mut RigFactory, beat: [Vec2; 2], y: f32, seed: u64) {
     let green = [0.30, 0.33, 0.19];
     let look = Look {
+        role: Role::Soldier,
         top_color: green,
         accent: [0.42, 0.42, 0.26],
         bottom_color: [0.25, 0.28, 0.17],

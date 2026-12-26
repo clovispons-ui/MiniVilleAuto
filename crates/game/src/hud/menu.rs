@@ -611,7 +611,7 @@ fn rebuild(
         }
         if screen == Screen::Credits {
             let assets = credit_lines(include_str!("../../../../assets/CREDITS.md"));
-            let lines = [OSM_LINE, IGN_LINE, "Assets (CC0) :"]
+            let lines = [OSM_LINE, IGN_LINE, "Assets :"]
                 .into_iter()
                 .map(String::from)
                 .chain(assets)
@@ -951,7 +951,10 @@ mod tests {
     fn credits_list_every_asset_with_supported_glyphs() {
         let md = include_str!("../../../../assets/CREDITS.md");
         let lines = credit_lines(md);
-        let rows = md.lines().filter(|l| l.contains("| CC0")).count();
+        let rows = md
+            .lines()
+            .filter(|l| l.contains("| CC0") || l.contains("| MIT |"))
+            .count();
         assert_eq!(lines.len(), rows);
         // La police Kenney n'a ni « ★ » ni « œ » (ce dernier est réécrit par `fix_glyphs`).
         assert!(

@@ -60,7 +60,7 @@ heures UTC). Aucune donnée personnelle, rien n'est envoyé sur le réseau.
 
 Code : licence MIT (fichier LICENSE).
 Carte : @ATTRIBUTION@
-Assets : CC0, détail dans assets/CREDITS.md.
+Assets : auteurs et licences dans assets/CREDITS.md.
 EOF
 sed -i "s|@VERSION@|$VERSION|; s|@CITY@|$CITY|; s|@ATTRIBUTION@|$ATTRIBUTION|" "$STAGE/README.txt"
 

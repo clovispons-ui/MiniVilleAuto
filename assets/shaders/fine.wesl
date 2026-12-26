@@ -3,7 +3,9 @@
 //    couleur), coulures et patine, et les reflets de l'eau qui dansent près de la rivière ;
 //  1 métal (zinc des toits, bronze, fer) : oxydation, coulures, rugosité inégale ;
 //  2 décor de rue : usure légère ; la toile des stores et des parasols laisse passer le soleil ;
-//  3 personnages : peau où la lumière diffuse, tissu froissé et tramé, contre-jour.
+//  3 personnages : peau où la lumière diffuse, tissu froissé et tramé, contre-jour ;
+//  4 personnages importés : leurs textures donnent déjà plis et couleurs ; ici, grain de la peau
+//    et du tissu vu de près, lumière dans la peau, contre-jour.
 // La pluie (`look.w`) fonce et lisse la pierre et le métal.
 // `noised` et `caustics` sont copiés de `water.wesl` : garder les deux pareils.
 // Base : exemple `extended_material` de Bevy 0.20.1 (MIT / Apache-2.0).
@@ -24,7 +26,7 @@ struct Fine {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fine: Fine;
-// R, V = relief (normale OpenGL), B = rugosité, A = couleur en gris.
+// R, V = relief (normale OpenGL), B = rugosité, A = couleur en gris. Genre 4 : R = peau.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var grain_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var grain_sampler: sampler;
 
@@ -110,9 +112,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     // L'alpha des sommets marque la toile (décor) ou la peau (personnages).
     @if(VERTEX_COLORS)
-    let marked = 1.0 - smoothstep(0.6, 0.9, in.color.a);
+    var marked = 1.0 - smoothstep(0.6, 0.9, in.color.a);
     @else
-    let marked = 0.0;
+    var marked = 0.0;
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
@@ -189,6 +191,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.42), marked);
     }
 
+    if kind == 4 {
+        @if(VERTEX_UVS_A)
+        let uv = in.uv;
+        @else
+        let uv = p.xy;
+        marked = textureSample(grain_texture, grain_sampler, uv).r;
+        let macro_ = 1.0 - smoothstep(0.7, 2.4, dist);
+        // Le corps occupe les deux tiers de l'atlas : environ 1,5 texel par millimètre.
+        let q = uv * vec2<f32>(1.5, 1.0);
+        let weave = sin(q.x * 3800.0) * sin(q.y * 3800.0);
+        let pores = noised(q * 1500.0).z;
+        pbr_input.N = bumped(p, face, mix(weave * 0.00010, pores * 0.00012, marked) * macro_);
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.42), marked);
+    }
+
     pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
     pbr_input.material.perceptual_roughness = rough;
 
@@ -209,7 +226,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             }
         }
 
-        if kind == 3 {
+        if kind >= 3 {
             // Soleil derrière la limite de l'ombre du corps lui-même.
             let lit = sun_at(p + face * 0.05 + l * 0.5, l, in.position.xy);
             let n_l = dot(face, l);
@@ -219,7 +236,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // Contre-jour : seulement face au soleil, sur le bord de la silhouette.
             let grazing = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.8);
             let facing = pow(clamp(dot(-v, l), 0.0, 1.0), 1.5);
-            extra += sun * mix(colour, vec3<f32>(0.6), 0.45) * grazing * facing * smoothstep(-0.35, 0.4, n_l) * RIM_GAIN * lit;
+            // Personnage importé : liseré plus discret, presque de la couleur de la matière ; rien au
+            // dos des mèches de cheveux, de simples feuilles qui brilleraient en blanc.
+            let imported = f32(kind == 4);
+            let tint = mix(colour, vec3<f32>(0.6), mix(0.45, 0.10, imported));
+            let gain = RIM_GAIN * mix(1.0, 0.65 * f32(is_front), imported);
+            extra += sun * tint * grazing * facing * smoothstep(-0.35, 0.4, n_l) * gain * lit;
         }
 
         // Près de la rivière : le soleil renvoyé par les vagues. On remonte le rayon jusqu'à l'eau ;
