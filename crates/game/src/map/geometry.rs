@@ -2,6 +2,8 @@
 //!
 //! Repère : Y vers le haut, X vers l'est, Z vers le sud. Les points 2D sont `[x, z]`.
 
+use std::collections::HashMap;
+
 use super::facade::{CORNICE_V, facade_bands, facade_u, grand_bands, grand_u};
 
 /// Taille d'un chunk (m) : les bâtiments d'un même carré de 100 m sont fusionnés.
@@ -18,10 +20,70 @@ pub struct MeshData {
     pub colors: Vec<[f32; 4]>,
 }
 
+/// Côté vers lequel regarde une normale : un des six axes (0 à 5).
+fn main_side(n: [f32; 3]) -> u8 {
+    let mut axis = 0;
+    for k in 1..3 {
+        if n[k].abs() > n[axis].abs() {
+            axis = k;
+        }
+    }
+    axis as u8 * 2 + u8::from(n[axis] < 0.0)
+}
+
 impl MeshData {
     #[cfg(test)]
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// Version allégée pour le lointain : les sommets d'une même case de `cell` m, de même couleur et
+    /// tournés du même côté, se fondent en un seul ; les triangles aplatis disparaissent. Les UV sont
+    /// ceux du premier sommet : à réserver aux maillages sans texture (couleurs de sommet).
+    pub fn simplified(&self, cell: f32) -> MeshData {
+        let mut out = MeshData::default();
+        let mut slots: HashMap<([i32; 3], u8, [u8; 4]), u32> = HashMap::new();
+        let mut counts: Vec<f32> = Vec::new();
+        let mut remap = Vec::with_capacity(self.positions.len());
+        for (i, (p, n)) in self.positions.iter().zip(&self.normals).enumerate() {
+            let color = self.colors.get(i).copied();
+            let key = (
+                p.map(|v| (v / cell).floor() as i32),
+                main_side(*n),
+                color.map_or([255; 4], |c| {
+                    c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+                }),
+            );
+            let slot = *slots.entry(key).or_insert_with(|| {
+                out.positions.push([0.0; 3]);
+                out.normals.push([0.0; 3]);
+                out.colors.extend(color);
+                out.uvs.extend(self.uvs.get(i));
+                counts.push(0.0);
+                counts.len() as u32 - 1
+            });
+            let s = slot as usize;
+            for k in 0..3 {
+                out.positions[s][k] += p[k];
+                out.normals[s][k] += n[k];
+            }
+            counts[s] += 1.0;
+            remap.push(slot);
+        }
+        for (s, count) in counts.iter().enumerate() {
+            out.positions[s] = out.positions[s].map(|v| v / count);
+            let n = out.normals[s];
+            // Jamais nulle : toutes les normales d'une case pointent du même côté.
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+            out.normals[s] = n.map(|v| v / length);
+        }
+        for t in self.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| remap[i as usize]);
+            if a != b && b != c && a != c {
+                out.indices.extend([a, b, c]);
+            }
+        }
+        out
     }
 
     pub fn is_empty(&self) -> bool {
@@ -315,6 +377,29 @@ mod tests {
 
     /// Carré de 10 m, anti-horaire vu de dessus (comme dans `libourne.json`).
     const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, -10.0], [0.0, -10.0]];
+
+    #[test]
+    fn simplified_meshes_melt_small_details_and_keep_big_faces() {
+        // Un mur de 4 × 3 m et une moulure de 2 cm : seule la moulure disparaît.
+        let mut d = MeshData::default();
+        let mut quad = |x0: f32, x1: f32, y0: f32, y1: f32, z: f32| {
+            let base = d.positions.len() as u32;
+            d.positions
+                .extend([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]]);
+            d.normals.extend([[0.0, 0.0, 1.0]; 4]);
+            d.colors.extend([[0.5, 0.5, 0.5, 1.0]; 4]);
+            d.indices.extend([0, 1, 2, 0, 2, 3].map(|i: u32| base + i));
+        };
+        quad(0.01, 4.01, 0.01, 3.01, 0.0);
+        quad(1.01, 1.03, 1.01, 1.03, 0.01);
+        let s = d.simplified(0.08);
+        assert_eq!(s.triangle_count(), 2, "le mur reste, la moulure disparaît");
+        assert_eq!(s.positions.len(), s.normals.len());
+        assert_eq!(s.positions.len(), s.colors.len());
+        assert!(s.uvs.is_empty());
+        // Deux faces dos à dos ne se fondent pas : une plaque mince reste une plaque.
+        assert_ne!(main_side([0.0, 0.1, 1.0]), main_side([0.0, 0.1, -1.0]));
+    }
 
     #[test]
     fn cube_has_12_triangles_with_outward_normals() {

@@ -41,6 +41,12 @@ const FLINCH_DECAY: f32 = 4.5;
 const DETAIL: [(f32, u32); 3] = [(20.0, 1), (40.0, 2), (70.0, 3)];
 const FAR_STEP: u32 = 5;
 const HIDDEN_STEP: u32 = 8;
+/// Silhouette allégée au-delà de cette distance (m) ; retour au corps complet `FAR_BODY_BACK` m
+/// plus près, pour ne pas alterner à la limite.
+const FAR_BODY: f32 = 30.0;
+const FAR_BODY_BACK: f32 = 3.0;
+/// Côté des cases où les sommets se fondent (m) : environ deux pixels à `FAR_BODY`.
+const FAR_CELL: f32 = 0.05;
 /// Prise de l'arme par rapport au poignet droit (m) : dans la paume.
 const GRIP: Vec3 = Vec3::new(0.018, -0.085, 0.012);
 
@@ -58,6 +64,9 @@ pub struct Humanoid {
     skeleton: Skeleton,
     joints: [Entity; JOINTS],
     skin: Entity,
+    /// Corps complet et corps allégé, et lequel est affiché.
+    bodies: Bodies,
+    far: bool,
     hand: Entity,
     seed: f32,
     recoil: f32,
@@ -102,9 +111,22 @@ impl Humanoid {
 #[derive(Component)]
 pub struct Joint;
 
+/// Les deux maillages d'un personnage : de près et de loin.
+#[derive(Clone)]
+struct Bodies {
+    near: Handle<Mesh>,
+    far: Handle<Mesh>,
+}
+
+impl Bodies {
+    fn pick(&self, far: bool) -> Handle<Mesh> {
+        if far { &self.far } else { &self.near }.clone()
+    }
+}
+
 struct Body {
     look: Look,
-    mesh: Handle<Mesh>,
+    meshes: Bodies,
     bind: Handle<SkinnedMeshInverseBindposes>,
 }
 
@@ -129,11 +151,16 @@ impl RigFactory<'_> {
         &mut self,
         look: &Look,
         skeleton: &Skeleton,
-    ) -> (Handle<Mesh>, Handle<SkinnedMeshInverseBindposes>) {
+    ) -> (Bodies, Handle<SkinnedMeshInverseBindposes>) {
         if let Some(b) = self.cache.bodies.iter().find(|b| b.look == *look) {
-            return (b.mesh.clone(), b.bind.clone());
+            return (b.meshes.clone(), b.bind.clone());
         }
-        let mesh = self.meshes.add(skinned_mesh(mesh::sculpt(look, skeleton)));
+        let body = mesh::sculpt(look, skeleton);
+        let light = mesh::simplify(&body, FAR_CELL);
+        let meshes = Bodies {
+            near: self.meshes.add(skinned_mesh(body)),
+            far: self.meshes.add(skinned_mesh(light)),
+        };
         let bind = self.bind.add(SkinnedMeshInverseBindposes::from(
             skeleton
                 .model_rest()
@@ -143,10 +170,10 @@ impl RigFactory<'_> {
         ));
         self.cache.bodies.push(Body {
             look: *look,
-            mesh: mesh.clone(),
+            meshes: meshes.clone(),
             bind: bind.clone(),
         });
-        (mesh, bind)
+        (meshes, bind)
     }
 
     fn material(&mut self) -> Handle<StandardMaterial> {
@@ -174,7 +201,7 @@ impl RigFactory<'_> {
         transform: Transform,
     ) -> Entity {
         let skeleton = Skeleton::new(look.build);
-        let (mesh, bind) = self.body(&look, &skeleton);
+        let (bodies, bind) = self.body(&look, &skeleton);
         let material = self.material();
         let root = commands
             .spawn((Name::new("Personnage"), transform, Visibility::Inherited))
@@ -202,7 +229,7 @@ impl RigFactory<'_> {
         let skin = commands
             .spawn((
                 Name::new("Corps"),
-                Mesh3d(mesh),
+                Mesh3d(bodies.pick(false)),
                 MeshMaterial3d(material),
                 SkinnedMesh {
                     inverse_bindposes: bind,
@@ -222,6 +249,8 @@ impl RigFactory<'_> {
             skeleton,
             joints,
             skin,
+            bodies,
+            far: false,
             hand,
             seed,
             recoil: 0.0,
@@ -249,8 +278,11 @@ impl RigFactory<'_> {
             build: person.look.build,
             ..look
         };
-        let (mesh, _) = self.body(&look, &person.skeleton);
-        commands.entity(person.skin).insert(Mesh3d(mesh));
+        let (bodies, _) = self.body(&look, &person.skeleton);
+        commands
+            .entity(person.skin)
+            .insert(Mesh3d(bodies.pick(person.far)));
+        person.bodies = bodies;
         person.look = look;
     }
 }
@@ -272,6 +304,7 @@ fn skinned_mesh(g: mesh::BodyGeometry) -> Mesh {
     if let Err(e) = m.generate_skinned_mesh_bounds() {
         warn!("boîte englobante d'un personnage impossible à calculer : {e}");
     }
+    crate::map::compact(&mut m);
     m
 }
 
@@ -285,6 +318,11 @@ fn turn(from: f32, to: f32) -> f32 {
     (to - from + PI).rem_euclid(TAU) - PI
 }
 
+/// Faut-il la silhouette allégée à cette distance ? `far` : elle l'est déjà.
+fn wants_far(distance: f32, far: bool) -> bool {
+    distance > FAR_BODY - if far { FAR_BODY_BACK } else { 0.0 }
+}
+
 /// Images entre deux calculs de pose à cette distance de la caméra.
 fn update_step(distance: f32) -> u32 {
     DETAIL
@@ -296,9 +334,10 @@ fn update_step(distance: f32) -> u32 {
 /// Fait avancer les pas selon le déplacement réel, calcule la pose et l'écrit dans les os.
 fn animate(
     time: Res<Time>,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    camera: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     mut people: Query<(Entity, &mut Humanoid, &GlobalTransform)>,
     seen: Query<&ViewVisibility>,
+    mut skins: Query<&mut Mesh3d>,
     mut joints: Query<&mut Transform, With<Joint>>,
     mut frame: Local<u32>,
 ) {
@@ -307,12 +346,24 @@ fn animate(
         return;
     }
     *frame = frame.wrapping_add(1);
-    let eye = camera.iter().next().map(GlobalTransform::translation);
+    // Dans la lunette, un passant lointain paraît proche : il garde son corps complet.
+    let eye = camera
+        .iter()
+        .next()
+        .map(|(tf, lens)| (tf.translation(), crate::map::camera_zoom(lens)));
     for (entity, mut person, global) in &mut people {
         let person = &mut *person;
         person.clock += dt;
         let at = global.translation();
-        let mut step = eye.map_or(1, |e| update_step(e.distance(at)));
+        let distance = eye.map_or(0.0, |(e, zoom)| e.distance(at) * zoom);
+        let mut step = update_step(distance);
+        let far = wants_far(distance, person.far);
+        if far != person.far
+            && let Ok(mut skin) = skins.get_mut(person.skin)
+        {
+            skin.0 = person.bodies.pick(far);
+            person.far = far;
+        }
         if !seen.get(person.skin).is_ok_and(|v| v.get()) {
             step = step.max(HIDDEN_STEP);
         }

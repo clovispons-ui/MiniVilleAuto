@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 24/12/2026 (P87 : personnages ; P84 à P87 terminés ; puis hors plan : décor en dur, mobilier arrachable, trottoirs en relief).
+Dernière mise à jour : 24/12/2026 (P87 : personnages ; P84 à P87 terminés ; puis hors plan : décor en dur, mobilier arrachable, trottoirs en relief ; fluidité le 26/12/2026).
 
 ## Prompts
 
@@ -3019,3 +3019,64 @@ Demande de l'humain : arbres, poteaux et trottoirs se traversaient en fonçant d
 - `knock:0` ne trouve aucun couloir libre (objets trop serrés ou voitures garées devant) : utiliser `knock:3`. La limite du lot 5 du 24/12 (« bancs et bacs n'ont pas de collision ») est levée.
 - Rien n'a été joué à la main.
 
+## Hors plan — fluidité (26/12/2026)
+
+Demande de l'humain : tirer d'une vidéo (« Slow and Furious », ali.builds.things) ce qui peut rendre le jeu plus fluide, trier, appliquer. La vidéo montre un jeu Three.js dans un navigateur, sur un M4 Pro. Elle cite douze techniques ; d'après son propre compteur, les six premières font passer de 16 à 60 fps, les six autres ne réduisent que le poids du téléchargement (147 à 1,4 Mo).
+
+### Tri
+
+| Technique | Verdict pour ce jeu |
+|---|---|
+| Frustum culling | déjà fait par Bevy, sur des chunks de 100 m |
+| Occlusion culling | en option (`--occlusion`), coupé par défaut : pas de gain mesuré |
+| Draw call batching | déjà fait : chunks fusionnés et multidraw de Bevy, environ 60 à 240 draw calls |
+| Level of detail | **complété** : passants, devantures, décor, voitures lointaines, petit mobilier, feux |
+| Billboard impostors | écarté : l'horizon est déjà en boîtes, les arbres en cartes de feuilles |
+| Light baking | écarté : le soleil tourne, et les lampadaires sont une réserve fixe de lumières sans ombre |
+| Object pooling | déjà fait (particules, lumières, halos ; 56 tenues de passants gardées en cache) |
+| Mesh quantization | **appliqué en partie** : normales, couleurs, poids des os ; ni positions ni UV |
+| Trim sheets | déjà fait : atlas de façades, d'enseignes et d'affiches |
+| Tree shaking | sans effet sur les fps ; Rust retire déjà le code mort |
+| Audio synthesis | sans effet sur les fps |
+| Procedural generation | déjà fait (voitures, personnages, façades) |
+
+### Fait
+- **Banc corrigé** (`hud/bench.rs`). Il lisait le temps du jeu, plafonné à 250 ms par image : tout rendu lent donnait « 4 à 4,5 fps », quel que soit le réglage. Les fps en rendu logiciel notés plus haut dans ce fichier (4,1 ; 4,5) ne valent donc rien, même pour comparer. Il lit maintenant le temps réel, compte les saccades pendant la mesure, et donne l'image médiane, le 99e centile et les triangles visibles. `--bench-detail` les répartit par famille d'objets.
+- **Occlusion culling** (`map/quality.rs`, `occlusion_on`) : la carte graphique saute ce qui est caché derrière les immeubles. Haute, Ultra et Cinéma seulement (il faut la prépasse de profondeur et pas de MSAA). Coupé par défaut, `--occlusion` l'active : aucun gain au-delà du bruit en rendu logiciel, et l'Iris Xe a déjà perdu le périphérique sur une autre option de rendu (P57).
+- **Lentilles des feux** (`map/mod.rs`) : 2 180 entités sans limite de distance, soit jusqu'à 45 % des meshes visibles. Elles suivent maintenant le décor fin (260 m).
+- **Petit mobilier** (`map/horizon.rs`, `LodKind::Small`) : la distance d'affichage dépend de la hauteur de l'objet, et son ombre part avec lui.
+- **Décor et devantures** (`LodKind::DetailLight`, `FarMesh`, `MeshData::simplified`) : un maillage allégé, calculé au chargement, remplace le complet au-delà de 131 m du centre du chunk.
+- **Passants** (`player/rig/`, `simplify`) : 1 992 triangles au lieu de 7 090 en moyenne au-delà de 30 m.
+- **Voitures** (`vehicle/fleet.rs`) : le niveau simple, vu au-delà de 66 m, est allégé de la même façon.
+- **Sommets** (`map::compact`) : 32 octets au lieu de 48 pour une façade. Positions et UV restent en 32 bits : en 16 bits, le sol de 13 km se poserait à 20 cm près et les marquages clignoteraient.
+
+### Réglages
+`SMALL_LOD_PER_METRE` 130 (une chaise de 0,9 m s'efface vers 117 m), `SMALL_LOD_MIN` 80 m, `FAR_MESH_DIST` 131 m, `FAR_MESH_CELL` 8 cm, `FAR_BODY` 30 m (retour à 27), `FAR_CELL` 5 cm, `FAR_CAR_CELL` 7 cm.
+
+### Mesures
+Rendu logiciel (lavapipe, 4 cœurs), Haute, midi, temps sec, 320×180 pour isoler le coût de la géométrie. Moyenne des images médianes de deux passes ; « avant » = même code avec le banc corrigé. D'une passe à l'autre, l'écart va jusqu'à 12 %.
+
+| Vue | Image avant | Image après | Écart | Meshes visibles | Triangles |
+|---|---|---|---|---|---|
+| Place Vendôme | 382 ms | 332 ms | −13 % | 2 126 → 754 | 1 280 k → 981 k |
+| Rue des Pyramides | 555 ms | 445 ms | −20 % | 2 606 → 1 086 | 1 527 k → 1 150 k |
+| Rue Saint-Honoré | 422 ms | 371 ms | −12 % | 1 436 → 727 | 903 k → 778 k |
+
+Ces chiffres datent d'avant `camera_zoom` (lunette). Une seule passe du code final donne 460 ms rue des Pyramides et 405 ms rue Saint-Honoré, dans le bruit pour la première, un peu au-dessus de la moyenne pour la seconde (+9 %).
+
+Avec `--occlusion` : 332, 442 et 362 ms, soit rien de net (7 % de mieux à la première passe, autant de moins bien à la seconde). Draw calls inchangés (109 à 271).
+
+**En 1280×720, le gain se perd dans le bruit** : le rendu logiciel passe alors son temps sur les pixels (SSAO, bloom, ombres). Si l'Iris Xe est limitée par les pixels, ces changements se verront peu ; il faudra jouer sur la résolution, la SSAO ou les cascades d'ombre.
+
+### Contrôles
+- `cargo test --workspace --release` : 655 tests du jeu (1 ignoré) et 63 de mapgen. Nouveaux : passants allégés, décor allégé, portée des petits objets, familles et centiles du banc, zoom de la lunette. Le profil dev de la CI n'a pas été rejoué.
+- `clippy --release -D warnings`, `fmt`, grep des noms de ville : propres.
+- Captures avant/après comparées côte à côte (rue des Pyramides, rue Saint-Honoré) : pas de différence visible.
+- Nuit sous la pluie, avant/après (deux vues de la place Vendôme) : même rendu, aux passants et voitures près, tirés au hasard. Ultra et Basse avec `--occlusion` (une vue chacune) : image correcte. Ni erreur ni panique.
+- Lunette du fusil de précision : règle vérifiée par test, pas à l'écran.
+
+### Limites
+- **Rien n'est mesuré sur l'Iris Xe.** À faire, sur secteur, en 1080p : `cargo run -p game --release -- --bench --no-vsync --size=1920x1080`, puis la même commande avec `--occlusion`.
+- Les maillages lointains remplacent les complets d'un coup, sans fondu : un léger saut peut se voir en roulant.
+- Les distances sont réglées pour le champ de vision à pied (58°). Dans la lunette (11°), passants, petit mobilier et voitures gardent leur maillage complet plus loin (`camera_zoom`) : la visée coûte donc plus cher que la vue normale.
+- Restent les plus gros postes : murs (jusqu'à 440 k triangles visibles) et voitures proches.

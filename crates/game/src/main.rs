@@ -51,6 +51,7 @@ fn window_size(args: &[String]) -> WindowResolution {
 /// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--dry` (temps sec),
 /// `--size=1920x1080` (fenêtre), `--city=<id>` (profil de ville),
 /// `--quality=low|medium|high|ultra` (qualité graphique), `--blur=<px>` (flou de l'écran, essais),
+/// `--occlusion` (saute les objets cachés par les immeubles, essai),
 /// `--scenario=<nom>:<nombre>` (situations de mise au point, voir `hud::scenario`),
 /// `--showroom` (les voitures générées côte à côte, voir `vehicle::body::showroom`),
 /// `--characters` (les personnages générés, voir `player::rig::showroom`).

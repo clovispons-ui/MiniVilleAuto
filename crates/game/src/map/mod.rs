@@ -31,7 +31,7 @@ pub(crate) mod shops;
 pub(crate) mod solids;
 mod squares;
 
-pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, update_lod_cells};
+pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, camera_zoom, update_lod_cells};
 pub use kerb::{Kerb, feet_on_kerb};
 pub use quality::{
     Quality, SUN_GLOW, SUN_GLOW_EXPONENT, Sun, ViewReach, city_has_cinema, fog_start, hdr_on,
@@ -47,7 +47,7 @@ use bevy::image::{
     CompressedImageFormats, ImageAddressMode, ImageSampler, ImageSamplerDescriptor, ImageType,
 };
 use bevy::light::NotShadowCaster;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{AttributeQuantization, Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 pub(crate) use facade::mip_chain;
@@ -364,7 +364,38 @@ pub(crate) fn to_mesh(mut d: MeshData) -> Mesh {
     if !d.colors.is_empty() {
         m.insert_attribute(Mesh::ATTRIBUTE_COLOR, d.colors);
     }
+    compact(&mut m);
     m
+}
+
+/// Allège les sommets d'un maillage fini : normale sur 4 octets au lieu de 12, couleur et poids des
+/// os sur 8 au lieu de 16 (un sommet de façade passe de 48 à 32 octets). La carte graphique relit
+/// chaque sommet dans la prépasse, l'image et chaque cascade d'ombre, dans la mémoire vive que
+/// l'Iris Xe partage avec le processeur.
+///
+/// Positions et UV restent en 32 bits : en 16 bits, le sol de 13 km se poserait à 20 cm près et
+/// les marquages, à quelques millimètres de la chaussée, clignoteraient.
+pub(crate) fn compact(m: &mut Mesh) {
+    let report = |r: Result<_, _>| {
+        if let Err(e) = r {
+            warn!("sommets non allégés : {e}");
+        }
+    };
+    if m.contains_attribute(Mesh::ATTRIBUTE_NORMAL) {
+        report(m.compress_normals().map(|_| ()));
+    }
+    if m.contains_attribute(Mesh::ATTRIBUTE_COLOR) {
+        report(
+            m.quantize_colors(AttributeQuantization::Float16)
+                .map(|_| ()),
+        );
+    }
+    if m.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT) {
+        report(
+            m.quantize_joint_weights(AttributeQuantization::Unorm16)
+                .map(|_| ()),
+        );
+    }
 }
 
 /// Atlas de façade généré dans le code (avec ses mipmaps), répété horizontalement.
@@ -574,7 +605,7 @@ fn spawn_clutter(
             d,
             decor,
             shade,
-            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::DetailLight)),
         );
     }
     if shade {
@@ -796,11 +827,21 @@ fn spawn_map(
                          casts_shadow: bool,
                          lod: Option<((i32, i32), f32, horizon::LodKind)>| {
         if !data.is_empty() {
+            let light = matches!(lod, Some((_, _, horizon::LodKind::DetailLight)))
+                .then(|| data.simplified(horizon::FAR_MESH_CELL));
+            let near = meshes.add(to_mesh(data));
             let mut e = commands.spawn((
                 Name::new(name.to_string()),
-                Mesh3d(meshes.add(to_mesh(data))),
+                Mesh3d(near.clone()),
                 Visibility::Visible,
             ));
+            if let Some(light) = light.filter(|l| !l.is_empty()) {
+                e.insert(horizon::FarMesh {
+                    near,
+                    far: meshes.add(to_mesh(light)),
+                    shown: false,
+                });
+            }
             material.put(&mut e);
             if !casts_shadow {
                 e.insert(NotShadowCaster);
@@ -1245,7 +1286,7 @@ fn spawn_map(
             d,
             &decor,
             true,
-            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::DetailLight)),
         );
     }
     if clutter_on {
@@ -1302,7 +1343,7 @@ fn spawn_map(
             d,
             &decor,
             true,
-            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::DetailLight)),
         );
     }
     let neon = neon::build(&placed, &props.ads);
@@ -1382,6 +1423,13 @@ fn spawn_map(
                 .with_rotation(Quat::from_rotation_y(l.yaw))
                 .with_scale(Vec3::splat(l.size)),
             NotShadowCaster,
+            // Une lentille de 20 cm ne fait plus qu'un pixel à cette distance.
+            Visibility::Visible,
+            horizon::LodCell {
+                center: Vec2::new(l.pos[0], l.pos[2]),
+                kind: horizon::LodKind::Detail,
+                visible: true,
+            },
         ));
     }
     commands.insert_resource(LampPosts(
