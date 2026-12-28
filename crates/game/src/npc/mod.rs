@@ -1,12 +1,14 @@
 //! Piétons (P35, refaits après P85) : une quarantaine de passants autour du joueur. Ils marchent
 //! sur les trottoirs, seuls ou à deux, téléphonent, discutent, s'évitent, attendent aux feux.
 //!
-//! Ils n'ont peur que de ce qui les menace vraiment : un véhicule qui va leur passer dessus (ils
-//! s'écartent), un coup de feu, un coup reçu, une arme pointée sur eux. Ils fuient alors en
-//! courant **le long des trottoirs** (`walk::WalkMap`), quelques secondes, puis reprennent leur
-//! route. Aucun déplacement ne traverse un mur, et personne ne disparaît sous les yeux du joueur.
+//! Ils n'ont peur que de ce qui les menace vraiment. Un véhicule qui va leur passer dessus : ils
+//! font un pas de côté, sans plus. Un coup de feu, quelqu'un à terre, la police qui poursuit le
+//! joueur tout près : une alerte (`alert::Alerts`) dit à toute la rue où est le danger et par où
+//! partir. Ils courent alors **le long des trottoirs** (`walk::WalkMap`) jusqu'à être à l'abri, et
+//! personne n'y revient tant que ça dure ; plus loin, des curieux s'arrêtent pour regarder. Aucun déplacement ne traverse un mur, et personne ne disparaît sous les yeux du joueur.
 //! Pas de corps physique : tout est calculé à la main.
 
+pub mod alert;
 pub mod rules;
 pub mod walk;
 
@@ -17,7 +19,7 @@ use crate::combat::GunShot;
 use crate::combat::rules::{PED_HP, after_hit};
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
-    Player, PlayerAction, PlayerMode, Police, RoadGraph, TrafficLights, Vehicle,
+    Player, PlayerAction, PlayerMode, Police, RoadGraph, TrafficLights, Vehicle, WantedLevel,
 };
 use crate::interior::InTown;
 use crate::player::OrbitCamera;
@@ -30,12 +32,13 @@ use crate::traffic::density::{
 };
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along};
 use crate::world::Weather;
+use alert::{Alerts, Danger};
 use mapgen::types::{MapFile, RoadGraph as Graph};
 use rules::{
     WALL_MARGIN, aimed_at, flee_dir, impact_damage, in_danger, launch_height, launch_velocity,
     path_from, sidestep, sidewalk_offset, struck, walkable_class,
 };
-use walk::{Strip, WalkMap, turn_back};
+use walk::{Strip, WalkMap, look_ahead, turn_back};
 
 // --- Réglages -------------------------------------------------------------------------------
 
@@ -86,8 +89,33 @@ const DODGE_SECS: f32 = 0.65;
 const DODGE_ROOM: f32 = 0.7;
 /// Vitesse minimale (m/s) d'un véhicule qui fait s'écarter.
 const DANGER_MIN_SPEED: f32 = 4.0;
-/// Distance (m) à laquelle un piéton entend un coup de feu et part en courant.
-const SHOT_HEARING: f32 = 32.0;
+/// Alertes : rayon (m) et durée (s) d'un coup de feu, d'une agression ou d'un accident, et d'une
+/// poursuite à pied sous les yeux des passants.
+const SHOT_ALERT: (f32, f32) = (32.0, 14.0);
+const HURT_ALERT: (f32, f32) = (13.0, 7.0);
+const CHASE_ALERT: (f32, f32) = (24.0, 4.0);
+/// La police fait fuir à partir de tant d'étoiles, quand une de ses voitures est à moins de
+/// `CHASE_NEAR` m du joueur et que lui va à moins de `CHASE_SPEED` m/s (une poursuite qui passe
+/// en trombe se regarde). Avec moins d'étoiles, l'arrestation attire seulement les curieux.
+const CHASE_STARS: u8 = 2;
+const CHASE_NEAR: f32 = 38.0;
+const CHASE_SPEED: f32 = 8.0;
+const ARREST_ALERT: (f32, f32) = (5.0, 3.0);
+/// En fuite, on ne s'arrête qu'à tant de mètres hors du rayon.
+const SAFE_MARGIN: f32 = 10.0;
+/// Au-delà du rayon, sur cette largeur (m), on voit ce qui se passe : une part des passants
+/// s'arrête pour regarder ou appeler, les autres n'avancent pas vers le danger.
+const ONLOOK: f32 = 24.0;
+const ONLOOK_SHARE: f32 = 0.45;
+const ONLOOK_RANGE: (f32, f32) = (6.0, 12.0);
+/// Temps de réaction : chances par seconde de se mettre à courir. À moins de `CLOSE` m, aussitôt.
+const REACT_RATE: f32 = 4.0;
+const CLOSE: f32 = 9.0;
+/// Sans issue : durée (s) pendant laquelle on reste accroupi.
+const COWER_SECS: f32 = 5.0;
+/// Le passant qu'une voiture a failli renverser s'arrête et proteste : part et durée (s).
+const PROTEST_SHARE: f32 = 0.6;
+const PROTEST_SECS: f32 = 2.6;
 /// Arme pointée : portée (m), demi-angle (rad), durée (s) des mains en l'air avant la fuite.
 const GUN_RANGE: f32 = 13.0;
 const GUN_ANGLE: f32 = 0.16;
@@ -123,15 +151,21 @@ enum State {
         act: Act,
         face: Option<Vec2>,
     },
-    /// S'écarte d'un véhicule ; `scare` : le danger, s'il faut fuir ensuite.
+    /// S'écarte d'un véhicule ; `driver` : là où est le joueur, si c'est lui qui conduit ; `fear` :
+    /// ce qu'il fuyait déjà.
     Dodge {
         dir: Vec2,
         left: f32,
-        scare: Option<Vec2>,
+        driver: Option<Vec2>,
+        fear: Option<Danger>,
     },
-    /// Court le long des trottoirs, loin de `from`.
+    /// Court le long des trottoirs, loin du danger.
     Flee {
-        from: Vec2,
+        from: Danger,
+        left: f32,
+    },
+    /// Sans issue : accroupi, les mains sur la tête.
+    Cower {
         left: f32,
     },
     /// Mains en l'air devant `from`, puis fuite.
@@ -168,6 +202,8 @@ struct Ped {
     lane: f32,
     yaw: f32,
     face_down: bool,
+    /// Dernière alerte vue de loin : on ne s'arrête pour regarder qu'une fois.
+    noticed: u32,
 }
 
 impl Ped {
@@ -185,6 +221,7 @@ impl Ped {
             lane: 0.0,
             yaw,
             face_down: false,
+            noticed: 0,
         }
     }
 
@@ -202,16 +239,30 @@ impl Ped {
         matches!(self.state, State::Walk | State::Idle { .. })
     }
 
-    /// Prend la fuite loin de `from` : demi-tour si le trajet y mène.
-    fn flee(&mut self, pos: Vec2, from: Vec2, left: f32) {
-        if !matches!(self.state, State::Flee { .. })
-            && let Some(&next) = self.path.get(self.idx)
-            && (next - pos).dot(pos - from) < 0.0
-        {
-            self.path = turn_back(&self.path, self.idx, pos);
-            self.idx = 1;
-        }
+    /// Prend la fuite : demi-tour si le trajet mène au danger.
+    fn flee(&mut self, pos: Vec2, from: Danger, left: f32) {
+        self.head_away(pos, from);
         self.state = State::Flee { from, left };
+    }
+
+    /// Fait demi-tour si l'autre sens du trottoir éloigne mieux du danger.
+    fn head_away(&mut self, pos: Vec2, from: Danger) {
+        if self.idx == 0 || self.idx >= self.path.len() {
+            return;
+        }
+        let back = turn_back(&self.path, self.idx, self.at);
+        let score = |path: &[Vec2], idx: usize| from.safety(look_ahead(path, idx, pos));
+        if score(&back, 1) > score(&self.path, self.idx) + 1.0 {
+            self.path = back;
+            self.idx = 1;
+            self.side = -self.side;
+            self.lane = -self.lane;
+        }
+    }
+
+    /// Le trottoir qu'il suit mène-t-il vers le danger ?
+    fn heads_into(&self, pos: Vec2, danger: Danger) -> bool {
+        danger.safety(look_ahead(&self.path, self.idx, pos)) < danger.safety(pos) - 2.0
     }
 
     /// Reprend sa route depuis `pos`, où une esquive ou une chute l'a amené.
@@ -276,6 +327,7 @@ impl Plugin for NpcPlugin {
             SPAWN_TICK,
             TimerMode::Repeating,
         )))
+        .init_resource::<Alerts>()
         .add_systems(OnEnter(AppState::MainMenu), clear_peds)
         .add_systems(OnEnter(AppState::Playing), build_sidewalks)
         .add_systems(
@@ -286,7 +338,7 @@ impl Plugin for NpcPlugin {
                 manage_peds,
                 react_to_vehicles,
                 ped_damage,
-                hear_gunshots,
+                (hear_gunshots, see_violence, see_the_police, feel_alerts).chain(),
                 fear_the_gun,
                 move_peds,
                 animate_peds,
@@ -303,7 +355,8 @@ fn v2(p: [f32; 2]) -> Vec2 {
 }
 
 /// Retour au menu : la foule de la partie précédente s'en va.
-fn clear_peds(mut commands: Commands, peds: Query<Entity, With<Ped>>) {
+fn clear_peds(mut commands: Commands, peds: Query<Entity, With<Ped>>, mut alerts: ResMut<Alerts>) {
+    alerts.clear();
     for ped in &peds {
         commands.entity(ped).despawn();
     }
@@ -559,7 +612,7 @@ fn spawn_carjack_drivers(
             at,
             yaw_of((attacker - at).normalize_or(Vec2::NEG_Y)),
         );
-        if let Some((seg, path)) = walks.join(at, attacker) {
+        if let Some((seg, path)) = walks.join(at, Danger::at(attacker)) {
             (ped.seg, ped.path, ped.idx) = (seg, path, 1);
         }
         let look = rng.0.below(LOOKS) as u64;
@@ -658,7 +711,7 @@ fn manage_peds(
     mut people: RigFactory,
     crowd: Option<Res<CrowdAssets>>,
     weather: Res<Weather>,
-    mut rng: ResMut<GameRng>,
+    (mut rng, alerts): (ResMut<GameRng>, Res<Alerts>),
     town: InTown,
     cam: Query<&Transform, crate::core::MainCamera>,
     mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
@@ -744,7 +797,8 @@ fn manage_peds(
         let Some((pos, _)) = point_along(&walks.segs[seg], along) else {
             continue;
         };
-        if !ped_spawn_ok(&view, &walks, me, &spots, pos) {
+        // Personne n'arrive tranquillement au milieu d'une fusillade.
+        if !ped_spawn_ok(&view, &walks, me, &spots, pos) || alerts.around(pos, 8.0).is_some() {
             continue;
         }
         spawn_group(
@@ -962,14 +1016,19 @@ fn react_to_vehicles(
                     .is_none_or(|w| w.open_distance(pos, d, DODGE_ROOM) >= DODGE_ROOM)
             };
             if let Some(dir) = [away, -away].into_iter().find(|d| open(*d)) {
-                if ped.calm() || matches!(ped.state, State::Flee { .. }) {
+                let fear = match ped.state {
+                    State::Flee { from, .. } => Some(from),
+                    _ => None,
+                };
+                if ped.calm() || fear.is_some() {
                     ped.at = pos;
                     ped.side = 0.0;
                 }
                 ped.state = State::Dodge {
                     dir,
                     left: DODGE_SECS,
-                    scare: driven.then_some(car),
+                    driver: driven.then_some(car),
+                    fear,
                 };
                 break;
             }
@@ -1015,33 +1074,126 @@ fn ped_damage(
             });
         } else {
             let left = flee_duration(&mut rng);
-            ped.flee(pos, pos - push * 2.0, left);
+            ped.flee(pos, Danger::at(pos - push * 2.0), left);
         }
     }
 }
 
-/// Un coup de feu (le joueur, la police, une explosion) fait fuir les piétons qui l'entendent.
-fn hear_gunshots(
-    mut shots: MessageReader<GunShot>,
+/// Un coup de feu (le joueur, la police, une explosion) alerte la rue.
+fn hear_gunshots(mut shots: MessageReader<GunShot>, mut alerts: ResMut<Alerts>) {
+    for shot in shots.read() {
+        alerts.raise(shot.pos.xz(), SHOT_ALERT.0, SHOT_ALERT.1, Vec2::ZERO);
+    }
+}
+
+/// Quelqu'un frappé, renversé ou tué : ceux qui sont tout près s'éloignent.
+fn see_violence(mut crimes: MessageReader<CrimeCommitted>, mut alerts: ResMut<Alerts>) {
+    for crime in crimes.read() {
+        if matches!(
+            crime.kind,
+            CrimeKind::RunOver
+                | CrimeKind::Assault
+                | CrimeKind::Murder
+                | CrimeKind::OfficerHit
+                | CrimeKind::OfficerDown
+        ) {
+            alerts.raise(crime.pos.xz(), HURT_ALERT.0, HURT_ALERT.1, Vec2::ZERO);
+        }
+    }
+}
+
+/// La police serre le joueur de près : la foule part, dans le sens opposé aux voitures qui
+/// arrivent. Pour une simple arrestation, elle regarde.
+fn see_the_police(
+    time: Res<Time>,
+    wanted: Res<WantedLevel>,
+    town: InTown,
+    police: Query<&Transform, With<Police>>,
+    mut alerts: ResMut<Alerts>,
+    mut last: Local<Option<Vec2>>,
+) {
+    let Some(me) = town.pos() else { return };
+    let dt = time.delta_secs();
+    let speed = last.map_or(0.0, |l| l.distance(me) / dt.max(1e-3));
+    *last = Some(me);
+    if wanted.stars == 0 || town.indoors() || speed > CHASE_SPEED {
+        return;
+    }
+    let nearest = police
+        .iter()
+        .map(|t| t.translation.xz())
+        .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
+    let Some(cop) = nearest.filter(|c| c.distance(me) < CHASE_NEAR) else {
+        return;
+    };
+    let (radius, secs) = if wanted.stars >= CHASE_STARS {
+        CHASE_ALERT
+    } else {
+        ARREST_ALERT
+    };
+    alerts.raise(me, radius, secs, (me - cop).normalize_or_zero());
+}
+
+/// Ce que chacun fait d'une alerte : fuir s'il est dedans ; un peu plus loin, regarder ou
+/// s'écarter ; ne jamais marcher vers le danger.
+fn feel_alerts(
+    time: Res<Time>,
+    mut alerts: ResMut<Alerts>,
+    walks: Option<Res<WalkMap>>,
     mut peds: Query<(&Transform, &mut Ped)>,
     mut rng: ResMut<GameRng>,
 ) {
-    for shot in shots.read() {
-        let at = shot.pos.xz();
-        for (tf, mut ped) in &mut peds {
-            let pos = tf.translation.xz();
-            let scared = ped.calm() || matches!(ped.state, State::Surrender { .. });
-            if pos.distance(at) > SHOT_HEARING {
+    let dt = time.delta_secs();
+    alerts.tick(dt);
+    for (tf, mut ped) in &mut peds {
+        let pos = tf.translation.xz();
+        if let State::Flee { from, left } = ped.state {
+            if let Some(alert) = alerts.around(pos, SAFE_MARGIN) {
+                let left = left.max(rules::FLEE_DURATION_MIN * 0.5);
+                if alert.danger == from {
+                    ped.state = State::Flee { from, left };
+                } else {
+                    ped.flee(pos, alert.danger, left); // le danger s'est déplacé
+                }
+            }
+            continue;
+        }
+        if !ped.calm() {
+            continue;
+        }
+        if let Some(alert) = alerts.around(pos, 0.0) {
+            if pos.distance(alert.danger.at) < CLOSE || rng.0.chance(REACT_RATE * dt) {
+                let left = flee_duration(&mut rng);
+                ped.flee(pos, alert.danger, left);
+            }
+            continue;
+        }
+        let Some(alert) = alerts.around(pos, ONLOOK) else {
+            continue;
+        };
+        if ped.posted() {
+            continue;
+        }
+        let walking = ped.state == State::Walk;
+        if ped.noticed != alert.id {
+            ped.noticed = alert.id;
+            let at = alert.danger.at;
+            let sees = walks.as_ref().is_none_or(|w| w.clear(pos, at));
+            if walking && sees && rng.0.chance(ONLOOK_SHARE) {
+                ped.state = State::Idle {
+                    left: range(&mut rng, ONLOOK_RANGE),
+                    act: if rng.0.chance(0.5) {
+                        Act::Phone
+                    } else {
+                        Act::Free
+                    },
+                    face: Some(at),
+                };
                 continue;
             }
-            if scared {
-                let left = flee_duration(&mut rng);
-                ped.flee(pos, at, left);
-            } else if let State::Flee { from, left } = &mut ped.state {
-                // Déjà en fuite : le danger se précise, la fuite dure.
-                *from = at;
-                *left = left.max(rules::FLEE_DURATION_MIN);
-            }
+        }
+        if walking && ped.heads_into(pos, alert.danger) {
+            ped.head_away(pos, alert.danger);
         }
     }
 }
@@ -1088,14 +1240,38 @@ fn right_of(yaw: f32) -> Vec2 {
 }
 
 /// Prend la suite du trajet : tronçon voisin, sinon demi-tour.
-fn continue_path(ped: &mut Ped, walks: &WalkMap, threat: Option<Vec2>, rng: &mut GameRng) {
+///
+/// `threat` : ce qu'on fuit (`fleeing`) ou ce qu'on évite en marchant.
+fn continue_path(
+    ped: &mut Ped,
+    walks: &WalkMap,
+    threat: Option<Danger>,
+    fleeing: bool,
+    people: &[Vec2],
+    rng: &mut GameRng,
+) {
     let from = (ped.seg != usize::MAX).then_some(ped.seg);
-    if let Some((seg, path)) = walks.next(ped.at, from, threat, &mut rng.0) {
+    if let Some((seg, path)) = walks.next(ped.at, from, threat, people, &mut rng.0) {
         (ped.seg, ped.path, ped.idx) = (seg, path, 1);
+    } else if let Some(danger) = threat {
+        // Cul-de-sac, ou tous les chemins ramènent au danger : on attend là, et on repartira par
+        // le trottoir le plus proche.
+        if let Some((seg, path)) = walks.join(ped.at, danger) {
+            (ped.seg, ped.path, ped.idx) = (seg, path, 1);
+        }
+        ped.state = if fleeing {
+            State::Cower { left: COWER_SECS }
+        } else {
+            State::Idle {
+                left: range(rng, ONLOOK_RANGE),
+                act: Act::Free,
+                face: Some(danger.at),
+            }
+        };
     } else if ped.path.len() >= 2 {
         ped.path = turn_back(&ped.path, ped.path.len() - 1, ped.at);
         ped.idx = 1;
-    } else if let Some((seg, path)) = walks.join(ped.at, threat.unwrap_or(ped.at)) {
+    } else if let Some((seg, path)) = walks.join(ped.at, Danger::at(ped.at)) {
         (ped.seg, ped.path, ped.idx) = (seg, path, 1);
     } else {
         // Enfermé : il reste sur place.
@@ -1140,6 +1316,7 @@ fn move_peds(
     player: Query<&Transform, OnFoot>,
     kerb: Option<Res<crate::map::Kerb>>,
     solids: Option<Res<crate::map::StreetSolids>>,
+    alerts: Res<Alerts>,
     mut peds: Query<(Entity, &mut Transform, &mut Ped, &mut Health)>,
 ) {
     let Some(walks) = walks else { return };
@@ -1167,7 +1344,8 @@ fn move_peds(
                     _ => None,
                 };
                 let Some(&target) = ped.path.get(ped.idx) else {
-                    continue_path(ped, &walks, threat, &mut rng);
+                    let avoid = threat.or(alerts.around(pos, ONLOOK).map(|a| a.danger));
+                    continue_path(ped, &walks, avoid, threat.is_some(), &passers, &mut rng);
                     continue;
                 };
                 if threat.is_none() {
@@ -1198,7 +1376,9 @@ fn move_peds(
                     }
                 }
                 let speed = if threat.is_some() {
-                    FLEE_SPEED
+                    // Le plus lent à la marche court aussi moins vite.
+                    let pace = (ped.speed - WALK_RANGE.0) / (WALK_RANGE.1 - WALK_RANGE.0);
+                    FLEE_SPEED * (0.9 + 0.2 * pace.clamp(0.0, 1.0))
                 } else {
                     ped.speed
                 };
@@ -1265,7 +1445,9 @@ fn move_peds(
                     ped.yaw = ease_angle(ped.yaw, yaw_of(dir), TURN_RATE, dt);
                     tf.rotation = Quat::from_rotation_y(ped.yaw);
                 }
-                ped.state = if left > dt {
+                // La place se remplit : celui qui était arrêté tout seul repart.
+                let crowded = face.is_none() && left.is_finite() && !quiet_spot(pos, &passers);
+                ped.state = if left > dt && !crowded {
                     State::Idle {
                         left: left - dt,
                         act,
@@ -1275,7 +1457,19 @@ fn move_peds(
                     State::Walk
                 };
             }
-            State::Dodge { dir, left, scare } => {
+            State::Cower { left } => {
+                ped.state = if left > dt {
+                    State::Cower { left: left - dt }
+                } else {
+                    State::Walk
+                };
+            }
+            State::Dodge {
+                dir,
+                left,
+                driver,
+                fear,
+            } => {
                 let new = pos + dir * DODGE_SPEED * dt;
                 let new = if walks.clear_step(pos, new) { new } else { pos };
                 ped.yaw = ease_angle(ped.yaw, yaw_of(dir), TURN_RATE * 1.5, dt);
@@ -1284,14 +1478,20 @@ fn move_peds(
                     ped.state = State::Dodge {
                         dir,
                         left: left - dt,
-                        scare,
+                        driver,
+                        fear,
                     };
                 } else {
                     ped.resume(new);
-                    if let Some(from) = scare {
-                        ped.state = State::Flee {
-                            from,
-                            left: flee_duration(&mut rng) * 0.6,
+                    if let Some(from) = fear {
+                        let left = flee_duration(&mut rng);
+                        ped.flee(new, from, left);
+                    } else if driver.is_some() && rng.0.chance(PROTEST_SHARE) {
+                        // « Non mais ça va pas ? »
+                        ped.state = State::Idle {
+                            left: PROTEST_SECS,
+                            act: Act::Talk,
+                            face: driver,
                         };
                     }
                 }
@@ -1307,7 +1507,7 @@ fn move_peds(
                     };
                 } else {
                     let left = flee_duration(&mut rng);
-                    ped.flee(pos, from, left);
+                    ped.flee(pos, Danger::at(from), left);
                 }
             }
             State::Flying { vel, up, t } => {
@@ -1341,7 +1541,7 @@ fn move_peds(
                     let fell_at = pos;
                     if walks.clear(pos, ped.at) {
                         ped.resume(fell_at);
-                    } else if let Some((seg, path)) = walks.join(pos, pos) {
+                    } else if let Some((seg, path)) = walks.join(pos, Danger::at(pos)) {
                         (ped.at, ped.side) = (pos, 0.0);
                         (ped.seg, ped.path, ped.idx) = (seg, path, 1);
                         ped.state = State::Walk;
@@ -1368,6 +1568,7 @@ fn act_of(ped: &Ped, umbrella: bool) -> Act {
         State::Walk => ped.habit,
         State::Idle { act, .. } => act,
         State::Dodge { .. } | State::Flee { .. } => Act::Free,
+        State::Cower { .. } => Act::Cower,
         State::Surrender { .. } => Act::HandsUp,
         State::Flying { .. } | State::Down { .. } => Act::Down {
             face_down: ped.face_down,
@@ -1545,7 +1746,9 @@ mod tests {
         let mut app = App::new();
         app.add_message::<GunShot>()
             .insert_resource(GameRng(mapgen::rng::XorShift64::new(7)))
-            .add_systems(Update, hear_gunshots);
+            .insert_resource(Time::<()>::default())
+            .init_resource::<Alerts>()
+            .add_systems(Update, (hear_gunshots, feel_alerts).chain());
         let spawn = |app: &mut App, x: f32| {
             let at = Vec2::new(x, 0.0);
             app.world_mut()
@@ -1557,9 +1760,82 @@ mod tests {
         };
         let (near, far) = (spawn(&mut app, 20.0), spawn(&mut app, 200.0));
         app.world_mut().write_message(GunShot { pos: Vec3::ZERO });
+        // Le temps de réagir : une seconde au plus.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(1));
         app.update();
-        assert!(matches!(state(&app, near), State::Flee { from, .. } if from == Vec2::ZERO));
+        assert!(matches!(state(&app, near), State::Flee { from, .. } if from.at == Vec2::ZERO));
         assert_eq!(state(&app, far), State::Walk);
+    }
+
+    /// Dans la vraie ville : un coup de feu, puis trois autres pas loin. Toute la rue s'éloigne,
+    /// presque sans jamais se rapprocher du danger, et personne n'est encore à portée à la fin.
+    #[test]
+    fn a_shot_empties_the_street_in_good_order() {
+        let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
+        let map: MapFile = serde_json::from_str(&text).expect("map lisible");
+        let walks = sidewalk_map(&map.graph, &map);
+        let at = Vec2::from(map.spawn);
+        let mut rng = mapgen::rng::XorShift64::new(5);
+        let pieces = Pieces::in_ring(walks.lines(), at, 0.0, 30.0);
+        let mut app = App::new();
+        app.add_message::<GunShot>()
+            .insert_resource(Time::<()>::default())
+            .insert_resource(GameRng(mapgen::rng::XorShift64::new(11)))
+            .insert_resource(TrafficLights::default())
+            .init_resource::<Alerts>()
+            .add_systems(Update, (hear_gunshots, feel_alerts, move_peds).chain());
+        let mut peds = Vec::new();
+        while peds.len() < 40 {
+            let (seg, along) = pieces.pick(rng.next_f32()).expect("trottoir");
+            let path = path_from(&walks.segs[seg], along, rng.chance(0.5));
+            let Some(&start) = path.first() else { continue };
+            let mut ped = Ped::new(State::Walk, start, 0.0);
+            (ped.path, ped.idx, ped.seg) = (path, 1, seg);
+            let tf = Transform::from_xyz(start.x, 0.0, start.y);
+            peds.push(app.world_mut().spawn((tf, Health::full(PED_HP), ped)).id());
+        }
+        app.insert_resource(walks);
+        let dt = 1.0 / 60.0;
+        let (mut away, mut closer) = (0.0_f32, 0.0_f32);
+        for frame in 0..60 * 16 {
+            if [30, 200, 340, 460].contains(&frame) {
+                let step = (frame / 100) as f32;
+                app.world_mut().write_message(GunShot {
+                    pos: Vec3::new(at.x + step, 1.0, at.y + step),
+                });
+            }
+            let before: Vec<f32> = peds.iter().map(|p| distance_to(&app, *p, at)).collect();
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(dt));
+            app.update();
+            for (ped, before) in peds.iter().zip(before) {
+                if matches!(state(&app, *ped), State::Flee { .. }) {
+                    let moved = distance_to(&app, *ped, at) - before;
+                    away += moved.max(0.0);
+                    closer += (-moved).max(0.0);
+                }
+            }
+        }
+        let left_behind = peds
+            .iter()
+            .filter(|p| distance_to(&app, **p, at) < SHOT_ALERT.0)
+            .count();
+        println!(
+            "fuite : {away:.0} m loin du danger, {closer:.0} m vers lui ; {left_behind} restés"
+        );
+        assert!(
+            closer < 0.08 * away,
+            "{closer} m vers le danger, {away} m loin de lui"
+        );
+        assert!(left_behind <= 4, "{left_behind} encore à portée");
+    }
+
+    fn distance_to(app: &App, ped: Entity, at: Vec2) -> f32 {
+        let tf = app.world().get::<Transform>(ped).expect("piéton");
+        tf.translation.xz().distance(at)
     }
 
     /// Une foule enfermée entre deux murs, qui fuit, esquive et vole : personne ne traverse un
@@ -1580,10 +1856,11 @@ mod tests {
             .insert_resource(Time::<()>::default())
             .insert_resource(GameRng(mapgen::rng::XorShift64::new(11)))
             .insert_resource(TrafficLights::default())
+            .init_resource::<Alerts>()
             .insert_resource(WalkMap::new(strips, grid, Vec::new()))
             .add_systems(
                 Update,
-                (react_to_vehicles, hear_gunshots, move_peds).chain(),
+                (react_to_vehicles, hear_gunshots, feel_alerts, move_peds).chain(),
             );
         let peds: Vec<Entity> = (0..12)
             .map(|i| {

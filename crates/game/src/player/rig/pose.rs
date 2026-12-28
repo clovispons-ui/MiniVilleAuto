@@ -111,6 +111,8 @@ pub enum Act {
     Grab,
     /// Hèle un taxi, un bras levé.
     Hail,
+    /// Accroupi, les mains sur la tête.
+    Cower,
 }
 
 impl Act {
@@ -946,6 +948,45 @@ fn hail(base: Pose, sk: &Skeleton, i: &PoseInput) -> Pose {
     pose
 }
 
+/// Recroquevillé au sol, un genou presque à terre, les mains sur la tête ; il tremble.
+fn cower(sk: &Skeleton, i: &PoseInput) -> Pose {
+    let k = sk.build.stature / 1.8;
+    let mut pose = Pose::rest(sk);
+    let shiver = 0.006 * (i.time * 21.0 + i.seed * 9.0).sin();
+    pose.pelvis += Vec3::new(shiver, -0.50, -0.12) * k;
+    pose.rot[j::PELVIS] = pitch(0.40);
+    let chest = pitch(0.85) * yaw(0.2 * (i.seed * 13.0).sin());
+    pose.rot[j::CHEST] = chest;
+    pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(chest, 0.5);
+    let head = pitch(1.05);
+    pose.rot[j::HEAD] = head;
+    pose.rot[j::NECK] = chest.slerp(head, 0.6);
+    for (joints, side, ahead, heel) in [(LEG_L, 1.0_f32, 0.17, 0.0), (LEG_R, -1.0, -0.16, 0.08)] {
+        let hip = pose.pelvis + pose.rot[j::PELVIS] * sk.rest[joints[0]];
+        let foot = Foot {
+            ankle: Vec3::new(side * 0.11 * k, sk.ankle_height() + heel, ahead * k),
+            pitch: -heel * 7.0,
+            toe: 0.0,
+            stance: true,
+        };
+        let pole = Vec3::Z + Vec3::X * side * 0.25;
+        solve_leg(&mut pose, sk, joints, hip, foot, side * 0.12, pole);
+    }
+    let top = pose.positions(sk)[j::HEAD] + head * Vec3::new(0.0, 0.16, -0.03) * k;
+    for (joints, side) in [(ARM_L, 1.0_f32), (ARM_R, -1.0)] {
+        let hand = top + Vec3::new(side * 0.07, 0.0, 0.0) * k;
+        reach_arm(
+            &mut pose,
+            sk,
+            joints,
+            hand,
+            Vec3::new(side * 0.8, -0.3, 0.7),
+        );
+        pose.rot[joints[2]] = hand_facing(Vec3::new(-side * 0.7, 0.1, -0.6));
+    }
+    pose
+}
+
 /// Penché vers l'avant, les deux mains à hauteur de poitrine de l'autre.
 fn grab(base: Pose, sk: &Skeleton) -> Pose {
     let mut pose = base;
@@ -991,6 +1032,7 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
         Act::Umbrella => umbrella(base, sk),
         Act::Grab => grab(base, sk),
         Act::Hail => hail(base, sk, i),
+        Act::Cower => cower(sk, i),
     }
 }
 
@@ -1080,6 +1122,22 @@ mod tests {
                 }
                 assert!(p[j::PELVIS].y > 0.75 && p[j::PELVIS].y < 1.0);
             }
+        }
+    }
+
+    #[test]
+    fn a_cowering_person_is_low_with_hands_on_the_head() {
+        let sk = sk();
+        let input = PoseInput {
+            act: Act::Cower,
+            ..Default::default()
+        };
+        let p = evaluate(&sk, &input).positions(&sk);
+        assert!(p[j::HEAD].y < 1.05, "{:?}", p[j::HEAD]);
+        assert!(p[j::PELVIS].y > 0.3);
+        for (foot, hand) in [(j::FOOT_L, j::HAND_L), (j::FOOT_R, j::HAND_R)] {
+            assert!(p[foot].y > 0.0 && p[foot].y < 0.25, "{:?}", p[foot]);
+            assert!(p[hand].distance(p[j::HEAD]) < 0.32, "{:?}", p[hand]);
         }
     }
 

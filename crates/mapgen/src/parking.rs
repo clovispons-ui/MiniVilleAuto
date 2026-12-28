@@ -2,6 +2,7 @@
 
 use geo::{Intersects, LineString, Polygon};
 
+use crate::lanes::parks;
 use crate::rng::XorShift64;
 use crate::types::{Building, RoadGraph};
 
@@ -34,16 +35,17 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// Places garées, déterministes pour une graine donnée. Le long des rues `PARKING_CLASSES`, une
-/// place tous les `STEP` m, côté droit et gauche en alternance, à `largeur/2 − CURB_INSET` du
-/// centre, rien à moins de `NODE_CLEARANCE` d'un nœud. On en garde `FILL`, au plus `MAX_SPOTS`,
+/// Places garées, déterministes pour une graine donnée. Le long des rues où l'on se gare
+/// (`lanes::parks`), une place tous les `STEP` m, à `largeur/2 − CURB_INSET` du centre : à droite
+/// dans une rue à sens unique (la gauche reste libre pour rouler), des deux côtés en alternance
+/// sinon, rien à moins de `NODE_CLEARANCE` d'un nœud. On en garde `FILL`, au plus `MAX_SPOTS`,
 /// tirées au hasard parmi toutes les candidates (pas seulement les premières rues du fichier).
 pub fn parking_spots(graph: &RoadGraph, seed: u64) -> Vec<ParkingSpot> {
     let mut candidates = Vec::new();
     for e in graph
         .edges
         .iter()
-        .filter(|e| PARKING_CLASSES.contains(&e.class.as_str()) && e.width >= MIN_WIDTH)
+        .filter(|e| parks(&e.class, e.width, e.oneway))
     {
         let offset = e.width / 2.0 - CURB_INSET;
         let mut side = 1.0; // 1 = droite, -1 = gauche
@@ -66,7 +68,9 @@ pub fn parking_spots(graph: &RoadGraph, seed: u64) -> Vec<ParkingSpot> {
                 if graph.nodes.iter().all(|&n| dist(n, pos) >= NODE_CLEARANCE) {
                     candidates.push(ParkingSpot { pos, dir });
                 }
-                side = -side;
+                if !e.oneway {
+                    side = -side;
+                }
                 s += STEP;
             }
             start += len;
@@ -139,7 +143,7 @@ mod tests {
     use super::*;
     use crate::types::RoadEdge;
 
-    /// Rue droite de `a` à `b`, nœuds aux deux bouts.
+    /// Rue droite de `a` à `b`, à double sens, large de 10 m, nœuds aux deux bouts.
     fn street(a: [f32; 2], b: [f32; 2], class: &str) -> RoadGraph {
         RoadGraph {
             nodes: vec![a, b],
@@ -150,7 +154,7 @@ mod tests {
                 length: dist(a, b),
                 name: None,
                 oneway: false,
-                width: 6.0,
+                width: 10.0,
                 class: class.into(),
             }],
         }
@@ -169,12 +173,23 @@ mod tests {
         assert!(!spots.is_empty());
         for s in &spots {
             assert!(g.nodes.iter().all(|&n| dist(n, s.pos) >= NODE_CLEARANCE));
-            // Rue vers -Z : décalage en X de ±(6/2 − 1,1) = ±1,9 m.
-            assert!((s.pos[0].abs() - 1.9).abs() < 1e-4, "{:?}", s.pos);
+            // Rue vers -Z : décalage en X de ±(10/2 − 1,1) = ±3,9 m.
+            assert!((s.pos[0].abs() - 3.9).abs() < 1e-4, "{:?}", s.pos);
             assert_eq!(s.dir, [0.0, -1.0]);
         }
         // Les deux côtés sont utilisés.
         assert!(spots.iter().any(|s| s.pos[0] > 0.0) && spots.iter().any(|s| s.pos[0] < 0.0));
+    }
+
+    /// Rue à sens unique : on se gare à droite, les voitures passent à gauche.
+    #[test]
+    fn one_way_streets_park_on_the_right() {
+        let mut g = street([0.0, 0.0], [0.0, -400.0], "residential");
+        g.edges[0].oneway = true;
+        g.edges[0].width = 6.0;
+        let spots = parking_spots(&g, 3);
+        assert!(spots.len() > 3);
+        assert!(spots.iter().all(|s| (s.pos[0] - 1.9).abs() < 1e-4));
     }
 
     #[test]

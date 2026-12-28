@@ -407,12 +407,30 @@ fn on_exit_request(
     }
 }
 
+/// Une partie sans image, pour les tests : la physique et la conduite, à 64 pas par seconde.
+#[cfg(test)]
+pub(crate) fn headless_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        TransformPlugin,
+        PhysicsPlugins::default(),
+        bevy::mesh::MeshPlugin,
+        bevy::scene::ScenePlugin,
+    ))
+    .insert_resource(Gravity(Vec3::ZERO))
+    .init_resource::<VehicleTuning>()
+    .add_message::<VehicleCrash>()
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_secs_f64(1.0 / 64.0),
+    ))
+    .add_systems(FixedUpdate, drive);
+    app
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use bevy::time::TimeUpdateStrategy;
-
     use super::*;
 
     const CAR_SIZE: Vec3 = Vec3::new(1.8, 1.4, 4.5);
@@ -421,22 +439,7 @@ mod tests {
     /// elle ne le traverse pas, ne se retourne pas et finit à l'arrêt sans trembler.
     #[test]
     fn car_stops_at_thin_wall_and_stays_upright() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            TransformPlugin,
-            PhysicsPlugins::default(),
-            bevy::mesh::MeshPlugin,
-            bevy::scene::ScenePlugin,
-        ))
-        .insert_resource(Gravity(Vec3::ZERO))
-        .init_resource::<VehicleTuning>()
-        .add_message::<VehicleCrash>()
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-            1.0 / 64.0,
-        )))
-        .add_systems(FixedUpdate, drive);
+        let mut app = headless_app();
 
         let wall = Collider::trimesh(
             vec![

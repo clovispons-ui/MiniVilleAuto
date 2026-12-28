@@ -1849,7 +1849,7 @@ mod tests {
         let mut rng = mapgen::rng::XorShift64::new(3);
         let alone = ends
             .iter()
-            .filter(|(p, i)| map.next(*p, Some(*i), None, &mut rng).is_none())
+            .filter(|(p, i)| map.next(*p, Some(*i), None, &[], &mut rng).is_none())
             .count();
         // Seuls les bouts du hall, de l'esplanade et des salles d'embarquement finissent là.
         assert!(alone <= 12, "{alone} culs-de-sac");

@@ -5,8 +5,9 @@ use bevy::math::Vec2;
 use bevy::prelude::Resource;
 use mapgen::rng::XorShift64;
 
+use super::alert::Danger;
 use super::rules::{Crossing, EndIndex, LINK_RADIUS, route_onto};
-use crate::traffic::rules::{WallGrid, closest, path_clearance};
+use crate::traffic::rules::{WallGrid, closest, path_clearance, point_along};
 
 /// Pas d'échantillonnage (m) d'une ligne droite : plus fin que deux fois `BODY_MARGIN`, donc un
 /// mur, même mince, ne peut pas passer entre deux points.
@@ -15,6 +16,21 @@ const LINE_STEP: f32 = 0.35;
 pub const BODY_MARGIN: f32 = 0.28;
 /// Un personnage hors du réseau cherche un trottoir jusqu'à cette distance (m).
 const JOIN_RADIUS: f32 = 70.0;
+/// En fuite, on juge le sens d'un trottoir à l'endroit où il mène dans `ESCAPE_LOOK` m. Un chemin
+/// de fuite met à l'abri d'au moins `ESCAPE_GAIN` m ; on le cherche sur `ESCAPE_REACH` m et
+/// `ESCAPE_DEPTH` rues, sans se rapprocher du danger de plus de `ESCAPE_DETOUR` m, ni jamais à
+/// moins de `ESCAPE_NEAREST` m.
+const ESCAPE_LOOK: f32 = 16.0;
+const ESCAPE_GAIN: f32 = 1.5;
+const ESCAPE_REACH: f32 = 90.0;
+const ESCAPE_DEPTH: usize = 4;
+const ESCAPE_DETOUR: f32 = 7.0;
+const ESCAPE_NEAREST: f32 = 6.0;
+/// En marchant, on évite le trottoir où il y a déjà `BUSY_COUNT` personnes à moins de
+/// `BUSY_RADIUS` m de l'endroit où l'on sera dans `BUSY_LOOK` m.
+const BUSY_LOOK: f32 = 9.0;
+const BUSY_RADIUS: f32 = 7.0;
+const BUSY_COUNT: usize = 3;
 
 /// Un trottoir ou un chemin piéton, et l'écart (m) qu'on peut y prendre de chaque côté.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,31 +86,101 @@ impl WalkMap {
 
     /// Tronçon suivant pour qui arrive en `pos` au bout de `from` : un voisin qu'on atteint sans
     /// traverser de mur, de préférence pas celui qu'on vient de finir. En fuite (`threat`), celui
-    /// qui éloigne le plus du danger. `None` : cul-de-sac, il faut faire demi-tour.
+    /// qui éloigne le plus du danger. Sinon au hasard, en évitant les coins déjà pleins (`people` :
+    /// tous les passants). `None` : cul-de-sac, ou rien qui éloigne du danger.
     pub fn next(
         &self,
         pos: Vec2,
         from: Option<usize>,
-        threat: Option<Vec2>,
+        threat: Option<Danger>,
+        people: &[Vec2],
         rng: &mut XorShift64,
     ) -> Option<(usize, Vec<Vec2>)> {
-        let mut near = self.ends.near(&self.segs, pos, LINK_RADIUS);
-        near.retain(|&(i, start, _)| {
-            Some(i) != from && self.end(i, start).is_some_and(|e| self.clear(pos, e))
-        });
-        let (i, start) = match threat {
-            Some(t) => near
-                .iter()
-                .map(|&(i, start, _)| (i, start, self.lead(i, start).distance(t)))
-                .max_by(|a, b| a.2.total_cmp(&b.2))
-                .map(|(i, start, _)| (i, start))?,
-            None if near.is_empty() => return None,
-            None => {
-                let (i, start, _) = near[rng.below(near.len())];
-                (i, start)
-            }
-        };
+        if let Some(danger) = threat {
+            let (i, start) = self.escape(pos, danger)?;
+            return Some((i, route_onto(pos, &self.segs[i], start)));
+        }
+        let mut near = self.links(pos);
+        near.retain(|&(i, _)| Some(i) != from);
+        if near.is_empty() {
+            return None;
+        }
+        let calm: Vec<(usize, bool)> = near
+            .iter()
+            .copied()
+            .filter(|&(i, start)| {
+                let route = route_onto(pos, &self.segs[i], start);
+                let there = point_along(&route, BUSY_LOOK).map_or(pos, |(p, _)| p);
+                let there = people.iter().filter(|p| p.distance(there) < BUSY_RADIUS);
+                there.count() < BUSY_COUNT
+            })
+            .collect();
+        let choice = if calm.is_empty() { &near } else { &calm };
+        let (i, start) = choice[rng.below(choice.len())];
         Some((i, route_onto(pos, &self.segs[i], start)))
+    }
+
+    /// Les trottoirs qu'on peut prendre depuis `pos` sans traverser de mur, chacun avec
+    /// l'extrémité par où on le prend.
+    fn links(&self, pos: Vec2) -> Vec<(usize, bool)> {
+        self.ends
+            .near(&self.segs, pos, LINK_RADIUS)
+            .into_iter()
+            .filter(|&(i, start, _)| self.end(i, start).is_some_and(|e| self.clear(pos, e)))
+            .map(|(i, start, _)| (i, start))
+            .collect()
+    }
+
+    /// Le premier trottoir du meilleur chemin de fuite : on regarde quelques rues plus loin, car
+    /// il faut parfois longer un peu le danger pour atteindre le coin qui en éloigne. `None` :
+    /// tous les chemins y ramènent.
+    fn escape(&self, pos: Vec2, danger: Danger) -> Option<(usize, bool)> {
+        let here = danger.safety(pos);
+        // Jamais plus près que ça du danger en chemin.
+        let floor = (here - ESCAPE_DETOUR).max(ESCAPE_NEAREST.min(here - 1.0));
+        let mut seen: Vec<usize> = Vec::new();
+        let mut best: Option<(f32, (usize, bool))> = None;
+        // (où l'on est, premier trottoir pris, mètres parcourus, rues déjà prises)
+        let mut front = vec![(pos, None, 0.0_f32, 0_usize)];
+        while let Some((at, first, len, depth)) = front.pop() {
+            for (i, start) in self.links(at) {
+                if seen.contains(&i) {
+                    continue;
+                }
+                seen.push(i);
+                let route = route_onto(at, &self.segs[i], start);
+                let first = first.unwrap_or((i, start));
+                let mut walked = len;
+                let mut safe = true;
+                for w in route.windows(2) {
+                    let step = w[0].distance(w[1]);
+                    let samples = (step / 4.0).ceil().max(1.0) as usize;
+                    for k in 1..=samples {
+                        let t = k as f32 / samples as f32;
+                        let there = danger.safety(w[0].lerp(w[1], t));
+                        if there < floor {
+                            safe = false;
+                            break;
+                        }
+                        // Le gain, moins le chemin à faire pour l'obtenir.
+                        let gain = there - here - 0.35 * (walked + step * t);
+                        if there > here + ESCAPE_GAIN && best.is_none_or(|b| gain > b.0) {
+                            best = Some((gain, first));
+                        }
+                    }
+                    walked += step;
+                    if !safe || walked > ESCAPE_REACH {
+                        safe = false;
+                        break;
+                    }
+                }
+                if safe && depth + 1 < ESCAPE_DEPTH {
+                    let end = route.last().copied().unwrap_or(at);
+                    front.insert(0, (end, Some(first), walked, depth + 1));
+                }
+            }
+        }
+        best.map(|(_, first)| first)
     }
 
     fn end(&self, i: usize, start: bool) -> Option<Vec2> {
@@ -102,14 +188,9 @@ impl WalkMap {
         if start { s.first() } else { s.last() }.copied()
     }
 
-    /// Où mène le tronçon `i` pris par son extrémité `start` : son autre bout.
-    fn lead(&self, i: usize, start: bool) -> Vec2 {
-        self.end(i, !start).unwrap_or(Vec2::ZERO)
-    }
-
     /// Chemin de `pos` au trottoir le plus proche qu'on peut rejoindre en ligne droite, puis le
     /// long de celui-ci (dans le sens qui éloigne de `threat`).
-    pub fn join(&self, pos: Vec2, threat: Vec2) -> Option<(usize, Vec<Vec2>)> {
+    pub fn join(&self, pos: Vec2, threat: Danger) -> Option<(usize, Vec<Vec2>)> {
         let mut found: Vec<(f32, usize, usize, Vec2)> = Vec::new();
         for (i, s) in self.segs.iter().enumerate() {
             let best = s
@@ -128,14 +209,22 @@ impl WalkMap {
             .take(12)
             .find(|&(_, _, _, p)| self.clear(pos, p))?;
         let s = &self.segs[i];
-        let mut path = vec![pos, at];
-        let (first, last) = (s.first()?, s.last()?);
-        if last.distance(threat) >= first.distance(threat) {
-            path.extend(s[k + 1..].iter().copied());
-        } else {
-            path.extend(s[..=k].iter().rev().copied());
-        }
-        Some((i, path))
+        let route = |rest: Vec<Vec2>| {
+            let mut path = vec![pos, at];
+            path.extend(rest);
+            path
+        };
+        let onward = route(s[k + 1..].to_vec());
+        let back = route(s[..=k].iter().rev().copied().collect());
+        let score = |path: &[Vec2]| threat.safety(look_ahead(path, 0, pos));
+        Some((
+            i,
+            if score(&onward) >= score(&back) {
+                onward
+            } else {
+                back
+            },
+        ))
     }
 
     /// Longueur (≤ `reach`) qu'on peut parcourir depuis `pos` vers `dir` avant un mur.
@@ -150,6 +239,13 @@ impl WalkMap {
         }
         reach
     }
+}
+
+/// Où sera, `ESCAPE_LOOK` mètres plus loin, qui est en `pos` et suit `path` à partir de `idx`.
+pub fn look_ahead(path: &[Vec2], idx: usize, pos: Vec2) -> Vec2 {
+    let mut rest = vec![pos];
+    rest.extend(path.iter().skip(idx));
+    point_along(&rest, ESCAPE_LOOK).map_or(pos, |(p, _)| p)
 }
 
 /// Demi-tour : le chemin déjà parcouru (points avant `idx`), repris à l'envers depuis `pos`.
@@ -202,23 +298,42 @@ mod tests {
         let mut rng = XorShift64::new(3);
         for _ in 0..50 {
             let (i, path) = m
-                .next(v(20.0, 0.0), Some(0), None, &mut rng)
+                .next(v(20.0, 0.0), Some(0), None, &[], &mut rng)
                 .expect("un voisin accessible");
             assert_eq!(i, 2, "le tronçon derrière le mur est exclu");
             assert_eq!(path[1], v(20.0, 3.0));
         }
         // Cul-de-sac : personne n'est inventé, l'appelant fait demi-tour.
-        assert_eq!(m.next(v(20.0, 40.0), Some(2), None, &mut rng), None);
+        assert_eq!(m.next(v(20.0, 40.0), Some(2), None, &[], &mut rng), None);
         assert_eq!(
             turn_back(&[v(0.0, 0.0), v(5.0, 0.0), v(9.0, 0.0)], 2, v(7.0, 0.0)),
             vec![v(7.0, 0.0), v(5.0, 0.0), v(0.0, 0.0)]
         );
     }
 
+    /// En fuite, on ne prend jamais un trottoir qui ramène vers le danger.
+    #[test]
+    fn nobody_flees_towards_the_danger() {
+        let m = map();
+        let mut rng = XorShift64::new(3);
+        let from = |x: f32, y: f32| Some(Danger::at(v(x, y)));
+        // Au bout du premier trottoir, danger derrière soi : on part vers le bas.
+        let onward = m.next(v(20.0, 0.0), Some(0), from(5.0, 0.0), &[], &mut rng);
+        assert_eq!(onward.map(|n| n.0), Some(2));
+        // Danger en bas : on revient sur ses pas plutôt que de passer devant.
+        let back = m.next(v(20.0, 0.0), Some(0), from(20.0, 25.0), &[], &mut rng);
+        assert_eq!(back.map(|n| n.0), Some(0));
+        // Au fond du cul-de-sac, danger à son entrée : on reste où l'on est.
+        let stuck = m.next(v(20.0, 40.0), Some(2), from(20.0, 25.0), &[], &mut rng);
+        assert_eq!(stuck, None);
+    }
+
     #[test]
     fn joining_leads_away_from_the_threat() {
         let m = map();
-        let (i, path) = m.join(v(10.0, 2.0), v(12.0, 5.0)).expect("trottoir proche");
+        let (i, path) = m
+            .join(v(10.0, 2.0), Danger::at(v(12.0, 5.0)))
+            .expect("trottoir proche");
         assert_eq!(i, 0);
         assert_eq!(path[1], v(10.0, 0.0));
         assert_eq!(path.last(), Some(&v(0.0, 0.0)), "à l'opposé du danger");

@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use geo::{BooleanOps, Buffer, LineString, MultiLineString, MultiPolygon, Polygon};
+use mapgen::lanes::{lanes, parks, stop_line};
 use mapgen::types::{Area, GraphPoint, Road, RoadGraph};
 
 use super::geometry::MeshData;
@@ -360,10 +361,29 @@ pub fn road_lines(roads: &[Road], junctions: &[([f32; 2], f32)]) -> Vec<Quad> {
     };
     let mut out = Vec::new();
     for r in roads {
+        // Les voies du trafic. Une rue où l'on se gare garde la place du stationnement.
+        let plan = lanes(r.width, r.oneway, parks(&r.class, r.width, r.oneway));
         if !r.oneway && r.width >= CENTER_LINE_MIN_W {
-            for (a, b) in dash_pieces(&r.points, DASH, DASH_GAP) {
+            // Ligne continue entre deux sens à plusieurs voies : on double de son côté.
+            let (dash, gap) = if plan.offsets.len() > 1 {
+                (2.0, 0.0)
+            } else {
+                (DASH, DASH_GAP)
+            };
+            for (a, b) in dash_pieces(&r.points, dash, gap) {
                 if clear(a, b) {
                     out.push(offset_quad(a, b, 0.0, LINE_W));
+                }
+            }
+        }
+        // Tirets entre deux voies de même sens, de chaque côté de l'axe à double sens.
+        for off in plan.dividers() {
+            for (a, b) in dash_pieces(&r.points, DASH, DASH_GAP) {
+                if clear(a, b) {
+                    out.push(offset_quad(a, b, off, LINE_W));
+                    if !r.oneway {
+                        out.push(offset_quad(a, b, -off, LINE_W));
+                    }
                 }
             }
         }
@@ -459,7 +479,7 @@ pub fn stop_lines(graph: &RoadGraph, signals: &[GraphPoint]) -> Vec<Quad> {
             if e.b == s.node {
                 pts.reverse();
             }
-            let back = widest / 2.0 + JUNCTION_MARGIN + STOP_W / 2.0;
+            let back = stop_line(widest);
             let Some((q, t)) = point_at(&pts, back) else {
                 continue;
             };
@@ -532,6 +552,27 @@ mod tests {
         // Axe + 2 rives sur une primaire de 8 m ; rien sur une rue à sens unique de 3 m.
         let narrow = road(vec![[0.0, 0.0], [40.0, 0.0]], 3.0, "residential", true);
         assert!(road_lines(&[narrow], &[]).is_empty());
+    }
+
+    /// Un tiret sépare chaque paire de voies de même sens, et l'axe devient continu.
+    #[test]
+    fn lanes_of_the_same_way_are_marked() {
+        let line = vec![[0.0, 0.0], [80.0, 0.0]];
+        let at = |r: Road, z: f32| {
+            road_lines(&[r], &[])
+                .iter()
+                .filter(|q| (quad_center(q)[1] - z).abs() < 0.05)
+                .count()
+        };
+        let avenue = || road(line.clone(), 12.0, "primary", false);
+        assert_eq!(at(avenue(), 0.0), 40, "axe continu");
+        for z in lanes(12.0, false, false).dividers() {
+            assert_eq!(at(avenue(), z), 10, "tirets en {z}");
+            assert_eq!(at(avenue(), -z), 10, "tirets en {}", -z);
+        }
+        assert_eq!(at(road(line.clone(), 6.0, "primary", true), 0.0), 10);
+        // Rue résidentielle bordée de voitures garées : une seule file, rien à séparer.
+        assert!(road_lines(&[road(line.clone(), 6.0, "residential", true)], &[]).is_empty());
     }
 
     #[test]

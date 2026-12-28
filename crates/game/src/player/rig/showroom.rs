@@ -213,6 +213,7 @@ fn setup(mut commands: Commands, mut factory: RigFactory) {
         Act::Cuffed,
         Act::Phone,
         Act::Talk,
+        Act::Cower,
         Act::Drive,
         Act::Down { face_down: false },
         Act::Down { face_down: true },

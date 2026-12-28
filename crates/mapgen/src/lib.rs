@@ -12,6 +12,7 @@ pub mod buildings;
 pub mod city;
 pub mod district;
 pub mod graph;
+pub mod lanes;
 pub mod osm;
 pub mod parking;
 pub mod projection;
