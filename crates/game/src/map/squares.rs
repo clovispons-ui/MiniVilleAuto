@@ -54,6 +54,13 @@ const PLANTER_STEP: f32 = 12.0;
 /// Kiosque à journaux (P85) : un seul, à la place du premier bac, dans une place d'au moins
 /// cette surface (m²).
 const KIOSK_MIN_AREA: f32 = 2500.0;
+/// Points de rencontre des places (npc/haunts.rs) : grille et décalage (m), part des cases
+/// retenues, recul depuis le bord et écart au mobilier (m).
+const MEET_GRID: f32 = 11.0;
+const MEET_JITTER: f32 = 3.0;
+const MEET_SHARE: f32 = 0.5;
+const MEET_IN: f32 = 2.0;
+const MEET_GAP: f32 = 2.2;
 /// Distances libres (m) : au bord d'une chaussée, à un chemin piéton, à un point du jeu.
 const ROAD_CLEAR: f32 = 2.5;
 const PATH_CLEAR: f32 = 1.8;
@@ -85,13 +92,15 @@ const COVERS: [[f32; 4]; 8] = [
 ];
 
 /// Ce qu'on ajoute : arbres (dessinés avec les autres arbres), bancs (repère : on regarde vers
-/// +z), bacs plantés et kiosques (repère : le comptoir est vers +z).
+/// +z), bacs plantés, kiosques (repère : le comptoir est vers +z) et points où des passants
+/// s'arrêtent sur les places (repère : le centre est vers +z).
 #[derive(Default)]
 pub struct Extra {
     pub trees: Vec<[f32; 2]>,
     pub benches: Vec<Frame>,
     pub planters: Vec<[f32; 2]>,
     pub kiosks: Vec<Frame>,
+    pub meets: Vec<Frame>,
 }
 
 /// Grille de points pour chercher vite le plus proche.
@@ -281,35 +290,17 @@ pub(super) fn furnish(map: &MapFile, blocked: &Blocked) -> Extra {
         if area < GREEN_MIN_AREA || !fresh(a) {
             continue;
         }
-        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for p in &a.outer {
-            lo = [lo[0].min(p[0]), lo[1].min(p[1])];
-            hi = [hi[0].max(p[0]), hi[1].max(p[1])];
-        }
+        let (lo, hi) = bounds(&a.outer);
         let in_box = |p: [f32; 2]| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1];
         if count_trees(a) / (area / 1e4) < GREEN_WOODED {
-            let (nx, nz) = (
-                ((hi[0] - lo[0]) / TREE_GRID) as i32,
-                ((hi[1] - lo[1]) / TREE_GRID) as i32,
-            );
-            for i in 0..=nx {
-                for k in 0..=nz {
-                    let g = [
-                        lo[0] + TREE_GRID * (i as f32 + 0.5),
-                        lo[1] + TREE_GRID * (k as f32 + 0.5),
-                    ];
-                    let p = [
-                        g[0] + TREE_JITTER * (2.0 * noise(g, 1) - 1.0),
-                        g[1] + TREE_JITTER * (2.0 * noise(g, 2) - 1.0),
-                    ];
-                    let keep = inside(a, p)
-                        && (edge_distance(a, p) <= GREEN_EDGE || noise(g, 3) < GROVE_SHARE)
-                        && !trees.near(p, TREE_GAP)
-                        && free(p);
-                    if keep {
-                        trees.add(p);
-                        out.trees.push(p);
-                    }
+            for (p, g) in grid(lo, hi, TREE_GRID, TREE_JITTER) {
+                let keep = inside(a, p)
+                    && (edge_distance(a, p) <= GREEN_EDGE || noise(g, 3) < GROVE_SHARE)
+                    && !trees.near(p, TREE_GAP)
+                    && free(p);
+                if keep {
+                    trees.add(p);
+                    out.trees.push(p);
                 }
             }
         }
@@ -358,12 +349,10 @@ pub(super) fn furnish(map: &MapFile, blocked: &Blocked) -> Extra {
         if area < PLAZA_MIN_AREA || width < PLAZA_MIN_WIDTH || !fresh(a) {
             continue;
         }
-        if count_trees(a) / (area / 1e4) >= PLAZA_WOODED {
-            continue;
-        }
+        let bare = count_trees(a) / (area / 1e4) < PLAZA_WOODED;
         let row: Vec<([f32; 2], [f32; 2])> = inset_walk(a, PLANTER_IN, PLANTER_STEP / 2.0)
             .into_iter()
-            .filter(|&(p, _)| !trees.near(p, 3.0) && free(p))
+            .filter(|&(p, _)| bare && !trees.near(p, 3.0) && free(p))
             .collect();
         // En alternance : un bac, un banc tourné vers le centre, un bac… Dans une grande place,
         // le premier bac laisse sa place à un kiosque, comptoir vers le centre.
@@ -382,8 +371,61 @@ pub(super) fn furnish(map: &MapFile, blocked: &Blocked) -> Extra {
                 out.benches.push(facing(p, n));
             }
         }
+        let (lo, hi) = bounds(&a.outer);
+        let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        for (p, _) in grid(lo, hi, MEET_GRID, MEET_JITTER) {
+            let toward = [center[0] - p[0], center[1] - p[1]];
+            let far = toward[0].hypot(toward[1]);
+            let keep = noise(p, 4) < MEET_SHARE
+                && far > 1.0
+                && inside(a, p)
+                && edge_distance(a, p) > MEET_IN
+                && !trees.near(p, MEET_GAP)
+                && !benches.near(p, MEET_GAP)
+                && free(p);
+            if keep {
+                out.meets
+                    .push(facing(p, [toward[0] / far, toward[1] / far]));
+            }
+        }
     }
     out
+}
+
+/// Coins opposés du rectangle qui contient l'anneau.
+fn bounds(ring: &[[f32; 2]]) -> ([f32; 2], [f32; 2]) {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in ring {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    (lo, hi)
+}
+
+/// Un point au hasard (stable) par case de `step` m entre `lo` et `hi`, et le centre de la case.
+fn grid(
+    lo: [f32; 2],
+    hi: [f32; 2],
+    step: f32,
+    jitter: f32,
+) -> impl Iterator<Item = ([f32; 2], [f32; 2])> {
+    let (nx, nz) = (
+        ((hi[0] - lo[0]) / step) as i32,
+        ((hi[1] - lo[1]) / step) as i32,
+    );
+    (0..=nx).flat_map(move |i| {
+        (0..=nz).map(move |k| {
+            let g = [
+                lo[0] + step * (i as f32 + 0.5),
+                lo[1] + step * (k as f32 + 0.5),
+            ];
+            let p = [
+                g[0] + jitter * (2.0 * noise(g, 1) - 1.0),
+                g[1] + jitter * (2.0 * noise(g, 2) - 1.0),
+            ];
+            (p, g)
+        })
+    })
 }
 
 /// Emprise d'un bac planté (`add_planter`) : un mètre de côté.

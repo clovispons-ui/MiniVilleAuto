@@ -3173,3 +3173,46 @@ Demande de l'humain : ajouter le lot « Generic passenger car pack » de Comrade
 - **Mémoire en Cinéma** : ici, en rendu logiciel, le jeu occupe environ 11,6 Go en Cinéma contre 4,5 Go en Haute. C'était déjà vrai avant ces voitures (11,6 Go sur la version précédente) ; elles ajoutent environ 0,3 Go. Le miroir n'y est pour rien. Certains essais Cinéma ont dépassé la mémoire du conteneur (16 Go). La cause n'est pas cherchée, et la part prise sur une vraie carte graphique est inconnue.
 - Modèles simples (4 000 à 5 000 triangles de près) : bien dans le trafic, sobres vus de très près. Habitacle sombre, sans tableau de bord détaillé. Pas de dégâts visibles sur la tôle.
 - **Silhouettes lointaines** : la fusion avec le lot « fluidité » garde son allègement au-delà de 30 m pour les personnages générés seulement. Les modèles importés (Rocketbox) restent complets de loin : à alléger dans `tools/people_mesh.py`. Les voitures importées ont leurs propres niveaux de détail.
+
+## Hors plan — fuite, trafic, foule, fluidité, visée et vie de rue (28/12/2026)
+Demande de l'humain : la police arrivait vers 100 € de braquage et on ne pouvait plus s'enfuir ; les voitures ne prenaient qu'une file ; les piétons couraient dans tous les sens ; saccades en avion et en voiture rapide ; viser comme dans un jeu de tir (l'œil dans l'optique, tirer avec ou sans visée). Et, au-delà, tout ce qui rapproche de GTA VI.
+
+### Fait
+- **Braquage et police** (`mission/`, `police/`, `interior/`) : l'alarme sonne plus tard, avec une seule étoile, et la première voiture met 18 s à venir (12 s pour une banque). Le HUD décompte « POLICE DANS X s ». Une fois saisi, on se débat avec Espace ; dégagé, on ne peut pas être repris pendant 3,5 s. Les agents à pied s'essoufflent. Boutiques et banques ont une sortie de service (E) qui donne sur une autre rue.
+- **Trafic** (`mapgen/src/lanes.rs`, `traffic/`) : le nombre de files se déduit de la largeur de la rue, jusqu'à quatre par sens. Les conducteurs se répartissent, se placent pour tourner, doublent, contournent une voiture en panne. Les cartes générées n'ont pas changé.
+- **Piétons** (`npc/alert.rs`, `npc/walk.rs`) : un danger est partagé par toute la rue. Tous s'éloignent du même point et n'y reviennent pas tant qu'il dure. Au-delà du rayon, des curieux regardent ou téléphonent. Une voiture qui frôle ne provoque qu'un pas de côté.
+- **Fluidité** (`map/smooth.rs`, `horizon.rs`, `dynres.rs`, `world/`) : l'encombrement des maillages est calculé une seule fois (Bevy relisait tous leurs sommets à chaque apparition), les matériaux ne sont réécrits que s'ils changent, le décor de rue se coupe selon la distance réelle, altitude comprise. Vue d'avion ramenée à 900 m. Au plus 100 ms de physique rattrapées par image.
+- **Visée** (`combat/viewmodel.rs`, `combat/model/arms.rs`) : clic droit, la caméra passe dans la lunette de l'arme, avec réticule en croix et mains gantées ; lunette plein écran au fusil de précision. Clic gauche seul : tir au jugé, dispersé.
+- **Aide à la visée et cible** (`combat/sight.rs`) : la croix devient rouge sur une personne à portée. À la manette et au téléphone, la visée accroche la cible proche ; rien à la souris. Clic droit au volant : viser par la vitre.
+- **Tôle froissée** (`vehicle/dents.rs`) : un choc enfonce et plisse la carrosserie au point de contact, sur les deux voitures. La carrosserie redresse la tôle et répare le moteur en repeignant (200 €).
+- **HUD** (`hud/stars.rs`, `hud/session.rs`) : étoiles à cinq branches, argent vert, gain ou dépense affiché 3 s, marqueur rouge pour une touche mortelle ou à la tête.
+- **Conduite** (`player/feel.rs`) : le champ de vision s'ouvre avec la vitesse.
+- **Vie de rue** (`npc/haunts.rs`, `map::Haunts`) : clients en terrasse, gens sur les bancs, groupes qui discutent sur les places, selon l'heure. Sous la pluie, ils se lèvent et s'en vont. Ils comptent dans le maximum de 50 personnes : pas plus de corps à animer qu'avant.
+- **Bancs, bacs et kiosques** (`map/props.rs`) : posés sur la dalle des trottoirs et des places ; ils y étaient enfoncés de 15 cm.
+- **Scénarios** (`hud/scenario.rs`) : `race:N`, `cruise:N` (saccades), `aim:N`, `aim:10+N` (première personne), `aim:20+N` (par la vitre), `terrace:N`. `crash:N` fait le tour de la voiture après le choc.
+
+### Hors du périmètre habituel
+- `core.rs` : un commentaire de doc (`PlayerAction::aiming`), rien d'autre.
+- `player/rig/pose.rs` : pose accroupie `Act::Cower` ; `rig/showroom.rs` et `airfield/terminal.rs` s'y adaptent.
+- Le test qui compte les attroupements (`traffic/sim.rs`) juge maintenant leur durée : un groupe qui se croise moins de 3 s n'est plus une foule.
+
+### Réglages
+- `mission/rules.rs` : `ALARM_RANGE` 12 à 20 s, `LOOT_PER_SEC` 40 €, `FILL_SECS` 20 s, `POLICE_DELAY` 18 s, deuxième étoile 20 s après l'alarme, troisième 45 s. `mission/bank.rs` : `POLICE_DELAY` 12 s.
+- `police/rules.rs` : `CUFF_SECS` 4 s, `STRUGGLE_STEP` 0,14 par appui, `FREE_SECS` 3,5 s, `WIND_SECS` 7 s, `TIRED_PACE` 0,76, taser 35 % toutes les 9 s, étourdi 1,6 s.
+- `mapgen/src/lanes.rs` : file de 2,7 à 3,5 m, `MAX_LANES` 4 par sens.
+- `map/dynres.rs` : 0,75 sous 36 fps, 0,5 sous 28,5 fps, remontée au-dessus de 50 fps.
+- `player/mod.rs` : `ADS_SECS` 0,2 s. `combat/sight.rs` : `LOCK_CONE` 0,2 rad, `LOCK_SECS` 0,3 s, `ASSIST_RANGE` 60 m.
+- `vehicle/dents.rs` : à partir de 3,5 m/s de choc, 2,8 cm par m/s, 42 cm au plus, 14 bosses par voiture.
+- `npc/haunts.rs` : `HAUNT_MAX` 18 personnes installées, `HAUNT_DIST` 95 m, `POP_DIST` 75 m, affluence par heure dans `busy`.
+
+### Contrôles
+- `cargo test --workspace` : 730 tests du jeu (1 ignoré) et 67 de mapgen, verts. `clippy -D warnings`, `fmt` et grep des noms de ville propres.
+- Nouveaux tests, entre autres : butin et délai avant la police, se débattre, files selon la largeur, rue puis terrasse vidées par un coup de feu sur la vraie carte, tôle qui ne se replie pas sur elle-même, encombrement des maillages, accroche de la visée, affluence selon l'heure.
+- Captures relues en rendu logiciel : `aim` (armes, première personne, par la vitre), `arrest:3`, `crash:1` (Haute), `terrace:0`, `terrace:3`, `plaza:2` par temps sec et sous la pluie, `plaza:4`.
+
+### Limites
+- **Rien n'a été joué à la main, et les fps ne sont pas mesurés sur l'Iris Xe.** À faire : `cargo run -p game --release -- --bench --no-vsync`, puis `--scenario=race:12` et `--scenario=cruise:10`.
+- Non vus à l'écran : le décompte « POLICE DANS X s », la croix rouge, le marqueur rouge, le gain d'argent affiché, la réparation à la carrosserie. L'aide à la visée n'est vérifiée que par ses tests, sans manette, et n'a pas de réglage dans le menu.
+- Les tables et les chaises n'existent que dans la zone jouable : au-delà, les terrasses restent vides.
+- Dans une rue très animée, les gens installés prennent jusqu'à 18 places sur les 50 de la foule : un peu moins de passants marchent.
+- Vus de loin en terrain découvert, des gens peuvent apparaître assis au-delà de 75 m.

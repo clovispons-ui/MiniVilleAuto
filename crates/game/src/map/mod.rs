@@ -255,6 +255,41 @@ impl Paint for Handle<RoadMaterial> {
 #[derive(Resource, Default)]
 pub struct LampPosts(pub Vec<Vec3>);
 
+/// Là où les passants s'assoient ou s'arrêtent : place `[x, z]` et direction du regard. Lu par
+/// `npc/haunts.rs`.
+#[derive(Resource, Default)]
+pub struct Haunts {
+    /// Tables des terrasses : leurs deux chaises (milieu de l'assise).
+    pub tables: Vec<[[Vec2; 2]; 2]>,
+    /// Bancs (milieu de l'assise).
+    pub benches: Vec<[Vec2; 2]>,
+    /// Points des places où l'on discute, tournés vers le centre.
+    pub squares: Vec<[Vec2; 2]>,
+}
+
+impl Haunts {
+    /// Seulement dans la zone jouable : au-delà, le mobilier de rue n'est pas posé.
+    fn new(map: &MapFile, placed: &[shops::Placed], props: &props::Props) -> Self {
+        let play = map.play_ring();
+        let within = |p: [f32; 2]| props::point_in_ring(p, &play);
+        let look = |list: &[props::Frame]| {
+            list.iter()
+                .filter(|f| within(f.origin))
+                .map(|f| [Vec2::from(f.origin), Vec2::from(f.z)])
+                .collect()
+        };
+        Self {
+            tables: props::terrace_seats(placed)
+                .into_iter()
+                .filter(|table| table.iter().all(|seat| within(seat[0])))
+                .map(|table| table.map(|seat| seat.map(Vec2::from)))
+                .collect(),
+            benches: look(&props.benches),
+            squares: look(&props.meets),
+        }
+    }
+}
+
 /// Matériaux que `world/` fait varier : émissifs de nuit (fenêtres, enseignes, lampadaires) et
 /// matériaux du sol qui se mouillent sous la pluie.
 #[derive(Resource)]
@@ -1296,7 +1331,8 @@ fn spawn_map(
         (true, false) => clutter::Trees::Light,
         (true, true) => clutter::Trees::Full,
     };
-    let mut props = props::build(&map, plane_trees == clutter::Trees::Off);
+    let mut props = props::build(&map, &kerb, plane_trees == clutter::Trees::Off);
+    let haunts = Haunts::new(&map, &placed, &props);
     let mut street_solids = std::mem::take(&mut props.solids);
     let mut loose = Vec::new();
     let tris: usize = props.chunks.values().map(|d| d.indices.len() / 3).sum();
@@ -1452,6 +1488,7 @@ fn spawn_map(
             },
         ));
     }
+    commands.insert_resource(haunts);
     commands.insert_resource(LampPosts(
         props.lamps.iter().map(|p| Vec3::from(*p)).collect(),
     ));
@@ -1557,6 +1594,14 @@ fn spawn_map(
 pub(crate) fn test_map() -> MapFile {
     let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
     serde_json::from_str(&text).expect("map lisible")
+}
+
+/// Les places où s'installer dans la ville choisie.
+#[cfg(test)]
+pub(crate) fn haunts_of_the_real_map() -> Haunts {
+    let map = test_map();
+    let props = props::build(&map, &Kerb::default(), false);
+    Haunts::new(&map, &shops::place(&map), &props)
 }
 
 #[cfg(test)]

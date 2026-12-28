@@ -26,6 +26,7 @@
 //! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
 //! | `signal:N` | à pied sur le trottoir du N-ième carrefour à feux de la carte |
 //! | `plaza:N` | au milieu de la N-ième plus grande place piétonne de la carte |
+//! | `terrace:N` | à quelques pas de la N-ième terrasse, les plus fournies d'abord |
 //! | `crash:N` | au volant, lancé plein gaz contre un tronc ou un mât (le N-ième essai) : la voiture doit s'arrêter dessus, puis la caméra en fait le tour |
 //! | `cars` | les voitures importées sur la piste, chacune en trois couleurs |
 //! | `ride:N` | à pied devant la voiture N du catalogue : le joueur monte avec E, roule, freine et descend |
@@ -185,7 +186,7 @@ fn play(
     mut player: Single<(&Transform, &mut Position), With<Player>>,
     driven: Query<(), With<DrivenBy>>,
     cars: Query<(Entity, &Transform), (With<Parked>, Without<Player>)>,
-    map: Option<Res<MapData>>,
+    (map, haunts): (Option<Res<MapData>>, Option<Res<crate::map::Haunts>>),
 ) {
     let dt = time.delta_secs();
     script.t += dt;
@@ -196,6 +197,7 @@ fn play(
         let spot = map.as_ref().and_then(|m| match script.name.as_str() {
             "signal" => signal_spot(m, script.stars as usize),
             "plaza" => plaza_spot(m, script.stars as usize),
+            "terrace" => terrace_spot(haunts.as_deref()?, script.stars as usize),
             _ => None,
         });
         if let Some([x, z]) = spot {
@@ -204,7 +206,7 @@ fn play(
         }
         if !matches!(
             script.name.as_str(),
-            "tour" | "fronts" | "signal" | "plaza" | "crash" | "knock"
+            "tour" | "fronts" | "signal" | "plaza" | "terrace" | "crash" | "knock"
         ) && !solo(&script.name)
         {
             wanted.stars = script.stars;
@@ -232,6 +234,7 @@ fn play(
                 | "fronts"
                 | "signal"
                 | "plaza"
+                | "terrace"
                 | "crash"
                 | "knock"
         ) && !solo(&script.name)
@@ -519,6 +522,24 @@ fn plaza_spot(map: &MapData, n: usize) -> Option<[f32; 2]> {
         v[0] + (c[0] - v[0]) / d * step,
         v[1] + (c[1] - v[1]) / d * step,
     ])
+}
+
+/// À quelques pas de la terrasse n° `n`, les plus entourées d'autres tables d'abord.
+fn terrace_spot(haunts: &crate::map::Haunts, n: usize) -> Option<[f32; 2]> {
+    const AROUND: f32 = 25.0;
+    let tables: Vec<[Vec2; 2]> = haunts.tables.iter().map(|t| t[0]).collect();
+    let near = |at: Vec2| tables.iter().filter(move |t| t[0].distance(at) < AROUND);
+    let mut order: Vec<(usize, [Vec2; 2])> =
+        tables.iter().map(|t| (near(t[0]).count(), *t)).collect();
+    order.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+    let mut picked: Vec<[Vec2; 2]> = Vec::new();
+    for (_, t) in order {
+        if picked.iter().all(|p| p[0].distance(t[0]) > 2.0 * AROUND) {
+            picked.push(t);
+        }
+    }
+    let [seat, street] = *picked.get(n)?;
+    Some((seat + street * 1.6 + street.perp() * 4.0).into())
 }
 
 fn solo(name: &str) -> bool {
@@ -1237,8 +1258,10 @@ fn report(
         script.shots += 1;
         if std::fs::create_dir_all(shots_dir()).is_ok() {
             let n = if solo(&script.name)
-                || matches!(script.name.as_str(), "signal" | "plaza" | "crash" | "knock")
-            {
+                || matches!(
+                    script.name.as_str(),
+                    "signal" | "plaza" | "terrace" | "crash" | "knock"
+                ) {
                 format!("{}", script.stars)
             } else {
                 String::new()

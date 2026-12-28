@@ -9,6 +9,7 @@
 //! Pas de corps physique : tout est calculé à la main.
 
 pub mod alert;
+mod haunts;
 pub mod rules;
 pub mod walk;
 
@@ -28,11 +29,12 @@ use crate::player::logic::ease_angle;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::traffic::CarJackRequest;
 use crate::traffic::density::{
-    Motion, Pieces, View, crowd_ok, crowded, ped_target, quiet_spot, spawn_center,
+    Motion, PEDS_MAX, Pieces, View, crowd_ok, crowded, ped_target, quiet_spot, spawn_center,
 };
 use crate::traffic::rules::{WallGrid, offset_polyline, path_clearance, point_along};
 use crate::world::Weather;
 use alert::{Alerts, Danger};
+use haunts::Settled;
 use mapgen::types::{MapFile, RoadGraph as Graph};
 use rules::{
     WALL_MARGIN, aimed_at, flee_dir, impact_damage, in_danger, launch_height, launch_velocity,
@@ -337,6 +339,7 @@ impl Plugin for NpcPlugin {
             (
                 spawn_carjack_drivers,
                 fill_posts,
+                haunts::fill_haunts,
                 manage_peds,
                 react_to_vehicles,
                 ped_damage,
@@ -716,7 +719,7 @@ fn manage_peds(
     (mut rng, alerts): (ResMut<GameRng>, Res<Alerts>),
     town: InTown,
     cam: Query<&Transform, crate::core::MainCamera>,
-    mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual)>,
+    mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual, Has<Settled>)>,
     models: Query<&Humanoid>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
     mut state: Local<Crowd>,
@@ -733,13 +736,20 @@ fn manage_peds(
     }
     let center = ped_center(me, state.motion.vel);
     let view = crate::traffic::camera_view(&cam, me, town.indoors());
-    let alive_now = peds.iter().filter(|p| p.2.alive()).count();
-    let mut excess = alive_now.saturating_sub(state.target + EXCESS_SLACK);
-    let everyone: Vec<Vec2> = peds.iter().map(|p| p.1.translation.xz()).collect();
+    // Les gens installés (`haunts`) ne comptent pas comme passants, mais le total reste borné.
+    let settled = peds.iter().filter(|p| p.4).count();
+    let target = state.target.min(PEDS_MAX - settled.min(PEDS_MAX));
+    let alive_now = peds.iter().filter(|p| p.2.alive() && !p.4).count();
+    let mut excess = alive_now.saturating_sub(target + EXCESS_SLACK);
+    let everyone: Vec<Vec2> = peds
+        .iter()
+        .filter(|p| !p.4)
+        .map(|p| p.1.translation.xz())
+        .collect();
     let mut thinned = false;
     let mut alive = 0;
     let mut spots: Vec<Vec2> = Vec::new();
-    for (e, tf, ped, mut visual) in &mut peds {
+    for (e, tf, ped, mut visual, settled) in &mut peds {
         let pos = tf.translation.xz();
         let distance = pos.distance(me);
         let unseen = !view.sees_ped(walks.walls(), pos);
@@ -760,9 +770,9 @@ fn manage_peds(
             commands.entity(e).despawn();
             continue;
         }
-        spots.push(pos);
-        if ped.alive() {
-            alive += 1;
+        if !settled {
+            spots.push(pos);
+            alive += usize::from(ped.alive());
         }
         if let Ok(mut shadow) = shadows.get_mut(visual.shadow) {
             shadow.set_if_neq(if distance > CONTACT_SHADOW_DISTANCE {
@@ -790,7 +800,7 @@ fn manage_peds(
             _ => {}
         }
     }
-    if !tick || alive + 2 > state.target {
+    if !tick || alive + 2 > target {
         return;
     }
     let pieces = ped_pieces(&walks, center);
@@ -1262,6 +1272,11 @@ fn continue_path(
         // le trottoir le plus proche.
         if let Some((seg, path)) = walks.join(ped.at, danger) {
             (ped.seg, ped.path, ped.idx) = (seg, path, 1);
+            // Il était installé là, loin d'un bout de trottoir : il se lève et court, dans le
+            // sens qui éloigne du danger.
+            if fleeing && from.is_none() {
+                return;
+            }
         }
         ped.state = if fleeing {
             State::Cower { left: COWER_SECS }

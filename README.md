@@ -76,12 +76,14 @@ Les étapes complètes (zone, banc de mesure, planques, missions à réécrire) 
 | Courir | Maj |
 | Monter dans une voiture, en descendre ; parler, entrer, acheter | E |
 | Frein à main | Espace |
+| Se débattre quand la police te tient | Espace, plusieurs fois |
+| Quitter une boutique ou une banque par derrière | E devant la sortie de service |
 | Klaxon (en voiture) | H |
 | Se replacer sur la route si bloqué | U (R est réservée au rechargement, P71) |
 | Caméra | souris (clic dans la fenêtre pour capturer le curseur) |
 | Frapper (poing) / coup de pied | F ou clic gauche / X |
 | Choisir une arme | 1 à 8 (0 : mains nues), molette, ou roue ralentie : A en AZERTY, Q en QWERTY (touche tenue) |
-| Viser / tirer | clic droit (tenu) : l'œil dans l'optique de l'arme ; clic gauche : tirer, en visant (précis) ou au jugé (moins précis) |
+| Viser / tirer | clic droit (tenu) : l'œil dans l'optique de l'arme ; clic gauche : tirer, en visant (précis) ou au jugé (moins précis). Au volant aussi, par la vitre |
 | Recharger | R |
 | Trousse de soins / vivre (à pied) | H / J |
 | Ranger ou sortir une voiture (garage d'une planque) | G |

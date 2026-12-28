@@ -13,6 +13,7 @@ use mapgen::types::{MapFile, Road};
 
 use super::fine::FLAG;
 use super::geometry::{MeshData, chunk_of, ring_centroid};
+use super::kerb::Kerb;
 use super::pieces::{Piece, PieceKind};
 use super::roads::{CURB_H, dist, junctions, point_at, project, road_chunk_of};
 use super::shopfront::has_awning;
@@ -130,6 +131,9 @@ pub struct Props {
     pub ads: Vec<super::neon::AdSpot>,
     /// Emprise de ce qui arrête voitures et piétons : troncs, mâts, bancs, abribus, bacs.
     pub solids: Vec<Solid>,
+    /// Bancs (on regarde vers +z) et points de rencontre des places : les passants s'y arrêtent.
+    pub(super) benches: Vec<Frame>,
+    pub(super) meets: Vec<Frame>,
 }
 
 /// Repère local d'un objet : `x` le long de la rue, `z` vers l'avant (vers la rue).
@@ -787,6 +791,39 @@ fn add_chair(d: &mut MeshData, f: Frame, x: f32, z: f32, facing: f32) {
     }
 }
 
+/// Le long du mur, milieu de chaque table de la terrasse (repère de `shop_frame`) ; aucune
+/// devant les autres commerces.
+fn tables(p: &Placed) -> impl Iterator<Item = f32> {
+    let served = p.slot == CAFE || p.slot == RESTAURANT;
+    let count = if served {
+        tables_for((p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]))
+    } else {
+        0
+    };
+    let middle = p.clear_side();
+    (0..count).map(move |i| middle + (i as f32 - (count as f32 - 1.0) / 2.0) * TABLE_SPACING)
+}
+
+/// Les deux chaises d'une table : distance au mur, et côté du dossier.
+const CHAIRS: [(f32, f32); 2] = [
+    (TERRACE_OUT - CHAIR_GAP, -1.0),
+    (TERRACE_OUT + CHAIR_GAP, 1.0),
+];
+
+/// Les deux chaises de chaque table des terrasses : milieu de l'assise et direction du regard
+/// (vers la table).
+pub fn terrace_seats(placed: &[Placed]) -> Vec<[[[f32; 2]; 2]; 2]> {
+    placed
+        .iter()
+        .flat_map(|p| {
+            let f = shop_frame(p);
+            tables(p).map(move |x| {
+                CHAIRS.map(|(z, back)| [f.at(x, z), [-back * f.z[0], -back * f.z[1]]])
+            })
+        })
+        .collect()
+}
+
 /// Terrasses des cafés et restaurants, et sacs-poubelles à côté des commerces : un objet
 /// arrachable par table (avec son parasol), par chaise et par sac.
 pub fn street_furniture(placed: &[Placed]) -> Vec<Piece> {
@@ -794,50 +831,42 @@ pub fn street_furniture(placed: &[Placed]) -> Vec<Piece> {
     for p in placed {
         let f = shop_frame(p);
         let h = spot_hash(f.origin);
-        if p.slot == CAFE || p.slot == RESTAURANT {
-            let count =
-                tables_for((p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]));
-            for i in 0..count {
-                let x = p.clear_side() + (i as f32 - (count as f32 - 1.0) / 2.0) * TABLE_SPACING;
-                let at = f.at(x, TERRACE_OUT);
-                let parasol = i == 0 && !has_awning(p.slot);
-                let height = if parasol { 2.35 } else { TABLE_H + 0.035 };
+        for (i, x) in tables(p).enumerate() {
+            let at = f.at(x, TERRACE_OUT);
+            let parasol = i == 0 && !has_awning(p.slot);
+            let height = if parasol { 2.35 } else { TABLE_H + 0.035 };
+            out.push(Piece::new(
+                PieceKind::Table,
+                at,
+                CURB_H,
+                (TABLE_R, height),
+                true,
+                |d| {
+                    add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
+                    add_frustum(
+                        d,
+                        at,
+                        CURB_H + TABLE_H,
+                        (TABLE_R, TABLE_R, 0.035),
+                        10,
+                        TABLE_TOP,
+                    );
+                    if parasol {
+                        let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
+                        add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
+                        add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
+                    }
+                },
+            ));
+            for (z, facing) in CHAIRS {
                 out.push(Piece::new(
-                    PieceKind::Table,
-                    at,
+                    PieceKind::Chair,
+                    f.at(x, z),
                     CURB_H,
-                    (TABLE_R, height),
+                    (0.28, CHAIR_SEAT + 0.42),
                     true,
-                    |d| {
-                        add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
-                        add_frustum(
-                            d,
-                            at,
-                            CURB_H + TABLE_H,
-                            (TABLE_R, TABLE_R, 0.035),
-                            10,
-                            TABLE_TOP,
-                        );
-                        if parasol {
-                            let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
-                            add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
-                            add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
-                        }
-                    },
+                    |d| add_chair(d, f, x, z, facing),
                 ));
-                for (z, facing) in [
-                    (TERRACE_OUT - CHAIR_GAP, -1.0),
-                    (TERRACE_OUT + CHAIR_GAP, 1.0),
-                ] {
-                    out.push(Piece::new(
-                        PieceKind::Chair,
-                        f.at(x, z),
-                        CURB_H,
-                        (0.28, CHAIR_SEAT + 0.42),
-                        true,
-                        |d| add_chair(d, f, x, z, facing),
-                    ));
-                }
             }
         }
         if h.is_multiple_of(BAG_ONE_IN) {
@@ -868,9 +897,18 @@ pub(super) fn tree_spots(map: &MapFile, blocked: &Blocked, extra: &[[f32; 2]]) -
     trees
 }
 
+/// Dessine un objet posé sur un sol à `h` m : les trottoirs et les places sont surélevés.
+fn lifted(d: &mut MeshData, h: f32, draw: impl FnOnce(&mut MeshData)) {
+    let from = d.positions.len();
+    draw(d);
+    for p in &mut d.positions[from..] {
+        p[1] += h;
+    }
+}
+
 /// Construit tout le décor de la map. `trees` : faux si les arbres viennent d'ailleurs (Cinéma :
 /// vrais feuillages de `clutter.rs`).
-pub fn build(map: &MapFile, trees: bool) -> Props {
+pub fn build(map: &MapFile, kerb: &Kerb, trees: bool) -> Props {
     let blocked = Blocked::new(map);
     let mut props = Props::default();
     let mut put = |p: [f32; 2], f: &dyn Fn(&mut MeshData)| {
@@ -888,16 +926,27 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
         }
     }
     let iron = iron();
+    let ground = |p: [f32; 2]| kerb.height(p);
     for &f in &extra.benches {
-        put(f.origin, &|d| add_bench(d, f, iron));
+        put(f.origin, &|d| {
+            lifted(d, ground(f.origin), |d| add_bench(d, f, iron))
+        });
         solids.push(bench_solid(f));
+        props.benches.push(f);
     }
+    props.meets = extra.meets;
     for &f in &extra.kiosks {
-        put(f.origin, &|d| super::squares::add_kiosk(d, f, iron));
+        put(f.origin, &|d| {
+            lifted(d, ground(f.origin), |d| {
+                super::squares::add_kiosk(d, f, iron)
+            })
+        });
         solids.push(super::squares::kiosk_solid(f));
     }
     for &p in &extra.planters {
-        put(p, &|d| super::squares::add_planter(d, p));
+        put(p, &|d| {
+            lifted(d, ground(p), |d| super::squares::add_planter(d, p))
+        });
         solids.push(super::squares::planter_solid(p));
     }
     for (p, toward) in lamp_spots(&map.roads, &junctions(&map.graph)) {
@@ -914,8 +963,9 @@ pub fn build(map: &MapFile, trees: bool) -> Props {
     for &p in &map.benches {
         if !blocked.in_building(p) {
             let f = frame_facing_road(&map.roads, p);
-            put(p, &|d| add_bench(d, f, iron));
+            put(p, &|d| lifted(d, ground(p), |d| add_bench(d, f, iron)));
             solids.push(bench_solid(f));
+            props.benches.push(f);
         }
     }
     for &p in &map.bus_stops {
@@ -1174,7 +1224,7 @@ mod tests {
             graph: map_graph,
             ..test_map()
         };
-        let p = build(&map, true);
+        let p = build(&map, &Kerb::default(), true);
         // Par bras : tête (3), répétiteur (3), piéton (2) et mât piéton d'en face (2).
         assert_eq!(p.lenses.len(), 4 * 10);
         let heads: Vec<&Lens> = p
@@ -1271,7 +1321,7 @@ mod tests {
     fn real_map_is_dressed() {
         let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
-        let p = build(&map, true);
+        let p = build(&map, &Kerb::default(), true);
         let tris: usize = p.chunks.values().map(|d| d.indices.len() / 3).sum();
         // Avec les avenues ajoutées et le mobilier de P85 (lanternes, bancs à lattes, kiosques) :
         // environ 960 000 avec les arbres simples (qui disparaissent en Haute, Ultra et Cinéma).
