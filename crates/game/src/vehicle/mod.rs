@@ -19,10 +19,7 @@ mod visual;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 pub use control::{Handling, VehicleTuning, nearest_road_point};
-use control::{
-    SteeringAngle, assisted_yaw_rate, axle_loads, bicycle_lateral_accel, bicycle_yaw_rate,
-    nearest_road_dir, step_speed, step_steering, traction_control,
-};
+use control::{Motion, SteeringAngle, nearest_road_dir, step_car};
 pub use parked::Alarm;
 
 use crate::core::{
@@ -361,38 +358,26 @@ fn drive(
         let puddle = crate::map::puddle_amount(tf.translation.x, tf.translation.z, wet);
         tuning.grip *= crate::world::grip_factor(wet, puddle);
         let (fwd, right) = (*tf.forward(), *tf.right());
-        let vf_before = lin.dot(fwd);
-        let vl_before = lin.dot(right);
-        let throttle = traction_control(input.throttle, vf_before, vl_before);
-        let vf = step_speed(vf_before, throttle, input.handbrake, dt, &tuning);
-        let current_steering = steering.as_ref().map_or(0.0, |angle| angle.0);
-        let steering_angle = step_steering(current_steering, input.steer, vf, dt, &tuning);
-        if let Some(angle) = steering.as_deref_mut() {
-            angle.0 = steering_angle;
-        } else {
-            commands.entity(car).insert(SteeringAngle(steering_angle));
-        }
-        let yaw_target = bicycle_yaw_rate(vf, steering_angle, &tuning)
-            * if input.handbrake {
-                tuning.handbrake_yaw_mult
-            } else {
-                1.0
-            };
-        let acceleration = if dt > 0.0 { (vf - vf_before) / dt } else { 0.0 };
-        let (front_load, rear_load) = axle_loads(tuning.mass, acceleration, tuning.wheelbase);
-        let lateral_accel = bicycle_lateral_accel(
-            vf,
-            vl_before,
-            yaw_target,
-            steering_angle,
+        let next = step_car(
+            Motion {
+                forward: lin.dot(fwd),
+                lateral: lin.dot(right),
+                yaw_rate: ang.y,
+                steering: steering.as_ref().map_or(0.0, |angle| angle.0),
+            },
+            input.throttle,
+            input.steer,
             input.handbrake,
-            front_load,
-            rear_load,
+            dt,
             &tuning,
         );
-        let vl = vl_before + lateral_accel * dt;
-        lin.0 = (fwd * vf + right * vl).with_y(0.0);
-        ang.0 = Vec3::Y * assisted_yaw_rate(yaw_target, vf, vl, &tuning);
+        if let Some(angle) = steering.as_deref_mut() {
+            angle.0 = next.steering;
+        } else {
+            commands.entity(car).insert(SteeringAngle(next.steering));
+        }
+        lin.0 = (fwd * next.forward + right * next.lateral).with_y(0.0);
+        ang.0 = Vec3::Y * next.yaw_rate;
         if let Some(prev) = intended.as_deref_mut() {
             *prev = Intended {
                 velocity: lin.0,

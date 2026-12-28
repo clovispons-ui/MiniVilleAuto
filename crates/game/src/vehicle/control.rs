@@ -38,8 +38,13 @@ pub struct VehicleTuning {
     pub wheelbase: f32,
     /// Masse de la voiture de référence (kg).
     pub mass: f32,
-    /// Angle maximal des roues avant (rad).
+    /// Angle maximal des roues avant (rad), à basse vitesse.
     pub max_steering_angle: f32,
+    /// Mordant des pneus : accélération latérale maximale, en g, pour une adhérence de 1.
+    pub cornering: f32,
+    /// Part de cette adhérence qu'un braquage à fond demande. Sous 1, la voiture tourne sans
+    /// glisser ; il faut le frein à main pour décrocher l'arrière.
+    pub steer_margin: f32,
 }
 
 impl Default for VehicleTuning {
@@ -49,7 +54,7 @@ impl Default for VehicleTuning {
             max_reverse: 8.0,
             engine_accel: 9.0,
             reverse_accel: 6.0,
-            brake_decel: 25.0,
+            brake_decel: 18.0,
             rolling_decel: 3.0,
             drag: 0.1,
             grip: 0.9,
@@ -58,10 +63,12 @@ impl Default for VehicleTuning {
             max_yaw_rate: 2.0,
             steer_ref_speed: 6.0,
             high_speed_steer_loss: 0.4,
-            handbrake_yaw_mult: 1.6,
+            handbrake_yaw_mult: 2.0,
             wheelbase: 2.6,
             mass: 1300.0,
             max_steering_angle: 0.55,
+            cornering: 1.6,
+            steer_margin: 0.88,
         }
     }
 }
@@ -123,6 +130,19 @@ const SPEED_150_KMH: f32 = 150.0 / 3.6;
 const GRAVITY: f32 = 9.81;
 const MAX_LATERAL_SLIP: f32 = 20.0_f32.to_radians();
 const YAW_ASSIST_START: f32 = 5.0_f32.to_radians();
+/// Part de la poussée perdue à vitesse maximale : la voiture pousse fort en bas, puis s'essouffle.
+const THRUST_FADE: f32 = 0.6;
+/// Le volant revient au centre plus vite qu'il ne braque.
+const STEERING_RETURN: f32 = 1.6;
+/// Adhérence arrière frein à main serré, et sur la glisse entretenue à l'accélérateur.
+const HANDBRAKE_REAR: f32 = 0.4;
+const POWER_SLIDE_REAR: f32 = 0.55;
+/// La glisse s'entretient entre ces deux dérives (rad) : un virage normal reste en dessous.
+const SLIDE_FROM: f32 = 9.0_f32.to_radians();
+const SLIDE_FULL: f32 = 20.0_f32.to_radians();
+/// Entre ces deux vitesses (m/s), on passe d'une voiture qui suit exactement ses roues au modèle de
+/// pneus : à l'arrêt, des roues braquées ne poussent rien.
+const ROLL_ONLY: (f32, f32) = (2.5, 6.0);
 
 /// Rapproche `v` de zéro de `amount`, sans jamais passer de l'autre côté.
 fn toward_zero(v: f32, amount: f32) -> f32 {
@@ -135,7 +155,8 @@ pub fn step_speed(vf: f32, throttle: f32, handbrake: bool, dt: f32, t: &VehicleT
     let mut v = if throttle * vf < 0.0 && vf.abs() > STOP_EPS {
         toward_zero(vf, t.brake_decel * dt) // on pousse à contresens : freinage d'abord
     } else if throttle > 0.0 {
-        vf + t.engine_accel * throttle * dt
+        let fade = 1.0 - THRUST_FADE * (vf / t.max_speed).clamp(0.0, 1.0).powi(2);
+        vf + t.engine_accel * fade * throttle * dt
     } else if throttle < 0.0 {
         vf + t.reverse_accel * throttle * dt // marche arrière une fois arrêté
     } else {
@@ -177,7 +198,19 @@ pub fn axle_loads(mass: f32, acceleration: f32, wheelbase: f32) -> (f32, f32) {
     (front, total - front)
 }
 
-/// Braque progressivement : 0,17 s à l'arrêt, 0,75 s à 150 km/h pour aller de butée à butée.
+/// Accélération latérale (m/s²) que les pneus tiennent au plus.
+pub fn lateral_grip(t: &VehicleTuning) -> f32 {
+    t.grip * t.cornering * GRAVITY
+}
+
+/// Butée de braquage (rad) à cette vitesse : celle des roues en manœuvre, puis juste ce que
+/// l'adhérence permet. Tourner à fond suit donc la limite des pneus au lieu de la dépasser.
+pub fn steering_lock(forward_speed: f32, t: &VehicleTuning) -> f32 {
+    let curvature = lateral_grip(t) * t.steer_margin / forward_speed.powi(2).max(0.01);
+    (t.wheelbase * curvature).atan().min(t.max_steering_angle)
+}
+
+/// Braque progressivement : 0,17 s à l'arrêt, 0,75 s à 150 km/h pour aller du centre à la butée.
 pub fn step_steering(
     current: f32,
     steer: f32,
@@ -188,18 +221,36 @@ pub fn step_steering(
     let speed_ratio = (forward_speed.abs() / SPEED_150_KMH).clamp(0.0, 1.0);
     let response = STEERING_STOP_RESPONSE
         + (STEERING_RESPONSE_AT_150_KMH - STEERING_STOP_RESPONSE) * speed_ratio;
-    let target = steer.clamp(-1.0, 1.0) * t.max_steering_angle;
-    let step = t.max_steering_angle * dt / response;
+    let lock = steering_lock(forward_speed, t);
+    let target = steer.clamp(-1.0, 1.0) * lock;
+    let easing = if target.abs() < current.abs() || target * current < 0.0 {
+        STEERING_RETURN
+    } else {
+        1.0
+    };
+    // Un volant braqué en manœuvre se redresse aussi vite que la voiture accélère.
+    let step = lock.max(current.abs()) * easing * dt / response;
     current + (target - current).clamp(-step, step)
 }
 
-/// Force latérale résultante du modèle bicyclette, avec transfert de charge et frein à main.
+/// Adhérence de l'essieu arrière (0 à 1) : réduite par le frein à main, ou par l'accélérateur quand
+/// la voiture glisse déjà franchement. On entretient ainsi une dérive lancée au frein à main ; sans
+/// elle, l'arrière reste collé.
+pub fn rear_grip(slip: f32, throttle: f32, handbrake: bool) -> f32 {
+    if handbrake {
+        return HANDBRAKE_REAR;
+    }
+    let t = ((slip.abs() - SLIDE_FROM) / (SLIDE_FULL - SLIDE_FROM)).clamp(0.0, 1.0);
+    1.0 - (1.0 - POWER_SLIDE_REAR) * t * throttle.clamp(0.0, 1.0)
+}
+
+/// Force latérale résultante du modèle bicyclette, avec transfert de charge et adhérence arrière.
 pub fn bicycle_lateral_accel(
     forward_speed: f32,
     lateral_speed: f32,
     yaw_rate: f32,
     steering_angle: f32,
-    handbrake: bool,
+    rear_grip: f32,
     front_load: f32,
     rear_load: f32,
     t: &VehicleTuning,
@@ -208,9 +259,9 @@ pub fn bicycle_lateral_accel(
     let half_wheelbase = t.wheelbase * 0.5;
     let front_slip = steering_angle - ((lateral_speed - yaw_rate * half_wheelbase) / speed).atan();
     let rear_slip = -((lateral_speed + yaw_rate * half_wheelbase) / speed).atan();
-    let rear_grip = if handbrake { 0.4 } else { 1.0 };
-    let front_force = tire_force(front_load * t.grip, front_slip);
-    let rear_force = tire_force(rear_load * t.grip * rear_grip, rear_slip);
+    let grip = t.grip * t.cornering;
+    let front_force = tire_force(front_load * grip, front_slip);
+    let rear_force = tire_force(rear_load * grip * rear_grip, rear_slip);
     (front_force + rear_force) / t.mass
 }
 
@@ -224,6 +275,74 @@ pub fn assisted_yaw_rate(
     let slip = lateral_speed.atan2(forward_speed.abs().max(1.0));
     let excess = (slip.abs() - YAW_ASSIST_START).max(0.0);
     (target_rate - slip.signum() * excess * 2.5).clamp(-t.max_yaw_rate, t.max_yaw_rate)
+}
+
+/// Ce qui définit le mouvement d'une voiture dans son propre repère.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    /// Vitesse vers l'avant et vers la droite (m/s).
+    pub forward: f32,
+    pub lateral: f32,
+    /// Rotation (rad/s, positive vers la gauche vue de dessus).
+    pub yaw_rate: f32,
+    /// Angle des roues avant (rad, positif vers la droite).
+    pub steering: f32,
+}
+
+/// Un pas de conduite. `m.yaw_rate` en entrée ne sert pas : la rotation vient du braquage.
+pub fn step_car(
+    m: Motion,
+    throttle: f32,
+    steer: f32,
+    handbrake: bool,
+    dt: f32,
+    t: &VehicleTuning,
+) -> Motion {
+    let steering = step_steering(m.steering, steer, m.forward, dt, t);
+    let turn = if handbrake { t.handbrake_yaw_mult } else { 1.0 };
+    let yaw = bicycle_yaw_rate(m.forward, steering, t) * turn;
+    // La voiture pivote autour de son essieu arrière : son centre a donc une vitesse latérale même
+    // sans glisser. La glisse est ce qui s'en écarte.
+    let rest = -yaw * t.wheelbase * 0.5;
+    let slide = m.lateral - rest;
+    let push = traction_control(throttle, m.forward, slide);
+    let forward = step_speed(m.forward, push, handbrake, dt, t);
+    let acceleration = if dt > 0.0 {
+        (forward - m.forward) / dt
+    } else {
+        0.0
+    };
+    let (front_load, rear_load) = axle_loads(t.mass, acceleration, t.wheelbase);
+    let slip = slide.atan2(forward.abs().max(1.0));
+    let accel = bicycle_lateral_accel(
+        forward,
+        m.lateral,
+        yaw,
+        steering,
+        rear_grip(slip, throttle, handbrake),
+        front_load,
+        rear_load,
+        t,
+    );
+    // Les pneus ramènent la voiture dans l'axe, sans jamais la pousser de l'autre côté : à très
+    // basse vitesse, la courbe est si raide qu'elle ferait vibrer la voiture.
+    let step = accel * dt;
+    let lateral = if step * slide < 0.0 {
+        m.lateral + step.clamp(-slide.abs(), slide.abs())
+    } else {
+        m.lateral + step
+    };
+    let hold = lateral_grip(t) * dt;
+    let rolled = m.lateral - slide.clamp(-hold, hold);
+    let speed = m.forward.hypot(m.lateral);
+    let tyres = ((speed - ROLL_ONLY.0) / (ROLL_ONLY.1 - ROLL_ONLY.0)).clamp(0.0, 1.0);
+    let lateral = rolled + (lateral - rolled) * tyres;
+    Motion {
+        forward,
+        lateral,
+        yaw_rate: assisted_yaw_rate(yaw, forward, lateral - rest, t),
+        steering,
+    }
 }
 
 /// Nouvelle vitesse latérale : on en retire une fraction à chaque pas.
@@ -396,7 +515,148 @@ mod tests {
             angle
         };
         assert!((reach_lock(0.0, 0.17) - tuning.max_steering_angle).abs() < 0.005);
-        assert!((reach_lock(SPEED_150_KMH, 0.75) - tuning.max_steering_angle).abs() < 0.005);
+        let fast_lock = steering_lock(SPEED_150_KMH, &tuning);
+        assert!((reach_lock(SPEED_150_KMH, 0.75) - fast_lock).abs() < 0.005);
+        assert!(reach_lock(SPEED_150_KMH, 0.4) < fast_lock * 0.6);
+    }
+
+    /// Ce que montre un virage joué pas à pas, comme en jeu.
+    struct Turn {
+        /// Plus forte glisse de l'essieu arrière (rad) et vitesse finale (m/s).
+        slip: f32,
+        speed: f32,
+        /// Rayon moyen du virage (m) et cap parcouru (rad).
+        radius: f32,
+        heading: f32,
+    }
+
+    /// Lance la voiture à `speed`, braque à fond à droite pendant `secs`.
+    fn play(speed: f32, throttle: f32, handbrake: bool, secs: f32, t: &VehicleTuning) -> Turn {
+        let mut m = Motion {
+            forward: speed,
+            ..Default::default()
+        };
+        let (mut slip, mut heading, mut path) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for _ in 0..(secs / DT) as usize {
+            m = step_car(m, throttle, 1.0, handbrake, DT, t);
+            let rear = m.lateral + m.yaw_rate * t.wheelbase * 0.5;
+            slip = slip.max(rear.atan2(m.forward.abs().max(1.0)).abs());
+            // La caisse tourne, la vitesse garde sa direction : c'est là que naît la glisse.
+            let turned = m.yaw_rate * DT;
+            heading += turned.abs();
+            path += m.forward.hypot(m.lateral) * DT;
+            let (sin, cos) = turned.sin_cos();
+            (m.forward, m.lateral) = (
+                m.forward * cos - m.lateral * sin,
+                m.forward * sin + m.lateral * cos,
+            );
+        }
+        Turn {
+            slip,
+            speed: m.forward.hypot(m.lateral),
+            radius: path / heading.max(1e-3),
+            heading,
+        }
+    }
+
+    #[test]
+    fn a_normal_turn_never_slides() {
+        for grip in [0.75, 1.0, 1.3] {
+            let t = t().with(&Handling { grip, ..default() });
+            for speed in [4.0, 8.0, 12.0, 16.0, 21.0] {
+                for throttle in [0.0, 0.5, 1.0] {
+                    let turn = play(speed, throttle, false, 2.0, &t);
+                    let deg = turn.slip.to_degrees();
+                    assert!(
+                        deg < 6.0,
+                        "{speed} m/s, gaz {throttle}, adhérence {grip} : {deg:.1}°"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turns_stay_tight_in_town_and_widen_with_speed() {
+        let t = t();
+        let slow = play(7.0, 0.35, false, 1.5, &t);
+        assert!(slow.radius < 8.5, "coin de rue : {:.1} m", slow.radius);
+        let fast = play(20.0, 0.6, false, 1.5, &t);
+        assert!(
+            fast.radius > 20.0 && fast.radius < 45.0,
+            "{:.1} m",
+            fast.radius
+        );
+        // Un virage ne casse pas la vitesse.
+        assert!(fast.speed > 15.0, "{:.1} m/s", fast.speed);
+    }
+
+    #[test]
+    fn the_handbrake_still_breaks_the_rear_loose() {
+        let t = t();
+        for speed in [12.0, 16.0, 20.0] {
+            let slide = play(speed, 0.0, true, 0.9, &t);
+            assert!(
+                slide.slip.to_degrees() > 15.0,
+                "{speed} m/s : {:.1}°",
+                slide.slip.to_degrees()
+            );
+            let grip = play(speed, 0.0, false, 0.9, &t);
+            assert!(
+                slide.heading > grip.heading * 1.15,
+                "le frein à main place la voiture"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slide_ends_by_itself_and_faster_off_the_throttle() {
+        let t = t();
+        let settle = |throttle: f32| {
+            let mut m = Motion {
+                forward: 14.0,
+                lateral: -7.0,
+                ..Default::default()
+            };
+            for i in 0..64 * 5 {
+                m = step_car(m, throttle, 0.0, false, DT, &t);
+                let (sin, cos) = (m.yaw_rate * DT).sin_cos();
+                (m.forward, m.lateral) = (
+                    m.forward * cos - m.lateral * sin,
+                    m.forward * sin + m.lateral * cos,
+                );
+                if m.lateral.abs() < 0.5 {
+                    return i as f32 * DT;
+                }
+            }
+            f32::MAX
+        };
+        let (lift, power) = (settle(0.0), settle(1.0));
+        assert!(lift < 0.8, "{lift} s");
+        assert!(power > lift && power < 2.0, "{lift} puis {power} s");
+    }
+
+    #[test]
+    fn a_parked_car_does_not_tremble() {
+        let t = t();
+        let mut m = Motion {
+            forward: 0.6,
+            ..Default::default()
+        };
+        let mut last = m.lateral;
+        for i in 0..200 {
+            m = step_car(m, 0.0, 1.0, false, DT, &t);
+            if i > 40 {
+                assert!(
+                    (m.lateral - last).abs() < 0.05,
+                    "{} puis {}",
+                    last,
+                    m.lateral
+                );
+            }
+            last = m.lateral;
+        }
+        assert!(m.lateral.abs() < 0.01 && m.forward.abs() < 0.01, "{m:?}");
     }
 
     #[test]

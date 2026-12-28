@@ -10,6 +10,7 @@ use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
+use super::control::SteeringAngle;
 use super::health::{self, Condition};
 use crate::combat::particles::{ParticleEmitter, ParticleKind, ParticleSlot};
 use crate::core::{GameRng, VehicleHealth, VehicleInput};
@@ -18,14 +19,16 @@ use crate::core::{GameRng, VehicleHealth, VehicleInput};
 
 /// Braquage visuel maximal des roues avant (rad) et rapidité du volant (1/s).
 const MAX_WHEEL_STEER: f32 = 0.5;
+/// Angle de conduite (rad) qui donne ce braquage visuel : la butée des réglages par défaut.
+const FULL_LOCK: f32 = 0.55;
 const STEER_RATE: f32 = 10.0;
 /// Inclinaison maximale de la carrosserie (rad) et gains (rad par m/s²).
 const MAX_PITCH: f32 = 0.05;
 const MAX_ROLL: f32 = 0.07;
 const PITCH_GAIN: f32 = 0.004;
-const ROLL_GAIN: f32 = 0.0016;
+const ROLL_GAIN: f32 = 0.0045;
 /// Rapidité de lissage de l'inclinaison (1/s) et durée de mesure de l'accélération (s).
-const TILT_RATE: f32 = 9.0;
+const TILT_RATE: f32 = 7.0;
 const ACCEL_WINDOW: f32 = 0.06;
 /// Dérapage : frein à main au-dessus de cette vitesse (m/s), ou vitesse latérale au-dessus de celle-ci.
 const SKID_MIN_SPEED: f32 = 4.0;
@@ -278,6 +281,7 @@ type CarData<'a> = (
     &'a LinearVelocity,
     &'a AngularVelocity,
     &'a VehicleInput,
+    Option<&'a SteeringAngle>,
 );
 
 /// Roues : rotation selon la vitesse (bloquées par le frein à main à l'arrière), braquage à l'avant.
@@ -289,7 +293,7 @@ pub(super) fn animate_wheels(
     let dt = time.delta_secs();
     let k = 1.0 - (-STEER_RATE * dt).exp();
     for (mut wheel, mut tf) in &mut wheels {
-        let Ok((car_tf, lin, _, input)) = cars.get(wheel.car) else {
+        let Ok((car_tf, lin, _, input, steering)) = cars.get(wheel.car) else {
             continue;
         };
         if !(input.handbrake && !wheel.front) {
@@ -297,7 +301,8 @@ pub(super) fn animate_wheels(
             wheel.spin = wheel.spin.rem_euclid(std::f32::consts::TAU);
         }
         if wheel.front {
-            let target = wheel_steer_target(input.steer);
+            // L'angle que la conduite applique vraiment : faible à vive allure, ample en manœuvre.
+            let target = wheel_steer_target(steering.map_or(input.steer, |a| a.0 / FULL_LOCK));
             wheel.angle += (target - wheel.angle) * k;
         }
         tf.rotation =
@@ -427,7 +432,7 @@ pub(super) fn emit_fx(
     let dt = time.delta_secs();
     let mut puffs = live.iter().len();
     for mut rig in &mut rigs {
-        let Ok(((car_tf, lin, _, input), hp)) = cars.get(rig.car) else {
+        let Ok(((car_tf, lin, _, input, _), hp)) = cars.get(rig.car) else {
             continue;
         };
         let (vf, vl) = (lin.dot(*car_tf.forward()), lin.dot(*car_tf.right()));
