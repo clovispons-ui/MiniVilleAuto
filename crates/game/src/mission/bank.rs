@@ -18,11 +18,15 @@ use crate::core::{
 use crate::interior::layout::{Kind, VAULT_RANGE};
 use crate::interior::{ForceExit, Hostage, Inside, vault_world};
 use crate::player::rig::{Humanoid, pose::Act};
+use crate::police::Dispatch;
 use crate::session::SaveNow;
 use crate::session::estate::Gear;
 
 const RESULT_SECS: f32 = 6.0;
 const ALARM_VOLUME: f32 = 0.7;
+/// Une banque est reliée à la police : les premières voitures arrivent plus vite que dans un
+/// commerce (s).
+const POLICE_DELAY: f32 = 12.0;
 
 struct Running {
     heist: BankHeist,
@@ -175,6 +179,7 @@ fn run_bank(
     mut done: ResMut<Done>,
     mut hud: ResMut<Hud>,
     mut wanted: ResMut<WantedLevel>,
+    mut dispatch: ResMut<Dispatch>,
     mut money: ResMut<Money>,
     mut save: MessageWriter<SaveNow>,
     mut exit: MessageWriter<ForceExit>,
@@ -206,6 +211,7 @@ fn run_bank(
                         AudioPlayer::new(assets.load("sounds/car_alarm.ogg")),
                         PlaybackSettings::DESPAWN.with_volume(Volume::Linear(ALARM_VOLUME)),
                     ));
+                    dispatch.call(wanted.stars, POLICE_DELAY);
                     info!("braquage de banque : l'alarme sonne");
                 }
                 Event::Swat => {
@@ -338,6 +344,7 @@ mod tests {
                 return_dir: Vec2::Y,
                 label: crate::map::shops::SIGNS[crate::map::shops::BANK_FIRST].label,
                 stock: None::<Stock>,
+                back: None,
             })))
             .insert_resource(PlayerAction {
                 aiming: true,
@@ -356,6 +363,7 @@ mod tests {
             .init_resource::<Done>()
             .init_resource::<Hud>()
             .init_resource::<WantedLevel>()
+            .init_resource::<Dispatch>()
             .insert_resource(Money(1000))
             .add_message::<SaveNow>()
             .add_message::<ForceExit>()
@@ -409,6 +417,7 @@ mod tests {
             return_dir: Vec2::Y,
             label: crate::map::shops::SIGNS[crate::map::shops::BANK_FIRST].label,
             stock: None,
+            back: None,
         })));
         updates(&mut app, 1.0);
         assert!(app.world().resource::<Active>().0.is_none(), "déjà braquée");

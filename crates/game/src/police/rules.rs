@@ -11,6 +11,10 @@
 //! (`evade_secs`, trois fois plus vite une fois sorti de la zone), il perd toutes ses étoiles
 //! d'un coup. Être revu remet le compte à zéro. Changer de véhicule hors de vue aide.
 //!
+//! **S'échapper** reste toujours possible : la première patrouille met un moment à arriver
+//! (`Dispatch` dans `mod`), les agents s'essoufflent (`run_factor`), et un joueur tenu se dégage en
+//! se débattant (`struggle`), ce qui le met à l'abri d'une nouvelle prise un instant.
+//!
 //! **La riposte** suit le niveau (`Response`) : voitures, agents, tireurs, barrages, hélicoptère.
 //! À 1 étoile on veut menotter le joueur ; à 2, on ajoute le pistolet électrique et le plaquage ;
 //! à 3 et plus, ou s'il sort une arme, les agents tirent.
@@ -164,18 +168,29 @@ pub const MOVING_PENALTY: f32 = 0.55;
 pub const MAX_HIT_CHANCE: f32 = 0.7;
 /// Pistolet électrique : portée (m), recharge (s), chance de toucher, temps au sol (s).
 pub const TASER_RANGE: f32 = 7.0;
-pub const TASER_EVERY: f32 = 6.0;
-pub const TASER_CHANCE: f32 = 0.55;
-pub const TASER_STUN: f32 = 2.6;
+pub const TASER_EVERY: f32 = 9.0;
+pub const TASER_CHANCE: f32 = 0.35;
+pub const TASER_STUN: f32 = 1.6;
 /// Plaquage : distance (m), vitesse minimale du joueur (m/s) et temps au sol (s).
 pub const TACKLE_DIST: f32 = 1.7;
 pub const TACKLE_SPEED: f32 = 3.0;
-pub const TACKLE_STUN: f32 = 1.9;
+pub const TACKLE_STUN: f32 = 1.3;
 /// Une fois relevé, le joueur ne peut pas être remis à terre pendant ce temps (s).
-pub const STUN_IMMUNITY: f32 = 4.5;
+pub const STUN_IMMUNITY: f32 = 9.0;
+/// Souffle d'un agent : il court à fond pendant `WIND_SECS` (s), puis ralentit peu à peu en
+/// `TIRE_SECS` (s) jusqu'à `TIRED_PACE` de sa vitesse. Le joueur qui sprinte prend le large.
+pub const WIND_SECS: f32 = 7.0;
+pub const TIRE_SECS: f32 = 8.0;
+pub const TIRED_PACE: f32 = 0.76;
 /// Matraque : dégâts et cadence (s), contre un joueur qui se débat à 2 étoiles ou plus.
 pub const BATON_DAMAGE: f32 = 7.0;
 pub const BATON_EVERY: f32 = 1.2;
+
+/// Part de sa vitesse que garde un agent après `run_for` secondes de course.
+pub fn run_factor(run_for: f32) -> f32 {
+    let tired = ((run_for - WIND_SECS) / TIRE_SECS).clamp(0.0, 1.0);
+    1.0 + (TIRED_PACE - 1.0) * tired
+}
 
 /// Points de vie d'un agent apparaissant à ce niveau.
 pub fn officer_hp(stars: u8) -> f32 {
@@ -253,11 +268,19 @@ pub const GRAB_DIST: f32 = 1.45;
 pub const GRAB_CAR_DIST: f32 = 1.5;
 /// Temps (s) qu'il faut à un agent seul pour menotter un joueur debout, ou pour le sortir d'une
 /// voiture arrêtée. À terre ou mains en l'air, c'est `HELPLESS_FACTOR` fois plus rapide.
-pub const CUFF_SECS: f32 = 1.8;
-pub const PULL_SECS: f32 = 3.0;
-pub const HELPLESS_FACTOR: f32 = 2.2;
-/// Chaque agent de plus ajoute cette part de vitesse.
-pub const HELP_SHARE: f32 = 0.5;
+pub const CUFF_SECS: f32 = 4.0;
+pub const PULL_SECS: f32 = 4.5;
+pub const HELPLESS_FACTOR: f32 = 1.5;
+/// Chaque agent de plus ajoute cette part de vitesse, jusqu'à `MAX_HANDS` agents.
+pub const HELP_SHARE: f32 = 0.3;
+pub const MAX_HANDS: usize = 3;
+/// Se débattre : chaque appui (Espace) retire cette part de la prise, et ce temps au sol (s).
+pub const STRUGGLE_STEP: f32 = 0.14;
+pub const STRUGGLE_UP: f32 = 0.25;
+/// Dégagé, le joueur ne peut pas être repris pendant ce temps (s), et les agents qui le tenaient
+/// sont repoussés pendant `SHAKEN_SECS` (s).
+pub const FREE_SECS: f32 = 3.5;
+pub const SHAKEN_SECS: f32 = 1.6;
 /// Lâché, le joueur se dégage en ce temps (s).
 pub const RELEASE_SECS: f32 = 0.9;
 /// Désarmé et immobile pendant ce temps (s) devant la police, le joueur se rend.
@@ -269,13 +292,24 @@ pub fn grab_step(grab: f32, dt: f32, hands: usize, in_car: bool, helpless: bool)
         return (grab - dt / RELEASE_SECS).max(0.0);
     }
     let base = if in_car { PULL_SECS } else { CUFF_SECS };
-    let help = 1.0 + HELP_SHARE * (hands - 1) as f32;
+    let help = 1.0 + HELP_SHARE * (hands.min(MAX_HANDS) - 1) as f32;
     let ease = if helpless && !in_car {
         HELPLESS_FACTOR
     } else {
         1.0
     };
     (grab + dt / base * help * ease).min(1.0)
+}
+
+/// Un appui pour se dégager : la prise recule d'un cran. Rend la nouvelle prise, et vrai si le
+/// joueur vient de s'arracher aux agents.
+pub fn struggle(grab: f32) -> (f32, bool) {
+    let left = grab - STRUGGLE_STEP;
+    if grab > 0.0 && left <= 0.0 {
+        (0.0, true)
+    } else {
+        (left.max(0.0), false)
+    }
 }
 
 /// Distance (m) entre `pos` et le rectangle d'une voiture (demi-dimensions `half`).
@@ -716,16 +750,74 @@ mod tests {
     #[test]
     fn cuffing_takes_time_and_more_officers_are_faster() {
         assert!((arrest_time(1, false, false) - CUFF_SECS).abs() < 0.05);
-        assert!(arrest_time(2, false, false) < CUFF_SECS * 0.75);
-        assert!(arrest_time(1, false, true) < CUFF_SECS / 2.0, "à terre");
+        assert!(arrest_time(2, false, false) < CUFF_SECS * 0.8);
+        assert_eq!(
+            arrest_time(9, false, false),
+            arrest_time(MAX_HANDS, false, false),
+            "pas de place pour plus de monde"
+        );
+        assert!(arrest_time(1, false, true) < CUFF_SECS * 0.7, "à terre");
         assert!((arrest_time(1, true, true) - PULL_SECS).abs() < 0.05);
         assert!(arrest_time(0, false, true) > 50.0, "personne au contact");
+    }
+
+    /// Temps (s) pour s'arracher à `hands` agents en appuyant `rate` fois par seconde, `None` s'il
+    /// finit menotté.
+    fn break_time(hands: usize, rate: f32, helpless: bool) -> Option<f32> {
+        let (mut grab, mut t, mut next) = (0.3, 0.0, 0.0);
+        while t < 30.0 {
+            grab = grab_step(grab, 0.01, hands, false, helpless);
+            if grab >= 1.0 {
+                return None;
+            }
+            next -= 0.01;
+            if next <= 0.0 {
+                next = 1.0 / rate;
+                let (left, free) = struggle(grab);
+                grab = left;
+                if free {
+                    return Some(t);
+                }
+            }
+            t += 0.01;
+        }
+        None
+    }
+
+    /// Le défaut signalé par l'humain : une fois rattrapé, impossible de s'enfuir.
+    #[test]
+    fn a_struggling_player_can_always_break_free() {
+        for hands in 1..=6 {
+            for helpless in [false, true] {
+                let t = break_time(hands, 6.0, helpless);
+                assert!(
+                    t.is_some_and(|t| t < 6.0),
+                    "{hands} agents, à terre {helpless} : {t:?}"
+                );
+            }
+        }
+        assert_eq!(break_time(2, 1.0, false), None, "sans insister, menotté");
+        assert_eq!(struggle(0.0), (0.0, false), "rien à quoi s'arracher");
+    }
+
+    /// Même rattrapé d'un cheveu, le joueur qui sprinte (6,4 m/s) sème un agent à pied.
+    #[test]
+    fn officers_get_winded_and_a_sprinter_pulls_away() {
+        assert_eq!(run_factor(0.0), 1.0);
+        assert_eq!(run_factor(WIND_SECS), 1.0);
+        assert!((run_factor(60.0) - TIRED_PACE).abs() < 1e-6);
+        let mut gap = 2.0;
+        for k in 0..300 {
+            let t = k as f32 * 0.1;
+            gap += (6.4 - 5.9 * run_factor(t)) * 0.1;
+        }
+        assert!(gap > 35.0, "30 s plus tard, {gap:.0} m d'avance");
     }
 
     #[test]
     fn breaking_contact_frees_the_player() {
         let grab = grab_step(0.0, 1.0, 1, false, false);
-        assert!(grab > 0.4);
+        assert!(grab > 0.2);
         assert_eq!(grab_step(grab, RELEASE_SECS, 0, false, false), 0.0);
     }
 

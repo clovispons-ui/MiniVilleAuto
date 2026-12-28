@@ -532,7 +532,11 @@ fn animate_player(
         return;
     }
 
-    if action.pose == Pose::Free && keys.just_pressed(Action::Jump) && model.jump_height <= 0.0 {
+    if action.pose == Pose::Free
+        && action.held <= 0.0 // tenu par un agent, Espace sert à se débattre
+        && keys.just_pressed(Action::Jump)
+        && model.jump_height <= 0.0
+    {
         model.jump_velocity = (2.0 * JUMP_GRAVITY * JUMP_HEIGHT).sqrt();
     }
     if action.pose.incapacitated() {

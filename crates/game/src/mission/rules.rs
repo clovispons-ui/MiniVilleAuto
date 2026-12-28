@@ -5,14 +5,19 @@ use crate::interior::shop::Stock;
 /// Le joueur doit viser le comptoir cette durée (s) pour déclencher le braquage.
 pub const AIM_HOLD: f32 = 0.6;
 /// La caisse se remplit pendant `FILL_SECS` secondes, puis elle est vide.
-pub const FILL_SECS: f32 = 30.0;
+pub const FILL_SECS: f32 = 20.0;
 /// Butin de base (€ par seconde) ; chaque catégorie de commerce le multiplie.
-pub const LOOT_PER_SEC: f32 = 24.0;
-/// L'alarme sonne entre ces deux instants (s depuis le début).
-pub const ALARM_RANGE: (f32, f32) = (8.0, 22.0);
-/// Étoiles selon le temps passé : 1 en moins de `TWO_STARS_AT` s, 2 jusqu'à `THREE_STARS_AT`, 3 ensuite.
-pub const TWO_STARS_AT: f32 = 8.0;
-pub const THREE_STARS_AT: f32 = 18.0;
+pub const LOOT_PER_SEC: f32 = 40.0;
+/// L'alarme sonne entre ces deux instants (s depuis le début) : au moins 480 € déjà dans le sac
+/// dans un commerce ordinaire.
+pub const ALARM_RANGE: (f32, f32) = (12.0, 20.0);
+/// Une fois l'alarme donnée, les premières voitures de police mettent ce temps à arriver (s).
+/// C'est le délai qu'a le joueur pour filer ; le HUD le décompte.
+pub const POLICE_DELAY: f32 = 18.0;
+/// Étoiles selon le temps écoulé depuis l'alarme : 1 tout de suite, 2 après `SECOND_STAR` s
+/// (la police est sur place), 3 après `THIRD_STAR` s.
+pub const SECOND_STAR: f32 = 20.0;
+pub const THIRD_STAR: f32 = 45.0;
 /// Un commerce braqué est « vide » pendant ce temps (s).
 pub const COOLDOWN_SECS: f32 = 240.0;
 
@@ -69,17 +74,33 @@ impl Heist {
         self.t >= FILL_SECS
     }
 
-    /// Étoiles que la police met sur le joueur (au moins 2 une fois l'alarme sonnée).
+    /// Secondes depuis l'alarme (0 tant qu'elle n'a pas sonné).
+    pub fn since_alarm(&self) -> f32 {
+        if self.alarmed {
+            self.t - self.alarm_at
+        } else {
+            0.0
+        }
+    }
+
+    /// Secondes avant l'arrivée des premières voitures de police, `None` avant l'alarme.
+    pub fn police_in(&self) -> Option<f32> {
+        self.alarmed
+            .then(|| (POLICE_DELAY - self.since_alarm()).max(0.0))
+    }
+
+    /// Étoiles que la police met sur le joueur. Sorti avant l'alarme, il en a une : le caissier
+    /// appelle dès qu'il a le dos tourné. Ensuite, plus il traîne, plus elle vient nombreuse.
     pub fn stars(&self) -> u8 {
-        stars_for(self.t).max(if self.alarmed { 2 } else { 0 })
+        stars_after(self.since_alarm())
     }
 }
 
-/// Étoiles pour `t` secondes passées dans le commerce : plus on traîne, plus la police vient.
-pub fn stars_for(t: f32) -> u8 {
-    if t < TWO_STARS_AT {
+/// Étoiles `t` secondes après l'alarme.
+pub fn stars_after(t: f32) -> u8 {
+    if t < SECOND_STAR {
         1
-    } else if t < THREE_STARS_AT {
+    } else if t < THIRD_STAR {
         2
     } else {
         3
@@ -268,18 +289,26 @@ mod tests {
         }
     }
 
+    /// Le défaut signalé par l'humain : la police tombait sur lui vers 100 €. Prendre la caisse
+    /// jusqu'à l'alarme laisse un vrai butin, une seule étoile et le temps de sortir.
     #[test]
-    fn stars_depend_on_time_spent_and_alarm_sets_a_floor() {
-        assert_eq!(stars_for(0.0), 1);
-        assert_eq!(stars_for(TWO_STARS_AT), 2);
-        assert_eq!(stars_for(THREE_STARS_AT), 3);
-        let mut h = Heist::new(None, 0.0); // alarme à 8 s
+    fn the_alarm_leaves_time_to_get_away_with_a_real_loot() {
+        assert_eq!(stars_after(0.0), 1);
+        assert_eq!(stars_after(SECOND_STAR), 2);
+        assert_eq!(stars_after(THIRD_STAR), 3);
+        let mut h = Heist::new(None, 0.0); // alarme au plus tôt
         h.step(ALARM_RANGE.0 - 0.1);
-        assert_eq!(h.stars(), 1, "alarme pas encore sonnée");
+        assert_eq!((h.stars(), h.police_in()), (1, None), "pas encore sonnée");
         h.step(0.2);
-        assert_eq!(h.stars(), 2);
-        h.step(20.0);
-        assert_eq!(h.stars(), 3);
+        assert!(h.loot() >= 450, "butin à l'alarme : {} €", h.loot());
+        assert_eq!(h.stars(), 1);
+        assert!(h.police_in().is_some_and(|s| s > POLICE_DELAY - 0.5));
+        h.step(FILL_SECS - h.t);
+        assert!(h.empty());
+        assert_eq!(h.stars(), 1, "caisse pleine sans deuxième étoile");
+        assert!(h.police_in().is_some_and(|s| s > 5.0), "le temps de sortir");
+        h.step(60.0);
+        assert_eq!((h.stars(), h.police_in()), (3, Some(0.0)));
     }
 
     #[test]

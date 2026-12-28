@@ -1,19 +1,21 @@
 //! Braquage de magasin (P45). Dans un commerce, arme en main, vise le comptoir (clic droit) :
 //! la caisse se remplit sur un chrono, l'alarme sonne au bout d'un délai aléatoire et la police
-//! s'intéresse à toi de plus en plus avec le temps. Le butin est à toi quand tu ressors ; un
-//! commerce braqué reste « vide » quelques minutes. Règles : `rules`.
+//! se met en route : le HUD compte les secondes avant son arrivée. Traîner ajoute des étoiles. Le
+//! butin est à toi quand tu ressors, par la porte ou par la sortie de service ; un commerce braqué
+//! reste « vide » quelques minutes. Règles : `rules`.
 
 use bevy::audio::Volume;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
-use super::rules::{AIM_HOLD, COOLDOWN_SECS, Heist};
+use super::rules::{AIM_HOLD, COOLDOWN_SECS, Heist, POLICE_DELAY};
 use crate::combat::guns::Equipped;
 use crate::core::{
     AppState, GameRng, GameSet, Health, Money, Player, PlayerAction, PlayerMode, WantedLevel,
 };
 use crate::interior::Inside;
 use crate::interior::layout::COUNTER_RANGE;
+use crate::police::Dispatch;
 use crate::session::SaveNow;
 use crate::session::estate::Gear;
 
@@ -174,6 +176,7 @@ fn run_heist(
     mut robbed: ResMut<Robbed>,
     mut hud: ResMut<Hud>,
     mut wanted: ResMut<WantedLevel>,
+    mut dispatch: ResMut<Dispatch>,
     mut money: ResMut<Money>,
     mut save: MessageWriter<SaveNow>,
     player: Single<&Health, With<Player>>,
@@ -200,20 +203,22 @@ fn run_heist(
             AudioPlayer::new(assets.load("sounds/car_alarm.ogg")),
             PlaybackSettings::DESPAWN.with_volume(Volume::Linear(ALARM_VOLUME)),
         ));
+        dispatch.call(wanted.stars, POLICE_DELAY);
         info!("braquage : l'alarme sonne");
     }
-    if run.heist.alarmed {
-        raise(&mut wanted, run.heist.stars());
-    }
     if inside.0.is_some() {
+        if run.heist.alarmed {
+            raise(&mut wanted, run.heist.stars());
+            wanted.seen_timer = 0.0; // la police sait qu'il est dedans : rien ne s'efface
+        }
         return;
     }
     // Sorti du commerce : le caissier appelle la police si l'alarme n'a pas encore sonné.
     let loot = run.heist.loot();
-    raise(
-        &mut wanted,
-        run.heist.stars().max(super::rules::stars_for(run.heist.t)),
-    );
+    if !run.heist.alarmed {
+        dispatch.call(wanted.stars, POLICE_DELAY);
+    }
+    raise(&mut wanted, run.heist.stars());
     money.0 = money.0.saturating_add(loot);
     robbed.0.push((run.key, COOLDOWN_SECS));
     hud.result = Some((
@@ -233,14 +238,14 @@ fn run_heist(
 fn update_text(active: Res<Active>, hud: Res<Hud>, mut text: Single<&mut Text, With<HeistText>>) {
     let s = if let Some(run) = &active.0 {
         let h = &run.heist;
-        if h.empty() {
+        let line = if h.empty() {
             format!(
                 "CAISSE VIDE · {} € · FUIS !",
                 crate::session::logic::format_money(h.loot())
             )
         } else if h.alarmed {
             format!(
-                "ALARME ! BUTIN {} € · FUIS OU RESTE",
+                "ALARME ! BUTIN {} €",
                 crate::session::logic::format_money(h.loot())
             )
         } else {
@@ -248,6 +253,11 @@ fn update_text(active: Res<Active>, hud: Res<Hud>, mut text: Single<&mut Text, W
                 "BRAQUAGE · BUTIN {} €",
                 crate::session::logic::format_money(h.loot())
             )
+        };
+        match h.police_in() {
+            Some(s) if s > 0.0 => format!("{line}\nPOLICE DANS {} s", s.ceil()),
+            Some(_) => format!("{line}\nLA POLICE EST LÀ"),
+            None => line,
         }
     } else if let Some((msg, _)) = &hud.result {
         msg.clone()
@@ -283,6 +293,7 @@ mod tests {
                 return_dir: Vec2::Y,
                 label: "ÉPICERIE",
                 stock: Some(Stock::General),
+                back: None,
             })))
             .insert_resource(PlayerAction {
                 aiming: true,
@@ -299,6 +310,7 @@ mod tests {
             .init_resource::<Robbed>()
             .init_resource::<Hud>()
             .init_resource::<WantedLevel>()
+            .init_resource::<Dispatch>()
             .insert_resource(Money(100))
             .add_message::<SaveNow>()
             .add_systems(Update, (start_heist, run_heist).chain());
@@ -328,11 +340,15 @@ mod tests {
             app.world().resource::<Active>().0.is_some(),
             "braquage lancé"
         );
-        // 30 s plus tard : alarme sonnée, étoiles, butin plein.
+        // 30 s plus tard : alarme sonnée, une étoile, police en route, butin plein.
         for _ in 0..130 {
             app.update();
         }
-        assert!(app.world().resource::<WantedLevel>().stars >= 2);
+        assert!(app.world().resource::<WantedLevel>().stars >= 1);
+        assert!(
+            app.world().resource::<Dispatch>().waiting(),
+            "police en route"
+        );
         let loot = app
             .world()
             .resource::<Active>()

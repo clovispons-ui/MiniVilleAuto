@@ -38,8 +38,8 @@ pub use build::Decorator;
 use build::{RoomSkins, Show, showroom_cars};
 pub use layout::stand;
 use layout::{
-    BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, SLEEP_RANGE, STAND_ASIDE,
-    Size, Trade, VAULT, daylight, room, size_of,
+    BACK_RANGE, BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, SLEEP_RANGE,
+    STAND_ASIDE, Size, Trade, VAULT, daylight, room, size_of,
 };
 use props::PROPERTIES;
 use shop::{Menu, ShopMenu, Stock, stock_for};
@@ -134,6 +134,40 @@ pub struct Presence {
     pub return_dir: Vec2,
     pub label: &'static str,
     pub stock: Option<Stock>,
+    /// Sortie de service, si ce lieu en a une.
+    pub back: Option<BackWay>,
+}
+
+/// La sortie de service d'un commerce : où elle est dans la pièce, et où elle débouche dehors.
+/// De quoi filer pendant que la police surveille l'entrée.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackWay {
+    /// Devant la porte, dans la pièce (repère de la pièce).
+    pub spot: [f32; 2],
+    /// Dehors : position, et direction du regard en sortant.
+    pub out: Vec2,
+    pub dir: Vec2,
+}
+
+/// Une cour débouche sur une autre façade : la porte la plus proche dans ces distances (m),
+/// tournée de préférence vers une autre rue.
+const BACK_OUT: (f32, f32) = (22.0, 110.0);
+
+/// Où débouche la sortie de service de la porte `from` : devant une autre porte du pâté de
+/// maisons, qui ne regarde pas la même rue si c'est possible.
+fn back_way(doors: &[Site], from: usize) -> Option<(Vec2, Vec2)> {
+    let here = doors[from];
+    doors
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| *i != from && !s.by_car())
+        .map(|(_, s)| (s, s.pos.distance(here.pos)))
+        .filter(|(_, d)| (BACK_OUT.0..=BACK_OUT.1).contains(d))
+        .min_by(|(a, da), (b, db)| {
+            let same_street = |s: &Site| s.normal.dot(here.normal) > 0.5;
+            same_street(a).cmp(&same_street(b)).then(da.total_cmp(db))
+        })
+        .map(|(s, _)| (s.pos + s.normal * OUT_OF_DOOR, s.normal))
 }
 
 impl Presence {
@@ -177,6 +211,8 @@ impl InTown<'_, '_> {
 enum Goal {
     Enter(usize),
     Exit,
+    /// Par la sortie de service.
+    ExitBack,
     Sleep,
 }
 
@@ -472,7 +508,8 @@ pub fn bench_room(commands: &mut Commands, people: &mut RigFactory, decor: &mut 
     spawn_hostages(commands, people);
 }
 
-/// Bâtit l'intérieur d'une porte : la pièce, les gens, les voitures exposées ou rangées.
+/// Bâtit l'intérieur d'une porte : la pièce, les gens, les voitures exposées ou rangées. Rend la
+/// place de la sortie de service dans la pièce.
 fn furnish(
     commands: &mut Commands,
     people: &mut RigFactory,
@@ -480,7 +517,7 @@ fn furnish(
     site: &Site,
     estate: &Estate,
     hours: f32,
-) {
+) -> Option<[f32; 2]> {
     let trade = Trade::of(site.label, site.stock);
     let accent = site
         .venue
@@ -498,12 +535,14 @@ fn furnish(
         _ => Vec::new(),
     };
     let plan = room(site.kind, trade, accent, daylight(hours));
+    let back = plan.back;
     decor.build(commands, people, plan, seed_of(site.label), &shows);
     match site.kind {
         Kind::Shop => spawn_cashier(commands, people, site.label),
         Kind::Bank => spawn_hostages(commands, people),
         _ => {}
     }
+    back
 }
 
 /// Entre directement dans un lieu, par son nom court, ou s'arrête devant sa porte (scénarios de
@@ -713,6 +752,18 @@ fn interact(
                     ..default()
                 };
             }
+        } else if p
+            .back
+            .is_some_and(|b| world_of(b.spot).xz().distance(me) <= BACK_RANGE)
+        {
+            prompt.0 = Some("E : sortie de service".to_owned());
+            if go {
+                keys.clear_just_pressed(Action::Interact);
+                *transition = Transition {
+                    goal: Some(Goal::ExitBack),
+                    ..default()
+                };
+            }
         } else if let Some(stock) = p.stock
             && world_of(COUNTER).xz().distance(me) <= COUNTER_RANGE
         {
@@ -897,7 +948,7 @@ fn run_transition(
         fade.set_if_neq(BackgroundColor(Color::NONE));
         return;
     };
-    if !transition.done && hands.helpless() && goal != Goal::Exit {
+    if !transition.done && hands.helpless() && !matches!(goal, Goal::Exit | Goal::ExitBack) {
         // Abattu ou arrêté pendant le fondu : il n'entre pas.
         *transition = Transition::default();
         return;
@@ -909,7 +960,7 @@ fn run_transition(
             Goal::Enter(i) => {
                 let site = doors.0[i];
                 commands.despawn_all::<With<InteriorPart>>();
-                furnish(
+                let spot = furnish(
                     &mut commands,
                     &mut people,
                     &mut decor,
@@ -917,23 +968,31 @@ fn run_transition(
                     &estate,
                     tod.hours,
                 );
+                let back = spot
+                    .zip(back_way(&doors.0, i))
+                    .map(|(spot, (out, dir))| BackWay { spot, out, dir });
                 inside.0 = Some(Presence {
                     kind: site.kind,
                     return_pos: site.pos + site.normal * OUT_OF_DOOR,
                     return_dir: site.normal,
                     label: site.label,
                     stock: site.stock,
+                    back,
                 });
                 let size = size_of(site.kind, Trade::of(site.label, site.stock));
                 Some((world_of(size.spawn()), Vec2::NEG_Y))
             }
-            Goal::Exit => {
+            Goal::Exit | Goal::ExitBack => {
                 let Some(p) = inside.0.take() else {
                     transition.goal = None;
                     return;
                 };
                 commands.despawn_all::<With<InteriorPart>>();
-                Some((Vec3::new(p.return_pos.x, 0.0, p.return_pos.y), p.return_dir))
+                let (out, dir) = p
+                    .back
+                    .filter(|_| goal == Goal::ExitBack)
+                    .map_or((p.return_pos, p.return_dir), |b| (b.out, b.dir));
+                Some((Vec3::new(out.x, 0.0, out.y), dir))
             }
             Goal::Sleep => {
                 let slept = hours_slept(tod.hours);
@@ -1441,6 +1500,7 @@ mod tests {
             return_dir: Vec2::Y,
             label: "PHARMACIE",
             stock: Some(Stock::Care),
+            back: None,
         });
         let press = |app: &mut App, key: Action| {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();

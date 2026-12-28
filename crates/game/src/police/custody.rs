@@ -1,7 +1,8 @@
 //! Arrestation du joueur. Les agents au contact (`officers`) remplissent la jauge de prise ; à 1,
 //! il est menotté : séquence « ARRÊTÉ », puis retour au commissariat. Au volant d'une voiture
-//! arrêtée, il en est d'abord sorti. Il peut aussi se rendre : désarmé et immobile devant la
-//! police, il lève les mains et plus personne ne tire.
+//! arrêtée, il en est d'abord sorti. Il peut se débattre (Espace, plusieurs fois) : la prise recule,
+//! et une fois arraché il a quelques secondes d'avance. Il peut aussi se rendre : désarmé et
+//! immobile devant la police, il lève les mains et plus personne ne tire.
 
 use bevy::prelude::*;
 
@@ -9,7 +10,11 @@ use super::officers::Officer;
 use super::rules::{self, SURRENDER_SECS};
 use super::{Arrest, Situation};
 use crate::combat::{LifeCinematic, rules::LifeOutcome};
-use crate::core::{Player, PlayerAction, PlayerBusted, Police, Pose, PulledOut, WantedLevel};
+use crate::core::{
+    AppState, Player, PlayerAction, PlayerBusted, PlayerMode, Police, Pose, PulledOut, WantedLevel,
+};
+use crate::input::offers::PRIORITY_PLACE;
+use crate::input::{Action, LastDevice, Offers, actions::binding_hint};
 
 /// Vitesse (m/s) sous laquelle le joueur est « immobile ».
 const STILL_SPEED: f32 = 0.3;
@@ -19,7 +24,7 @@ const SURRENDER_DIST: f32 = 18.0;
 const AIM_THREAT_SECS: f32 = 4.0;
 const SHOT_THREAT_SECS: f32 = 12.0;
 /// Part de vitesse perdue par un joueur qu'un agent tient.
-const HELD_SLOWDOWN: f32 = 0.55;
+const HELD_SLOWDOWN: f32 = 0.45;
 
 #[derive(Resource, Debug, Default)]
 pub(super) struct Custody {
@@ -34,9 +39,21 @@ pub(super) struct Custody {
     pub threat: f32,
     /// Distance de l'agent valide le plus proche (m).
     pub nearest: f32,
+    /// Temps restant pendant lequel personne ne peut le reprendre, après s'être dégagé (s).
+    pub free: f32,
+    /// Il vient de s'arracher : les agents au contact sont repoussés (lu par `officers`).
+    pub shaken: bool,
     /// Temps passé immobile et désarmé (s).
     still: f32,
 }
+
+/// Invite et jauge affichées quand un agent tient le joueur.
+#[derive(Component)]
+pub(super) struct StruggleRoot;
+#[derive(Component)]
+pub(super) struct StruggleText;
+#[derive(Component)]
+pub(super) struct StruggleBar;
 
 impl Custody {
     /// Met le joueur à terre `secs` secondes, s'il ne vient pas de se relever.
@@ -51,7 +68,134 @@ impl Custody {
 
     /// À terre ou mains en l'air : plus personne ne tire.
     pub fn helpless(&self) -> bool {
-        self.stun > 0.0 || self.still >= SURRENDER_SECS
+        self.stun > 0.0 || self.surrendered()
+    }
+
+    /// Mains en l'air : il a choisi de se rendre.
+    pub fn surrendered(&self) -> bool {
+        self.still >= SURRENDER_SECS
+    }
+
+    /// Un appui pour se débattre : raccourcit le temps au sol et desserre la prise.
+    fn wriggle(&mut self) {
+        self.stun = (self.stun - rules::STRUGGLE_UP).max(0.0);
+        let (grab, free) = rules::struggle(self.grab);
+        self.grab = grab;
+        if free {
+            self.shaken = true;
+            self.free = rules::FREE_SECS;
+            self.stun = 0.0;
+            // Il a gagné sa chance : pas de décharge ni de plaquage dans la foulée.
+            self.immune = self.immune.max(rules::FREE_SECS);
+        }
+    }
+}
+
+/// Le joueur tenu ou à terre se débat : chaque appui sur Espace (ou sur le bouton de saut de la
+/// manette) desserre la prise. L'invite passe aussi au téléphone.
+pub(super) fn struggle(
+    keys: Res<ButtonInput<Action>>,
+    mode: Res<State<PlayerMode>>,
+    cinematic: Res<LifeCinematic>,
+    mut offers: ResMut<Offers>,
+    mut custody: ResMut<Custody>,
+) {
+    if *mode.get() != PlayerMode::OnFoot
+        || cinematic.0.outcome().is_some()
+        || custody.surrendered()
+        || (custody.grab <= 0.0 && custody.stun <= 0.0)
+    {
+        return;
+    }
+    offers.offer(Action::Jump, PRIORITY_PLACE, "Se débattre");
+    if keys.just_pressed(Action::Jump) {
+        custody.wriggle();
+        if custody.shaken {
+            info!("arrestation : le joueur s'est dégagé");
+        }
+    }
+}
+
+pub(super) fn spawn_struggle_ui(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Invite pour se débattre"),
+        StruggleRoot,
+        DespawnOnExit(AppState::Playing),
+        GlobalZIndex(24),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            bottom: percent(24),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: px(8),
+            ..default()
+        },
+        Visibility::Hidden,
+        children![
+            (
+                StruggleText,
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(26.0),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ),
+            (
+                Node {
+                    width: px(260),
+                    height: px(10),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+                children![(
+                    StruggleBar,
+                    Node {
+                        width: percent(0),
+                        height: percent(100),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.95, 0.25, 0.2)),
+                )],
+            ),
+        ],
+    ));
+}
+
+/// La jauge se remplit vers les menottes ; se débattre la fait reculer.
+pub(super) fn show_struggle(
+    custody: Res<Custody>,
+    cinematic: Res<LifeCinematic>,
+    mode: Res<State<PlayerMode>>,
+    last: Res<LastDevice>,
+    mut root: Single<&mut Visibility, With<StruggleRoot>>,
+    mut text: Single<&mut Text, With<StruggleText>>,
+    mut bar: Single<&mut Node, With<StruggleBar>>,
+) {
+    let in_car = *mode.get() == PlayerMode::Driving;
+    let held = custody.grab > 0.0 || (custody.stun > 0.0 && !in_car);
+    let shown = held && cinematic.0.outcome().is_none() && !custody.surrendered();
+    root.set_if_neq(if shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    if !shown {
+        return;
+    }
+    let line = if in_car {
+        "ILS OUVRENT LA PORTIÈRE · DÉMARRE !".to_owned()
+    } else {
+        let key = binding_hint(Action::Jump, *last).unwrap_or("SAUT");
+        format!("{key} {key} {key} · DÉBATS-TOI !")
+    };
+    if text.0 != line {
+        text.0 = line;
+    }
+    let width = percent(custody.grab.clamp(0.0, 1.0) * 100.0);
+    if bar.width != width {
+        bar.width = width;
     }
 }
 
@@ -68,6 +212,7 @@ pub(super) fn watch_player(
     c.stun = (c.stun - dt).max(0.0);
     c.immune = (c.immune - dt).max(0.0);
     c.threat = (c.threat - dt).max(0.0);
+    c.free = (c.free - dt).max(0.0);
     match action.pose {
         Pose::Shoot => c.threat = SHOT_THREAT_SECS,
         Pose::Aim => c.threat = c.threat.max(AIM_THREAT_SECS),
@@ -132,6 +277,10 @@ pub(super) fn arrest(
         return;
     }
     let in_car = driven.iter().any(|d| d.0 == *player);
+    if custody.free > 0.0 && !in_car {
+        custody.grab = 0.0; // il vient de s'arracher
+        return;
+    }
     let helpless = custody.helpless();
     custody.grab = rules::grab_step(
         custody.grab,
@@ -196,7 +345,7 @@ mod tests {
             app.update();
         }
         assert!(app.world().resource::<Arrest>().0.is_none(), "pas encore");
-        for _ in 0..12 {
+        for _ in 0..30 {
             app.update();
         }
         assert!(app.world().resource::<Arrest>().0.is_some(), "menotté");
@@ -218,6 +367,38 @@ mod tests {
             app.update();
         }
         assert!(app.world().resource::<Arrest>().0.is_none());
+    }
+
+    /// Se débattre desserre la prise, puis protège un instant : même entouré, on peut s'enfuir.
+    #[test]
+    fn struggling_breaks_the_hold_and_buys_time() {
+        let mut app = world(3);
+        for _ in 0..12 {
+            app.update();
+        }
+        let held = app.world().resource::<Custody>().grab;
+        assert!(held > 0.2, "tenu à {held}");
+        let mut custody = app.world_mut().resource_mut::<Custody>();
+        for _ in 0..8 {
+            custody.wriggle();
+        }
+        assert!(custody.shaken && custody.free > 0.0, "dégagé");
+        for _ in 0..20 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Custody>().grab, 0.0);
+        assert!(app.world().resource::<Arrest>().0.is_none());
+    }
+
+    #[test]
+    fn wriggling_on_the_ground_gets_the_player_up_sooner() {
+        let mut c = Custody::default();
+        assert!(c.knock_down(1.3));
+        for _ in 0..6 {
+            c.wriggle();
+        }
+        assert_eq!(c.stun, 0.0);
+        assert!(!c.shaken, "personne ne le tenait");
     }
 
     #[test]

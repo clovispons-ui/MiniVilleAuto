@@ -48,7 +48,7 @@ const RAM_MIN_SPEED: f32 = 8.0;
 /// Apparition : distance au joueur (m), angle minimal avec la vue de la caméra, délai entre deux
 /// apparitions (dans `rules::Response`), écart minimal avec une autre police (m), distance aux
 /// bords de la map (m).
-const SPAWN_RANGE: (f32, f32) = (95.0, 190.0);
+const SPAWN_RANGE: (f32, f32) = (110.0, 200.0);
 const SPAWN_MIN_ANGLE_DEG: f32 = 90.0;
 const SPAWN_CLEARANCE: f32 = 10.0;
 const SPAWN_EDGE_MARGIN: f32 = 3.0;
@@ -75,6 +75,10 @@ const DRIVE_BY_DELAY: f32 = 1.7;
 const DRIVE_BY_CARS: usize = 3;
 /// Une voiture abandonnée ou détruite disparaît au-delà de cette distance (m), hors de vue.
 const WRECK_DIST: f32 = 70.0;
+/// Le joueur qui ressort d'un bâtiment n'est reconnu qu'après ce temps (s), sauf par une police à
+/// moins de `DOORSTEP` (m) : le temps de voir où elle est et de partir de l'autre côté.
+const EXIT_GRACE: f32 = 2.5;
+const DOORSTEP: f32 = 6.0;
 /// Fouille : une voiture qui arrive à moins de cette distance (m) de son point en choisit un autre.
 const SEARCH_REACHED: f32 = 14.0;
 /// Les premières secondes de recherche, la police sait encore dans quoi roule le joueur : changer
@@ -110,7 +114,17 @@ impl Plugin for PolicePlugin {
             .init_resource::<Arrest>()
             .init_resource::<custody::Custody>()
             .init_resource::<SearchZone>()
-            .add_systems(OnEnter(AppState::Playing), start_fresh)
+            .init_resource::<Dispatch>()
+            .add_systems(
+                OnEnter(AppState::Playing),
+                (start_fresh, custody::spawn_struggle_ui),
+            )
+            .add_systems(
+                Update,
+                custody::show_struggle
+                    .in_set(GameSet::Ui)
+                    .run_if(in_state(AppState::Playing)),
+            )
             .add_systems(
                 Update,
                 ram_police
@@ -193,6 +207,27 @@ impl PoliceAi {
 /// Le HUD le lit pour assombrir l'écran.
 #[derive(Resource, Debug, Default)]
 pub struct Arrest(pub Option<f32>);
+
+/// Voitures de police en route après un appel (alarme d'un commerce) : aucune n'apparaît avant la
+/// fin du délai. Un appel ne retarde jamais une police déjà en chasse.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct Dispatch {
+    /// Temps restant avant l'arrivée des premières voitures (s).
+    pub eta: f32,
+}
+
+impl Dispatch {
+    /// `stars` : niveau de recherche avant l'appel ; `delay` : temps de trajet (s).
+    pub fn call(&mut self, stars: u8, delay: f32) {
+        if stars == 0 {
+            self.eta = delay;
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.eta > 0.0
+    }
+}
 
 /// Ce que la police sait du joueur, et la zone de recherche (minimap, HUD) : tant qu'aucune
 /// police ne le voit, un cercle de rayon fixe (`rules::search_radius`) autour de sa dernière
@@ -309,7 +344,9 @@ fn start_fresh(
     mut custody: ResMut<custody::Custody>,
     mut zone: ResMut<SearchZone>,
     mut trail: ResMut<officers::Trail>,
+    mut dispatch: ResMut<Dispatch>,
 ) {
+    *dispatch = Dispatch::default();
     *trail = officers::Trail::default();
     *arrest = Arrest::default();
     *custody = custody::Custody::default();
@@ -473,8 +510,19 @@ fn update_wanted(
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
     mut zone: ResMut<SearchZone>,
+    mut hidden_for: Local<f32>,
 ) {
     let dt = time.delta_secs();
+    *hidden_for = if inside.0.is_some() {
+        EXIT_GRACE
+    } else {
+        (*hidden_for - dt).max(0.0)
+    };
+    let sight = if *hidden_for > 0.0 {
+        DOORSTEP
+    } else {
+        f32::INFINITY
+    };
     if wanted.stars == 0 {
         // Sans étoile, seuls les points des petits délits s'effacent peu à peu.
         let calmer = rules::tick(*wanted, dt, false, false);
@@ -489,10 +537,12 @@ fn update_wanted(
     let spotted = inside.0.is_none()
         && (cops
             .iter()
+            .filter(|(t, _)| xz(t.translation).distance(at) <= sight)
             .any(|(t, on_foot)| spots(&spatial, t, on_foot, target))
-            || helis
-                .iter()
-                .any(|t| xz(t.translation).distance(at) <= air::SIGHT));
+            || (*hidden_for <= 0.0
+                && helis
+                    .iter()
+                    .any(|t| xz(t.translation).distance(at) <= air::SIGHT)));
     zone.track = if spotted {
         rules::TRACK_GRACE
     } else {
@@ -576,9 +626,14 @@ fn spawn_police(
     cam: Single<&Transform, crate::core::MainCamera>,
     cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
     zone: Res<SearchZone>,
+    mut dispatch: ResMut<Dispatch>,
     mut wait: Local<f32>,
 ) {
     *wait -= time.delta_secs();
+    dispatch.eta = (dispatch.eta - time.delta_secs()).max(0.0);
+    if dispatch.waiting() && wanted.stars > 0 {
+        return; // alertée, encore en route
+    }
     // Une voiture détruite ou sans équipage ne compte plus : la police en envoie une autre.
     let active = cops
         .iter()

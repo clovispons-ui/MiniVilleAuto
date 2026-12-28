@@ -16,7 +16,7 @@ use super::fire::{Gunfire, Shot};
 use super::rules::{
     self, AIM_DELAY, BATON_DAMAGE, BATON_EVERY, FIRE_RANGE, Force, GRAB_CAR_DIST, GRAB_DIST,
     STANDOFF, TACKLE_DIST, TACKLE_SPEED, TACKLE_STUN, TASER_CHANCE, TASER_EVERY, TASER_RANGE,
-    TASER_STUN, force, hit_chance, officer_hp, response, should_dismount,
+    TASER_STUN, force, hit_chance, officer_hp, response, run_factor, should_dismount,
 };
 use super::{PoliceAi, Situation, line_clear, xz};
 use crate::airfield::OUT_OF_REACH;
@@ -91,6 +91,8 @@ pub(super) struct Officer {
     yaw: f32,
     /// Vitesse relative et côté préféré : les agents ne bougent pas tous pareil.
     pace: f32,
+    /// Temps passé à courir (s) : il s'essouffle (`rules::run_factor`).
+    run_for: f32,
     side: f32,
     goal: Vec2,
     goal_in: f32,
@@ -170,6 +172,7 @@ pub(super) fn spawn_officer(
             down: None,
             yaw,
             pace: 0.94 + 0.12 * roll,
+            run_for: 0.0,
             side: if seed.is_multiple_of(2) { 1.0 } else { -1.0 },
             goal: pos,
             goal_in: 0.0,
@@ -475,6 +478,8 @@ pub(super) fn officer_ai(
         .collect();
     ranks.sort_by(|a, b| a.2.total_cmp(&b.2));
     custody.hands = 0;
+    let shaken = std::mem::take(&mut custody.shaken);
+    let loose = custody.free > 0.0 && !target.in_car;
     custody.nearest = ranks.first().map_or(f32::INFINITY, |r| r.2);
 
     for (e, mut tf, mut officer, mut person) in &mut officers {
@@ -520,6 +525,12 @@ pub(super) fn officer_ai(
         }
         let rank = ranks.iter().position(|r| r.0 == e).unwrap_or(usize::MAX);
         let dist = pos.distance(at);
+        if shaken && dist < GRAB_DIST + 0.6 {
+            // Le joueur s'arrache : il repousse ceux qui le tenaient.
+            officer.stagger = rules::SHAKEN_SECS;
+            officer.slide = (pos - at).normalize_or(Vec2::Y) * 3.0;
+            person.hit(officer.slide.normalize());
+        }
         let to = (at - pos).normalize_or(Vec2::NEG_Y);
         let chest = tf.translation + Vec3::Y * 1.0;
         officer.sees = !hidden && dist < 70.0 && line_clear(&spatial, chest, target.pos);
@@ -596,7 +607,7 @@ pub(super) fn officer_ai(
             Force::Gun => (car_stopped || helpless) && rank < 2,
             _ => !helpless || rank < 2,
         };
-        if contact && close_in && officer.stagger <= 0.0 {
+        if contact && close_in && !loose && officer.stagger <= 0.0 {
             custody.hands += 1;
         }
 
@@ -683,6 +694,13 @@ pub(super) fn officer_ai(
             pace = pace.max(STRAFE_SPEED);
         }
         let running = pace > 2.5;
+        // Le souffle : il ralentit en courant, et récupère deux fois plus vite.
+        officer.run_for = if running {
+            pace *= run_factor(officer.run_for);
+            officer.run_for + dt
+        } else {
+            (officer.run_for - 2.0 * dt).max(0.0)
+        };
         let old_side = officer.side;
         if pace > 0.0 {
             let step = (pace * dt).min(reach.max(0.02));
@@ -794,7 +812,7 @@ pub(super) fn officer_ai(
         person.aim_pitch = 0.0;
         person.act = if officer.strike > 0.0 {
             Act::PunchRight
-        } else if contact && close_in {
+        } else if contact && close_in && !loose {
             Act::Grab
         } else if gun_up || (taser_up && !contact) {
             Act::Aim {
@@ -838,6 +856,7 @@ pub(super) fn chain(app: &mut App) {
         (
             hand_out_weapons,
             follow_tracks,
+            super::custody::struggle,
             super::custody::watch_player,
             dismount,
             officer_damage,

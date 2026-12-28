@@ -6,6 +6,7 @@
 //! Les points utiles au jeu (caisse, lit, coffre) sont au même endroit dans toutes les pièces
 //! d'un même type : les autres modules n'ont pas à connaître le détail du plan.
 
+use std::collections::{HashSet, VecDeque};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::furniture::{self as f, Goods};
@@ -230,11 +231,15 @@ pub struct Room {
     pub cars: Vec<CarSpot>,
     /// Râteliers d'armes : places `[x, y, z]` et lacet du mur.
     pub racks: Vec<([f32; 3], f32)>,
+    /// Devant la sortie de service (boutiques et banque), si un pan de mur est libre.
+    pub back: Option<[f32; 2]>,
 }
 
 /// Distance de la porte (mur sud) à laquelle on apparaît, et à laquelle on peut ressortir.
 pub const ARRIVE_FROM_DOOR: f32 = 1.5;
 pub const EXIT_RANGE: f32 = 2.2;
+/// Distance (m) à laquelle on pousse la sortie de service.
+pub const BACK_RANGE: f32 = 1.3;
 /// Le lit de la maison : son centre, et la distance à laquelle on peut y dormir (P39).
 pub const BED: [f32; 2] = [-3.4, -3.45];
 pub const SLEEP_RANGE: f32 = 2.6;
@@ -555,12 +560,158 @@ const DAY_LIGHT: Rgb = [1.0, 0.97, 0.92];
 /// La pièce complète. `accent` : couleur de l'enseigne ; `day` : lumière du jour de 0 à 1.
 pub fn room(kind: Kind, trade: Trade, accent: Rgb, day: f32) -> Room {
     let size = size_of(kind, trade);
-    match kind {
+    let mut room = match kind {
         Kind::Shop => shop(size, trade, accent, day),
         Kind::Bank => bank(size, accent, day),
         Kind::Home => home(size, day),
         Kind::Garage => workshop(size, None, day),
+    };
+    if matches!(kind, Kind::Shop | Kind::Bank)
+        && let Some((at, yaw)) = service_spot(&room)
+    {
+        room.set.at([at[0], 0.0, at[1]], yaw, service_door);
+        room.back = Some([
+            at[0] + yaw.sin() * SERVICE_STAND,
+            at[1] + yaw.cos() * SERVICE_STAND,
+        ]);
     }
+    room
+}
+
+// --- La sortie de service -------------------------------------------------------------------
+
+/// Demi-largeur et hauteur du bloc-porte (m), et distance au mur où l'on se tient pour l'ouvrir.
+const SERVICE_HALF: f32 = 0.56;
+const SERVICE_TOP: f32 = 2.45;
+const SERVICE_STAND: f32 = 0.75;
+/// Elle est au moins à cette distance (m) de l'entrée.
+const SERVICE_AWAY: f32 = 5.0;
+/// Pas (m) de la recherche d'une place et du parcours à pied, et rayon du joueur (m).
+const WALK_STEP: f32 = 0.2;
+const WALK_RADIUS: f32 = 0.40;
+
+/// Le premier pan de mur libre, du fond vers l'entrée, qu'on peut atteindre à pied : pied de
+/// porte et lacet (l'avant de la porte regarde la pièce). Rien devant, ni meuble ni cadre.
+fn service_spot(room: &Room) -> Option<([f32; 2], f32)> {
+    let (w, d) = (room.size.width / 2.0, room.size.depth / 2.0);
+    let walk = walkable(room);
+    let door = room.size.door();
+    let along = |half: f32| {
+        let n = ((half - 0.8) / WALK_STEP) as i32;
+        // Des coins vers le milieu : la porte se fait discrète.
+        (0..=n).flat_map(move |k| {
+            let t = half - 0.8 - k as f32 * WALK_STEP;
+            [-t, t]
+        })
+    };
+    let north = along(w).map(|x| ([x, -d], 0.0));
+    let sides = along(d)
+        .filter(|t| *t < 1.0)
+        .flat_map(|t| [([-w, t], FRAC_PI_2), ([w, t], -FRAC_PI_2)]);
+    let mut sides: Vec<_> = sides.collect();
+    sides.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    north.chain(sides).find(|(at, yaw)| {
+        let stand = [
+            at[0] + yaw.sin() * SERVICE_STAND,
+            at[1] + yaw.cos() * SERVICE_STAND,
+        ];
+        (stand[0] - door[0]).hypot(stand[1] - door[1]) > SERVICE_AWAY
+            && wall_is_bare(room, *at, *yaw)
+            && walk.contains(&cell(stand))
+    })
+}
+
+/// Rien d'accroché ni de posé contre le mur à l'emplacement de la porte ?
+fn wall_is_bare(room: &Room, at: [f32; 2], yaw: f32) -> bool {
+    let (s, c) = yaw.sin_cos();
+    // Repère de la porte : x le long du mur, z vers la pièce.
+    let local = |p: [f32; 2]| {
+        let (dx, dz) = (p[0] - at[0], p[1] - at[1]);
+        (dx * c - dz * s, dx * s + dz * c)
+    };
+    let inside = |x: f32, z: f32| x.abs() < SERVICE_HALF + 0.05 && (0.13..0.95).contains(&z);
+    let furniture = room.set.solids.iter().any(|i| {
+        let (a, b) = (local([i.min[0], i.min[2]]), local([i.max[0], i.max[2]]));
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (z0, z1) = (a.1.min(b.1), a.1.max(b.1));
+        i.min[1] < SERVICE_TOP
+            && x1 > -SERVICE_HALF - 0.05
+            && x0 < SERVICE_HALF + 0.05
+            && z1 > 0.05
+            && z0 < 0.95
+    });
+    let decor = room.set.parts.iter().flat_map(|p| &p.positions).any(|p| {
+        let (x, z) = local([p[0], p[2]]);
+        (0.05..SERVICE_TOP).contains(&p[1])
+            && (inside(x, z) || (x.abs() < SERVICE_HALF + 0.05 && (0.04..0.13).contains(&z)))
+    });
+    !furniture && !decor
+}
+
+/// Case de la grille de marche où tombe `p`.
+fn cell(p: [f32; 2]) -> (i32, i32) {
+    (
+        (p[0] / WALK_STEP).round() as i32,
+        (p[1] / WALK_STEP).round() as i32,
+    )
+}
+
+/// Toutes les cases qu'on peut atteindre à pied depuis l'arrivée.
+fn walkable(room: &Room) -> HashSet<(i32, i32)> {
+    let start = cell(room.size.spawn());
+    let mut seen = HashSet::from([start]);
+    let mut queue = VecDeque::from([start]);
+    while let Some((i, k)) = queue.pop_front() {
+        for (di, dk) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let n = (i + di, k + dk);
+            let q = [n.0 as f32 * WALK_STEP, n.1 as f32 * WALK_STEP];
+            if !blocked(room, q, WALK_RADIUS) && seen.insert(n) {
+                queue.push_back(n);
+            }
+        }
+    }
+    seen
+}
+
+/// Porte métallique grise, barre anti-panique et bloc lumineux vert.
+fn service_door(s: &mut Set) {
+    let (w, top) = (SERVICE_HALF, SERVICE_TOP - 0.35);
+    let frame: Rgb = [0.30, 0.32, 0.34];
+    s.slab(Skin::Satin, [-w, 0.0, 0.0], [-w + 0.08, top, 0.07], frame);
+    s.slab(Skin::Satin, [w - 0.08, 0.0, 0.0], [w, top, 0.07], frame);
+    s.slab(Skin::Satin, [-w, top - 0.08, 0.0], [w, top, 0.07], frame);
+    let leaf: Rgb = [0.50, 0.53, 0.55];
+    s.slab(
+        Skin::Satin,
+        [-w + 0.08, 0.02, 0.0],
+        [w - 0.08, top - 0.08, 0.045],
+        leaf,
+    );
+    s.slab(
+        Skin::Metal,
+        [-w + 0.08, 0.02, 0.045],
+        [w - 0.08, 0.30, 0.050],
+        shade(leaf, 1.2),
+    );
+    s.bar(
+        Skin::Metal,
+        [-0.36, 1.02, 0.10],
+        [0.36, 1.02, 0.10],
+        0.022,
+        [0.75, 0.16, 0.13],
+    );
+    s.slab(
+        Skin::Glow,
+        [-0.24, top + 0.08, 0.0],
+        [0.24, top + 0.26, 0.05],
+        [0.15, 1.10, 0.45],
+    );
+    s.slab(
+        Skin::Glow,
+        [-0.12, top + 0.15, 0.05],
+        [0.12, top + 0.19, 0.055],
+        [1.4, 1.5, 1.4],
+    );
 }
 
 fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
@@ -1451,6 +1602,7 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
         people,
         cars,
         racks,
+        back: None,
     }
 }
 
@@ -1540,6 +1692,7 @@ fn bank(size: Size, accent: Rgb, day: f32) -> Room {
         people: Vec::new(),
         cars: Vec::new(),
         racks: Vec::new(),
+        back: None,
     }
 }
 
@@ -1612,6 +1765,7 @@ fn home(size: Size, day: f32) -> Room {
         people: Vec::new(),
         cars: Vec::new(),
         racks: Vec::new(),
+        back: None,
     }
 }
 
@@ -1749,6 +1903,7 @@ fn workshop(size: Size, accent: Option<Rgb>, day: f32) -> Room {
         people,
         cars,
         racks: Vec::new(),
+        back: None,
     }
 }
 
@@ -1767,7 +1922,6 @@ pub fn stand(s: &mut Set, trade: Trade, w: f32) {
 }
 
 /// Un cercle de rayon `r` centré en `p` touche-t-il un volume bloquant à hauteur d'homme ?
-#[cfg(test)]
 fn blocked(room: &Room, p: [f32; 2], r: f32) -> bool {
     let car = |c: &CarSpot| {
         // Boîte englobante d'une voiture de 4,8 × 2,0 m tournée de `yaw`.
@@ -1784,8 +1938,6 @@ fn blocked(room: &Room, p: [f32; 2], r: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashSet, VecDeque};
-
     use super::*;
 
     /// Toutes les pièces du jeu, avec leur nom.
@@ -1800,28 +1952,33 @@ mod tests {
             .collect()
     }
 
-    /// Peut-on marcher de l'arrivée jusqu'à `range` mètres de `goal` ? Rayon du joueur 0,40 m.
+    /// Peut-on marcher de l'arrivée jusqu'à `range` mètres de `goal` ?
     fn reachable(r: &Room, goal: [f32; 2], range: f32) -> bool {
-        const STEP: f32 = 0.2;
-        const R: f32 = 0.40;
-        let key = |p: [f32; 2]| ((p[0] / STEP).round() as i32, (p[1] / STEP).round() as i32);
-        let start = key(r.size.spawn());
-        let mut seen = HashSet::from([start]);
-        let mut queue = VecDeque::from([start]);
-        while let Some((i, k)) = queue.pop_front() {
-            let p = [i as f32 * STEP, k as f32 * STEP];
-            if (p[0] - goal[0]).hypot(p[1] - goal[1]) <= range {
-                return true;
+        walkable(r).iter().any(|&(i, k)| {
+            let p = [i as f32 * WALK_STEP, k as f32 * WALK_STEP];
+            (p[0] - goal[0]).hypot(p[1] - goal[1]) <= range
+        })
+    }
+
+    /// Chaque boutique où l'on entre à pied et la banque ont une sortie de service, loin de
+    /// l'entrée, qu'on peut atteindre ; les planques n'en ont pas.
+    #[test]
+    fn shops_and_banks_have_a_way_out_the_back() {
+        for (name, kind, r) in all() {
+            if !matches!(kind, Kind::Shop | Kind::Bank) {
+                assert!(r.back.is_none(), "{name}");
+                continue;
             }
-            for (di, dk) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let n = (i + di, k + dk);
-                let q = [n.0 as f32 * STEP, n.1 as f32 * STEP];
-                if !blocked(r, q, R) && seen.insert(n) {
-                    queue.push_back(n);
-                }
+            if name == format!("{:?}", Trade::Bodyshop) {
+                continue; // on y entre en voiture
             }
+            let back = r
+                .back
+                .unwrap_or_else(|| panic!("{name} : pas de sortie de service"));
+            assert!(reachable(&r, back, BACK_RANGE - 0.3), "{name}");
+            let [dx, dz] = r.size.door();
+            assert!((back[0] - dx).hypot(back[1] - dz) > EXIT_RANGE + BACK_RANGE);
         }
-        false
     }
 
     #[test]
