@@ -31,6 +31,8 @@
 //! | `ride:N` | à pied devant la voiture N du catalogue : le joueur monte avec E, roule, freine et descend |
 //! | `race:N` | au volant, mené à N × 10 km/h le long des avenues, sans toucher à rien : mesure des saccades |
 //! | `cruise:N` | aux commandes d'un avion au-dessus de la ville, à N × 10 m du sol : pareil |
+//! | `aim:10+N` | pareil, en vue par les yeux du joueur (V) |
+//! | `aim:N` | à pied, l'arme N en main (0 à 7) : au repos, visée, tir en visée, tir au jugé, rechargement |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 use avian3d::prelude::{
@@ -151,7 +153,7 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, airfield, boat, cars, crash, cruise, report)
+            (play, tour, airfield, boat, cars, crash, cruise, aim, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
@@ -511,7 +513,46 @@ fn plaza_spot(map: &MapData, n: usize) -> Option<[f32; 2]> {
 }
 
 fn solo(name: &str) -> bool {
-    AIRFIELD.contains(&name) || matches!(name, "boat" | "cars" | "ride" | "cruise" | "race")
+    AIRFIELD.contains(&name) || matches!(name, "boat" | "cars" | "ride" | "cruise" | "race" | "aim")
+}
+
+/// `aim:N` : l'arme N, à la hanche, puis dans l'optique, puis au jugé, puis rechargée.
+fn aim(
+    script: Res<Script>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut gear: ResMut<crate::session::estate::Gear>,
+    mut equipped: ResMut<crate::combat::guns::Equipped>,
+    mut cam: ResMut<OrbitCamera>,
+    mut cursor: Single<&mut bevy::window::CursorOptions>,
+) {
+    if script.name != "aim" || !script.ready {
+        return;
+    }
+    let index = (script.stars as usize % 10).min(crate::combat::rules::WEAPONS.len() - 1);
+    if equipped.0 != Some(index) {
+        gear.arms |= 1 << index;
+        gear.ammo[index] = 90;
+        gear.loaded[index] = crate::combat::rules::WEAPONS[index].magazine_size;
+        equipped.0 = Some(index);
+        cam.pitch = 0.12;
+        if script.stars >= 10 {
+            keys.press(Action::View);
+        }
+    }
+    cursor.grab_mode = bevy::window::CursorGrabMode::Locked;
+    let t = script.t;
+    let mut hold = |action: Action, on: bool| {
+        if on {
+            keys.press(action);
+        } else {
+            keys.release(action);
+        }
+    };
+    hold(Action::Aim, (4.5..11.5).contains(&t));
+    // Par à-coups : les armes sans tir automatique tirent aussi.
+    let burst = (8.5..11.0).contains(&t) || (13.0..15.5).contains(&t);
+    hold(Action::Fire, burst && (t * 2.5).fract() < 0.7);
+    hold(Action::Reload, (16.5..16.8).contains(&t));
 }
 
 /// La plus longue route à peu près droite depuis la rue la plus proche de `from` : à chaque

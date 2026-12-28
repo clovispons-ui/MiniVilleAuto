@@ -10,6 +10,7 @@ pub(crate) mod guns;
 pub mod model;
 pub(crate) mod particles;
 pub mod rules;
+mod viewmodel;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -64,6 +65,7 @@ pub struct CombatPlugin;
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         guns::plugin(app);
+        viewmodel::plugin(app);
         particles::plugin(app);
         app.add_message::<GunShot>()
             .init_resource::<Swing>()

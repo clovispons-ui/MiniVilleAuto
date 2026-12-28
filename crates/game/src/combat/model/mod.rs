@@ -3,9 +3,12 @@
 //! Les proportions et les primitives s'inspirent de `src/characters/guns.js` du dépôt
 //! GTA-Times-Square, commit `46247fd70c84b1059c1e2bbf3e3291f36e0c8fdb` (MIT).
 
+mod arms;
 mod geometry;
 pub(crate) mod render;
 mod weapons;
+
+pub(crate) use arms::build_arms;
 
 pub(crate) use weapons::build_weapon;
 
@@ -79,6 +82,11 @@ pub(crate) enum PartNode {
     FrontSight,
     RearSight,
     Rocket,
+    /// Canon : caché quand l'œil est dans l'optique, sinon on le verrait dans le verre.
+    Barrel,
+    Optic,
+    /// Mains gantées et manches, en première personne seulement.
+    Arm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -92,6 +100,10 @@ pub(crate) enum Surface {
     Brass,
     Blade,
     OlivePolymer,
+    /// Finition sable du fusil d'assaut.
+    Sand,
+    Glove,
+    Sleeve,
 }
 
 pub(crate) struct WeaponPart {
@@ -106,7 +118,16 @@ pub(crate) struct WeaponPoints {
     pub(crate) trigger: [f32; 3],
     pub(crate) left_hand: Option<[f32; 3]>,
     pub(crate) muzzle: Option<[f32; 3]>,
+    /// Où se place l'œil quand on vise : sur l'axe de l'optique, derrière elle.
     pub(crate) eye: Option<[f32; 3]>,
+    pub(crate) optic: Option<Optic>,
+}
+
+/// Optique ronde : centre du verre arrière et rayon du verre (m, repère de l'arme).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Optic {
+    pub(crate) lens: [f32; 3],
+    pub(crate) radius: f32,
 }
 
 pub(crate) struct WeaponModel {

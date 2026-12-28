@@ -56,6 +56,17 @@ pub(super) fn rotate_x(mut mesh: MeshData, angle: f32) -> MeshData {
     mesh
 }
 
+pub(super) fn rotate_y(mut mesh: MeshData, angle: f32) -> MeshData {
+    let (sin, cos) = angle.sin_cos();
+    for vector in mesh.positions.iter_mut().chain(&mut mesh.normals) {
+        let x = vector[0];
+        let z = vector[2];
+        vector[0] = x * cos + z * sin;
+        vector[2] = z * cos - x * sin;
+    }
+    mesh
+}
+
 pub(super) fn append(target: &mut MeshData, mut other: MeshData) {
     let offset = target.positions.len() as u32;
     target.positions.append(&mut other.positions);
@@ -100,6 +111,69 @@ pub(super) fn lathe(profile: &[[f32; 2]], sides: usize) -> MeshData {
 
     cap_lathe(&mut mesh, profile[0], sides, -1.0);
     cap_lathe(&mut mesh, profile[profile.len() - 1], sides, 1.0);
+    mesh
+}
+
+/// Couronne creuse : le contour fermé `[z, rayon]`, donné dans le sens direct, tourne autour de Z.
+/// On voit à travers, comme dans une lunette.
+pub(super) fn hollow(outline: &[[f32; 2]], sides: usize) -> MeshData {
+    let mut mesh = MeshData::default();
+    let sides = sides.max(6);
+    for (i, &[z0, r0]) in outline.iter().enumerate() {
+        let [z1, r1] = outline[(i + 1) % outline.len()];
+        let (along, across) = (r1 - r0, z0 - z1);
+        for i in 0..sides {
+            let a0 = std::f32::consts::TAU * i as f32 / sides as f32;
+            let a1 = std::f32::consts::TAU * (i + 1) as f32 / sides as f32;
+            let mid = (a0 + a1) * 0.5;
+            let points = [
+                [r0 * a0.cos(), r0 * a0.sin(), z0],
+                [r0 * a1.cos(), r0 * a1.sin(), z0],
+                [r1 * a1.cos(), r1 * a1.sin(), z1],
+                [r1 * a0.cos(), r1 * a0.sin(), z1],
+            ];
+            let normal = [across * mid.cos(), across * mid.sin(), along];
+            quad(&mut mesh, points, normal, FACE);
+        }
+    }
+    mesh
+}
+
+/// Tronc de cône fermé de `from` (rayon `r0`) à `to` (rayon `r1`) : un avant-bras, un doigt.
+pub(super) fn limb(from: [f32; 3], to: [f32; 3], r0: f32, r1: f32, sides: usize) -> MeshData {
+    let axis = sub3(to, from);
+    let length = dot3(axis, axis).sqrt();
+    let forward = normalize3(axis);
+    let hint = if forward[1].abs() > 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let side = normalize3(cross3(hint, forward));
+    let up = cross3(forward, side);
+    let turn = |v: [f32; 3]| {
+        let part = |k: usize| side[k] * v[0] + up[k] * v[1] + forward[k] * v[2];
+        [part(0), part(1), part(2)]
+    };
+    // Bouts arrondis : la forme se lit mieux qu'avec un disque plat.
+    let mut mesh = lathe(
+        &[
+            [-r0 * 0.45, r0 * 0.55],
+            [-r0 * 0.12, r0 * 0.92],
+            [0.0, r0],
+            [length, r1],
+            [length + r1 * 0.12, r1 * 0.92],
+            [length + r1 * 0.45, r1 * 0.55],
+        ],
+        sides,
+    );
+    for (p, n) in mesh.positions.iter_mut().zip(&mut mesh.normals) {
+        // Normales lissées : un bras rond, sans facettes.
+        let beyond = p[2].min(0.0) + (p[2] - length).max(0.0);
+        *n = turn(normalize3([p[0], p[1], beyond * 1.6 + n[2] * 1e-3]));
+        let moved = turn(*p);
+        *p = [moved[0] + from[0], moved[1] + from[1], moved[2] + from[2]];
+    }
     mesh
 }
 

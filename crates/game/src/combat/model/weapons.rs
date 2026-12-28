@@ -1,7 +1,7 @@
 use crate::map::MeshData;
 
 use super::{
-    PartNode, Surface, WeaponKind, WeaponModel, WeaponPart, WeaponPoints,
+    Optic, PartNode, Surface, WeaponKind, WeaponModel, WeaponPart, WeaponPoints,
     geometry::{self, append},
 };
 
@@ -97,6 +97,7 @@ fn build_knife(builder: &mut Builder) -> WeaponPoints {
         left_hand: None,
         muzzle: None,
         eye: None,
+        optic: None,
     }
 }
 
@@ -144,13 +145,15 @@ fn build_pistol(builder: &mut Builder) -> WeaponPoints {
         [0.0, -0.076, -0.025],
         0.002,
     );
-    add_sights(builder, -0.07, 0.105, 0.05);
+    add_sights(builder, -0.03, 0.105, 0.05);
+    let optic = add_optic(builder, 0.074, -0.06, 0.018, 0.046, false);
     WeaponPoints {
         right_grip: [0.0; 3],
         trigger: [0.0, -0.025, 0.035],
         left_hand: Some([0.0, 0.01, 0.09]),
         muzzle: Some([0.0, 0.03, 0.145]),
-        eye: Some([0.0, 0.05, -0.07]),
+        eye: Some(behind(optic, 0.17)),
+        optic: Some(optic),
     }
 }
 
@@ -207,13 +210,15 @@ fn build_submachine_gun(builder: &mut Builder) -> WeaponPoints {
         0.006,
     );
     add_rail(builder, 0.01, 0.16, 0.062, 0.018);
-    add_sights(builder, -0.09, 0.29, 0.064);
+    add_sights(builder, -0.09, 0.29, 0.056);
+    let optic = add_optic(builder, 0.112, 0.045, 0.027, 0.07, true);
     WeaponPoints {
         right_grip: [0.0; 3],
         trigger: [0.0, -0.025, 0.035],
         left_hand: Some([0.0, 0.025, 0.18]),
         muzzle: Some([0.0, 0.03, 0.34]),
-        eye: Some([0.0, 0.07, -0.09]),
+        eye: Some(behind(optic, 0.145)),
+        optic: Some(optic),
     }
 }
 
@@ -261,7 +266,7 @@ fn build_shotgun(builder: &mut Builder) -> WeaponPoints {
     );
     add_tube(
         builder,
-        PartNode::Root,
+        PartNode::Barrel,
         Surface::Steel,
         0.009,
         0.09,
@@ -271,7 +276,7 @@ fn build_shotgun(builder: &mut Builder) -> WeaponPoints {
     );
     add_tube(
         builder,
-        PartNode::Magazine,
+        PartNode::Barrel,
         Surface::DarkSteel,
         0.011,
         0.08,
@@ -279,13 +284,26 @@ fn build_shotgun(builder: &mut Builder) -> WeaponPoints {
         [0.0, 0.011, 0.0],
         16,
     );
-    add_sights(builder, -0.07, 0.51, 0.065);
+    // Cartouches de réserve, sur le flanc gauche.
+    for i in 0..4 {
+        add_box(
+            builder,
+            PartNode::Magazine,
+            Surface::Brass,
+            [0.012, 0.05, 0.016],
+            [0.029, 0.025, -0.045 + i as f32 * 0.02],
+            0.002,
+        );
+    }
+    add_sights(builder, -0.07, 0.51, 0.055);
+    let optic = add_optic(builder, 0.106, 0.04, 0.029, 0.054, false);
     WeaponPoints {
         right_grip: [0.0; 3],
         trigger: [0.0, -0.025, 0.035],
         left_hand: Some([0.0, 0.025, 0.2]),
         muzzle: Some([0.0, 0.042, 0.56]),
-        eye: Some([0.0, 0.07, -0.07]),
+        eye: Some(behind(optic, 0.15)),
+        optic: Some(optic),
     }
 }
 
@@ -302,7 +320,7 @@ fn build_assault_rifle(builder: &mut Builder) -> WeaponPoints {
     add_box(
         builder,
         PartNode::Root,
-        Surface::Aluminum,
+        Surface::Sand,
         [0.045, 0.055, 0.19],
         [0.0, 0.026, 0.025],
         0.004,
@@ -316,10 +334,14 @@ fn build_assault_rifle(builder: &mut Builder) -> WeaponPoints {
         0.18,
         0.0015,
     );
-    add_rail(builder, -0.08, 0.18, 0.048, 0.024);
+    builder.add(
+        PartNode::Root,
+        Surface::Sand,
+        geometry::rail(-0.08, 0.18, 0.048, 0.024),
+    );
     add_tube(
         builder,
-        PartNode::Root,
+        PartNode::Barrel,
         Surface::Steel,
         0.009,
         0.14,
@@ -335,13 +357,24 @@ fn build_assault_rifle(builder: &mut Builder) -> WeaponPoints {
         [0.0, -0.09, 0.055],
         0.006,
     );
-    add_sights(builder, -0.08, 0.45, 0.071);
+    // Garde-main : la main gauche s'y pose.
+    add_box(
+        builder,
+        PartNode::Root,
+        Surface::Sand,
+        [0.046, 0.046, 0.18],
+        [0.0, 0.009, 0.27],
+        0.006,
+    );
+    add_sights(builder, -0.08, 0.45, 0.045);
+    let optic = add_optic(builder, 0.108, 0.05, 0.03, 0.057, true);
     WeaponPoints {
         right_grip: [0.0; 3],
         trigger: [0.0, -0.025, 0.035],
-        left_hand: Some([0.0, 0.022, 0.22]),
+        left_hand: Some([0.0, 0.004, 0.285]),
         muzzle: Some([0.0, 0.023, 0.61]),
-        eye: Some([0.0, 0.075, -0.08]),
+        eye: Some(behind(optic, 0.145)),
+        optic: Some(optic),
     }
 }
 
@@ -400,7 +433,26 @@ fn build_sniper_rifle(builder: &mut Builder) -> WeaponPoints {
         [0.0, -0.07, 0.05],
         0.004,
     );
-    add_sights(builder, -0.1, 0.68, 0.078);
+    add_sights(builder, -0.1, 0.68, 0.05);
+    // Oculaire, objectif et tourelles de la lunette.
+    for (radius, z0, z1) in [(0.024, -0.15, -0.09), (0.029, 0.22, 0.31)] {
+        add_tube(
+            builder,
+            PartNode::Optic,
+            Surface::DarkSteel,
+            radius,
+            z0,
+            z1,
+            [0.0, 0.09, 0.0],
+            24,
+        );
+    }
+    add_turret(builder, [0.0, 0.108, 0.06], true, 0.012, 0.02);
+    add_turret(builder, [0.018, 0.09, 0.06], false, 0.012, 0.018);
+    let optic = Optic {
+        lens: [0.0, 0.09, -0.15],
+        radius: 0.024,
+    };
     add_box(
         builder,
         PartNode::Root,
@@ -414,7 +466,8 @@ fn build_sniper_rifle(builder: &mut Builder) -> WeaponPoints {
         trigger: [0.0, -0.025, 0.035],
         left_hand: Some([0.0, 0.0, 0.3]),
         muzzle: Some([0.0, 0.023, 0.83]),
-        eye: Some([0.0, 0.09, -0.15]),
+        eye: Some(behind(optic, 0.11)),
+        optic: Some(optic),
     }
 }
 
@@ -480,13 +533,15 @@ fn build_rocket_launcher(builder: &mut Builder) -> WeaponPoints {
         [0.0, 0.07, 0.37],
         0.001,
     );
-    add_sights(builder, -0.22, 0.33, 0.13);
+    add_sights(builder, -0.22, 0.33, 0.118);
+    let optic = add_optic(builder, 0.209, -0.06, 0.026, 0.112, true);
     WeaponPoints {
         right_grip: [0.0; 3],
         trigger: [0.0, -0.025, 0.035],
         left_hand: Some([0.0, 0.065, 0.26]),
         muzzle: Some([0.0, 0.07, 0.47]),
-        eye: Some([0.0, 0.14, -0.22]),
+        eye: Some(behind(optic, 0.15)),
+        optic: Some(optic),
     }
 }
 
@@ -545,6 +600,7 @@ fn build_grenade(builder: &mut Builder) -> WeaponPoints {
         left_hand: None,
         muzzle: None,
         eye: None,
+        optic: None,
     }
 }
 
@@ -626,6 +682,125 @@ fn add_sights(builder: &mut Builder, rear_z: f32, front_z: f32, y: f32) {
         [0.0, y, front_z],
         0.001,
     );
+}
+
+/// Position de l'œil, à `distance` derrière le verre.
+fn behind(optic: Optic, distance: f32) -> [f32; 3] {
+    let [x, y, z] = optic.lens;
+    [x, y, z - distance]
+}
+
+/// Optique ronde à travers laquelle on voit : une bague creuse, évasée vers l'avant pour ne pas
+/// montrer ses parois, posée sur un pied qui part de `base` (le dessus de l'arme). `turrets`
+/// ajoute les molettes de réglage, au-dessus et sur le flanc gauche.
+fn add_optic(
+    builder: &mut Builder,
+    height: f32,
+    rear: f32,
+    radius: f32,
+    base: f32,
+    turrets: bool,
+) -> Optic {
+    const SIDES: usize = 48;
+    let wall = radius * 0.13;
+    let front = rear + radius * 1.5;
+    let wide = radius * 1.22;
+    let outer = wide + wall;
+    let at = [0.0, height, 0.0];
+    let ring = |outline: &[[f32; 2]]| geometry::translate(geometry::hollow(outline, SIDES), at);
+    // Lèvre arrière, claire : c'est elle qui dessine le cercle autour de la cible.
+    builder.add(
+        PartNode::Optic,
+        Surface::Aluminum,
+        ring(&[
+            [rear, radius],
+            [rear + wall * 1.4, radius],
+            [rear + wall * 1.4, radius + wall],
+            [rear + wall * 0.4, radius + wall],
+            [rear, radius + wall * 0.6],
+        ]),
+    );
+    builder.add(
+        PartNode::Optic,
+        Surface::DarkSteel,
+        ring(&[
+            [rear + wall * 1.4, radius + wall * 0.1],
+            [front, wide],
+            [front, outer],
+            [rear + wall * 1.4, radius + wall * 0.9],
+        ]),
+    );
+    // Sous la bague, qui s'évase : plus haut ou plus loin, le pied se verrait dans le verre.
+    let foot = height - outer.min(radius * 1.14);
+    add_section(
+        builder,
+        PartNode::Optic,
+        Surface::DarkSteel,
+        &[
+            [-radius * 0.55, base],
+            [radius * 0.55, base],
+            [radius * 0.36, foot],
+            [-radius * 0.36, foot],
+        ],
+        rear + wall,
+        rear + radius * 0.75,
+        0.0008,
+    );
+    if turrets {
+        let mid = (rear + front) * 0.5;
+        let side = outer - wall * 0.3;
+        add_turret(
+            builder,
+            [0.0, height + side, mid],
+            true,
+            radius * 0.42,
+            radius * 0.55,
+        );
+        add_turret(
+            builder,
+            [side, height, mid],
+            false,
+            radius * 0.42,
+            radius * 0.6,
+        );
+        add_box(
+            builder,
+            PartNode::Optic,
+            Surface::DarkSteel,
+            [radius * 0.3, radius * 0.6, radius * 0.7],
+            [-side - radius * 0.12, height, mid],
+            radius * 0.08,
+        );
+    }
+    Optic {
+        lens: [0.0, height, rear],
+        radius,
+    }
+}
+
+/// Molette crantée posée en `at`, vers le haut (`up`) ou vers la gauche de l'arme.
+fn add_turret(builder: &mut Builder, at: [f32; 3], up: bool, radius: f32, height: f32) {
+    let stand = |mesh| {
+        let mesh = if up {
+            geometry::rotate_x(mesh, -std::f32::consts::FRAC_PI_2)
+        } else {
+            geometry::rotate_y(mesh, std::f32::consts::FRAC_PI_2)
+        };
+        geometry::translate(mesh, at)
+    };
+    let neck = geometry::tube(radius * 0.7, 0.0, height * 0.3, 20);
+    builder.add(PartNode::Optic, Surface::DarkSteel, stand(neck));
+    let mut knob = geometry::tube(radius * 0.94, height * 0.25, height * 1.25, 20);
+    for i in 0..20 {
+        let (sin, cos) = (std::f32::consts::TAU * i as f32 / 20.0).sin_cos();
+        let notch = geometry::cuboid(
+            [radius * 0.14, radius * 0.14, height * 0.8],
+            [cos * radius * 0.95, sin * radius * 0.95, height * 0.75],
+            0.0,
+        );
+        append(&mut knob, notch);
+    }
+    builder.add(PartNode::Optic, Surface::Polymer, stand(knob));
 }
 
 fn add_rail(builder: &mut Builder, z0: f32, z1: f32, y: f32, width: f32) {
@@ -715,7 +890,10 @@ mod tests {
             let muzzle = model.points.muzzle.expect("une arme à feu a une bouche");
             assert!(muzzle[2] > model.points.right_grip[2]);
             assert!(model.points.left_hand.is_some());
-            assert!(model.points.eye.is_some());
+            let eye = model.points.eye.expect("une arme à feu se vise");
+            let optic = model.points.optic.expect("une arme à feu a une optique");
+            assert_eq!([eye[0], eye[1]], [optic.lens[0], optic.lens[1]]);
+            assert!(eye[2] < optic.lens[2]);
             for node in [
                 PartNode::Root,
                 PartNode::Slide,
@@ -746,6 +924,36 @@ mod tests {
                     let b = part.mesh.positions[indices[1] as usize];
                     let c = part.mesh.positions[indices[2] as usize];
                     assert!(triangle_area_squared(a, b, c) > 1e-14);
+                }
+            }
+        }
+    }
+
+    /// Rien ne bouche le verre : seul le canon et les visées mécaniques peuvent y passer, et le
+    /// jeu les cache pendant la visée.
+    #[test]
+    fn the_lens_is_clear() {
+        for kind in WeaponKind::ALL
+            .into_iter()
+            .filter(|kind| kind.is_firearm() && !matches!(kind, WeaponKind::SniperRifle))
+        {
+            let model = build_weapon(kind);
+            let eye = model.points.eye.expect("œil");
+            let optic = model.points.optic.expect("optique");
+            let clear = optic.radius / (optic.lens[2] - eye[2]) * 0.8;
+            for part in model.parts.iter().filter(|part| {
+                !matches!(
+                    part.node,
+                    PartNode::Barrel | PartNode::FrontSight | PartNode::RearSight
+                )
+            }) {
+                for p in &part.mesh.positions {
+                    let ahead = p[2] - eye[2];
+                    if ahead < 0.05 {
+                        continue;
+                    }
+                    let off = (p[0] - eye[0]).hypot(p[1] - eye[1]) / ahead;
+                    assert!(off > clear, "{kind:?} {:?} : {off} < {clear}", part.node);
                 }
             }
         }

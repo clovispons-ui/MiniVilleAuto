@@ -342,7 +342,7 @@ impl Pose {
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct PlayerAction {
     pub pose: Pose,
-    /// Le joueur vise (clic droit, arme équipée) : la caméra passe par-dessus l'épaule.
+    /// Le joueur vise (clic droit, arme équipée) : l'œil passe dans l'optique de l'arme.
     pub aiming: bool,
     /// L'arme tenue se porte à deux mains (pistolet-mitrailleur, fusil à pompe).
     pub two_handed: bool,

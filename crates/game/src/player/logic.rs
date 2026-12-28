@@ -25,6 +25,22 @@ pub fn orbit_position(focus: Vec3, yaw: f32, pitch: f32, dist: f32) -> Vec3 {
     focus + Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch) * (Vec3::Z * dist)
 }
 
+/// Cap et inclinaison (`yaw`, `pitch` de la caméra) pour que `point` soit au centre de l'écran,
+/// quand la caméra vise depuis `from` décalé de `side` mètres sur sa droite (0 : œil du joueur).
+pub fn look_at_angles(from: Vec3, point: Vec3, side: f32) -> (f32, f32) {
+    let to = point - from;
+    let flat = to.x.hypot(to.z).max(1e-3);
+    let turn = (side / flat).clamp(-0.9, 0.9).asin();
+    let ahead = (flat * flat - side * side).max(1e-6).sqrt();
+    ((-to.x).atan2(-to.z) + turn, (-to.y).atan2(ahead))
+}
+
+/// Ramène en douceur `value` dans `[min, max]` : pas de saut quand les bornes changent.
+pub fn settle(value: f32, min: f32, max: f32, rate: f32, dt: f32) -> f32 {
+    let goal = value.clamp(min, max);
+    goal + (value - goal) * (-rate * dt).exp()
+}
+
 /// Intégration exacte d'un ressort critiquement amorti à cible fixe pendant `dt`.
 /// `omega` est sa pulsation en radians par seconde; le retour inclut la nouvelle vitesse.
 pub fn critically_damped(
@@ -173,5 +189,32 @@ mod tests {
         let p = orbit_position(Vec3::ZERO, 0.0, 0.5, 4.0);
         assert!(p.z > 0.0 && p.y > 0.0);
         assert!((p.length() - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn look_at_angles_puts_the_point_in_the_middle() {
+        let from = Vec3::new(3.0, 2.0, -5.0);
+        for point in [
+            Vec3::new(20.0, 6.0, -40.0),
+            Vec3::new(-9.0, 0.0, 12.0),
+            Vec3::new(3.0, 1.0, 30.0),
+        ] {
+            for side in [0.0, 0.55] {
+                let (yaw, pitch) = look_at_angles(from, point, side);
+                let turn = Quat::from_rotation_y(yaw);
+                let eye = from + turn * Vec3::X * side;
+                let forward = turn * Quat::from_rotation_x(-pitch) * Vec3::NEG_Z;
+                let off = (point - eye).normalize().dot(forward);
+                assert!(off > 0.99999, "{point} décalé de {side} : {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn settle_returns_to_the_range_without_a_jump() {
+        assert_eq!(settle(0.2, -0.5, 1.0, 10.0, 0.1), 0.2);
+        let once = settle(-1.0, -0.5, 1.0, 10.0, 0.016);
+        assert!(once > -1.0 && once < -0.9);
+        assert!((settle(-1.0, -0.5, 1.0, 10.0, 2.0) + 0.5).abs() < 1e-3);
     }
 }

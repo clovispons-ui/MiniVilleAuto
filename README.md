@@ -81,7 +81,7 @@ Les étapes complètes (zone, banc de mesure, planques, missions à réécrire) 
 | Caméra | souris (clic dans la fenêtre pour capturer le curseur) |
 | Frapper (poing) / coup de pied | F ou clic gauche / X |
 | Choisir une arme | 1 à 8 (0 : mains nues), molette, ou roue ralentie : A en AZERTY, Q en QWERTY (touche tenue) |
-| Viser / tirer | clic droit / clic gauche |
+| Viser / tirer | clic droit (tenu) : l'œil dans l'optique de l'arme ; clic gauche : tirer, en visant (précis) ou au jugé (moins précis) |
 | Recharger | R |
 | Trousse de soins / vivre (à pied) | H / J |
 | Ranger ou sortir une voiture (garage d'une planque) | G |

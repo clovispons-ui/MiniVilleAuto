@@ -226,7 +226,36 @@ pub struct Weapon {
     pub recoil: f32,
     pub kick: f32,
     pub recoil_recovery: f32,
+    /// Champ de vision vertical en visée (degrés) : plus il est petit, plus l'optique grossit.
+    pub aim_fov: f32,
 }
+
+impl Weapon {
+    /// L'arme a une optique : viser met l'œil dedans. La grenade se lance par-dessus l'épaule.
+    pub const fn has_optic(&self) -> bool {
+        matches!(self.mode, WeaponMode::Hitscan | WeaponMode::Rocket)
+    }
+
+    /// Dispersion du moment (rad) : serrée dans l'optique, large au jugé et en courant.
+    pub fn spread_now(&self, aiming: bool, speed: f32) -> f32 {
+        // Les plombs d'une cartouche s'écartent presque autant dans les deux cas.
+        let (aimed, hip) = if self.pellets > 1 {
+            (AIMED_PELLETS, 1.0)
+        } else {
+            (AIMED_SPREAD, HIP_SPREAD)
+        };
+        let still = if aiming { aimed } else { hip };
+        let run = (speed / RUN_SPREAD_SPEED).clamp(0.0, 1.0);
+        self.spread * (still + run * if aiming { 0.25 } else { 0.8 })
+    }
+}
+
+/// Dispersion multipliée par ces facteurs : œil dans l'optique, tir au jugé, plombs visés.
+const AIMED_SPREAD: f32 = 0.3;
+const HIP_SPREAD: f32 = 1.3;
+const AIMED_PELLETS: f32 = 0.7;
+/// Vitesse (m/s) à laquelle courir gêne le plus le tir.
+const RUN_SPREAD_SPEED: f32 = 6.0;
 
 pub const WEAPONS: [Weapon; 8] = [
     Weapon {
@@ -250,6 +279,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.008,
         kick: 0.035,
         recoil_recovery: 0.9,
+        aim_fov: 44.0,
     },
     Weapon {
         name: "Pistolet-mitrailleur",
@@ -272,6 +302,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.002,
         kick: 0.012,
         recoil_recovery: 1.2,
+        aim_fov: 40.0,
     },
     Weapon {
         name: "Fusil à pompe",
@@ -294,6 +325,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.018,
         kick: 0.075,
         recoil_recovery: 0.75,
+        aim_fov: 42.0,
     },
     Weapon {
         name: "Couteau",
@@ -316,6 +348,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.0,
         kick: 0.0,
         recoil_recovery: 1.0,
+        aim_fov: 58.0,
     },
     Weapon {
         name: "Fusil d'assaut",
@@ -338,6 +371,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.003,
         kick: 0.018,
         recoil_recovery: 1.1,
+        aim_fov: 38.0,
     },
     Weapon {
         name: "Fusil de précision",
@@ -360,6 +394,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.025,
         kick: 0.12,
         recoil_recovery: 0.6,
+        aim_fov: 11.0,
     },
     Weapon {
         name: "Lance-roquettes",
@@ -382,6 +417,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.02,
         kick: 0.16,
         recoil_recovery: 0.55,
+        aim_fov: 40.0,
     },
     Weapon {
         name: "Grenade",
@@ -404,6 +440,7 @@ pub const WEAPONS: [Weapon; 8] = [
         recoil: 0.0,
         kick: 0.025,
         recoil_recovery: 0.8,
+        aim_fov: 46.0,
     },
 ];
 
@@ -737,5 +774,26 @@ mod tests {
             bounced_velocity([1.0, 2.0, 0.0], [0.0, 1.0, 0.0], GRENADE_RESTITUTION),
             [1.0, 2.0, 0.0]
         );
+    }
+
+    #[test]
+    fn aiming_tightens_the_shot_and_running_loosens_it() {
+        for w in WEAPONS.iter().filter(|w| w.spread > 0.0) {
+            let still = w.spread_now(true, 0.0);
+            assert!(still < w.spread_now(false, 0.0), "{}", w.name);
+            assert!(still < w.spread_now(true, 5.0), "{}", w.name);
+            assert!(
+                w.spread_now(false, 0.0) < w.spread_now(false, 5.0),
+                "{}",
+                w.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_optic_magnifies() {
+        for w in WEAPONS.iter().filter(|w| w.has_optic()) {
+            assert!((10.0..50.0).contains(&w.aim_fov), "{}", w.name);
+        }
     }
 }

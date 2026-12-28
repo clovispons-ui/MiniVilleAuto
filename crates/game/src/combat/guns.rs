@@ -1,6 +1,6 @@
 //! Armes à feu (P42). 1, 2, 3 : pistolet, pistolet-mitrailleur, fusil à pompe (si achetés à
-//! l'armurerie) ; 0 : ranger l'arme ; molette : arme suivante. Clic droit : viser (caméra
-//! par-dessus l'épaule) ; clic gauche : tirer, à pied comme en voiture.
+//! l'armurerie) ; 0 : ranger l'arme ; molette : arme suivante. Clic droit : viser, l'œil dans
+//! l'optique (`viewmodel`) ; clic gauche : tirer, en visant ou au jugé, à pied comme en voiture.
 //!
 //! Le tir est instantané. Un premier rayon part de la caméra pour trouver le point visé, puis
 //! chaque plomb part de la poitrine du joueur (ou du toit de sa voiture) vers ce point, dévié
@@ -17,7 +17,7 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 use super::GunShot;
 use super::model::{
     PartNode, WeaponKind,
-    render::{WeaponAnchors, WeaponPartNode, spawn_weapon_model},
+    render::{WeaponAnchors, WeaponPartNode, add_arms, spawn_weapon_model},
 };
 use super::particles::{self, ParticleEmitter, ParticleKind, ParticleSlot};
 use super::rules::{self, WEAPONS, Weapon, WeaponMode};
@@ -71,6 +71,14 @@ pub(crate) struct Fire {
     hit_marker_t: f32,
 }
 
+impl Fire {
+    /// Avancée du rechargement de l'arme `index`, de 0 à 1 ; `None` : elle ne se recharge pas.
+    pub(super) fn reload_progress(&self, index: usize) -> Option<f32> {
+        (self.reload_weapon == Some(index))
+            .then(|| 1.0 - (self.reload_t / WEAPONS[index].reload_secs).clamp(0.0, 1.0))
+    }
+}
+
 #[derive(Resource, Default)]
 pub(super) struct WeaponWheel {
     pub(super) open: bool,
@@ -116,10 +124,6 @@ pub(crate) struct GunModel {
     pub(crate) first_person: bool,
 }
 #[derive(Component)]
-struct Crosshair;
-#[derive(Component)]
-struct WeaponText;
-#[derive(Component)]
 struct HitMarker;
 #[derive(Component)]
 struct WheelRoot;
@@ -152,13 +156,7 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (
-                attach_guns,
-                show_guns,
-                position_first_person_weapons,
-                animate_weapon_parts,
-                update_hud,
-            )
+            (attach_guns, show_guns, animate_weapon_parts, update_hud)
                 .chain()
                 .in_set(GameSet::Ui)
                 .run_if(in_state(AppState::Playing)),
@@ -190,23 +188,6 @@ fn setup(
         blood: unlit(Color::srgb(0.75, 0.1, 0.1)),
     });
     commands.spawn((
-        Name::new("Viseur"),
-        Crosshair,
-        DespawnOnExit(AppState::Playing),
-        GlobalZIndex(20),
-        Node {
-            position_type: PositionType::Absolute,
-            left: percent(50),
-            top: percent(50),
-            width: px(6),
-            height: px(6),
-            margin: UiRect::new(px(-3), px(0), px(-3), px(0)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
-        Visibility::Hidden,
-    ));
-    commands.spawn((
         Name::new("Marqueur de touche"),
         HitMarker,
         DespawnOnExit(AppState::Playing),
@@ -229,24 +210,6 @@ fn setup(
         },
         TextColor(Color::WHITE),
         Visibility::Hidden,
-    ));
-    commands.spawn((
-        Name::new("Arme et munitions"),
-        WeaponText,
-        DespawnOnExit(AppState::Playing),
-        GlobalZIndex(20),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(10),
-            bottom: px(70),
-            ..default()
-        },
-        Text::new(""),
-        TextFont {
-            font_size: FontSize::Px(20.0),
-            ..default()
-        },
-        TextColor(Color::srgb(1.0, 0.9, 0.5)),
     ));
     commands
         .spawn((
@@ -488,13 +451,14 @@ fn attach_guns(
             index,
             first_person: true,
         });
+        add_arms(&mut commands, &mut meshes, &mut materials, kind, entity);
         first_person_models.push(entity);
     }
     commands.entity(hand).add_children(&hand_models);
     commands.entity(camera).add_children(&first_person_models);
 }
 
-fn show_guns(
+pub(super) fn show_guns(
     equipped: Res<Equipped>,
     mode: Res<State<PlayerMode>>,
     action: Res<PlayerAction>,
@@ -516,46 +480,14 @@ fn show_guns(
 }
 
 fn update_hud(
-    equipped: Res<Equipped>,
     gear: Res<Gear>,
-    mode: Res<State<PlayerMode>>,
-    action: Res<PlayerAction>,
     wheel: Res<WeaponWheel>,
     time: Res<Time>,
     mut fire: ResMut<Fire>,
-    mut cross: Single<&mut Visibility, With<Crosshair>>,
-    mut text: Single<&mut Text, (With<WeaponText>, Without<WheelText>)>,
-    mut marker: Single<&mut Visibility, (With<HitMarker>, Without<Crosshair>, Without<WheelRoot>)>,
-    mut wheel_root: Single<
-        &mut Visibility,
-        (With<WheelRoot>, Without<Crosshair>, Without<HitMarker>),
-    >,
-    mut wheel_text: Single<&mut Text, (With<WheelText>, Without<WeaponText>)>,
+    mut marker: Single<&mut Visibility, (With<HitMarker>, Without<WheelRoot>)>,
+    mut wheel_root: Single<&mut Visibility, (With<WheelRoot>, Without<HitMarker>)>,
+    mut wheel_text: Single<&mut Text, With<WheelText>>,
 ) {
-    let current = equipped.0.filter(|&i| gear.owns_weapon(i));
-    cross.set_if_neq(
-        if current.is_some() && (action.aiming || *mode.get() == PlayerMode::Driving) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        },
-    );
-    let s = current.map_or_else(String::new, |i| {
-        let weapon = WEAPONS[i];
-        if weapon.uses_ammo {
-            format!(
-                "{} · {}/{}",
-                weapon.name.to_uppercase(),
-                gear.loaded[i],
-                gear.ammo[i].saturating_sub(gear.loaded[i])
-            )
-        } else {
-            weapon.name.to_uppercase()
-        }
-    });
-    if text.0 != s {
-        text.0 = s;
-    }
     fire.hit_marker_t = (fire.hit_marker_t - time.delta_secs()).max(0.0);
     marker.set_if_neq(if fire.hit_marker_t > 0.0 {
         Visibility::Inherited
@@ -584,29 +516,6 @@ fn update_hud(
     }
     if wheel_text.0 != list {
         wheel_text.0 = list;
-    }
-}
-
-fn position_first_person_weapons(
-    action: Res<PlayerAction>,
-    mut guns: Query<(&GunModel, &WeaponAnchors, &mut Transform)>,
-) {
-    for (gun, anchors, mut transform) in &mut guns {
-        if !gun.first_person {
-            continue;
-        }
-        let grip = Vec3::from(anchors.0.right_grip);
-        if action.aiming
-            && let (Some(eye), Some(muzzle)) = (anchors.0.eye, anchors.0.muzzle)
-        {
-            let eye = Vec3::from(eye);
-            let direction = (Vec3::from(muzzle) - eye).normalize_or(-Vec3::Z);
-            transform.rotation = Quat::from_rotation_arc(direction, Vec3::NEG_Z);
-            transform.translation = -(transform.rotation * eye);
-        } else {
-            transform.rotation = Quat::from_rotation_y(std::f32::consts::PI);
-            transform.translation = Vec3::new(0.22, -0.17, -0.48) - transform.rotation * grip;
-        }
     }
 }
 
@@ -932,10 +841,12 @@ fn fire_weapon(
         ));
     } else {
         let mut tracers = 0;
+        let speed = if on_foot { player.2.xz().length() } else { 0.0 };
+        let spread = weapon.spread_now(action.aiming, speed);
         for _ in 0..weapon.pellets {
             let d = Vec3::from(rules::spread_dir(
                 base.to_array(),
-                weapon.spread,
+                spread,
                 rng.next_f32(),
                 rng.next_f32(),
             ));
@@ -1080,7 +991,12 @@ fn fire_weapon(
             &fx.flash,
             muzzle + base * 0.6,
             base,
-            Vec3::splat(0.2),
+            // Devant l'œil, un grand éclair cacherait la cible.
+            Vec3::splat(if action.aiming && first_person {
+                0.05
+            } else {
+                0.2
+            }),
             0.05,
         );
         commands.spawn((

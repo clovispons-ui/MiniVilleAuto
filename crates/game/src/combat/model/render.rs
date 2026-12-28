@@ -1,6 +1,8 @@
 use bevy::prelude::*;
 
-use super::{PartNode, Surface, WeaponKind, WeaponModel, WeaponPoints, build_weapon};
+use super::{
+    PartNode, Surface, WeaponKind, WeaponModel, WeaponPart, WeaponPoints, build_arms, build_weapon,
+};
 use crate::map::to_mesh;
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +40,29 @@ fn spawn_model(
             visibility,
         ))
         .id();
-    for part in model.parts {
+    spawn_parts(commands, meshes, materials, root, model.parts);
+    root
+}
+
+/// Ajoute les gants et les manches à une arme vue en première personne.
+pub(crate) fn add_arms(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    kind: WeaponKind,
+    root: Entity,
+) {
+    spawn_parts(commands, meshes, materials, root, build_arms(kind));
+}
+
+fn spawn_parts(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    root: Entity,
+    parts: Vec<WeaponPart>,
+) {
+    for part in parts {
         let label = format!("{:?}", part.node);
         let child = commands
             .spawn((
@@ -51,7 +75,6 @@ fn spawn_model(
             .id();
         commands.entity(root).add_children(&[child]);
     }
-    root
 }
 
 fn surface_material(surface: Surface) -> StandardMaterial {
@@ -65,6 +88,9 @@ fn surface_material(surface: Surface) -> StandardMaterial {
         Surface::Brass => (Color::srgb(0.55, 0.35, 0.08), 0.82, 0.3),
         Surface::Blade => (Color::srgb(0.58, 0.60, 0.63), 0.88, 0.24),
         Surface::OlivePolymer => (Color::srgb(0.17, 0.19, 0.12), 0.05, 0.64),
+        Surface::Sand => (Color::srgb(0.36, 0.28, 0.185), 0.12, 0.58),
+        Surface::Glove => (Color::srgb(0.045, 0.045, 0.05), 0.0, 0.7),
+        Surface::Sleeve => (Color::srgb(0.085, 0.09, 0.105), 0.0, 0.93),
     };
     StandardMaterial {
         base_color: color,
