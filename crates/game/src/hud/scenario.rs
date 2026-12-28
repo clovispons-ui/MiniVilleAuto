@@ -35,6 +35,7 @@
 //! | `aim:N` | à pied, l'arme N en main (0 à 7) : au repos, visée, tir en visée, tir au jugé, rechargement |
 //! | `aim:10+N` | pareil, en vue par les yeux du joueur (V) |
 //! | `aim:20+N` | pareil, par la vitre d'une voiture qui roule |
+//! | `heist:N` | braquage d'une boutique jusqu'à l'alarme, puis fuite à pied : par la porte (0), par la sortie de service (1), ou en se laissant d'abord attraper (2) |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 use avian3d::prelude::{
@@ -157,7 +158,9 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, airfield, boat, cars, crash, cruise, aim, report)
+            (
+                play, tour, airfield, boat, cars, crash, cruise, aim, heist, report,
+            )
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
@@ -543,7 +546,11 @@ fn terrace_spot(haunts: &crate::map::Haunts, n: usize) -> Option<[f32; 2]> {
 }
 
 fn solo(name: &str) -> bool {
-    AIRFIELD.contains(&name) || matches!(name, "boat" | "cars" | "ride" | "cruise" | "race" | "aim")
+    AIRFIELD.contains(&name)
+        || matches!(
+            name,
+            "boat" | "cars" | "ride" | "cruise" | "race" | "aim" | "heist"
+        )
 }
 
 /// `aim:N` : l'arme N, à la hanche, puis dans l'optique, puis au jugé, puis rechargée.
@@ -589,6 +596,137 @@ fn aim(
     let burst = (8.5..11.0).contains(&t) || (13.0..15.5).contains(&t);
     hold(Action::Fire, burst && (t * 2.5).fract() < 0.7);
     hold(Action::Reload, (16.5..16.8).contains(&t));
+}
+
+/// `heist` : durée (s), temps pour rejoindre la sortie après l'alarme, appuis par seconde pour se
+/// débattre.
+const HEIST_LENGTH: f32 = 100.0;
+const TO_THE_DOOR: f32 = 3.0;
+const MASH_RATE: f32 = 5.0;
+
+/// Où en est le braquage joué par `heist`.
+#[derive(Default)]
+struct Robbery {
+    asked: bool,
+    /// Heure de l'alarme (s du scénario).
+    alarm: Option<f32>,
+    /// Devant quelle porte on est ressorti, et le trottoir suivi depuis.
+    out: Option<Vec2>,
+    path: Vec<Vec2>,
+    seg: Option<usize>,
+    caught: bool,
+    /// Position à l'image d'avant, et temps (s) passé sans avancer : on contourne l'obstacle.
+    last: Vec2,
+    stuck: f32,
+}
+
+/// `heist:N` : tout le braquage d'une boutique, comme un joueur le ferait : arme au poing devant le
+/// comptoir jusqu'à l'alarme, sortie, puis course sur les trottoirs loin de la boutique.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn heist(
+    (script, time): (Res<Script>, Res<Time>),
+    mut keys: ResMut<ButtonInput<Action>>,
+    (mut gear, mut equipped): (
+        ResMut<crate::session::estate::Gear>,
+        ResMut<crate::combat::guns::Equipped>,
+    ),
+    (inside, dispatch, action): (
+        Res<crate::interior::Inside>,
+        Res<crate::police::Dispatch>,
+        Res<PlayerAction>,
+    ),
+    walks: Option<Res<crate::npc::walk::WalkMap>>,
+    mut axes: ResMut<Axes>,
+    mut cam: ResMut<OrbitCamera>,
+    mut cursor: Single<&mut bevy::window::CursorOptions>,
+    mut visit: MessageWriter<crate::interior::VisitRequest>,
+    mut player: Single<&mut Position, With<Player>>,
+    mut rng: ResMut<crate::core::GameRng>,
+    mut run: Local<Robbery>,
+) {
+    if script.name != "heist" || !script.ready {
+        return;
+    }
+    cursor.grab_mode = bevy::window::CursorGrabMode::Locked;
+    if !run.asked {
+        run.asked = true;
+        gear.arms |= 1;
+        gear.ammo[0] = 60;
+        equipped.0 = Some(0);
+        visit.write(crate::interior::VisitRequest {
+            place: "shop".to_owned(),
+            outside: false,
+        });
+        return;
+    }
+    let mut hold = |action: Action, on: bool| {
+        if on {
+            keys.press(action);
+        } else {
+            keys.release(action);
+        }
+    };
+    let pulse = |rate: f32| (script.t * rate).fract() < 0.5;
+    if let Some(p) = inside.0 {
+        if dispatch.eta > 0.0 && run.alarm.is_none() {
+            run.alarm = Some(script.t);
+        }
+        let leaving = run.alarm.is_some_and(|t| script.t > t + TO_THE_DOOR);
+        let at = if leaving {
+            crate::interior::way_out(&p, script.stars == 1)
+        } else {
+            crate::interior::counter_world() + Vec2::new(0.0, 1.0)
+        };
+        (player.x, player.z) = (at.x, at.y);
+        cam.yaw = 0.0;
+        hold(Action::Aim, run.alarm.is_none());
+        hold(Action::Interact, leaving && pulse(2.0));
+        return;
+    }
+    hold(Action::Aim, false);
+    if run.alarm.is_none() {
+        return;
+    }
+    hold(Action::Interact, false);
+    let me = Vec2::new(player.x, player.z);
+    let door = *run.out.get_or_insert(me);
+    run.caught |= action.held > 0.0;
+    hold(Action::Jump, action.held > 0.0 && pulse(MASH_RATE));
+    let Some(walks) = walks.filter(|_| script.stars != 2 || run.caught) else {
+        return;
+    };
+    while run.path.first().is_some_and(|p| p.distance(me) < 1.0) {
+        run.path.remove(0);
+    }
+    if run.path.is_empty() {
+        let danger = crate::npc::alert::Danger::at(door);
+        let next = walks
+            .next(me, run.seg, Some(danger), &[], &mut rng.0)
+            .or_else(|| walks.join(me, danger));
+        if let Some((seg, path)) = next {
+            (run.seg, run.path) = (Some(seg), path);
+        }
+        return;
+    }
+    let to = run.path[0] - me;
+    cam.yaw = (-to.x).atan2(-to.y);
+    cam.pitch = 0.2;
+    let dt = time.delta_secs();
+    let slow = me.distance(run.last) < 1.5 * dt;
+    run.last = me;
+    run.stuck = (run.stuck + if slow { dt } else { -0.5 * dt }).clamp(0.0, 1.5);
+    axes.movement = if run.stuck > 0.4 {
+        // Quatre secondes d'un côté, puis de l'autre.
+        let side = if (script.t / 8.0).fract() < 0.5 {
+            1.0
+        } else {
+            -1.0
+        };
+        Vec2::new(side, -0.2)
+    } else {
+        Vec2::Y
+    };
+    hold(Action::Sprint, true);
 }
 
 /// La plus longue route à peu près droite depuis la rue la plus proche de `from` : à chaque
@@ -1276,6 +1414,7 @@ fn report(
         "gate" => GATE_LENGTH,
         "boat" => BOAT_LENGTH,
         "ride" => RIDE_LENGTH,
+        "heist" => HEIST_LENGTH,
         _ => LENGTH,
     };
     if script.t > length {

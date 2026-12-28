@@ -30,6 +30,7 @@ use crate::core::{
 #[cfg(feature = "dev")]
 use crate::input::Action;
 use crate::interior::Inside;
+use crate::map::streets::Streets;
 use crate::vehicle::VehicleTuning;
 use crate::vehicle::fleet::{self, Fleet};
 use fire::{Gunfire, Shot, Target};
@@ -52,6 +53,14 @@ const SPAWN_RANGE: (f32, f32) = (110.0, 200.0);
 const SPAWN_MIN_ANGLE_DEG: f32 = 90.0;
 const SPAWN_CLEARANCE: f32 = 10.0;
 const SPAWN_EDGE_MARGIN: f32 = 3.0;
+/// Après un appel, la première voiture apparaît ce temps (s) avant la fin du délai : c'est ce qu'il
+/// lui faut pour venir de `SPAWN_RANGE`. Elle est donc sur place quand le décompte s'achève.
+const DRIVE_IN: f32 = 8.0;
+/// Passé le délai, la recherche attend encore qu'une voiture entre dans la zone, au plus ce temps
+/// (s) : elle peut être prise dans un embouteillage, ou n'avoir aucun chemin.
+const LATE_MAX: f32 = 15.0;
+/// Départs comparés pour chaque voiture : elle part de celui d'où la route est la plus courte.
+const START_TRIES: usize = 5;
 /// Disparition quand le niveau vaut 0 : plus loin que cette distance (m) et hors de vue.
 const DESPAWN_DIST: f32 = 150.0;
 /// Hors du champ de la caméra au-delà de cet angle avec sa direction de vue (°).
@@ -208,24 +217,45 @@ impl PoliceAi {
 #[derive(Resource, Debug, Default)]
 pub struct Arrest(pub Option<f32>);
 
-/// Voitures de police en route après un appel (alarme d'un commerce) : aucune n'apparaît avant la
-/// fin du délai. Un appel ne retarde jamais une police déjà en chasse.
+/// Police en route après un appel (alarme d'un commerce). Tant qu'elle n'est pas là, personne ne
+/// cherche : la recherche n'avance pas, le joueur a ce temps pour s'éloigner. Un appel ne retarde
+/// jamais une police déjà en chasse.
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct Dispatch {
     /// Temps restant avant l'arrivée des premières voitures (s).
     pub eta: f32,
+    /// Retard encore accepté après ce délai (s), tant qu'aucune voiture n'est dans la zone.
+    late: f32,
 }
 
 impl Dispatch {
     /// `stars` : niveau de recherche avant l'appel ; `delay` : temps de trajet (s).
     pub fn call(&mut self, stars: u8, delay: f32) {
         if stars == 0 {
-            self.eta = delay;
+            (self.eta, self.late) = (delay, LATE_MAX);
         }
     }
 
     pub fn waiting(&self) -> bool {
         self.eta > 0.0
+    }
+
+    /// Trop tôt pour qu'une voiture soit dans le quartier.
+    fn far(&self) -> bool {
+        self.eta > DRIVE_IN
+    }
+
+    /// Avance de `dt` secondes ; `there` : une voiture est dans la zone de recherche. Rend vrai
+    /// tant que personne ne cherche encore le joueur.
+    fn step(&mut self, dt: f32, there: bool) -> bool {
+        if self.eta > 0.0 {
+            self.eta = (self.eta - dt).max(0.0);
+        } else if there {
+            self.late = 0.0;
+        } else {
+            self.late = (self.late - dt).max(0.0);
+        }
+        self.waiting() || self.late > 0.0
     }
 }
 
@@ -441,16 +471,17 @@ fn ram_police(
 /// Une police voit-elle `to` : dans son champ de vue (`rules::in_view`) et sans mur entre les
 /// deux ? Une voiture regarde devant elle ; un agent (`on_foot`), là où il est tourné.
 fn spots(spatial: &SpatialQuery, eye: &Transform, on_foot: bool, to: Vec3) -> bool {
-    let facing = if on_foot {
-        eye.rotation * Vec3::Z // le modèle d'un personnage regarde vers +Z
+    let (facing, range) = if on_foot {
+        // Le modèle d'un personnage regarde vers +Z.
+        (eye.rotation * Vec3::Z, rules::FOOT_SIGHT)
     } else {
-        *eye.forward()
+        (*eye.forward(), SIGHT_RANGE)
     };
     rules::in_view(
         xz(eye.translation).into(),
         xz(facing).into(),
         xz(to).into(),
-        SIGHT_RANGE,
+        range,
     ) && line_clear(spatial, eye.translation, to)
 }
 
@@ -508,6 +539,7 @@ fn update_wanted(
     cops: Query<(&Transform, Has<officers::Officer>), Or<(With<Police>, With<officers::Officer>)>>,
     helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
+    mut dispatch: ResMut<Dispatch>,
     mut wanted: ResMut<WantedLevel>,
     mut zone: ResMut<SearchZone>,
     mut hidden_for: Local<f32>,
@@ -524,6 +556,7 @@ fn update_wanted(
         f32::INFINITY
     };
     if wanted.stars == 0 {
+        dispatch.step(dt, true);
         // Sans étoile, seuls les points des petits délits s'effacent peu à peu.
         let calmer = rules::tick(*wanted, dt, false, false);
         wanted.set_if_neq(calmer);
@@ -565,7 +598,14 @@ fn update_wanted(
     let radius = rules::search_radius(wanted.stars);
     zone.outside = !known && center.distance(at) > radius;
     let before = wanted.stars;
-    *wanted = rules::tick(*wanted, dt, known, zone.outside);
+    let there = cops
+        .iter()
+        .any(|(t, _)| xz(t.translation).distance(center) < radius);
+    *wanted = if dispatch.step(dt, there || known) && !known {
+        rules::await_police(*wanted, dt)
+    } else {
+        rules::tick(*wanted, dt, known, zone.outside)
+    };
     if wanted.stars == 0 {
         *zone = SearchZone::default();
         info!("recherche : {before} → 0, police semée");
@@ -616,7 +656,7 @@ fn spawn_police(
     mut commands: Commands,
     time: Res<Time>,
     wanted: Res<WantedLevel>,
-    graph: Res<RoadGraph>,
+    (graph, streets): (Res<RoadGraph>, Res<Streets>),
     map: Res<MapData>,
     fleet: Res<Fleet>,
     mut rng: ResMut<GameRng>,
@@ -626,13 +666,12 @@ fn spawn_police(
     cam: Single<&Transform, crate::core::MainCamera>,
     cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
     zone: Res<SearchZone>,
-    mut dispatch: ResMut<Dispatch>,
+    dispatch: Res<Dispatch>,
     mut wait: Local<f32>,
 ) {
     *wait -= time.delta_secs();
-    dispatch.eta = (dispatch.eta - time.delta_secs()).max(0.0);
-    if dispatch.waiting() && wanted.stars > 0 {
-        return; // alertée, encore en route
+    if dispatch.far() && wanted.stars > 0 {
+        return; // alertée, encore loin
     }
     // Une voiture détruite ou sans équipage ne compte plus : la police en envoie une autre.
     let active = cops
@@ -650,7 +689,8 @@ fn spawn_police(
     let nodes: Vec<Vec2> = graph.nodes.iter().map(|&p| Vec2::from(p)).collect();
     let usable = |i: &usize| {
         let n = nodes[*i];
-        crate::map::is_playable(&map, n.into(), SPAWN_EDGE_MARGIN)
+        streets.reaches(*i)
+            && crate::map::is_playable(&map, n.into(), SPAWN_EDGE_MARGIN)
             && cops
                 .iter()
                 .all(|(t, ..)| xz(t.translation).distance(n) > SPAWN_CLEARANCE)
@@ -685,19 +725,20 @@ fn spawn_police(
             .filter(usable)
             .collect();
     }
-    let Some(goal) = graph.nearest_node(believed.into()) else {
-        return;
-    };
-    // Tirage au hasard ; on écarte les nœuds d'une autre composante du graphe (jamais arrivés).
-    // shortcut: un A* par essai ; à remplacer par les composantes connexes si l'apparition rame.
-    while !candidates.is_empty() {
+    // Quelques départs au hasard, et le plus proche par la route : à vol d'oiseau, une voiture peut
+    // paraître proche et devoir faire le tour du quartier.
+    let mut starts: Vec<(f32, usize, Vec2, Vec2)> = Vec::new();
+    while !candidates.is_empty() && starts.len() < START_TRIES {
         let k = ((rng.next_f32() * candidates.len() as f32) as usize).min(candidates.len() - 1);
-        let node = candidates.swap_remove(k) as u32;
-        if graph.astar(node, goal).is_none() {
-            continue;
-        }
-        let pos = nodes[node as usize];
-        let dir = ai::spawn_heading(&graph, node, believed).unwrap_or(believed - pos);
+        let node = candidates.swap_remove(k);
+        let pos = nodes[node];
+        let Some(trip) = streets.route(pos, believed) else {
+            return;
+        };
+        let dir = match trip.path.as_slice() {
+            [first, second, ..] => *second - *first,
+            _ => believed - pos,
+        };
         // Quelques nœuds tombent dans une emprise de bâtiment (murs creux) : la police y
         // serait enfermée.
         let spot = ParkingSpot {
@@ -705,9 +746,12 @@ fn spawn_police(
             dir: dir.normalize_or(Vec2::NEG_Y).into(),
         };
         let half = [POLICE_SIZE.x / 2.0, POLICE_SIZE.z / 2.0];
-        if overlaps_building(&spot, half, &map.buildings) {
-            continue;
+        if !overlaps_building(&spot, half, &map.buildings) {
+            starts.push((trip.cost, node, pos, dir));
         }
+    }
+    let nearest = starts.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((route, node, pos, dir)) = nearest {
         let at = Vec3::new(pos.x, POLICE_SIZE.y / 2.0, pos.y);
         let car = commands
             .spawn((
@@ -723,7 +767,7 @@ fn spawn_police(
             .id();
         fleet.attach(&mut commands, car, fleet::POLICE, 0);
         info!(
-            "police : apparition au nœud {node} ({:.0}, {:.0}), à {:.0} m{}",
+            "police : apparition au nœud {node} ({:.0}, {:.0}), à {:.0} m, {route:.0} m de route{}",
             pos.x,
             pos.y,
             pos.distance(target),
@@ -733,7 +777,6 @@ fn spawn_police(
                 ", envoyée fouiller"
             }
         );
-        return;
     }
 }
 
@@ -788,7 +831,7 @@ fn despawn_police(
 fn chase(
     time: Res<Time>,
     wanted: Res<WantedLevel>,
-    graph: Res<RoadGraph>,
+    streets: Res<Streets>,
     tuning: Res<VehicleTuning>,
     spatial: SpatialQuery,
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
@@ -823,6 +866,8 @@ fn chase(
     let over = cinematic.0.outcome().is_some();
     let heading = xz(vel).normalize_or_zero();
     let radius = rules::search_radius(wanted.stars);
+    // Là où on l'a vu, ramené à la rue : la voiture s'arrête devant, elle n'entre pas dans le mur.
+    let scene = streets.nearest(target);
     let mut slot = 0;
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let dt = time.delta_secs();
@@ -848,35 +893,24 @@ fn chase(
                 pos.distance(g) < SEARCH_REACHED || g.distance(target) > radius + SEARCH_REACHED
             });
             if lost {
-                let first = brain.search.is_none() && pos.distance(target) > SEARCH_REACHED;
+                let first = brain.search.is_none() && pos.distance(scene) > SEARCH_REACHED;
                 let next = if first {
-                    target // d'abord là où on l'a vu
+                    scene // d'abord là où on l'a vu
                 } else {
                     let pick = rng.next_f32();
-                    ai::search_point(&graph.nodes, target, radius, pos, SEARCH_REACHED, pick)
-                        .unwrap_or(target)
+                    ai::search_point(streets.corners(), target, radius, pos, SEARCH_REACHED, pick)
+                        .unwrap_or(scene)
                 };
                 brain.search = Some(next);
                 // Bientôt, mais pas à chaque image si les points sont injoignables.
                 brain.repath_in = brain.repath_in.min(0.3);
             }
-            brain.search.unwrap_or(target)
+            brain.search.unwrap_or(scene)
         };
         brain.repath_in -= time.delta_secs();
         if brain.repath_in <= 0.0 {
             brain.repath_in = REPATH_SECS;
-            let start = graph.nearest_node(pos.into());
-            let end = graph.nearest_node(goal.into());
-            brain.path = start
-                .zip(end)
-                .and_then(|(a, b)| graph.astar(a, b))
-                .map_or_else(Vec::new, |n| {
-                    graph
-                        .path_polyline(&n)
-                        .into_iter()
-                        .map(Vec2::from)
-                        .collect()
-                });
+            brain.path = streets.route(pos, goal).map_or_else(Vec::new, |t| t.path);
             if !brain.path.is_empty() {
                 brain.path.push(goal); // dernier point : le joueur, ou le point fouillé
             } else if !known {
@@ -911,6 +945,8 @@ fn chase(
         };
         let speed_cap = if known {
             rules::chase_speed_cap(wanted.stars, pos.distance(target), tuning.max_speed)
+        } else if brain.search == Some(scene) {
+            tuning.max_speed * rules::RESPONSE_SPEED
         } else {
             tuning.max_speed * rules::SEARCH_SPEED
         };
@@ -1147,6 +1183,26 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+
+    /// Après un appel, la recherche attend la fin du délai puis une voiture sur place ; si aucune
+    /// n'arrive, elle finit par commencer quand même. Sans appel, elle n'attend rien.
+    #[test]
+    fn the_search_starts_when_a_car_is_there() {
+        let secs = |arrives: f32| {
+            let mut d = Dispatch::default();
+            d.call(0, 18.0);
+            let mut t = 0.0;
+            while d.step(0.1, t >= arrives) {
+                t += 0.1;
+            }
+            t
+        };
+        assert!((17.5..18.5).contains(&secs(12.0)), "{}", secs(12.0));
+        assert!((22.5..23.5).contains(&secs(23.0)), "{}", secs(23.0));
+        let never = secs(f32::INFINITY);
+        assert!((32.5..33.5).contains(&never), "{never}");
+        assert!(!Dispatch::default().step(0.1, false));
+    }
 
     /// La taille du collider de la police est celle de sa fiche.
     #[test]

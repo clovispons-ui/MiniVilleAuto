@@ -3179,6 +3179,9 @@ Demande de l'humain : la police arrivait vers 100 € de braquage et on ne pouva
 
 ### Fait
 - **Braquage et police** (`mission/`, `police/`, `interior/`) : l'alarme sonne plus tard, avec une seule étoile, et la première voiture met 18 s à venir (12 s pour une banque). Le HUD décompte « POLICE DANS X s ». Une fois saisi, on se débat avec Espace ; dégagé, on ne peut pas être repris pendant 3,5 s. Les agents à pied s'essoufflent. Boutiques et banques ont une sortie de service (E) qui donne sur une autre rue.
+- **Arrivée de la police** (`police/mod.rs`) : l'étoile ne s'use plus avant qu'une voiture soit dans la zone de recherche. Avant, il suffisait d'attendre devant la boutique : la recherche finissait avant l'arrivée de la police. Chaque voiture part du plus proche de cinq départs, par la route et non à vol d'oiseau, et roule plus vite vers le lieu de l'appel qu'en fouille. Comme elle arrive vraiment, une étoile n'envoie plus qu'une patrouille de deux agents (deux voitures avant), et un agent à pied perd de vue au-delà de 35 m (60 m avant).
+- **Trajets** (`map/streets.rs`, nouveau) : un trajet va du point de rue le plus proche du départ à celui de l'arrivée. Il évite les 7 passages où une voiture ne tient pas entre les murs (deux voitures de police s'y coinçaient) et les longs contresens. La police et le GPS s'en servent ; le tracé du GPS s'efface derrière le joueur.
+- **Taxi et livraison** (`mission/activity.rs`) : le client attend sur le trottoir, tourné vers le carrefour. Il était posé au milieu de la chaussée, parfois au fond d'un passage muré.
 - **Trafic** (`mapgen/src/lanes.rs`, `traffic/`) : le nombre de files se déduit de la largeur de la rue, jusqu'à quatre par sens. Les conducteurs se répartissent, se placent pour tourner, doublent, contournent une voiture en panne. Les cartes générées n'ont pas changé.
 - **Piétons** (`npc/alert.rs`, `npc/walk.rs`) : un danger est partagé par toute la rue. Tous s'éloignent du même point et n'y reviennent pas tant qu'il dure. Au-delà du rayon, des curieux regardent ou téléphonent. Une voiture qui frôle ne provoque qu'un pas de côté.
 - **Fluidité** (`map/smooth.rs`, `horizon.rs`, `dynres.rs`, `world/`) : l'encombrement des maillages est calculé une seule fois (Bevy relisait tous leurs sommets à chaque apparition), les matériaux ne sont réécrits que s'ils changent, le décor de rue se coupe selon la distance réelle, altitude comprise. Vue d'avion ramenée à 900 m. Au plus 100 ms de physique rattrapées par image.
@@ -3189,7 +3192,7 @@ Demande de l'humain : la police arrivait vers 100 € de braquage et on ne pouva
 - **Conduite** (`player/feel.rs`) : le champ de vision s'ouvre avec la vitesse.
 - **Vie de rue** (`npc/haunts.rs`, `map::Haunts`) : clients en terrasse, gens sur les bancs, groupes qui discutent sur les places, selon l'heure. Sous la pluie, ils se lèvent et s'en vont. Ils comptent dans le maximum de 50 personnes : pas plus de corps à animer qu'avant.
 - **Bancs, bacs et kiosques** (`map/props.rs`) : posés sur la dalle des trottoirs et des places ; ils y étaient enfoncés de 15 cm.
-- **Scénarios** (`hud/scenario.rs`) : `race:N`, `cruise:N` (saccades), `aim:N`, `aim:10+N` (première personne), `aim:20+N` (par la vitre), `terrace:N`. `crash:N` fait le tour de la voiture après le choc.
+- **Scénarios** (`hud/scenario.rs`) : `race:N`, `cruise:N` (saccades), `aim:N`, `aim:10+N` (première personne), `aim:20+N` (par la vitre), `terrace:N`, `heist:N` (braquage joué en entier : fuite par la porte, par la sortie de service, ou après s'être débattu). `crash:N` fait le tour de la voiture après le choc.
 
 ### Hors du périmètre habituel
 - `core.rs` : un commentaire de doc (`PlayerAction::aiming`), rien d'autre.
@@ -3199,6 +3202,7 @@ Demande de l'humain : la police arrivait vers 100 € de braquage et on ne pouva
 ### Réglages
 - `mission/rules.rs` : `ALARM_RANGE` 12 à 20 s, `LOOT_PER_SEC` 40 €, `FILL_SECS` 20 s, `POLICE_DELAY` 18 s, deuxième étoile 20 s après l'alarme, troisième 45 s. `mission/bank.rs` : `POLICE_DELAY` 12 s.
 - `police/rules.rs` : `CUFF_SECS` 4 s, `STRUGGLE_STEP` 0,14 par appui, `FREE_SECS` 3,5 s, `WIND_SECS` 7 s, `TIRED_PACE` 0,76, taser 35 % toutes les 9 s, étourdi 1,6 s.
+- `police/mod.rs` : `DRIVE_IN` 8 s, `LATE_MAX` 15 s, `START_TRIES` 5. `police/rules.rs` : `RESPONSE_SPEED` 0,85 de la vitesse maximale, `FOOT_SIGHT` 35 m, une voiture et deux agents à 1 étoile. `map/streets.rs` : `CAR_CLEAR` 1,2 m, `WRONG_WAY` 3.
 - `mapgen/src/lanes.rs` : file de 2,7 à 3,5 m, `MAX_LANES` 4 par sens.
 - `map/dynres.rs` : 0,75 sous 36 fps, 0,5 sous 28,5 fps, remontée au-dessus de 50 fps.
 - `player/mod.rs` : `ADS_SECS` 0,2 s. `combat/sight.rs` : `LOCK_CONE` 0,2 rad, `LOCK_SECS` 0,3 s, `ASSIST_RANGE` 60 m.
@@ -3206,13 +3210,14 @@ Demande de l'humain : la police arrivait vers 100 € de braquage et on ne pouva
 - `npc/haunts.rs` : `HAUNT_MAX` 18 personnes installées, `HAUNT_DIST` 95 m, `POP_DIST` 75 m, affluence par heure dans `busy`.
 
 ### Contrôles
-- `cargo test --workspace` : 730 tests du jeu (1 ignoré) et 67 de mapgen, verts. `clippy -D warnings`, `fmt` et grep des noms de ville propres.
+- `cargo test --workspace` : 736 tests du jeu (1 ignoré) et 67 de mapgen, verts. `clippy -D warnings`, `fmt` et grep des noms de ville propres.
 - Nouveaux tests, entre autres : butin et délai avant la police, se débattre, files selon la largeur, rue puis terrasse vidées par un coup de feu sur la vraie carte, tôle qui ne se replie pas sur elle-même, encombrement des maillages, accroche de la visée, affluence selon l'heure.
 - Captures relues en rendu logiciel : `aim` (armes, première personne, par la vitre), `arrest:3`, `crash:1` (Haute), `terrace:0`, `terrace:3`, `plaza:2` par temps sec et sous la pluie, `plaza:4`.
+- Braquage joué en entier par le programme (`heist:0`, `heist:2`) : alarme, décompte, gain, arrivée de la patrouille, saisie, dégagement avec Espace, puis police semée en courant tout droit (0 étoile avant 100 s). `heist:1` (sortie de service) sème aussi la police, sur une version antérieure à la patrouille unique.
 
 ### Limites
 - **Rien n'a été joué à la main, et les fps ne sont pas mesurés sur l'Iris Xe.** À faire : `cargo run -p game --release -- --bench --no-vsync`, puis `--scenario=race:12` et `--scenario=cruise:10`.
-- Non vus à l'écran : le décompte « POLICE DANS X s », la croix rouge, le marqueur rouge, le gain d'argent affiché, la réparation à la carrosserie. L'aide à la visée n'est vérifiée que par ses tests, sans manette, et n'a pas de réglage dans le menu.
+- Non vus à l'écran : le marqueur rouge d'une touche mortelle, la réparation à la carrosserie, le client du taxi sur le trottoir. L'aide à la visée n'est vérifiée que par ses tests, sans manette, et n'a pas de réglage dans le menu.
 - Les tables et les chaises n'existent que dans la zone jouable : au-delà, les terrasses restent vides.
 - Dans une rue très animée, les gens installés prennent jusqu'à 18 places sur les 50 de la foule : un peu moins de passants marchent.
 - Vus de loin en terrain découvert, des gens peuvent apparaître assis au-delà de 75 m.

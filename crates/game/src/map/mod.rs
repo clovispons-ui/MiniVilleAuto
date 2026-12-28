@@ -33,6 +33,7 @@ pub(crate) mod shops;
 mod smooth;
 pub(crate) mod solids;
 mod squares;
+pub(crate) mod streets;
 
 pub use fine::{FLAG, FineLooks, Kind as FineKind};
 pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, camera_zoom, update_lod_cells};
@@ -381,6 +382,7 @@ fn load_map(mut commands: Commands, mut loading: ResMut<LoadingProgress>) {
         "mauvaise version de map : régénère-la avec mapgen"
     );
     commands.insert_resource(RoadGraph(map.graph.clone()));
+    commands.insert_resource(streets::Streets::of_map(&map));
     commands.insert_resource(MapData(map));
     loading.map_ready = true;
 }

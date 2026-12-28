@@ -15,9 +15,10 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
-use crate::core::{AppState, DrivenBy, GameSet, MapData, Pause, Player, Police, RoadGraph, Stolen};
+use crate::core::{AppState, DrivenBy, GameSet, MapData, Pause, Player, Police, Stolen};
 use crate::input::{Action, Axes};
 use crate::interior::{Inside, Mark, PropertyMarks};
+use crate::map::streets::Streets;
 use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
 
@@ -41,6 +42,8 @@ const FULL_MAX_VW: f32 = 96.0;
 const MARGIN_VH: f32 = 1.8;
 /// Gyrophares : alternance rouge / bleu (Hz).
 const BLINK_HZ: f32 = 3.0;
+/// Le GPS recalcule l'itinéraire chaque fois que le joueur a avancé de cette distance (m).
+const REROUTE_DIST: f32 = 6.0;
 const WAYPOINT_COLOR: Rgba = [255, 205, 0, 255];
 const GARAGE_COLOR: Rgba = raster::GARAGE;
 const HOME_OWNED: Rgba = [70, 220, 120, 255];
@@ -63,10 +66,10 @@ pub struct Waypoint(pub Option<[f32; 2]>);
 #[derive(Resource, Default)]
 pub(crate) struct MapOpen(pub(crate) bool);
 
-/// Itinéraire courant, recalculé quand le carrefour de départ ou la destination change.
+/// Itinéraire courant, recalculé tous les `REROUTE_DIST` mètres ou quand la destination change.
 #[derive(Resource, Default)]
 struct Nav {
-    start: Option<u32>,
+    start: Option<Vec2>,
     target: Option<[f32; 2]>,
     route: Option<Route>,
     color: Rgba,
@@ -393,10 +396,11 @@ pub(super) fn toggle_map(
     }
 }
 
-/// Recalcule l'itinéraire quand le carrefour le plus proche du joueur ou la destination change.
+/// Recalcule l'itinéraire quand le joueur avance ou change de destination : le tracé s'efface
+/// derrière lui.
 fn navigate(
     map: Res<MapData>,
-    graph: Res<RoadGraph>,
+    streets: Res<Streets>,
     waypoint: Res<Waypoint>,
     mut nav: ResMut<Nav>,
     locator: Locator,
@@ -405,15 +409,16 @@ fn navigate(
         return;
     };
     let target = pick_target(waypoint.0, map.garage, me.stolen_car);
-    let start = graph.nearest_node(me.pos);
+    let at = Vec2::from(me.pos);
     let target_pos = target.map(|(p, _)| p);
-    if start == nav.start && target_pos == nav.target {
+    let still = nav.start.is_some_and(|p| p.distance(at) < REROUTE_DIST);
+    if target_pos == nav.target && (still || target_pos.is_none()) {
         return;
     }
-    nav.start = start;
+    nav.start = Some(at);
     nav.target = target_pos;
     nav.color = target.map_or(WAYPOINT_COLOR, |(_, c)| c);
-    nav.route = target_pos.and_then(|to| route::plan(&graph, me.pos, to));
+    nav.route = target_pos.and_then(|to| route::plan(&streets, me.pos, to));
 }
 
 /// Clic gauche sur la carte entière : destination ; clic droit : effacer. Le doigt levé sur la carte

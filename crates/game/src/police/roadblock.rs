@@ -14,6 +14,7 @@ use super::{DrivenCar, POLICE_SIZE, SearchZone, ai, target_state, xz};
 use crate::core::{
     GameLayer, GameRng, GameSet, MapData, Player, Police, RoadGraph, VehicleHealth, WantedLevel,
 };
+use crate::map::streets::Streets;
 use crate::player::rig::RigFactory;
 use crate::vehicle::fleet::{self, Fleet};
 
@@ -52,7 +53,7 @@ fn manage_roadblocks(
     mut commands: Commands,
     time: Res<Time>,
     wanted: Res<WantedLevel>,
-    graph: Res<RoadGraph>,
+    (graph, streets): (Res<RoadGraph>, Res<Streets>),
     map: Res<MapData>,
     fleet: Option<Res<Fleet>>,
     mut people: RigFactory,
@@ -103,9 +104,6 @@ fn manage_roadblocks(
         AHEAD_RANGE,
         (180.0 - CONE_DEG).to_radians(),
     );
-    let Some(goal) = graph.nearest_node(target.into()) else {
-        return;
-    };
     for _ in 0..TRIES {
         if candidates.is_empty() {
             return;
@@ -119,8 +117,7 @@ fn manage_roadblocks(
         if !free || !crate::map::is_playable(&map, at.into(), EDGE_MARGIN) {
             continue;
         }
-        // shortcut: un A* par essai (8 au plus toutes les 3 s) ; la composante connexe suffirait.
-        if graph.astar(node as u32, goal).is_none() {
+        if !streets.reaches(node) {
             continue;
         }
         // Direction de la rue, vers le joueur ; les voitures se mettent en travers.

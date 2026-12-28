@@ -46,9 +46,14 @@ pub const SWAP_BONUS: f32 = 0.35;
 /// Vue d'une police : tout autour jusqu'à `NEAR_SIGHT` (m), puis dans un cône de
 /// ±`SIGHT_HALF_ANGLE_DEG` autour de son regard.
 pub const NEAR_SIGHT: f32 = 15.0;
+/// Un agent à pied ne suit plus des yeux, au-delà de cette distance (m), quelqu'un qui se fond dans
+/// la foule. Une voiture de police voit plus loin.
+pub const FOOT_SIGHT: f32 = 35.0;
 pub const SIGHT_HALF_ANGLE_DEG: f32 = 65.0;
 /// En fouille, une voiture de police roule à cette part de sa vitesse maximale.
 pub const SEARCH_SPEED: f32 = 0.6;
+/// Pareil quand elle se rend d'abord là où le joueur a été vu : elle répond à un appel.
+pub const RESPONSE_SPEED: f32 = 0.85;
 /// À moins de cette distance, la police ralentit pour éviter de percuter à 2 étoiles ou moins.
 pub const NON_RAMMING_DIST: f32 = 10.0;
 
@@ -99,11 +104,11 @@ const fn level(
     }
 }
 
-/// Une voiture de plus toutes les `car_every` s : à 1 étoile, la première patrouille arrive
-/// tout de suite, la seconde ne vient en renfort que 9 s plus tard.
+/// Une voiture de plus toutes les `car_every` s. À 1 étoile, une seule patrouille de deux agents :
+/// on la sème en courant. Les renforts viennent avec la deuxième étoile.
 const RESPONSES: [Response; 6] = [
     level(0, 12.0, 0, 0, 0.0, 2.0, 0.0, 0),
-    level(2, 9.0, 4, 1, 5.0, 1.6, 0.7, 0),
+    level(1, 9.0, 2, 1, 5.0, 1.6, 0.7, 0),
     level(3, 6.5, 6, 2, 6.0, 1.4, 0.8, 0),
     level(4, 4.5, 8, 3, 7.0, 1.2, 0.95, 1),
     Response {
@@ -460,6 +465,19 @@ pub fn tick(state: WantedLevel, dt: f32, seen: bool, outside: bool) -> WantedLev
     promote(s)
 }
 
+/// Comme `tick` pour un joueur caché, mais la police appelée n'est pas encore arrivée : personne ne
+/// le cherche, la recherche ne s'use donc pas.
+pub fn await_police(state: WantedLevel, dt: f32) -> WantedLevel {
+    let still = WantedLevel {
+        seen_timer: 0.0,
+        ..state
+    };
+    WantedLevel {
+        seen_timer: state.seen_timer,
+        ..tick(still, dt, false, false)
+    }
+}
+
 /// Une police en `eye`, qui regarde vers `facing`, voit-elle `target` (plan XZ, sans les murs) ?
 /// Tout autour jusqu'à `NEAR_SIGHT`, puis dans son cône de vue jusqu'à `range`.
 pub fn in_view(eye: [f32; 2], facing: [f32; 2], target: [f32; 2], range: f32) -> bool {
@@ -479,6 +497,30 @@ pub fn in_view(eye: [f32; 2], facing: [f32; 2], target: [f32; 2], range: f32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// L'étoile du braquage s'effaçait pendant le trajet de la police : il suffisait d'attendre
+    /// devant la boutique. Elle tient jusqu'à son arrivée, puis s'use, plus vite si on est loin.
+    #[test]
+    fn a_star_waits_for_the_police_to_arrive() {
+        let mut s = WantedLevel {
+            stars: 1,
+            ..Default::default()
+        };
+        for _ in 0..180 {
+            s = await_police(s, 0.1);
+        }
+        assert_eq!((s.stars, evade_progress(s)), (1, 0.0));
+        let secs = |outside: bool| {
+            let (mut s, mut t) = (s, 0.0);
+            while s.stars > 0 {
+                s = tick(s, 0.1, false, outside);
+                t += 0.1;
+            }
+            t
+        };
+        assert!((14.0..16.0).contains(&secs(false)), "{}", secs(false));
+        assert!((4.5..5.5).contains(&secs(true)), "{}", secs(true));
+    }
 
     fn at(stars: u8) -> WantedLevel {
         WantedLevel {

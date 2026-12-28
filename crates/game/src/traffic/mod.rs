@@ -461,7 +461,7 @@ fn build_net(mut commands: Commands, graph: Res<RoadGraph>, map: Res<MapData>) {
 }
 
 /// Murs des bâtiments de la carte (contours et cours intérieures).
-fn building_walls(map: &MapFile) -> WallGrid {
+pub(crate) fn building_walls(map: &MapFile) -> WallGrid {
     WallGrid::new(
         map.buildings
             .iter()

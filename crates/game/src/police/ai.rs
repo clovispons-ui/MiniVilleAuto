@@ -204,7 +204,7 @@ pub fn search_spawn_candidates(
 /// Un carrefour à fouiller : un nœud de la zone (`center`, `radius`) à plus de `min_d` de la
 /// voiture en `from`, choisi par `pick` (de 0 à 1, tiré au hasard). `None` si la zone est vide.
 pub fn search_point(
-    nodes: &[[f32; 2]],
+    nodes: &[Vec2],
     center: Vec2,
     radius: f32,
     from: Vec2,
@@ -213,7 +213,7 @@ pub fn search_point(
 ) -> Option<Vec2> {
     let inside: Vec<Vec2> = nodes
         .iter()
-        .map(|&p| Vec2::from(p))
+        .copied()
         .filter(|p| p.distance(center) <= radius && p.distance(from) > min_d)
         .collect();
     let k =
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn search_points_stay_in_the_zone_and_move_on() {
-        let nodes = [[0.0, 0.0], [50.0, 0.0], [90.0, 0.0], [500.0, 0.0]];
+        let nodes = [0.0, 50.0, 90.0, 500.0].map(|x| Vec2::new(x, 0.0));
         let center = Vec2::ZERO;
         for k in 0..10 {
             let p = search_point(&nodes, center, 100.0, Vec2::ZERO, 10.0, k as f32 / 9.0)

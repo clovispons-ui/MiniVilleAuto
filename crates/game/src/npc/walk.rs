@@ -67,6 +67,22 @@ impl WalkMap {
         self.segs.iter().map(Vec::as_slice).enumerate()
     }
 
+    /// Point de passage à pied le plus proche de `p`, à moins de `reach` mètres et accepté par
+    /// `keep` (un passage piéton n'est pas un endroit où attendre).
+    pub fn nearest(&self, p: Vec2, reach: f32, keep: impl Fn(Vec2) -> bool) -> Option<Vec2> {
+        self.segs
+            .iter()
+            .flat_map(|line| line.windows(2))
+            .flat_map(|w| {
+                // Le point le plus proche, et d'autres le long du tronçon s'il est refusé.
+                let near = closest(w[0], w[1], p);
+                [near, w[0], w[0].lerp(w[1], 0.5), w[1]]
+            })
+            .filter(|at| keep(*at))
+            .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+            .filter(|at| at.distance(p) < reach)
+    }
+
     /// Les murs de la ville : ce qui cache un passant à la caméra.
     pub fn walls(&self) -> &WallGrid {
         &self.walls

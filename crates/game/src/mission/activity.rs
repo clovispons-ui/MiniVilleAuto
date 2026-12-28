@@ -18,9 +18,11 @@ use super::records::{self, Records};
 use super::runner::{Current, Defs, Done, Pending, Points};
 use super::script;
 use crate::core::{
-    AppState, DrivenBy, GameRng, GameSet, Health, MapData, Money, Player, RoadGraph, VehicleHealth,
+    AppState, DrivenBy, GameRng, GameSet, Health, MapData, Money, Player, VehicleHealth,
 };
 use crate::hud::minimap::Waypoint;
+use crate::map::{Kerb, streets::Streets};
+use crate::npc::walk::WalkMap;
 use crate::player::Cutscene;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::session::SaveNow;
@@ -32,6 +34,8 @@ const BEACON_HEIGHT: f32 = 40.0;
 const BEACON_WIDTH: f32 = 1.4;
 /// Marge (m) aux bords de la zone jouable pour les points de ramassage et de dépôt.
 const EDGE_MARGIN: f32 = 12.0;
+/// Le client du taxi attend sur le trottoir à moins de cette distance (m) du carrefour.
+const WAIT_REACH: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -264,7 +268,7 @@ fn handle_requests(
     mut notice: ResMut<Notice>,
     mut waypoint: ResMut<Waypoint>,
     map: Res<MapData>,
-    graph: Res<RoadGraph>,
+    (streets, walks, kerb): (Res<Streets>, Option<Res<WalkMap>>, Option<Res<Kerb>>),
     mut rng: ResMut<GameRng>,
     current: Res<Current>,
     pending: Res<Pending>,
@@ -293,9 +297,28 @@ fn handle_requests(
                     continue;
                 }
                 let me = locate((player.0, player.1), &driven).pos;
-                let Some(job) =
-                    prepare(kind, me, &map, &graph, &mut rng, &mut commands, &mut people)
-                else {
+                // Le client attend sur le trottoir, tourné vers le carrefour.
+                let stand = |corner: Vec2| {
+                    let height = |p: Vec2| kerb.as_ref().map_or(0.0, |k| k.height(p.into()));
+                    let at = walks
+                        .as_ref()
+                        .and_then(|w| w.nearest(corner, WAIT_REACH, |p| height(p) > 0.0))
+                        .unwrap_or(corner);
+                    let y = height(at);
+                    let look = (corner - at).normalize_or(Vec2::NEG_Y);
+                    Transform::from_xyz(at.x, y, at.y)
+                        .looking_to(Vec3::new(look.x, 0.0, look.y), Vec3::Y)
+                };
+                let Some(job) = prepare(
+                    kind,
+                    me,
+                    &map,
+                    &streets,
+                    stand,
+                    &mut rng,
+                    &mut commands,
+                    &mut people,
+                ) else {
                     notice.0 = Some((
                         "Aucun client pour l'instant, reviens plus tard.".to_owned(),
                         NOTICE_SECS,
@@ -315,7 +338,8 @@ fn prepare(
     kind: Kind,
     me: Vec2,
     map: &MapData,
-    graph: &RoadGraph,
+    streets: &Streets,
+    stand: impl Fn(Vec2) -> Transform,
     rng: &mut GameRng,
     commands: &mut Commands,
     people: &mut RigFactory,
@@ -342,11 +366,11 @@ fn prepare(
             }
         }
         Kind::Delivery | Kind::Taxi => {
-            let nodes: Vec<[f32; 2]> = graph
-                .0
-                .nodes
+            // Des carrefours où une voiture arrive : pas le fond d'un passage muré.
+            let nodes: Vec<[f32; 2]> = streets
+                .corners()
                 .iter()
-                .copied()
+                .map(|p| p.to_array())
                 .filter(|p| crate::map::is_playable(map, *p, EDGE_MARGIN))
                 .collect();
             let pickup = jobs::pick_between(&nodes, me.to_array(), PICKUP_RANGE, rng.next_f32())?;
@@ -357,7 +381,7 @@ fn prepare(
                 job.passenger = Some(spawn_passenger(
                     commands,
                     people,
-                    job.points[0],
+                    stand(job.points[0]),
                     rng.next_f32(),
                 ));
             }
@@ -370,16 +394,10 @@ fn prepare(
 fn spawn_passenger(
     commands: &mut Commands,
     people: &mut RigFactory,
-    at: Vec2,
+    at: Transform,
     roll: f32,
 ) -> Entity {
-    let client = people.spawn(
-        commands,
-        Look::civilian((roll * 1000.0) as u64),
-        roll,
-        Transform::from_xyz(at.x, 0.0, at.y)
-            .with_rotation(Quat::from_rotation_y(roll * std::f32::consts::TAU)),
-    );
+    let client = people.spawn(commands, Look::civilian((roll * 1000.0) as u64), roll, at);
     commands
         .entity(client)
         .insert((

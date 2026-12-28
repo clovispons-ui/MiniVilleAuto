@@ -694,6 +694,14 @@ pub fn counter_world() -> Vec2 {
     world_of(COUNTER).xz()
 }
 
+/// Devant la porte par où on ressort (plan XZ monde) : l'entrée, ou la sortie de service si
+/// `back` et si le lieu en a une.
+pub fn way_out(p: &Presence, back: bool) -> Vec2 {
+    let spot = p.back.filter(|_| back).map(|b| b.spot);
+    let door = p.size().door();
+    world_of(spot.unwrap_or([door[0], door[1]])).xz()
+}
+
 /// Position monde d'un point local `[x, z]` d'une pièce.
 fn world_of(p: [f32; 2]) -> Vec3 {
     ORIGIN + Vec3::new(p[0], 0.0, p[1])
