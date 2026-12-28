@@ -21,11 +21,11 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use mapgen::parking::{ParkingSpot, overlaps_building};
 
-use crate::airfield::OUT_OF_REACH;
+use crate::airfield::{OUT_OF_REACH, TerminalLevels};
 use crate::combat::LifeCinematic;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, DrivenBy, GameLayer, GameRng, GameSet, MapData, Player,
-    Police, RoadGraph, VehicleHealth, VehicleInput, WantedLevel,
+    PlayerAction, Police, RoadGraph, VehicleHealth, VehicleInput, WantedLevel,
 };
 #[cfg(feature = "dev")]
 use crate::input::Action;
@@ -39,6 +39,8 @@ use fire::{Gunfire, Shot, Target};
 const SIGHT_RANGE: f32 = 60.0;
 /// Hauteur des yeux et de la cible du rayon de vue (m).
 const EYE_HEIGHT: f32 = 1.0;
+/// Hauteur (m) de la poitrine d'un joueur accroupi.
+const LOW_BODY: f32 = 0.65;
 /// Délai minimal entre deux collisions comptées avec la même police (s) : un choc qui rebondit
 /// ne doit compter qu'une fois.
 const RAM_COOLDOWN: f32 = 4.0;
@@ -329,16 +331,35 @@ struct Situation<'w, 's> {
     zone: Res<'w, SearchZone>,
     player: Single<'w, 's, (Entity, &'static Transform, &'static LinearVelocity), With<Player>>,
     driven: Query<'w, 's, DrivenCar>,
+    levels: Option<Res<'w, TerminalLevels>>,
 }
 
 impl Situation<'_, '_> {
+    /// Hauteur (m) du plancher sous le joueur : 0 partout, sauf à l'étage de l'aérogare.
+    fn floor(&self) -> f32 {
+        let at = self.player.1.translation;
+        let feet = at.y - crate::player::HEIGHT / 2.0;
+        if self.car().is_some() || self.inside.0.is_some() || feet < 0.3 {
+            return 0.0;
+        }
+        self.levels
+            .as_ref()
+            .and_then(|l| l.floor(feet, xz(at)))
+            .unwrap_or(0.0)
+    }
+
+    /// Par où passer pour changer d'étage, de `from` (plancher à `y` m) jusqu'à `to`.
+    fn climb(&self, from: Vec2, y: f32, to: Vec2, to_y: f32) -> Option<Vec2> {
+        self.levels.as_ref()?.detour(from, y, to, to_y)
+    }
+
     fn car(&self) -> Option<(&DrivenBy, &Transform, &LinearVelocity)> {
         self.driven.iter().find(|(d, ..)| d.0 == self.player.0)
     }
 
     fn target(&self) -> Target {
         let (pos, mut velocity) = target_state(*self.player, &self.driven, &self.inside);
-        if pos.y > OUT_OF_REACH {
+        if pos.y > OUT_OF_REACH && self.car().is_some() {
             // En vol, même en stationnaire : ni à l'arrêt, ni à portée de main.
             velocity = velocity.normalize_or(Vec3::X) * velocity.length().max(FLYING_SPEED);
         }
@@ -347,6 +368,7 @@ impl Situation<'_, '_> {
             pos,
             velocity,
             in_car: self.car().is_some(),
+            low: false,
         }
     }
 
@@ -397,6 +419,29 @@ fn line_clear(spatial: &SpatialQuery, from: Vec3, to: Vec3) -> bool {
     spatial
         .cast_ray(a, dir, a.distance(b), true, &filter)
         .is_none()
+}
+
+/// Vrai si aucun mur ne coupe le segment, à sa vraie hauteur (étages de l'aérogare).
+fn line_open(spatial: &SpatialQuery, from: Vec3, to: Vec3) -> bool {
+    let filter = SpatialQueryFilter::from_mask(GameLayer::Building);
+    Dir3::new(to - from).map_or(true, |dir| {
+        spatial
+            .cast_ray(from, dir, from.distance(to), true, &filter)
+            .is_none()
+    })
+}
+
+/// Vrai si rien n'abrite un joueur accroupi : ni mur, ni voiture, ni gros mobilier.
+/// `eye` : celui qui regarde (une voiture ne se cache pas la vue à elle-même).
+fn exposed(spatial: &SpatialQuery, eye: Entity, from: Vec3, to: Vec3) -> bool {
+    let filter =
+        SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle, GameLayer::Prop])
+            .with_excluded_entities([eye]);
+    Dir3::new(to - from).map_or(true, |dir| {
+        spatial
+            .cast_ray(from, dir, from.distance(to), true, &filter)
+            .is_none()
+    })
 }
 
 /// Vrai si `to` est à moins de `SIGHT_RANGE` de `from` sans bâtiment entre les deux.
@@ -536,7 +581,11 @@ fn update_wanted(
     cars: Query<DrivenCar>,
     rides: Query<(Entity, &DrivenBy)>,
     inside: Res<Inside>,
-    cops: Query<(&Transform, Has<officers::Officer>), Or<(With<Police>, With<officers::Officer>)>>,
+    cops: Query<
+        (Entity, &Transform, Has<officers::Officer>),
+        Or<(With<Police>, With<officers::Officer>)>,
+    >,
+    action: Res<PlayerAction>,
     helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
     mut dispatch: ResMut<Dispatch>,
@@ -566,12 +615,18 @@ fn update_wanted(
     let (target, _) = target_state(*player, &cars, &inside);
     let at = xz(target);
     let vehicle = rides.iter().find(|(_, d)| d.0 == player.0).map(|(e, _)| e);
-    // L'hélicoptère voit à travers les bâtiments, mais pas loin.
+    // Accroupi derrière une voiture, il échappe aux regards ; pas à celui de l'hélicoptère, qui
+    // voit même à travers les bâtiments, mais pas loin.
+    let low = action.crouched && vehicle.is_none();
     let spotted = inside.0.is_none()
         && (cops
             .iter()
-            .filter(|(t, _)| xz(t.translation).distance(at) <= sight)
-            .any(|(t, on_foot)| spots(&spatial, t, on_foot, target))
+            .filter(|(_, t, _)| xz(t.translation).distance(at) <= sight)
+            .any(|(e, t, on_foot)| {
+                let eye = t.translation.with_y(1.5);
+                spots(&spatial, t, on_foot, target)
+                    && (!low || exposed(&spatial, e, eye, target.with_y(LOW_BODY)))
+            })
             || (*hidden_for <= 0.0
                 && helis
                     .iter()
@@ -600,7 +655,7 @@ fn update_wanted(
     let before = wanted.stars;
     let there = cops
         .iter()
-        .any(|(t, _)| xz(t.translation).distance(center) < radius);
+        .any(|(_, t, _)| xz(t.translation).distance(center) < radius);
     *wanted = if dispatch.step(dt, there || known) && !known {
         rules::await_police(*wanted, dt)
     } else {

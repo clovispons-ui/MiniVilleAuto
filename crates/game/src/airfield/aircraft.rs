@@ -11,6 +11,7 @@ use std::f32::consts::PI;
 
 use mapgen::airfield::{self as plan, AirfieldProfile};
 
+use super::cabin::{self, Step};
 use super::flight::{Contact, Flight, Obstacles, Perf, Stick, turn_back};
 use super::levels;
 use super::models::{self, Airframe, Rgb};
@@ -24,7 +25,7 @@ use crate::core::{
 };
 use crate::input::offers::PRIORITY_CRAFT;
 use crate::input::{Action, Axes, LastDevice, Offers, feedback::Notice};
-use crate::interior::InteractSet;
+use crate::interior::{InteractSet, Prompt};
 use crate::map::to_mesh;
 use crate::player::rig::Humanoid;
 use crate::player::{HEIGHT, Occupied, StepOut};
@@ -299,6 +300,14 @@ impl Aircraft {
         self.craft.military()
     }
 
+    /// Posé et arrêté.
+    pub(super) fn at_rest(&self, tf: &Transform) -> bool {
+        self.wreck.is_none()
+            && !self.flight.airborne
+            && self.flight.speed.abs() < 0.2
+            && tf.translation.y < 0.6
+    }
+
     /// Tourne l'appareil au sol (scénarios : alignement en bout de piste).
     pub(crate) fn face(&mut self, yaw: f32) {
         self.flight.yaw = yaw;
@@ -322,7 +331,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnEnter(AppState::Playing), (stock_stands, spawn_panel))
         .add_systems(
             Update,
-            (board, leave)
+            (board, use_door, leave)
+                .chain()
                 .in_set(GameSet::Input)
                 .after(InteractSet)
                 .run_if(in_state(AppState::Playing)),
@@ -526,12 +536,10 @@ fn within_reach<'a>(
     all.filter(|(_, _, a, hp)| hp.hp > 0.0 && a.wreck.is_none())
         .filter_map(|(e, tf, a, _)| {
             if let Craft::Airliner(_) = a.craft {
-                // Avion de ligne : par sa porte. À quai, depuis la passerelle seulement.
-                let door = door_of(tf);
-                let gap = door.xz().distance(me.xz());
-                let upstairs = me.y > levels::FLOOR_Y - 1.0;
-                let ok = gap < levels::DOOR_REACH && (upstairs || docked(tf).is_none());
-                return ok.then_some((e, gap));
+                // Avion de ligne : on y monte à pied, et c'est au poste de pilotage qu'on agit.
+                let feet = me;
+                let helm = matches!(cabin::step_at(tf, feet, false), Some(Step::Fly));
+                return helm.then_some((e, 0.0));
             }
             // Distance au fuselage, pas au centre : on monte aussi par l'arrière d'un jet.
             let (half, _) = a.craft.size();
@@ -551,7 +559,7 @@ fn door_of(tf: &Transform) -> Vec3 {
 }
 
 /// La porte d'embarquement contre laquelle cet avion de ligne est garé, s'il y en a une.
-fn docked(tf: &Transform) -> Option<usize> {
+pub(super) fn docked(tf: &Transform) -> Option<usize> {
     let p = profile()?;
     let door = door_of(tf).xz();
     (0..plan::GATES.len()).find(|&i| Vec2::from(p.at(levels::door(i))).distance(door) < 1.0)
@@ -568,7 +576,7 @@ fn board(
     aircraft: Query<(Entity, &Transform, &Aircraft, &VehicleHealth), Without<Player>>,
     cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
     device: Res<LastDevice>,
-    mut offers: ResMut<Offers>,
+    (mut offers, mut prompt): (ResMut<Offers>, ResMut<Prompt>),
     mut enter: MessageWriter<EnterVehicleRequest>,
     mut crimes: MessageWriter<CrimeCommitted>,
     mut notices: MessageWriter<Notice>,
@@ -586,8 +594,15 @@ fn board(
         return;
     };
     if let Ok((_, _, a, _)) = aircraft.get(vehicle) {
-        let label = format!("Monter · {}", a.craft.name());
+        let (label, text) = if let Craft::Airliner(_) = a.craft {
+            let label = "Prendre les commandes".to_owned();
+            (label, "E : prendre les commandes".to_owned())
+        } else {
+            let name = a.craft.name();
+            (format!("Monter · {name}"), format!("E : monter · {name}"))
+        };
         offers.offer(Action::Interact, PRIORITY_CRAFT, label);
+        prompt.invite(&text);
     }
     if !keys.just_pressed(Action::Interact) {
         return;
@@ -601,6 +616,43 @@ fn board(
     let craft = aircraft.get(vehicle).map(|(_, _, a, _)| a.craft);
     if let Ok(craft) = craft {
         notices.write(Notice(controls(craft, *device).to_owned()));
+    }
+}
+
+/// Avion de ligne posé loin d'une passerelle : E à la porte pour monter du sol, ou en descendre.
+#[allow(clippy::type_complexity)] // requête filtrée de Bevy
+fn use_door(
+    mut keys: ResMut<ButtonInput<Action>>,
+    mode: Res<State<PlayerMode>>,
+    hands: Occupied,
+    mut player: Single<(&mut Transform, &mut Position), With<Player>>,
+    aircraft: Query<(&Transform, &Aircraft, &VehicleHealth, Has<DrivenBy>), Without<Player>>,
+    mut offers: ResMut<Offers>,
+    mut prompt: ResMut<Prompt>,
+) {
+    if *mode.get() != PlayerMode::OnFoot || hands.busy() {
+        return;
+    }
+    let feet = player.0.translation - Vec3::Y * (HEIGHT / 2.0);
+    let step = aircraft
+        .iter()
+        .filter(|(tf, a, hp, driven)| cabin::boardable(tf, a, hp, *driven))
+        .find_map(|(tf, ..)| cabin::step_at(tf, feet, docked(tf).is_some()));
+    let (label, to) = match step {
+        Some(Step::ClimbIn(to)) => ("Monter à bord", to),
+        Some(Step::ClimbOut(to)) => ("Descendre de l'avion", to),
+        _ => return,
+    };
+    offers.offer(Action::Interact, PRIORITY_CRAFT, label);
+    prompt.invite(if matches!(step, Some(Step::ClimbIn(_))) {
+        "E : monter à bord"
+    } else {
+        "E : descendre de l'avion"
+    });
+    if keys.just_pressed(Action::Interact) {
+        keys.clear_just_pressed(Action::Interact);
+        player.0.translation = to;
+        player.1.0 = to;
     }
 }
 
@@ -657,12 +709,10 @@ fn leave(
         notices.write(Notice("POSE-TOI AU SOL POUR DESCENDRE".into()));
         return;
     }
-    // Avion de ligne à quai : on ressort par la porte, dans la passerelle.
-    if matches!(a.craft, Craft::Airliner(_)) && docked(tf).is_some() {
-        let out = tf.translation + tf.rotation * (levels::AIRLINER_DOOR + Vec3::X * 1.1);
+    // Avion de ligne : on se lève du siège, et on se retrouve dans l'entrée de la cabine.
+    if matches!(a.craft, Craft::Airliner(_)) && a.wreck.is_none() {
         commands.entity(e).remove::<DrivenBy>();
-        let spot = out.with_y(levels::FLOOR_Y + HEIGHT / 2.0);
-        physics.p1().to(&mut commands, spot);
+        physics.p1().to(&mut commands, cabin::vestibule(tf));
         return;
     }
     let (half, _) = a.craft.size();

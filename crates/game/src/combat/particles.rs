@@ -8,7 +8,7 @@ use crate::core::{AppState, GameRng, GameSet};
 
 const PARTICLES_PER_KIND: usize = 48;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParticleKind {
     Metal,
     Glass,
@@ -404,6 +404,9 @@ pub(crate) fn impact_kind(name: Option<&Name>, vehicle: bool, ground: bool) -> P
         || name.contains("vitr")
     {
         ParticleKind::Glass
+    } else if name.contains("cabine") {
+        // Un avion peut partir : pas de trou de balle, il resterait en l'air derrière lui.
+        ParticleKind::Metal
     } else {
         ParticleKind::Concrete
     }

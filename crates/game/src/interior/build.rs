@@ -13,6 +13,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::layout::{CarSpot, Doing, Room};
+use super::panic::Temper;
 use super::print::{self, Floor};
 use super::set::Skin;
 use super::{Calm, InteriorPart, ORIGIN};
@@ -257,9 +258,12 @@ impl Decorator<'_> {
                 },
                 seat: (p.doing == Doing::Sit).then(|| [place(p.at), place(p.standing())]),
             };
-            commands
-                .entity(client)
-                .insert((Name::new("Client"), InteriorPart, calm));
+            commands.entity(client).insert((
+                Name::new("Client"),
+                InteriorPart,
+                calm,
+                Temper::bystander(),
+            ));
         }
         self.racks(commands, people, &room.racks);
         for (spot, show) in room.cars.iter().zip(shows) {

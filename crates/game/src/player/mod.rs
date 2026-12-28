@@ -16,7 +16,7 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 pub(crate) use logic::look_at_angles;
 use logic::{
     critically_damped, critically_damped_angle, critically_damped_vec3, ease_angle, fit_driver,
-    orbit_position, settle, walk_velocity,
+    flat_pitch, focus_height, orbit_position, settle, walk_velocity,
 };
 use serde::Deserialize;
 
@@ -179,6 +179,16 @@ const JUMP_GRAVITY: f32 = 24.0;
 const TUCK_HEIGHT: f32 = 0.22;
 /// Rapidité (1/s) avec laquelle les pieds montent sur le trottoir ou en descendent.
 const KERB_STEP_RATE: f32 = 18.0;
+/// Plafond cherché jusqu'à cette hauteur (m) au-dessus du centre du corps, et rapidité avec
+/// laquelle la caméra s'y plie (1/s).
+const HEADROOM: f32 = 6.0;
+const HEADROOM_RATE: f32 = 7.0;
+/// Accroupi : vitesse (m/s), de combien l'œil descend (m), rapidité du mouvement (1/s).
+const CROUCH_SPEED: f32 = 1.4;
+const CROUCH_EYE_DROP: f32 = 0.52;
+const CROUCH_RATE: f32 = 9.0;
+/// Il se redresse d'autant pour viser par-dessus son abri.
+const CROUCH_AIMING: f32 = 0.55;
 /// Vivacité de la rotation du modèle vers sa direction de déplacement (1/s).
 const TURN_RATE: f32 = 12.0;
 /// Inclinaison en virage (rad par m/s et rad/s) et recul visible dans les bras.
@@ -206,6 +216,10 @@ pub(crate) struct OrbitCamera {
     wall_offset_velocity: f32,
     look_idle: f32,
     view: CameraView,
+    /// Accroupi : 0 debout, 1 en bas ; suivi par l'œil et par le corps.
+    crouch: f32,
+    /// Place libre au-dessus du centre du corps, sous un plafond (m, adoucie).
+    headroom: f32,
     /// Œil dans l'optique : 0 à l'épaule, 1 dans la lunette.
     ads: f32,
     scoping: bool,
@@ -282,6 +296,8 @@ impl Default for OrbitCamera {
             wall_offset_velocity: 0.0,
             look_idle: 0.0,
             view: CameraView::ThirdPerson,
+            crouch: 0.0,
+            headroom: HEADROOM,
             ads: 0.0,
             scoping: false,
         }
@@ -568,6 +584,7 @@ fn animate_player(
         model.jump_height = 0.0;
         model.jump_velocity = 0.0;
         person.airborne = 0.0;
+        person.crouch = 0.0;
         person.steer = -axes.steer;
         if model.slide.is_none() {
             person.act = Act::Drive;
@@ -600,6 +617,7 @@ fn animate_player(
     tf.translation = Vec3::new(0.0, -HEIGHT / 2.0 + model.kerb + model.jump_height, 0.0);
     tf.scale = Vec3::ONE;
     person.airborne = (model.jump_height / TUCK_HEIGHT).min(1.0);
+    person.crouch = cam.crouch * (1.0 - person.airborne);
 
     let long = equipped
         .0
@@ -711,11 +729,21 @@ fn update_gait_intent(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     mut intent: ResMut<GaitIntent>,
+    mut action: ResMut<PlayerAction>,
 ) {
-    if *mode.get() != PlayerMode::OnFoot {
+    if *mode.get() != PlayerMode::OnFoot || action.pose.incapacitated() {
         intent.held_for = 0.0;
         intent.sprinting = false;
+        action.crouched = false;
         return;
+    }
+    if keys.just_pressed(Action::Crouch) {
+        action.crouched = !action.crouched;
+        intent.trot = false;
+    } else if action.crouched
+        && (intent.sprinting || keys.just_pressed(Action::Jump) || action.held > 0.0)
+    {
+        action.crouched = false; // courir ou sauter relève
     }
     if keys.just_pressed(Action::Sprint) {
         intent.held_for = 0.0;
@@ -752,7 +780,9 @@ fn walk(
         player.0 = Vec3::ZERO;
         return;
     }
-    let speed = if action.aiming {
+    let speed = if action.crouched {
+        CROUCH_SPEED
+    } else if action.aiming {
         WALK_SPEED // on ne court pas l'œil dans la lunette
     } else if intent.sprinting && keys.pressed(Action::Sprint) {
         SPRINT_SPEED
@@ -1277,6 +1307,13 @@ fn orbit_camera(
         orbit.view = CameraView::ThirdPerson;
     }
     let on_foot = *mode.get() == PlayerMode::OnFoot;
+    let low = match (on_foot && action.crouched, action.aiming) {
+        (false, _) => 0.0,
+        (true, true) => CROUCH_AIMING,
+        (true, false) => 1.0,
+    };
+    orbit.crouch += (low - orbit.crouch) * (1.0 - (-CROUCH_RATE * dt).exp());
+    let drop = CROUCH_EYE_DROP * orbit.crouch;
     let weapon = equipped
         .0
         .and_then(|i| crate::combat::rules::WEAPONS.get(i))
@@ -1287,7 +1324,22 @@ fn orbit_camera(
     orbit.ads = (orbit.ads + blend * dt / ADS_SECS).clamp(0.0, 1.0);
     // Passer de l'épaule à l'œil décale la vue d'un demi-mètre : on tourne la tête pour que ce qui
     // était au centre de l'écran y reste.
-    let eye = player.translation + Vec3::Y * EYE_UP;
+    let eye = player.translation + Vec3::Y * (EYE_UP - drop);
+    let probe = Collider::sphere(CAM_PROBE_RADIUS);
+    let walls = SpatialQueryFilter::from_mask(GameLayer::Building)
+        .with_excluded_entities(boundaries.iter());
+    let headroom = spatial
+        .cast_shape(
+            &probe,
+            player.translation,
+            Quat::IDENTITY,
+            Dir3::Y,
+            &ShapeCastConfig::from_max_distance(HEADROOM),
+            &walls,
+        )
+        .map_or(HEADROOM, |hit| hit.distance);
+    orbit.headroom += (headroom - orbit.headroom) * (1.0 - (-HEADROOM_RATE * dt).exp());
+    let focus_up = focus_height(CAM_FOCUS_UP - drop, orbit.headroom);
     if orbit.view == CameraView::ThirdPerson
         && on_foot
         && scoping != orbit.scoping
@@ -1310,11 +1362,7 @@ fn orbit_camera(
         (orbit.yaw, orbit.pitch) = if scoping {
             look_at_angles(eye, point, 0.0)
         } else {
-            look_at_angles(
-                player.translation + Vec3::Y * CAM_FOCUS_UP,
-                point,
-                FOOT_SHIFT,
-            )
+            look_at_angles(player.translation + Vec3::Y * focus_up, point, FOOT_SHIFT)
         };
     }
     orbit.scoping = scoping;
@@ -1405,7 +1453,7 @@ fn orbit_camera(
             let shoulder = action.aiming && !scoping;
             let shift = if shoulder { AIM_SHIFT } else { FOOT_SHIFT };
             (
-                player.translation + Vec3::Y * CAM_FOCUS_UP,
+                player.translation + Vec3::Y * focus_up,
                 if shoulder {
                     CAM_DIST_AIM
                 } else {
@@ -1417,9 +1465,7 @@ fn orbit_camera(
     };
     // Contre un mur, l'épaule tomberait derrière lui et la caméra verrait à travers : on la
     // rapproche du joueur d'autant.
-    let filter = SpatialQueryFilter::from_mask(GameLayer::Building)
-        .with_excluded_entities(boundaries.iter());
-    let probe = Collider::sphere(CAM_PROBE_RADIUS);
+    let filter = walls;
     let shoulder = match Dir3::new(shoulder) {
         Ok(side) => {
             let max = shoulder.length();
@@ -1472,6 +1518,12 @@ fn orbit_camera(
     // chercher une sortie latérale jusqu'à ±0,8 rad sans faire tourner la caméra brutalement.
     let focus = orbit.focus;
     let distance = orbit.dist;
+    // Sous un plafond bas (avion, passerelle), elle recule à plat au lieu de monter le toucher.
+    let boom_pitch = if on_foot {
+        boom_pitch.min(flat_pitch(orbit.headroom - focus_up, distance))
+    } else {
+        boom_pitch
+    };
     let clear_distance = |yaw: f32| {
         let direction = orbit_position(Vec3::ZERO, yaw, boom_pitch, 1.0);
         spatial
@@ -1525,7 +1577,12 @@ fn orbit_camera(
         orbit.boom
     };
     cam.translation = orbit.focus + dir * boom;
-    cam.look_at(orbit.focus, Vec3::Y);
+    if on_foot {
+        cam.rotation = Quat::from_rotation_y(yaw)
+            * Quat::from_rotation_x(-pitch.clamp(PITCH_MIN_FOOT, PITCH_MAX));
+    } else {
+        cam.look_at(orbit.focus, Vec3::Y);
+    }
     if orbit.ads > 0.0 {
         let t = orbit.ads * orbit.ads * (3.0 - 2.0 * orbit.ads);
         let look = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-pitch);

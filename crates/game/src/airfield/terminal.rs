@@ -5,7 +5,10 @@
 //!
 //! - côté ville (z > 2) : bagages à l'ouest, enregistrement au centre, restauration à l'est ;
 //! - contrôle de sûreté au milieu de la cloison ;
-//! - côté pistes (z < 2) : boutiques, puis quatre salles d'embarquement et leurs portes.
+//! - côté pistes (z < 2) : boutiques, puis quatre salles d'embarquement et leurs portes ;
+//! - au-dessus du côté pistes, tout un étage (`upper`) : passerelles, salles, boutiques, salons.
+
+mod upper;
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -14,13 +17,16 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use mapgen::airfield::{self as plan, AirfieldProfile, Block, Names};
 
+use super::checkpoint::{self, PortalLight, Tray};
 use super::{Paints, levels, models, profile};
+use crate::combat::model::WeaponKind;
 use crate::core::GameLayer;
 use crate::interior::Decorator;
 use crate::interior::furniture::{self as furn, BLACK, Goods, STEEL, WALNUT, WHITE};
 use crate::interior::print::{self, Floor};
 use crate::interior::set::{P3, Rgb, Set, Skin, shade};
 use crate::map::{LodCell, LodKind, MeshData, to_mesh};
+use crate::npc::extras::{Role, Stage};
 use crate::npc::{Post, Posts};
 use crate::player::rig::look::Look;
 use crate::player::rig::pose::Act;
@@ -35,8 +41,8 @@ const LAMP_Y: f32 = 9.0;
 const BELT_SPEED: f32 = 0.55;
 
 /// Demi-dimensions du bâtiment (m).
-const HX: f32 = (plan::TERMINAL[2] - plan::TERMINAL[0]) / 2.0;
-const HZ: f32 = (plan::TERMINAL[3] - plan::TERMINAL[1]) / 2.0;
+pub(super) const HX: f32 = (plan::TERMINAL[2] - plan::TERMINAL[0]) / 2.0;
+pub(super) const HZ: f32 = (plan::TERMINAL[3] - plan::TERMINAL[1]) / 2.0;
 pub(super) const CENTER: [f32; 2] = [
     (plan::TERMINAL[0] + plan::TERMINAL[2]) / 2.0,
     (plan::TERMINAL[1] + plan::TERMINAL[3]) / 2.0,
@@ -50,20 +56,24 @@ const DOOR_W: f32 = 3.2;
 const BRIDGE_W: f32 = 3.2;
 const DOOR_H: f32 = 2.9;
 /// Cloison entre le côté ville et le côté pistes, et ses deux passages.
-const SPLIT_Z: f32 = 2.0;
+pub(super) const SPLIT_Z: f32 = 2.0;
 const SPLIT_H: f32 = 4.6;
-const SECURITY: [f32; 2] = [-40.0, -12.0];
-const WAY_OUT: [f32; 2] = [50.0, 58.0];
+pub(super) const SECURITY: [f32; 2] = [-40.0, -12.0];
+pub(super) const WAY_OUT: [f32; 2] = [50.0, 58.0];
 /// Files du contrôle : position (x) du portique de chacune.
-const PORTALS: [f32; 3] = [-32.8, -23.8, -14.8];
-const PORTAL_Z: f32 = 1.0;
+pub(super) const PORTALS: [f32; 5] = [-36.4, -30.8, -25.2, -19.6, -14.0];
+pub(super) const PORTAL_Z: f32 = 1.0;
+/// Devant la consigne à armes, dans le hall, juste avant le contrôle.
+pub(super) const LOCKER: [f32; 2] = [-46.0, 3.9];
 /// Allées des passants : côté ville, côté pistes, esplanade.
 const HALL_Z: f32 = 16.0;
 const CONCOURSE_Z: f32 = -8.6;
 const FORECOURT_Z: f32 = 29.5;
 /// Profondeur des boutiques, dos à la cloison.
 const SHOP_D: f32 = 6.0;
-const SHOP_H: f32 = 3.7;
+/// Hauteur des boutiques : sous la dalle de l'étage côté pistes, plus haut dans le hall.
+const SHOP_H: f32 = 2.7;
+const HALL_SHOP_H: f32 = 3.7;
 /// Tapis à bagages : milieu, demi-longueur droite, rayon des virages.
 const CAROUSELS: [[f32; 2]; 2] = [[-131.0, 8.6], [-131.0, 20.0]];
 const BELT_HALF: f32 = 6.0;
@@ -142,8 +152,8 @@ fn text(s: &mut Set, skin: Skin, at: P3, height: f32, line: &str, color: Rgb) {
     }
 }
 
-/// Panneau suspendu, lisible des deux côtés ; `y` : bas du panneau.
-fn hanging(s: &mut Set, x: f32, y: f32, z: f32, line: &str) {
+/// Panneau suspendu à `ceiling` m, lisible des deux côtés ; `y` : bas du panneau.
+fn hanging(s: &mut Set, x: f32, y: f32, z: f32, line: &str, ceiling: f32) {
     let w = line.chars().count() as f32 * 0.32 + 0.7;
     s.at([x, 0.0, z], 0.0, |s| {
         s.cube(Skin::Satin, [0.0, y, 0.0], [w, 0.72, 0.12], SIGN);
@@ -151,7 +161,7 @@ fn hanging(s: &mut Set, x: f32, y: f32, z: f32, line: &str) {
             s.bar(
                 Skin::Metal,
                 [side, y + 0.72, 0.0],
-                [side, EAVES + 0.6, 0.0],
+                [side, ceiling.max(y + 0.73), 0.0],
                 0.015,
                 STEEL,
             );
@@ -398,8 +408,8 @@ pub fn interior(names: &Names) -> Set {
     shops(&mut s);
     for i in 0..plan::GATES.len() {
         gate(&mut s, i, names);
-        upper_gate(&mut s, i);
     }
+    upper::escalators(&mut s);
     signs(&mut s, names);
     s
 }
@@ -436,142 +446,6 @@ fn railing(s: &mut Set, a: [f32; 2], b: [f32; 2], y: f32) {
     s.solid(
         [lo[0] - 0.1, y, lo[1] - 0.1],
         [hi[0] + 0.1, y + 1.2, hi[1] + 0.1],
-    );
-}
-
-/// Étage de la porte `i` : salle d'embarquement sur poteaux, escalier, passerelle et cabine.
-/// Les planchers sont dans `levels` ; ici, ce qu'on voit et les murs qui retiennent.
-fn upper_gate(s: &mut Set, i: usize) {
-    let y = levels::FLOOR_Y;
-    let top = y + levels::BRIDGE_H;
-    let [x0, z0, x1, z1] = local(levels::platform(i));
-    let stair = levels::stair(i);
-    let (sx, half) = (stair.head[0] - CENTER[0], stair.width / 2.0);
-    let (foot, head) = (stair.foot[1] - CENTER[1], stair.head[1] - CENTER[1]);
-    // Dalle, moquette, poteaux.
-    s.slab(Skin::Satin, [x0, y - 0.35, z0], [x1, y, z1], PLASTER);
-    s.slab(
-        Skin::Matte,
-        [x0 + 0.1, y, z0 + 0.1],
-        [x1 - 0.1, y + 0.02, z1 - 0.1],
-        NAVY,
-    );
-    for x in [x0 + 0.4, sx - half - 0.4] {
-        s.tube(Skin::Satin, [x, 0.0, z1 - 0.4], 0.18, y - 0.35, WHITE);
-        s.solid([x - 0.2, 0.0, z1 - 0.6], [x + 0.2, y - 0.35, z1 - 0.2]);
-    }
-    railing(s, [x0, z1], [sx - half, z1], y);
-    railing(s, [x0, z0], [x0, z1], y);
-    railing(s, [x1, z0], [x1, z1], y);
-    // Escalier plein, marche par marche ; rampes vitrées des deux côtés.
-    let steps = (y / 0.18).round() as usize;
-    let run = (foot - head) / steps as f32;
-    for k in 0..steps {
-        let (za, zb) = (foot - run * (k + 1) as f32, foot - run * k as f32);
-        let h = y * (k + 1) as f32 / steps as f32;
-        s.slab(
-            Skin::Satin,
-            [sx - half, 0.0, za],
-            [sx + half, h, zb],
-            PLASTER,
-        );
-        s.slab(
-            Skin::Metal,
-            [sx - half, h, zb - 0.06],
-            [sx + half, h + 0.01, zb],
-            STEEL,
-        );
-    }
-    for x in [sx - half, sx + half] {
-        let n = if x < sx {
-            [-1.0, 0.0, 0.0]
-        } else {
-            [1.0, 0.0, 0.0]
-        };
-        let glass = [
-            [x, 0.0, foot],
-            [x, y, head],
-            [x, y + 1.0, head],
-            [x, 1.0, foot],
-        ];
-        s.face(Skin::Glass, glass, n, furn::GLASS);
-        s.face(Skin::Glass, glass, [-n[0], 0.0, 0.0], furn::GLASS);
-        s.bar(Skin::Metal, [x, 1.0, foot], [x, y + 1.0, head], 0.03, STEEL);
-        s.solid([x - 0.1, 0.0, head], [x + 0.1, y + 1.2, foot]);
-    }
-    // Sous la salle, on ne passe pas sous le haut de l'escalier.
-    s.solid([sx - half, 0.0, head - 0.55], [sx + half, y - 0.4, head]);
-    // Numéro de la porte, au-dessus de l'entrée de la passerelle.
-    let [cx0, cz0, cx1, _] = local(levels::corridor(i));
-    let mid = (cx0 + cx1) / 2.0;
-    s.cube(
-        Skin::Satin,
-        [mid, top + 0.1, z0 + 0.25],
-        [3.2, 0.6, 0.1],
-        SIGN,
-    );
-    let line = format!("PORTE {}", i + 1);
-    text(
-        s,
-        Skin::Glow,
-        [mid, top + 0.22, z0 + 0.31],
-        0.34,
-        &line,
-        AMBER,
-    );
-    // Passerelle : plancher, parois basses et hautes (le vitrage est au milieu), plafond, lumière.
-    let [_, kz0, kx1, kz1] = local(levels::cab(i));
-    let corridor_end = z0 + 0.1;
-    let floor = |s: &mut Set, a: [f32; 2], b: [f32; 2]| {
-        s.slab(
-            Skin::Matte,
-            [a[0], y - 0.06, a[1]],
-            [b[0], y + 0.01, b[1]],
-            [0.18, 0.2, 0.24],
-        );
-        s.slab(
-            Skin::Satin,
-            [a[0], top - 0.05, a[1]],
-            [b[0], top, b[1]],
-            PLASTER,
-        );
-    };
-    floor(s, [cx0, cz0], [cx1, corridor_end]);
-    floor(s, [cx1, kz0], [kx1, kz1]);
-    // Le plafond arrête la caméra (elle reste dans le tube au lieu de filmer le toit) ; il est
-    // au-dessus de la tête, personne ne s'y cogne.
-    s.solid([cx0, top, cz0], [cx1, top + 0.3, corridor_end]);
-    s.solid([cx1, top, kz0], [kx1, top + 0.3, kz1]);
-    let wall = |s: &mut Set, x: f32, za: f32, zb: f32| {
-        for (lo, hi) in [(y, 4.35), (5.55, top - 0.05)] {
-            s.slab(Skin::Satin, [x - 0.05, lo, za], [x + 0.05, hi, zb], PLASTER);
-        }
-        s.solid([x - 0.12, y, za], [x + 0.12, top, zb]);
-    };
-    wall(s, cx0 + 0.08, cz0, corridor_end);
-    wall(s, cx1 - 0.08, kz1, corridor_end);
-    for (za, zb, xa, xb) in [
-        (kz0 - 0.1, kz0 + 0.02, cx0, kx1),
-        (kz1 - 0.02, kz1 + 0.1, cx1, kx1),
-    ] {
-        s.slab(Skin::Satin, [xa, y, za], [xb, top, zb], PLASTER);
-        s.solid([xa, y, za], [xb, top, zb]);
-    }
-    s.cube(
-        Skin::Glow,
-        [mid, top - 0.08, (cz0 + corridor_end) / 2.0],
-        [0.3, 0.03, corridor_end - cz0 - 1.0],
-        PALE_GLOW,
-    );
-    // Soufflet noir au bout de la cabine, contre le fuselage.
-    for (za, zb) in [(kz0, kz0 + 0.35), (kz1 - 0.35, kz1)] {
-        s.slab(Skin::Matte, [kx1 - 0.3, y, za], [kx1, top, zb], BLACK);
-    }
-    s.slab(
-        Skin::Matte,
-        [kx1 - 0.3, top - 0.35, kz0],
-        [kx1, top, kz1],
-        BLACK,
     );
 }
 
@@ -797,7 +671,7 @@ fn check_in(s: &mut Set, names: &Names) {
     });
 }
 
-/// Trois files : tapis et appareil à rayons X, portique, séparations vitrées.
+/// Cinq files : tapis et appareil à rayons X, portique, séparations vitrées.
 fn security(s: &mut Set) {
     for (n, px) in PORTALS.into_iter().enumerate() {
         let x = px - 2.6;
@@ -815,23 +689,6 @@ fn security(s: &mut Set) {
             }
             s.cube(Skin::Satin, [0.0, 1.6, 0.0], [0.7, 0.45, 0.08], BLACK);
             s.picture(Skin::Screen, [0.0, 1.83, 0.042], (0.62, 0.38), print::WORLD);
-            for (k, z) in [3.6_f32, 2.7, 1.9, -2.2, -3.1].into_iter().enumerate() {
-                // Bacs et bagages sur le tapis.
-                s.cube(
-                    Skin::Matte,
-                    [0.0, 0.78, z],
-                    [0.55, 0.10, 0.42],
-                    [0.45, 0.47, 0.5],
-                );
-                if k % 2 == 0 {
-                    s.cube(
-                        Skin::Matte,
-                        [0.0, 0.82, z],
-                        [0.36, 0.18, 0.28],
-                        [0.24, 0.20, 0.32],
-                    );
-                }
-            }
         });
         // Portique.
         for side in [-0.55_f32, 0.55] {
@@ -843,12 +700,6 @@ fn security(s: &mut Set) {
             );
         }
         s.cube(Skin::Satin, [px, 2.15, PORTAL_Z], [1.24, 0.24, 0.62], WHITE);
-        s.cube(
-            Skin::Glow,
-            [px, 2.22, PORTAL_Z + 0.32],
-            [0.5, 0.09, 0.01],
-            GREEN,
-        );
         // Vitre jusqu'à la file suivante, à hauteur du portique.
         let next = PORTALS.get(n + 1).map_or(SECURITY[1], |p| p - 2.6 - 0.75);
         let from = px + 0.62;
@@ -870,6 +721,16 @@ fn security(s: &mut Set) {
             furn::GLASS,
         );
     }
+    // Plots à empreintes de pas devant chaque portique, et lignes d'attente.
+    for px in PORTALS {
+        s.slab(
+            Skin::Matte,
+            [px - 0.45, 0.022, PORTAL_Z + 1.5],
+            [px + 0.45, 0.027, PORTAL_Z + 1.62],
+            AMBER.map(|c| c * 0.7),
+        );
+    }
+    locker(s);
     let first = PORTALS[0] - 2.6 - 0.75;
     s.slab(
         Skin::Glass,
@@ -905,6 +766,36 @@ fn security(s: &mut Set) {
             )
         });
     }
+}
+
+/// La consigne : un mur de casiers contre la cloison, à gauche du contrôle.
+fn locker(s: &mut Set) {
+    let [x, _] = LOCKER;
+    s.at([x, 0.0, SPLIT_Z + 0.16], 0.0, |s| {
+        s.block(Skin::Satin, [0.0, 0.0, 0.3], [5.2, 2.2, 0.6], NAVY);
+        for i in 0..8 {
+            for k in 0..4 {
+                let at = [-2.24 + 0.64 * i as f32, 0.12 + 0.51 * k as f32, 0.61];
+                s.cube(Skin::Satin, at, [0.58, 0.46, 0.03], [0.70, 0.72, 0.75]);
+                let light = if (i * 3 + k * 5) % 4 == 0 {
+                    AMBER
+                } else {
+                    GREEN
+                };
+                let lamp = [at[0] + 0.2, at[1] + 0.36, 0.63];
+                s.cube(Skin::Glow, lamp, [0.05, 0.05, 0.01], light);
+            }
+        }
+        s.cube(Skin::Satin, [0.0, 2.2, 0.35], [5.2, 0.5, 0.5], SIGN);
+        text(
+            s,
+            Skin::Glow,
+            [0.0, 2.33, 0.61],
+            0.26,
+            "CONSIGNE - ARMES",
+            AMBER,
+        );
+    });
 }
 
 /// Une valise debout, large selon X.
@@ -1013,7 +904,7 @@ fn food_court(s: &mut Set) {
     ];
     for (x, name, accent, goods) in stands {
         s.at([x, 0.0, SPLIT_Z + 0.15], 0.0, |s| {
-            kiosk_frame(s, 17.0, 4.6, name, accent);
+            kiosk_frame(s, [17.0, HALL_SHOP_H, 4.6], name, accent);
             s.at([-5.2, 0.0, 0.1], 0.0, |s| {
                 furn::shelf(s, [4.4, 2.3, 0.4], 4, WALNUT, goods)
             });
@@ -1050,7 +941,7 @@ fn food_court(s: &mut Set) {
     }
     // Agence de location, au bout.
     s.at([137.0, 0.0, SPLIT_Z + 0.15], 0.0, |s| {
-        kiosk_frame(s, 18.0, 4.0, "LOCATION", [0.12, 0.36, 0.42]);
+        kiosk_frame(s, [18.0, HALL_SHOP_H, 4.0], "LOCATION", [0.12, 0.36, 0.42]);
         for x in [-4.5_f32, 0.0, 4.5] {
             s.at([x, 0.0, 2.4], 0.0, |s| {
                 furn::counter(s, 2.8, 0.7, WHITE, [0.12, 0.36, 0.42]);
@@ -1086,15 +977,15 @@ fn planter(s: &mut Set) {
 }
 
 /// Coque d'une boutique ouverte vers +Z, dos en z = 0 : joues, dais, enseigne, éclairage.
-fn kiosk_frame(s: &mut Set, w: f32, d: f32, name: &str, accent: Rgb) {
+fn kiosk_frame(s: &mut Set, [w, h, d]: P3, name: &str, accent: Rgb) {
     for x in [-w / 2.0, w / 2.0 - 0.2] {
         s.slab(
             Skin::Matte,
             [x, 0.0, 0.0],
-            [x + 0.2, SHOP_H, d],
+            [x + 0.2, h, d],
             shade(accent, 0.9),
         );
-        s.solid([x, 0.0, 0.0], [x + 0.2, SHOP_H, d]);
+        s.solid([x, 0.0, 0.0], [x + 0.2, h, d]);
         // Affiche sur la joue, vue de l'allée.
         let side = x.signum();
         let cell = s.pick(&[
@@ -1109,20 +1000,20 @@ fn kiosk_frame(s: &mut Set, w: f32, d: f32, name: &str, accent: Rgb) {
     }
     s.slab(
         Skin::Matte,
-        [-w / 2.0, SHOP_H, 0.0],
-        [w / 2.0, SHOP_H + 0.2, d],
+        [-w / 2.0, h, 0.0],
+        [w / 2.0, h + 0.2, d],
         WHITE,
     );
     s.slab(
         Skin::Satin,
-        [-w / 2.0, SHOP_H - 0.5, d - 0.1],
-        [w / 2.0, SHOP_H + 0.3, d + 0.06],
+        [-w / 2.0, h - 0.5, d - 0.1],
+        [w / 2.0, h + 0.3, d + 0.06],
         accent,
     );
     text(
         s,
         Skin::Glow,
-        [0.0, SHOP_H - 0.32, d + 0.07],
+        [0.0, h - 0.32, d + 0.07],
         0.46,
         name,
         PALE_GLOW,
@@ -1131,7 +1022,7 @@ fn kiosk_frame(s: &mut Set, w: f32, d: f32, name: &str, accent: Rgb) {
     for k in 0..n {
         let x = -w / 2.0 + w * (k as f32 + 0.5) / n as f32;
         s.at([x, 0.0, d * 0.5], 0.0, |s| {
-            furn::light_panel(s, SHOP_H, 1.2, 0.5)
+            furn::light_panel(s, h, 1.2, 0.5)
         });
     }
 }
@@ -1141,7 +1032,7 @@ fn shops(s: &mut Set) {
     let back = SPLIT_Z - 0.15;
     // Hors taxes : la plus grande.
     s.at([-64.0, 0.0, back], PI, |s| {
-        kiosk_frame(s, 38.0, SHOP_D, "DUTY FREE", [0.42, 0.10, 0.20]);
+        kiosk_frame(s, [38.0, SHOP_H, SHOP_D], "DUTY FREE", [0.42, 0.10, 0.20]);
         for k in 0..8 {
             let goods: &[Goods] = [
                 &[Goods::Boxes, Goods::Boxes, Goods::Bottles][..],
@@ -1171,7 +1062,7 @@ fn shops(s: &mut Set) {
         });
     });
     s.at([2.0, 0.0, back], PI, |s| {
-        kiosk_frame(s, 15.0, SHOP_D, "PRESSE", [0.72, 0.44, 0.06]);
+        kiosk_frame(s, [15.0, SHOP_H, SHOP_D], "PRESSE", [0.72, 0.44, 0.06]);
         for x in [-5.0_f32, -1.6, 1.8] {
             s.at([x, 0.0, 0.03], 0.0, |s| {
                 furn::shelf(s, [3.2, 2.2, 0.36], 5, WHITE, &[Goods::Books])
@@ -1187,7 +1078,7 @@ fn shops(s: &mut Set) {
         });
     });
     s.at([26.0, 0.0, back], PI, |s| {
-        kiosk_frame(s, 21.0, SHOP_D, "CAFE", [0.24, 0.16, 0.11]);
+        kiosk_frame(s, [21.0, SHOP_H, SHOP_D], "CAFE", [0.24, 0.16, 0.11]);
         s.at([-5.0, 0.0, 0.03], 0.0, |s| furn::back_bar(s, 4.0));
         s.at([-5.0, 0.0, 1.7], 0.0, |s| {
             furn::counter(s, 7.0, 0.7, WALNUT, [0.86, 0.83, 0.78]);
@@ -1210,7 +1101,7 @@ fn shops(s: &mut Set) {
         }
     });
     s.at([80.0, 0.0, back], PI, |s| {
-        kiosk_frame(s, 24.0, SHOP_D, "MODE", [0.10, 0.11, 0.13]);
+        kiosk_frame(s, [24.0, SHOP_H, SHOP_D], "MODE", [0.10, 0.11, 0.13]);
         for x in [-9.0_f32, -4.5, 0.0, 4.5, 9.0] {
             s.at([x, 0.0, 0.6], 0.0, |s| furn::clothes_rail(s, 3.4));
         }
@@ -1223,7 +1114,7 @@ fn shops(s: &mut Set) {
         });
     });
     s.at([106.0, 0.0, back], PI, |s| {
-        kiosk_frame(s, 20.0, SHOP_D, "HORLOGERIE", [0.08, 0.20, 0.17]);
+        kiosk_frame(s, [20.0, SHOP_H, SHOP_D], "HORLOGERIE", [0.08, 0.20, 0.17]);
         for x in [-6.0_f32, -2.0, 2.0, 6.0] {
             s.at([x, 0.0, 3.4], 0.0, |s| furn::jewel_case(s, 2.4));
             s.at([x, 0.0, 0.03], 0.0, |s| {
@@ -1334,17 +1225,17 @@ fn gate(s: &mut Set, i: usize, names: &Names) {
     // Portail : numéro et destination.
     s.at([door, 0.0, -22.6], 0.0, |s| {
         for side in [-2.6_f32, 2.6] {
-            s.block(Skin::Metal, [side, 0.0, 0.0], [0.16, 4.3, 0.16], STEEL);
+            s.block(Skin::Metal, [side, 0.0, 0.0], [0.16, 3.0, 0.16], STEEL);
         }
-        s.cube(Skin::Satin, [0.0, 3.1, 0.0], [5.4, 1.3, 0.2], SIGN);
+        s.cube(Skin::Satin, [0.0, 2.15, 0.0], [5.4, 0.86, 0.2], SIGN);
         let city = names
             .flights
             .get(i * 2 % names.flights.len().max(1))
             .map_or("", String::as_str);
         let line = format!("PORTE {number}");
-        text(s, Skin::Glow, [0.0, 3.82, 0.11], 0.42, &line, AMBER);
-        text(s, Skin::Glow, [-0.9, 3.28, 0.11], 0.26, name, PALE_GLOW);
-        text(s, Skin::Glow, [1.5, 3.28, 0.11], 0.26, city, PALE_GLOW);
+        text(s, Skin::Glow, [0.0, 2.62, 0.11], 0.30, &line, AMBER);
+        text(s, Skin::Glow, [-1.1, 2.26, 0.11], 0.22, name, PALE_GLOW);
+        text(s, Skin::Glow, [1.5, 2.26, 0.11], 0.22, city, PALE_GLOW);
     });
     s.at([door + 2.6, 0.0, -20.6], FRAC_PI_2, |s| {
         furn::rope_line(s, 2)
@@ -1378,7 +1269,14 @@ fn signs(s: &mut Set, names: &Names) {
         (52.0, CONCOURSE_Z, "PORTES 3 - 4"),
         (54.0, -2.0, "BAGAGES - SORTIE"),
     ] {
-        hanging(s, x, 4.9, z, line);
+        // Sous la dalle de l'étage, le panneau tient à son plafond.
+        let low = z < SPLIT_Z;
+        let (y, ceiling) = if low {
+            (2.3, levels::FLOOR_Y - levels::SLAB)
+        } else {
+            (4.9, EAVES + 0.6)
+        };
+        hanging(s, x, y, z, line, ceiling);
     }
     // Affiches lumineuses sur la cloison, côté ville.
     for (x, cell) in [
@@ -1476,6 +1374,98 @@ fn people(names: &Names) -> Vec<Spot> {
     all
 }
 
+/// Ceux de l'étage, et les agents armés de toute l'aérogare. `offset` : du repère local au monde.
+fn cast(names: &Names, offset: Vec2) -> Vec<Role> {
+    let (north, south) = (Vec2::NEG_Y, Vec2::Y);
+    let up = levels::FLOOR_Y;
+    let place = |[x, z]: [f32; 2], y: f32| Vec3::new(x + offset.x, y, z + offset.y);
+    let mut seed = 700;
+    let mut traveller = || {
+        seed += 1;
+        Look::civilian(seed % 56)
+    };
+    let mut all = Vec::new();
+    for (i, _) in plan::GATES.iter().enumerate() {
+        let a = upper::arm(i);
+        let color = names.airlines[i % names.airlines.len()].1;
+        all.push(Role::new(
+            place([a + 4.6, -22.7], up),
+            south,
+            Act::Free,
+            Look::staff(540 + i as u64, color),
+        ));
+        for (r, [dx, z]) in upper::LOUNGE.into_iter().enumerate() {
+            for (side, face) in [(1.0_f32, south), (-1.0, north)] {
+                let k = (r * 5 + i * 3 + if side > 0.0 { 1 } else { 5 }) % upper::ROW;
+                if (r + i + k) % 3 == 2 {
+                    continue;
+                }
+                let x = a + dx + side * seat_x(upper::ROW, k);
+                let at = place([x, z + side * (BACK + SIT_AHEAD)], up);
+                all.push(Role::new(at, face, Act::Sit, traveller()));
+            }
+        }
+        // La file devant les portillons, et quelqu'un qui regarde les avions.
+        for (k, z) in [-20.4_f32, -19.3, -18.1].into_iter().enumerate() {
+            let act = if k == 1 { Act::Phone } else { Act::Free };
+            all.push(Role::new(place([a + 0.75, z], up), north, act, traveller()));
+        }
+        all.push(Role::new(
+            place([a - 5.0, -23.6], up),
+            north,
+            Act::Phone,
+            traveller(),
+        ));
+    }
+    for (k, (at, apron)) in upper::keepers().into_iter().enumerate() {
+        all.push(Role::new(
+            place(at, up),
+            north,
+            Act::Free,
+            Look::shopkeeper(560 + k as u64, apron),
+        ));
+    }
+    // Ceux qui vont et viennent le long des tapis roulants et devant les boutiques.
+    for (a, b, z) in [
+        (-140.0, -86.0, -9.3),
+        (-60.0, -24.0, -9.3),
+        (-40.0, 24.0, -9.4),
+        (30.0, 66.0, -9.3),
+        (84.0, 140.0, -9.3),
+        (-136.0, -70.0, -4.3),
+        (-66.0, -44.0, -4.0),
+        (-8.0, 40.0, -4.3),
+        (46.0, 96.0, -4.0),
+        (100.0, 134.0, -4.3),
+        (10.0, -9.0, -3.7),
+        (120.0, 70.0, -3.5),
+    ] {
+        all.push(Role {
+            walk_to: Some(place([b, z], up)),
+            ..Role::new(place([a, z], up), north, Act::Phone, traveller())
+        });
+    }
+    // Agents armés : deux au contrôle, trois en ronde à l'étage.
+    let mut guard = |at: [f32; 2], y: f32, face: Vec2, beat: Option<[f32; 2]>| {
+        all.push(Role {
+            walk_to: beat.map(|b| place(b, y)),
+            armed: Some(WeaponKind::Pistol),
+            ..Role::new(
+                place(at, y),
+                face,
+                Act::Free,
+                Look::officer(false, 610 + all.len() as u64),
+            )
+        });
+    };
+    guard([-42.0, 4.4], 0.0, south, None);
+    guard([-26.0, -5.6], 0.0, south, Some([-6.0, -5.6]));
+    guard([-100.0, -9.8], up, south, Some([-64.0, -9.8]));
+    guard([-8.0, -9.9], up, south, Some([26.0, -9.9]));
+    guard([64.0, -5.0], up, south, Some([110.0, -5.0]));
+    all
+}
+
 /// Un passant assis est posé un peu devant le dossier (m) : ses pieds restent libres.
 const SIT_AHEAD: f32 = 0.16;
 
@@ -1494,7 +1484,7 @@ fn lanes() -> Vec<Vec<[f32; 2]>> {
     line(FORECOURT_Z, &[-140.0, d0, d1, d2, d3, 146.0]);
     line(
         CONCOURSE_Z,
-        &[-146.0, -104.0, -64.0, PORTALS[1], 6.0, way, 112.0, 146.0],
+        &[-146.0, -104.0, -64.0, PORTALS[2], 6.0, way, 112.0, 146.0],
     );
     for d in DOORS {
         all.push(vec![[d, HALL_Z], [d, FORECOURT_Z]]);
@@ -1529,6 +1519,18 @@ struct Furnished {
     max: Vec2,
 }
 
+/// Le lieu dont les agents armés obéissent au contrôle de sûreté.
+#[derive(Component)]
+pub(super) struct Staffed;
+
+/// Marches ou tapis : glissent de `step` en boucle, à `speed` m/s (sens de `step`).
+#[derive(Component)]
+struct Rolling {
+    home: Vec3,
+    step: Vec3,
+    speed: f32,
+}
+
 /// Bagage sur le tapis `belt`, à `at` m du début du tour.
 #[derive(Component)]
 struct OnBelt {
@@ -1541,7 +1543,7 @@ pub fn plugin(app: &mut App) {
         OnExit(crate::core::AppState::Loading),
         spawn.after(super::spawn_site),
     )
-    .add_systems(Update, (show_when_near, run_belts));
+    .add_systems(Update, (show_when_near, run_belts, roll));
 }
 
 fn floor_quad([x0, z0, x1, z1]: Block, y: f32) -> MeshData {
@@ -1601,29 +1603,22 @@ fn spawn(
     parts(&mut commands, outside, shell(), true);
 
     let set = interior(&p.names);
-    let blocks: Vec<(Vec3, Quat, Collider)> = set
-        .solids
-        .iter()
-        .map(|b| {
-            let (min, max) = (Vec3::from(b.min), Vec3::from(b.max));
-            let size = (max - min).max(Vec3::splat(0.01));
-            (
-                (min + max) / 2.0,
-                Quat::IDENTITY,
-                Collider::cuboid(size.x, size.y, size.z),
-            )
-        })
-        .collect();
-    commands.spawn((
-        Name::new("Mobilier de l'aérogare"),
-        RigidBody::Static,
-        Collider::compound(blocks),
-        CollisionLayers::new(
-            GameLayer::Building,
-            [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
-        ),
-        place,
-    ));
+    let above = upper::upper(&p.names);
+    for (name, set) in [
+        ("Mobilier de l'aérogare", &set),
+        ("Étage de l'aérogare", &above),
+    ] {
+        commands.spawn((
+            Name::new(name),
+            RigidBody::Static,
+            solids_of(set),
+            CollisionLayers::new(
+                GameLayer::Building,
+                [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
+            ),
+            place,
+        ));
+    }
     let half = Vec2::new(HX, HZ);
     let root = commands
         .spawn((
@@ -1637,6 +1632,47 @@ fn spawn(
         ))
         .id();
     parts(&mut commands, root, set, false);
+    parts(&mut commands, root, above, false);
+    moving_floors(&mut commands, &mut parts, root);
+    // Portiques : un voyant vert, un rouge, montrés tour à tour (`checkpoint`) ; bacs en route.
+    for (portal, x) in PORTALS.into_iter().enumerate() {
+        for (alarm, color) in [(false, GREEN), (true, [1.6, 0.10, 0.06])] {
+            let mut s = Set::new(1);
+            for z in [-0.32, 0.32] {
+                s.cube(Skin::Glow, [0.0, 2.22, z], [0.9, 0.1, 0.02], color);
+            }
+            for side in [-0.47_f32, 0.47] {
+                s.cube(Skin::Glow, [side, 0.5, 0.0], [0.02, 1.5, 0.05], color);
+            }
+            let light = commands
+                .spawn((
+                    Name::new("Voyant de portique"),
+                    PortalLight { portal, alarm },
+                    Transform::from_xyz(x, 0.0, PORTAL_Z),
+                    if alarm {
+                        Visibility::Hidden
+                    } else {
+                        Visibility::Inherited
+                    },
+                    ChildOf(root),
+                ))
+                .id();
+            parts(&mut commands, light, s, false);
+        }
+        for k in 0..4 {
+            let at = (k as f32 + 0.23 * portal as f32) * checkpoint::TRAY_RUN / 4.0;
+            let tray = commands
+                .spawn((
+                    Name::new("Bac"),
+                    Tray { portal, at },
+                    Transform::from_translation(checkpoint::tray_at(portal, at)),
+                    Visibility::Inherited,
+                    ChildOf(root),
+                ))
+                .id();
+            parts(&mut commands, tray, tray_set(portal * 7 + k), false);
+        }
+    }
     let (x, z) = (HX, HZ);
     let mut floors = vec![
         (Floor::Tiles, [-x, SPLIT_Z, x, z], 0.022),
@@ -1647,6 +1683,7 @@ fn spawn(
         let x = gate - CENTER[0];
         floors.push((Floor::Carpet, [x - 20.0, -22.4, x + 21.0, -13.4], 0.03));
     }
+    floors.extend(upper::floors());
     for (kind, area, y) in floors {
         let material = deco.floor(&mut materials, kind);
         commands.spawn((
@@ -1709,6 +1746,11 @@ fn spawn(
             ));
         }
     }
+    commands.spawn((
+        Name::new("Figurants de l'aérogare"),
+        Staffed,
+        Stage::new(cast(&p.names, mid)),
+    ));
     commands.insert_resource(Posts(
         people(&p.names)
             .into_iter()
@@ -1720,6 +1762,113 @@ fn spawn(
             })
             .collect(),
     ));
+}
+
+/// Les volumes pleins d'un décor, en un seul collider.
+fn solids_of(set: &Set) -> Collider {
+    let boxes = set.solids.iter().map(|b| {
+        let (min, max) = (Vec3::from(b.min), Vec3::from(b.max));
+        let size = (max - min).max(Vec3::splat(0.01));
+        let shape = Collider::cuboid(size.x, size.y, size.z);
+        ((min + max) / 2.0, Quat::IDENTITY, shape)
+    });
+    Collider::compound(boxes.collect())
+}
+
+/// Marches des escaliers mécaniques et surfaces des tapis roulants.
+fn moving_floors(
+    commands: &mut Commands,
+    parts: &mut impl FnMut(&mut Commands, Entity, Set, bool),
+    root: Entity,
+) {
+    let mut lay = |set: Set, home: Vec3, yaw: f32, step: Vec3, speed: f32| {
+        let turn = Quat::from_rotation_y(yaw);
+        let id = commands
+            .spawn((
+                Name::new("Sol roulant"),
+                Rolling {
+                    home,
+                    step: turn * step,
+                    speed,
+                },
+                Transform::from_translation(home).with_rotation(turn),
+                Visibility::Inherited,
+                ChildOf(root),
+            ))
+            .id();
+        parts(commands, id, set, false);
+    };
+    for stair in (0..levels::CORES.len()).flat_map(levels::escalators) {
+        let run = stair.head[0] - stair.foot[0];
+        let rise = levels::FLOOR_Y * upper::TREAD / run.abs();
+        lay(
+            upper::treads(run.abs()),
+            Vec3::new(stair.foot[0], 0.0, stair.foot[1]),
+            if run > 0.0 { 0.0 } else { PI },
+            Vec3::new(upper::TREAD, rise, 0.0),
+            stair.drift,
+        );
+    }
+    for way in (0..levels::WALKWAYS.len()).flat_map(levels::walkway) {
+        let [x0, z0, x1, z1] = way.area;
+        lay(
+            upper::belt(x1 - x0),
+            Vec3::new(x0, levels::FLOOR_Y + 0.004, (z0 + z1) / 2.0),
+            0.0,
+            Vec3::X * upper::RIB,
+            way.push[0],
+        );
+    }
+}
+
+/// Un bac de contrôle et ce qu'on y a posé, posé sur le tapis.
+fn tray_set(seed: usize) -> Set {
+    let mut s = Set::new(1 + seed as u32);
+    let grey = [0.45, 0.47, 0.5];
+    s.cube(Skin::Matte, [0.0, 0.0, 0.0], [0.55, 0.03, 0.42], grey);
+    for (at, size) in [
+        ([0.0, 0.0, 0.2], [0.55, 0.12, 0.02]),
+        ([0.0, 0.0, -0.2], [0.55, 0.12, 0.02]),
+        ([0.265, 0.0, 0.0], [0.02, 0.12, 0.42]),
+        ([-0.265, 0.0, 0.0], [0.02, 0.12, 0.42]),
+    ] {
+        s.cube(Skin::Matte, at, size, grey);
+    }
+    match seed % 3 {
+        0 => s.cube(
+            Skin::Matte,
+            [0.0, 0.03, 0.0],
+            [0.38, 0.20, 0.28],
+            [0.24, 0.20, 0.32],
+        ),
+        1 => {
+            // Ordinateur et chaussures.
+            s.cube(Skin::Metal, [-0.08, 0.03, 0.0], [0.32, 0.025, 0.24], STEEL);
+            s.cube(Skin::Satin, [0.18, 0.03, 0.05], [0.10, 0.10, 0.27], BLACK);
+        }
+        _ => s.cube(
+            Skin::Satin,
+            [0.05, 0.03, 0.0],
+            [0.34, 0.11, 0.30],
+            [0.16, 0.24, 0.36],
+        ),
+    }
+    s
+}
+
+/// Fait glisser les marches et les tapis d'un motif, en boucle.
+fn roll(
+    time: Res<Time>,
+    rooms: Query<&Visibility, With<Furnished>>,
+    mut all: Query<(&Rolling, &mut Transform)>,
+) {
+    if rooms.iter().all(|v| *v == Visibility::Hidden) {
+        return;
+    }
+    for (r, mut tf) in &mut all {
+        let turns = r.speed * time.elapsed_secs() / r.step.xz().length().max(1e-3);
+        tf.translation = r.home + r.step * turns.rem_euclid(1.0);
+    }
 }
 
 /// Mobilier, lampes et bagages ne sont dessinés qu'aux abords du bâtiment.
@@ -1866,6 +2015,87 @@ mod tests {
         assert!(s.solids.len() < 600, "{} volumes", s.solids.len());
         for (i, part) in s.parts.iter().enumerate() {
             assert_eq!(part.colors.len(), part.positions.len(), "matière {i}");
+        }
+    }
+
+    #[test]
+    fn the_upper_floor_is_furnished_within_budget() {
+        let s = upper::upper(&names());
+        assert!(
+            (30_000..260_000).contains(&s.triangles()),
+            "{} triangles",
+            s.triangles()
+        );
+        assert!(s.solids.len() < 600, "{} volumes", s.solids.len());
+        // Rien de l'étage ne gêne ceux d'en bas : la dalle commence au-dessus des têtes.
+        for b in &s.solids {
+            assert!(b.min[1] >= levels::FLOOR_Y - levels::SLAB - 0.01, "{b:?}");
+        }
+    }
+
+    /// Distance de `p` au volume le plus proche qui barre le passage à quelqu'un de l'étage.
+    fn room_upstairs(set: &Set, p: Vec2) -> f32 {
+        let (feet, head) = (levels::FLOOR_Y + 0.3, levels::FLOOR_Y + 1.7);
+        let barrier = set
+            .solids
+            .iter()
+            .filter(|b| b.min[1] < head && b.max[1] > feet);
+        barrier
+            .map(|b| {
+                let (lo, hi) = (Vec2::new(b.min[0], b.min[2]), Vec2::new(b.max[0], b.max[2]));
+                p.distance(p.clamp(lo, hi))
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn everyone_upstairs_has_room_and_a_floor() {
+        let set = upper::upper(&names());
+        let slabs = levels::slabs();
+        let roles = cast(&names(), Vec2::ZERO);
+        assert!((60..110).contains(&roles.len()), "{} rôles", roles.len());
+        for role in roles.iter().filter(|r| r.at.y > 1.0) {
+            let at = role.at.xz();
+            let room = room_upstairs(&set, at);
+            assert!(room > 0.12, "{:?} en {at} : {room} m", role.act);
+            let end = role.walk_to.map_or(at, |w| w.xz());
+            for k in 0..=100 {
+                let p = at.lerp(end, k as f32 / 100.0);
+                let held = slabs
+                    .iter()
+                    .any(|b| (b[0]..=b[2]).contains(&p.x) && (b[1]..=b[3]).contains(&p.y));
+                assert!(held, "au-dessus du vide en {p}");
+                assert!(k == 0 || room_upstairs(&set, p) > 0.2, "mur en {p}");
+            }
+        }
+    }
+
+    /// En haut des escaliers, on rejoint chaque passerelle sans enjamber un garde-corps.
+    #[test]
+    fn the_way_from_the_escalators_to_the_bridges_is_open() {
+        let set = upper::upper(&names());
+        for i in 0..plan::GATES.len() {
+            let a = upper::arm(i);
+            let path = [
+                [a + 0.75, -9.4],
+                [a + 0.75, -17.0],
+                [a + 0.75, -23.0],
+                [a, -24.6],
+            ];
+            for w in path.windows(2) {
+                for k in 0..=40 {
+                    let p = Vec2::from(w[0]).lerp(Vec2::from(w[1]), k as f32 / 40.0);
+                    let room = room_upstairs(&set, p);
+                    assert!(room > 0.32, "porte {i}, {p} : {room} m");
+                }
+            }
+        }
+        for k in 0..levels::CORES.len() {
+            for stair in levels::escalators(k) {
+                let way = (Vec2::from(stair.head) - Vec2::from(stair.foot)).normalize();
+                let top = Vec2::from(stair.head) + way * 0.6;
+                assert!(room_upstairs(&set, top) > 0.4, "sortie d'escalier {k}");
+            }
         }
     }
 

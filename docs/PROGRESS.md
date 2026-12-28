@@ -2562,7 +2562,7 @@ En haut de `terminal.rs` : `SHOW_DIST` (190 m, distance où le mobilier apparaî
 
 ### Contrôles
 - Des tests vérifient que toutes les allées, le contrôle et les portes sont libres, et que chacun peut quitter son poste.
-- **Scénarios** ajoutés : `terminal:N` (vues fixes), `terminal:20` (traversée à pied, de l'esplanade au tarmac), `terminal:21` (la même, avec un coup de feu). Joués de jour, de nuit et sous la pluie.
+- **Scénarios** ajoutés : `terminal:N` (vues fixes), `terminal:40` (traversée à pied, de l'esplanade au tarmac ; `terminal:20` à l'origine), `terminal:41` (la même, avec un coup de feu). Joués de jour, de nuit et sous la pluie.
 
 ### Limites
 - On ne peut rien acheter dans l'aérogare, ni monter dans les avions de ligne par la passerelle.
@@ -3221,3 +3221,31 @@ Demande de l'humain : la police arrivait vers 100 € de braquage et on ne pouva
 - Les tables et les chaises n'existent que dans la zone jouable : au-delà, les terrasses restent vides.
 - Dans une rue très animée, les gens installés prennent jusqu'à 18 places sur les 50 de la foule : un peu moins de passants marchent.
 - Vus de loin en terrain découvert, des gens peuvent apparaître assis au-delà de 75 m.
+
+## Hors plan — conduite, bitume, armes en boutique, étage de l'aéroport, cabine d'avion (28/12/2026)
+Demande de l'humain : la voiture dérapait dès qu'on tournait ; pouvoir se servir de son arme dans les boutiques ; un bitume plus réaliste ; entrer vraiment dans l'avion au lieu de le piloter depuis la porte ; un étage entier à l'aérogare et un contrôle de sûreté avec portiques ; et tout ce qui rapproche de GTA VI.
+
+### Fait
+- **Conduite** (`vehicle/control.rs`, `vehicle/visual.rs`) : les pneus tiennent la trajectoire tant qu'on ne leur demande pas plus d'adhérence qu'ils n'en ont. Le braquage se limite de lui-même à haute vitesse ; l'arrière ne part qu'au frein à main. La caisse prend du roulis et plonge au freinage.
+- **Bitume** (`map/wear.rs`, `road.wesl`, `road_wear.wesl`) : texture d'enrobé de Poly Haven, granulats dessinés de près par le shader, bandes de roulement polies, traces d'huile, fissures et joints de goudron.
+- **Armes dans les boutiques et les banques** (`interior/panic.rs`, `combat/holes.rs`) : viser, tirer et recharger comme dans la rue. Les gens lèvent les mains, se couchent ou s'enfuient ; un commerçant sur quatre sort une arme ; vigiles armés dans les banques. Les balles laissent des impacts.
+- **Étage de l'aérogare** (`airfield/levels.rs`, `airfield/terminal/upper.rs`) : 300 m de long, à 3,40 m. Trois paires d'escaliers mécaniques, dix tapis roulants qui portent le joueur, dix boutiques, quatre salles d'embarquement, quatre passerelles. La police sait y monter.
+- **Contrôle de sûreté** (`airfield/checkpoint.rs`, `npc/extras.rs`) : cinq portiques et leurs scanners. Avec une arme, le portique sonne et passe au rouge ; on a 9 s pour ressortir avant l'intervention (deux étoiles, cinq gardes armés). Une consigne garde les armes (E). Passer à contresens ou dégainer déclenche aussi l'alerte.
+- **Cabine visitable** (`airfield/cabin.rs`, `airfield/hull.rs`) : la coque est percée à la porte avant droite. À bord : office, 21 rangées, passagers, hôtesse ou steward, poste de pilotage. C'est au siège du commandant qu'on prend les commandes (E), et on y revient à pied en les quittant. Loin d'une passerelle, E à la porte pour monter du sol ou descendre.
+- **S'accroupir** (C, ou « Autres actions » sur le téléphone) : plus lent, plus bas. Derrière une voiture ou un mur bas, les agents à pied et les patrouilles ne voient plus le joueur, et les balles touchent moins. Viser redresse à moitié.
+- **Dépouiller un passant** (`npc/mod.rs`) : tenu en joue de près, E lui prend de 12 à 240 €. C'est une agression : un témoin suffit pour une étoile.
+- **Caméra** (`player/logic.rs`) : sous un plafond bas, elle recule à plat au lieu de passer au travers.
+
+### Hors du périmètre habituel
+- `core.rs` : un champ de plus, `PlayerAction::crouched`.
+- `input/actions.rs`, `tools/phone_pad.py`, `tools/phone/index.html` : action `crouch`.
+- `police/fire.rs` : `Target::low` (joueur accroupi). `player/rig/pose.rs` : `PoseInput::crouch`.
+- `airfield/circuit.rs` : l'avion de ligne du circuit garde sa porte fermée, on ne le visite pas.
+
+### Réglages
+- `vehicle/mod.rs` : `cornering` 1,6, `steer_margin` 0,88, `brake_decel` 18, `handbrake_yaw_mult` 2,0.
+- `airfield/checkpoint.rs` : `WEAPON_SECS` 9 s, `WRONG_WAY_SECS` 7 s, `DRAWN_SECS` 5 s, `RAID_STARS` 2.
+- `airfield/cabin.rs` : cabine dessinée à moins de 34 m de la porte, passagers à moins de 17 m, une place sur quatre ou cinq occupée.
+- `player/mod.rs` : `CROUCH_SPEED` 1,4 m/s, `CROUCH_EYE_DROP` 0,52 m. `police/fire.rs` : `LOW_CHANCE` 0,7.
+- `npc/mod.rs` : `ROB_RANGE` 3,2 m.
+

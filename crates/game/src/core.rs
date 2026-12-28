@@ -344,6 +344,8 @@ pub struct PlayerAction {
     pub pose: Pose,
     /// Le joueur vise (clic droit, arme équipée) : l'œil passe dans l'optique de l'arme.
     pub aiming: bool,
+    /// Accroupi (C) : plus lent, plus bas, et à l'abri derrière une voiture.
+    pub crouched: bool,
     /// L'arme tenue se porte à deux mains (pistolet-mitrailleur, fusil à pompe).
     pub two_handed: bool,
     /// Un agent le tient : part de sa vitesse qu'il perd, de 0 à 1.

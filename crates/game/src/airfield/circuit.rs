@@ -6,10 +6,11 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use mapgen::airfield as plan;
 
-use super::models;
 use super::{Paints, profile};
+use super::{hull, models};
 use crate::core::{AppState, Damage, DrivenBy, GameLayer, GameSet, Player, VehicleHealth};
 use crate::map::to_mesh;
+use crate::vehicle::body::mesh::append;
 
 /// Hauteur de l'approche (m) : une pente un peu raide, pour rester au-dessus des arbres.
 const APPROACH_H: f32 = 190.0;
@@ -209,6 +210,9 @@ fn spawn_liner(
     // Une partie commence avion en finale.
     schedule.t = 12.0;
     let tail = p.names.airlines[2 % p.names.airlines.len()].1;
+    // Porte fermée : on ne monte pas dans celui-ci.
+    let mut body = models::airliner(tail).body;
+    append(&mut body, &hull::hatch(), Mat4::IDENTITY, None);
     commands.spawn((
         Name::new("Avion de ligne"),
         Liner,
@@ -232,7 +236,7 @@ fn spawn_liner(
         ),
         TransformInterpolation,
         Transform::from_xyz(0.0, -500.0, 0.0),
-        Mesh3d(meshes.add(to_mesh(models::airliner(tail).body))),
+        Mesh3d(meshes.add(to_mesh(body))),
         MeshMaterial3d(paints.glossy.clone()),
     ));
 }

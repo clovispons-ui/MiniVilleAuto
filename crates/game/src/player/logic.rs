@@ -121,9 +121,34 @@ pub fn fit_driver(hip: Vec3, roof: f32, max_scale: f32) -> DriverFit {
     }
 }
 
+/// Hauteur (m, au-dessus du centre du corps) du point que la caméra regarde : `wanted`, ou moins
+/// sous un plafond à `headroom` m.
+pub fn focus_height(wanted: f32, headroom: f32) -> f32 {
+    wanted.min((headroom - 0.35).max(0.3))
+}
+
+/// Inclinaison maximale (rad) d'une perche de `dist` m qui n'a que `clear` m au-dessus d'elle.
+pub fn flat_pitch(clear: f32, dist: f32) -> f32 {
+    ((clear - 0.05) / dist.max(0.1)).clamp(0.0, 1.0).asin()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_stays_under_a_low_ceiling() {
+        let dist = 4.0;
+        // Avion : 2,28 m sous plafond, sphère de 0,2 m, corps centré à 0,9 m.
+        for ceiling in [2.0_f32, 2.28, 3.0, 4.5] {
+            let headroom = ceiling - 0.9 - 0.2;
+            let up = focus_height(1.2, headroom);
+            let top = up + flat_pitch(headroom - up, dist).sin() * dist;
+            assert!(top < headroom, "{ceiling} m : {top} > {headroom}");
+        }
+        assert_eq!(focus_height(1.2, 6.0), 1.2);
+        assert!(flat_pitch(6.0 - 1.2, dist) > 1.2, "dehors, rien ne change");
+    }
 
     #[test]
     fn walks_relative_to_camera() {

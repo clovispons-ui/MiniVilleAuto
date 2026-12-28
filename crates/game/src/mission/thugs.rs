@@ -174,6 +174,7 @@ fn thug_ai(
         pos,
         velocity,
         in_car: car.is_some(),
+        low: false,
     };
     let at = target.pos.xz();
     let speed = velocity.xz().length();

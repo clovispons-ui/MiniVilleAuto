@@ -17,6 +17,9 @@ const CAR_DAMAGE: f32 = 3.0;
 const MISS_SPREAD: f32 = 1.8;
 /// Anticipation (s) du déplacement de la cible.
 const LEAD_SECS: f32 = 0.12;
+/// Accroupi : hauteur de la poitrine par rapport au centre du corps debout, et chances de toucher.
+const LOW_CHEST: f32 = -0.25;
+const LOW_CHANCE: f32 = 0.7;
 const SHOT_VOLUME: f32 = 0.6;
 const HEAR_DIST: f32 = 90.0;
 
@@ -28,6 +31,15 @@ pub(crate) struct Target {
     pub pos: Vec3,
     pub velocity: Vec3,
     pub in_car: bool,
+    /// Accroupi : plus difficile à toucher, et caché par une voiture.
+    pub low: bool,
+}
+
+impl Target {
+    /// Le point visé : la poitrine, plus bas s'il est accroupi.
+    pub fn chest(&self) -> Vec3 {
+        self.pos + Vec3::Y * if self.low { LOW_CHEST } else { 0.3 }
+    }
 }
 
 /// Un tir : d'où, avec quelle probabilité de toucher, pour combien de dégâts, à quelle hauteur
@@ -54,8 +66,10 @@ pub(crate) struct Gunfire<'w, 's> {
 impl Gunfire<'_, '_> {
     /// Tire sur `target` ; renvoie vrai si la balle a touché.
     pub fn shoot(&mut self, shot: Shot, target: &Target) -> bool {
-        let aimed = target.pos + target.velocity.with_y(0.0) * LEAD_SECS + Vec3::Y * 0.3;
-        let hit = self.rng.chance(shot.chance);
+        let aimed =
+            target.pos + target.velocity.with_y(0.0) * LEAD_SECS + target.chest() - target.pos;
+        let ease = if target.low { LOW_CHANCE } else { 1.0 };
+        let hit = self.rng.chance(shot.chance * ease);
         let dir = (aimed - shot.muzzle).with_y(0.0).normalize_or(Vec3::NEG_Z);
         let end = if hit {
             aimed

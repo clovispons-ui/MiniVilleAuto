@@ -7,6 +7,7 @@
 //! lancées sur lui à pied.
 
 pub(crate) mod guns;
+mod holes;
 pub mod model;
 pub(crate) mod particles;
 pub mod rules;
@@ -66,6 +67,7 @@ pub struct CombatPlugin;
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         guns::plugin(app);
+        holes::plugin(app);
         viewmodel::plugin(app);
         sight::plugin(app);
         particles::plugin(app);
@@ -182,22 +184,16 @@ fn give_health(mut commands: Commands, player: Query<Entity, (With<Player>, With
     }
 }
 
-/// Avant de frapper : à pied, vivant, pas dans un intérieur, curseur capturé pour le clic.
-#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+/// Avant de frapper : à pied, vivant, curseur capturé pour le clic.
 fn start_swing(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
-    inside: Res<Inside>,
     cursor: Single<&CursorOptions>,
     equipped: Res<guns::Equipped>,
     mut swing: ResMut<Swing>,
     mut action: ResMut<PlayerAction>,
 ) {
-    if *mode.get() != PlayerMode::OnFoot
-        || inside.0.is_some()
-        || swing.blow.is_some()
-        || action.pose.incapacitated()
-    {
+    if *mode.get() != PlayerMode::OnFoot || swing.blow.is_some() || action.pose.incapacitated() {
         return;
     }
     // Avec une arme en main, le clic gauche tire (voir `guns`) : on frappe à la touche F.
@@ -257,6 +253,7 @@ fn run_swing(
     targets: Query<(Entity, &Transform, &Health), Without<Player>>,
     mut damage: MessageWriter<Damage>,
     mut crimes: MessageWriter<CrimeCommitted>,
+    inside: Res<Inside>,
 ) {
     let Some(blow) = swing.blow else { return };
     swing.t += time.delta_secs();
@@ -274,7 +271,7 @@ fn run_swing(
                 });
                 crimes.write(CrimeCommitted {
                     kind: CrimeKind::Assault,
-                    pos: tf.translation,
+                    pos: inside.street(tf.translation),
                     alarm: false,
                 });
             }
@@ -536,6 +533,7 @@ mod tests {
                 100,
             )))
             .init_resource::<OrbitCamera>() // lacet 0 : regarde vers -Z
+            .init_resource::<Inside>()
             .init_resource::<Swing>()
             .init_resource::<PlayerAction>()
             .add_message::<Damage>()

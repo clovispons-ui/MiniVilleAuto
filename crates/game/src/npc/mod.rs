@@ -9,6 +9,7 @@
 //! Pas de corps physique : tout est calculé à la main.
 
 pub mod alert;
+pub(crate) mod extras;
 mod haunts;
 pub mod rules;
 pub mod walk;
@@ -20,9 +21,13 @@ use crate::combat::GunShot;
 use crate::combat::rules::{PED_HP, after_hit};
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
-    Player, PlayerAction, PlayerMode, Police, RoadGraph, TrafficLights, Vehicle, WantedLevel,
+    Money, Player, PlayerAction, PlayerMode, Police, RoadGraph, TrafficLights, Vehicle,
+    WantedLevel,
 };
-use crate::interior::InTown;
+use crate::input::actions::Action;
+use crate::input::feedback::Notice;
+use crate::input::offers::{Offers, PRIORITY_PLACE};
+use crate::interior::{InTown, Inside, InteractSet, Prompt};
 use crate::player::OrbitCamera;
 use crate::player::character::MODEL_FACING;
 use crate::player::logic::ease_angle;
@@ -124,6 +129,9 @@ const PROTEST_SECS: f32 = 2.6;
 const GUN_RANGE: f32 = 13.0;
 const GUN_ANGLE: f32 = 0.16;
 const SURRENDER_SECS: f32 = 2.2;
+/// Vider ses poches : portée (m) et demi-angle de visée (rad).
+const ROB_RANGE: f32 = 3.2;
+const ROB_ANGLE: f32 = 0.45;
 /// Impact : vitesse minimale de la voiture (m/s), demi-dimensions de sa boîte (m), rayon du piéton.
 const HIT_MIN_SPEED: f32 = 2.5;
 const CAR_HALF_LEN: f32 = 2.3;
@@ -208,6 +216,8 @@ struct Ped {
     face_down: bool,
     /// Dernière alerte vue de loin : on ne s'arrête pour regarder qu'une fois.
     noticed: u32,
+    /// Ses poches sont déjà vides.
+    robbed: bool,
 }
 
 impl Ped {
@@ -226,6 +236,7 @@ impl Ped {
             yaw,
             face_down: false,
             noticed: 0,
+            robbed: false,
         }
     }
 
@@ -327,6 +338,7 @@ pub struct NpcPlugin;
 
 impl Plugin for NpcPlugin {
     fn build(&self, app: &mut App) {
+        extras::plugin(app);
         app.insert_resource(SpawnTimer(Timer::from_seconds(
             SPAWN_TICK,
             TimerMode::Repeating,
@@ -351,6 +363,13 @@ impl Plugin for NpcPlugin {
                 .chain()
                 .in_set(GameSet::Simulation)
                 .run_if(in_state(AppState::Playing)),
+        )
+        .add_systems(
+            Update,
+            rob_ped
+                .in_set(GameSet::Input)
+                .after(InteractSet)
+                .run_if(in_state(AppState::Playing).and_then(in_state(PlayerMode::OnFoot))),
         );
     }
 }
@@ -1093,10 +1112,16 @@ fn ped_damage(
     }
 }
 
-/// Un coup de feu (le joueur, la police, une explosion) alerte la rue.
-fn hear_gunshots(mut shots: MessageReader<GunShot>, mut alerts: ResMut<Alerts>) {
+/// Un coup de feu (le joueur, la police, une explosion) alerte la rue. Tiré dans une boutique, il
+/// s'entend devant sa porte.
+fn hear_gunshots(
+    mut shots: MessageReader<GunShot>,
+    inside: Option<Res<Inside>>,
+    mut alerts: ResMut<Alerts>,
+) {
     for shot in shots.read() {
-        alerts.raise(shot.pos.xz(), SHOT_ALERT.0, SHOT_ALERT.1, Vec2::ZERO);
+        let pos = inside.as_ref().map_or(shot.pos, |i| i.street(shot.pos));
+        alerts.raise(pos.xz(), SHOT_ALERT.0, SHOT_ALERT.1, Vec2::ZERO);
     }
 }
 
@@ -1240,6 +1265,53 @@ fn fear_the_gun(
             left: SURRENDER_SECS,
         };
     }
+}
+
+/// Tenu en joue de près, un passant vide ses poches (E), une seule fois ; puis il s'enfuit.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn rob_ped(
+    mut keys: ResMut<ButtonInput<Action>>,
+    action: Res<PlayerAction>,
+    cam: Res<OrbitCamera>,
+    player: Single<&Transform, With<Player>>,
+    mut peds: Query<(&Transform, &mut Ped)>,
+    mut money: ResMut<Money>,
+    mut rng: ResMut<GameRng>,
+    mut crimes: MessageWriter<CrimeCommitted>,
+    mut notices: MessageWriter<Notice>,
+    mut offers: ResMut<Offers>,
+    mut prompt: ResMut<Prompt>,
+) {
+    if !action.aiming {
+        return;
+    }
+    let from = player.translation.xz();
+    let aim = Vec2::new(-cam.yaw.sin(), -cam.yaw.cos());
+    let held = peds
+        .iter_mut()
+        .filter(|(_, ped)| matches!(ped.state, State::Surrender { .. }) && !ped.robbed)
+        .map(|(tf, ped)| (tf.translation, ped))
+        .filter(|(at, _)| aimed_at(from, aim, at.xz(), ROB_RANGE, ROB_ANGLE))
+        .min_by(|a, b| {
+            let d = |p: &Vec3| p.xz().distance(from);
+            d(&a.0).total_cmp(&d(&b.0))
+        });
+    let Some((at, mut ped)) = held else { return };
+    offers.offer(Action::Interact, PRIORITY_PLACE, "Vider ses poches");
+    prompt.invite("E : vider ses poches");
+    if !keys.just_pressed(Action::Interact) {
+        return;
+    }
+    keys.clear_just_pressed(Action::Interact);
+    ped.robbed = true;
+    let loot = rules::pocket_money(rng.0.next_f32());
+    money.0 += loot;
+    notices.write(Notice(format!("+{loot} €")));
+    crimes.write(CrimeCommitted {
+        kind: CrimeKind::Assault,
+        pos: at,
+        alarm: false,
+    });
 }
 
 fn flee_duration(rng: &mut GameRng) -> f32 {
@@ -1666,6 +1738,58 @@ mod tests {
             .drain()
             .filter(|c| c.kind == CrimeKind::RunOver)
             .count()
+    }
+
+    /// Un passant mains en l'air donne son argent une fois, et une seule.
+    #[test]
+    fn a_pedestrian_held_at_gunpoint_is_robbed_once() {
+        let mut app = App::new();
+        app.add_message::<CrimeCommitted>()
+            .add_message::<Notice>()
+            .init_resource::<ButtonInput<Action>>()
+            .init_resource::<Offers>()
+            .init_resource::<Prompt>()
+            .init_resource::<Money>()
+            .insert_resource(OrbitCamera::default())
+            .insert_resource(GameRng(mapgen::rng::XorShift64::new(7)))
+            .insert_resource(PlayerAction {
+                aiming: true,
+                ..default()
+            })
+            .add_systems(Update, rob_ped);
+        app.world_mut().spawn((Player, Transform::default()));
+        // La caméra regarde vers -Z : c'est là qu'il se tient.
+        let at = Vec3::new(0.0, 0.0, -2.0);
+        let hands_up = State::Surrender {
+            from: Vec2::ZERO,
+            left: 2.0,
+        };
+        let ped = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(at),
+                Ped::new(State::Walk, at.xz(), 0.0),
+            ))
+            .id();
+        let press = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
+            keys.reset_all();
+            keys.press(Action::Interact);
+            app.update();
+            app.world().resource::<Money>().0
+        };
+        let start = app.world().resource::<Money>().0;
+        assert_eq!(press(&mut app), start, "il marche : rien à prendre");
+        app.world_mut()
+            .entity_mut(ped)
+            .get_mut::<Ped>()
+            .expect("passant")
+            .state = hands_up;
+        let loot = press(&mut app);
+        assert!(loot > start);
+        assert_eq!(press(&mut app), loot, "poches déjà vides");
+        let crimes = app.world_mut().resource_mut::<Messages<CrimeCommitted>>();
+        assert!(!crimes.is_empty(), "un vol est un délit");
     }
 
     #[test]

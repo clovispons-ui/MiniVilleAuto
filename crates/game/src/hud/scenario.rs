@@ -20,7 +20,7 @@
 //! | `fly:40+N` | pareil (hélicoptère), puis il se pose et le joueur descend |
 //! | `tank` | au volant d'un char, qui avance et tire |
 //! | `base` | à pied, le joueur entre dans la base et attend |
-//! | `terminal:N` | l'aérogare : vues fixes ; `terminal:20`, le joueur le traverse à pied ; `terminal:21`, avec un coup de feu |
+//! | `terminal:N` | l'aérogare : vues fixes ; `terminal:40`, le joueur le traverse à pied ; `terminal:41`, avec un coup de feu |
 //! | `gate` | l'aérogare : escalier, passerelle de la porte 2, puis aux commandes de l'avion de ligne, qui recule et roule (50 s) |
 //! | `map` | la carte entière, ouverte |
 //! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
@@ -63,7 +63,7 @@ use crate::vehicle::fleet::Fleet;
 /// Durée d'un scénario, temps entre deux captures, mise en place (s de jeu).
 const LENGTH: f32 = 26.0;
 /// Le scénario `gate` dure plus longtemps : la marche jusqu'à l'avion, puis le recul.
-const GATE_LENGTH: f32 = 50.0;
+const GATE_LENGTH: f32 = 62.0;
 /// `boat` aussi : un bateau-mouche met du temps à prendre son erre.
 const BOAT_LENGTH: f32 = 60.0;
 const SHOT_EVERY: f32 = 2.0;
@@ -142,6 +142,9 @@ pub struct ScenarioPlugin(pub String, pub u8);
 
 impl Plugin for ScenarioPlugin {
     fn build(&self, app: &mut App) {
+        // L'inspecteur couvrirait un quart des captures (F1 le rappelle).
+        #[cfg(feature = "dev")]
+        app.insert_resource(super::ShowInspector(false));
         app.insert_resource(Script {
             name: self.0.clone(),
             stars: self.1,
@@ -194,7 +197,7 @@ fn play(
     let dt = time.delta_secs();
     script.t += dt;
     let driving = matches!(script.name.as_str(), "drive" | "sit" | "crash" | "knock")
-        || (script.name == "aim" && script.stars >= 20);
+        || (script.name == "aim" && (20..30).contains(&script.stars));
     if !script.ready && script.t > SETUP {
         script.ready = true;
         let spot = map.as_ref().and_then(|m| match script.name.as_str() {
@@ -248,10 +251,10 @@ fn play(
             });
         }
     }
-    // `terminal:21` : la même traversée, avec un coup de feu une fois dans le hall.
+    // `terminal:41` : la même traversée, avec un coup de feu une fois dans le hall.
     let bang = match (script.name.as_str(), script.stars) {
         ("scare", _) => 6.0,
-        ("terminal", 21) => 11.0,
+        ("terminal", 41) => 11.0,
         _ => f32::INFINITY,
     };
     if script.t > bang && script.t - dt <= bang {
@@ -445,8 +448,11 @@ fn cars(
     }
 }
 
+/// `terminal:40` et plus : on traverse l'aérogare à pied au lieu d'en faire le tour en images.
+const WALK_IN: usize = 40;
+
 /// Vues de `terminal`, dans le plan du terrain.
-const HALL_VIEWS: [([f32; 3], [f32; 3]); 12] = [
+const HALL_VIEWS: [([f32; 3], [f32; 3]); 26] = [
     ([884.0, 1.8, 478.0], [884.0, 3.2, 456.0]),
     ([878.0, 2.6, 474.0], [842.0, 1.2, 462.0]),
     ([792.0, 2.4, 479.0], [778.0, 0.8, 462.0]),
@@ -459,6 +465,23 @@ const HALL_VIEWS: [([f32; 3], [f32; 3]); 12] = [
     ([1044.0, 2.2, 447.0], [1015.0, 1.4, 452.0]),
     ([858.6, 1.0, 444.6], [856.0, 0.6, 442.0]),
     ([884.0, 2.0, 500.0], [890.0, 5.0, 470.0]),
+    // Étage (12 à 20) : escaliers, allée, vide sur le contrôle, salles, boutiques, passerelle.
+    ([884.0, 1.7, 448.4], [899.0, 2.2, 445.0]),
+    ([905.0, 5.3, 447.6], [860.0, 4.2, 447.0]),
+    ([884.0, 5.6, 448.0], [884.0, 0.6, 459.0]),
+    ([878.0, 5.4, 441.0], [860.0, 4.4, 433.0]),
+    ([893.0, 5.4, 449.0], [912.0, 4.4, 457.0]),
+    ([866.7, 5.1, 436.0], [866.0, 4.9, 420.0]),
+    ([950.0, 5.6, 450.0], [990.0, 4.4, 444.0]),
+    ([994.0, 6.0, 454.0], [985.0, 1.0, 470.0]),
+    ([871.5, 1.7, 467.0], [864.0, 1.2, 459.0]),
+    // Avion de la porte 2 (21 à 25) : cabine vers l'arrière, vers l'avant, poste de pilotage,
+    // porte vue de la passerelle, porte vue du tarmac.
+    ([872.0, 5.1, 398.4], [872.0, 4.5, 385.0]),
+    ([872.0, 5.1, 381.0], [872.0, 4.7, 399.0]),
+    ([872.0, 5.15, 399.7], [872.0, 4.35, 402.4]),
+    ([867.4, 5.05, 399.4], [872.0, 4.6, 399.0]),
+    ([858.0, 5.6, 392.0], [872.0, 4.3, 398.0]),
 ];
 
 /// Vue affichée : elle change toutes les deux captures.
@@ -578,7 +601,7 @@ fn aim(
             keys.press(Action::View);
         }
     }
-    if script.stars >= 20 {
+    if (20..30).contains(&script.stars) {
         axes.throttle = 0.35;
         cam.yaw += time.delta_secs() * 0.15;
     }
@@ -591,6 +614,15 @@ fn aim(
             keys.release(action);
         }
     };
+    if script.stars >= 30 {
+        // Accroupi : il avance, vise par-dessus son abri, puis se relève.
+        hold(
+            Action::Crouch,
+            (1.5..1.8).contains(&t) || (12.0..12.3).contains(&t),
+        );
+        let on = (2.5..4.5).contains(&t);
+        axes.movement = Vec2::Y * if on { 1.0 } else { 0.0 };
+    }
     hold(Action::Aim, (4.5..11.5).contains(&t));
     // Par à-coups : les armes sans tir automatique tirent aussi.
     let burst = (8.5..11.0).contains(&t) || (13.0..15.5).contains(&t);
@@ -679,6 +711,12 @@ fn heist(
         };
         (player.x, player.z) = (at.x, at.y);
         cam.yaw = 0.0;
+        // `heist:4` : il ouvre le feu sur la caisse, puis balaie la pièce.
+        let rampage = script.stars == 4 && script.t > 4.0 && !leaving;
+        if rampage {
+            cam.yaw = (script.t - 4.0) * 0.25 % 1.2;
+        }
+        hold(Action::Fire, rampage && pulse(2.0));
         hold(Action::Aim, run.alarm.is_none());
         hold(Action::Interact, leaving && pulse(2.0));
         return;
@@ -932,18 +970,23 @@ fn airfield(
     let n = script.stars as usize;
     match script.name.as_str() {
         "airfield" => put([600.0, 660.0]),
-        "terminal" if n < 20 => {
+        "terminal" if n < WALK_IN => {
             // Le joueur suit la caméra, un peu sur le côté : les gens apparaissent autour de lui.
             let (eye, _) = HALL_VIEWS[view_of(&script, HALL_VIEWS.len())];
             put([eye[0] + 1.5, eye[2]]);
+            // Une vue de l'étage : il est à l'étage.
+            let floor = if eye[1] > 5.0 { 3.4 } else { 0.0 };
+            let y = floor + crate::player::HEIGHT / 2.0;
+            player.0.0.y = y;
+            player.1.translation.y = y;
         }
         "terminal" => {
             // De l'esplanade au tarmac, par la porte principale, le contrôle et la porte 2.
             const ROUTE: [[f32; 2]; 6] = [
                 [884.0, 486.0],
                 [884.0, 474.0],
-                [886.2, 466.0],
-                [886.2, 448.0],
+                [884.8, 466.0],
+                [884.8, 448.0],
                 [878.0, 443.0],
                 [878.0, 424.0],
             ];
@@ -970,19 +1013,28 @@ fn airfield(
             }
         }
         "gate" => {
-            // De la sûreté à la porte 2 : escalier, salle de l'étage, passerelle, porte de
+            // De la sûreté à la porte 2 : escalier mécanique, étage, passerelle, cabine de
             // l'avion de ligne. Aux commandes, on recule (frein à l'arrêt), puis on roule.
-            const ROUTE: [[f32; 2]; 7] = [
-                [886.2, 448.0],
-                [869.8, 447.5],
-                [869.8, 437.0],
-                [866.0, 435.0],
+            const ROUTE: [[f32; 2]; 15] = [
+                [884.8, 448.4],
+                [892.6, 446.05],
+                [902.0, 446.05],
+                [903.5, 447.6],
+                [866.8, 447.6],
+                [866.8, 440.0],
+                [866.8, 434.0],
+                [866.0, 432.3],
                 [866.0, 405.0],
                 [866.0, 399.5],
                 [868.6, 399.4],
+                // À bord : l'entrée, l'allée jusqu'au milieu, retour, le siège du commandant.
+                [872.0, 398.8],
+                [872.0, 388.0],
+                [872.0, 399.0],
+                [872.0, 401.2],
             ];
             if now(0.0) {
-                put([886.2, 452.0]);
+                put([884.8, 454.0]);
                 *leg = 0;
             }
             keys.release(Action::Interact);
@@ -1124,7 +1176,7 @@ fn hold_view(script: Res<Script>, mut cam: Single<&mut Transform, crate::core::M
     }
     let views: &[([f32; 3], [f32; 3])] = match script.name.as_str() {
         "airfield" => &VIEWS,
-        "terminal" if script.stars < 20 => &HALL_VIEWS,
+        "terminal" if (script.stars as usize) < WALK_IN => &HALL_VIEWS,
         _ => return,
     };
     let Some(p) = crate::airfield::profile() else {

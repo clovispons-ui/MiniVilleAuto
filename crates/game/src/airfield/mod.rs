@@ -5,16 +5,21 @@
 //! - `models` : avions, hélicoptères, char, camion, générés par le code ;
 //! - `flight` : règles de vol et obstacles, sans Bevy ;
 //! - `aircraft` : monter, piloter, s'écraser, tirer ;
+//! - `hull`, `cabin` : la coque d'un avion de ligne percée à sa porte, et sa cabine visitable ;
 //! - `circuit` : l'avion de ligne qui atterrit, se gare et repart ;
 //! - `base` : zone interdite, soldats, alerte, caisses ;
 //! - `tank` : le char ;
 //! - `terminal` : l'intérieur de l'aérogare, ses gens et ses allées ;
-//! - `levels` : l'étage des salles d'embarquement, ses escaliers et ses passerelles.
+//! - `levels` : l'étage de l'aérogare, ses escaliers, ses tapis roulants et ses passerelles ;
+//! - `checkpoint` : le contrôle de sûreté, ses portiques et la consigne.
 
 mod aircraft;
 mod base;
+mod cabin;
+mod checkpoint;
 mod circuit;
 mod flight;
+mod hull;
 mod levels;
 pub(crate) mod models;
 mod site;
@@ -30,6 +35,7 @@ use crate::map::{LampPosts, LodCell, LodKind, MeshData, NightLit, to_mesh};
 use crate::world::Ambience;
 
 pub(crate) use aircraft::{Aircraft, OUT_OF_REACH, stand};
+pub(crate) use levels::TerminalLevels;
 pub(crate) use tank::Tank;
 pub(crate) use terminal::strips;
 
@@ -107,6 +113,8 @@ impl Plugin for AirfieldPlugin {
             .add_systems(Update, (glow_at_night, turn_parts));
         aircraft::plugin(app);
         base::plugin(app);
+        cabin::plugin(app);
+        checkpoint::plugin(app);
         circuit::plugin(app);
         tank::plugin(app);
         terminal::plugin(app);

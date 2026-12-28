@@ -11,6 +11,7 @@ mod build;
 pub(crate) mod furniture;
 mod garage;
 pub mod layout;
+mod panic;
 pub(crate) mod print;
 pub mod props;
 pub mod set;
@@ -21,15 +22,15 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use crate::core::{
-    AppState, DrivenBy, GameSet, MapData, Money, Player, PlayerAction, PlayerMode, TimeOfDay,
-    Vehicle, WantedLevel,
+    AppState, DrivenBy, GameSet, MapData, Money, Player, PlayerMode, TimeOfDay, Vehicle,
+    WantedLevel,
 };
 use crate::input::offers::{PRIORITY_PLACE, from_prompt};
 use crate::input::{Action, Offers};
 use crate::map::shops::{self, Icon, SIGNS, SignType};
 use crate::map::{MeshData, atlas_image, shopfront, to_mesh};
 use crate::player::OrbitCamera;
-use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
+use crate::player::rig::{RigFactory, look::Look, pose::Act};
 use crate::player::{Enterable, Occupied, nearest_enterable};
 use crate::police::officers::facing;
 use crate::session::SaveNow;
@@ -41,6 +42,7 @@ use layout::{
     BACK_RANGE, BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, SLEEP_RANGE,
     STAND_ASIDE, Size, Trade, VAULT, daylight, room, size_of,
 };
+use panic::{Temper, Unrest};
 use props::PROPERTIES;
 use shop::{Menu, ShopMenu, Stock, stock_for};
 use venues::VENUES;
@@ -55,8 +57,6 @@ const FADE_SECS: f32 = 0.3;
 const OUT_OF_DOOR: f32 = 1.3;
 /// Durée d'un message bref (s).
 const FLASH_SECS: f32 = 3.0;
-/// Les personnes d'un intérieur gardent les mains en l'air ce temps (s) après la menace.
-const SCARED_SECS: f32 = 6.0;
 /// Vitesse à laquelle un client assis se lève et se rassoit (m/s).
 const RISE_SPEED: f32 = 1.4;
 /// Heure du réveil (h).
@@ -182,6 +182,15 @@ impl Presence {
 #[derive(Resource, Default)]
 pub struct Inside(pub Option<Presence>);
 
+impl Inside {
+    /// Où la rue situe ce qui se passe en `pos` : devant la porte si c'est dans une pièce.
+    pub fn street(&self, pos: Vec3) -> Vec3 {
+        self.0.map_or(pos, |p| {
+            Vec3::new(p.return_pos.x, pos.y - ORIGIN.y, p.return_pos.y)
+        })
+    }
+}
+
 /// Où se trouve le joueur dans la ville. Son propre `Transform` ne suffit pas : il reste figé là
 /// où il est monté en voiture, et il est hors de la carte dans un intérieur.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -227,7 +236,15 @@ struct Transition {
 
 /// Texte d'invite à l'écran (« E : entrer – PHARMACIE »).
 #[derive(Resource, Default)]
-struct Prompt(Option<String>);
+pub(crate) struct Prompt(Option<String>);
+
+impl Prompt {
+    /// Propose une action hors des portes et des boutiques, si rien d'autre n'est proposé ; à
+    /// appeler après `InteractSet`, qui vide l'invite à chaque image.
+    pub fn invite(&mut self, text: &str) {
+        self.0.get_or_insert_with(|| text.to_owned());
+    }
+}
 
 #[derive(Component)]
 struct InteriorPart;
@@ -248,6 +265,7 @@ pub struct InteriorPlugin;
 
 impl Plugin for InteriorPlugin {
     fn build(&self, app: &mut App) {
+        panic::plugin(app);
         app.init_resource::<Doors>()
             .init_resource::<Inside>()
             .init_resource::<Transition>()
@@ -286,7 +304,6 @@ impl Plugin for InteriorPlugin {
                 Update,
                 (
                     refresh_marks,
-                    react_to_the_gun,
                     run_transition,
                     notice_absence,
                     shop::render_menu,
@@ -538,7 +555,7 @@ fn furnish(
     let back = plan.back;
     decor.build(commands, people, plan, seed_of(site.label), &shows);
     match site.kind {
-        Kind::Shop => spawn_cashier(commands, people, site.label),
+        Kind::Shop => spawn_cashier(commands, people, site.label, site.stock),
         Kind::Bank => spawn_hostages(commands, people),
         _ => {}
     }
@@ -632,9 +649,14 @@ fn spawn_hostages(commands: &mut Commands, people: &mut RigFactory) {
             0.23 * k as f32,
             Transform::from_translation(world_of(at)).with_rotation(facing(yaw)),
         );
+        let temper = if k == HOSTAGES.len() - 1 {
+            Temper::guard()
+        } else {
+            Temper::bystander()
+        };
         commands
             .entity(person)
-            .insert((Name::new("Otage"), InteriorPart, Hostage));
+            .insert((Name::new("Otage"), InteriorPart, Hostage, temper));
     }
 }
 
@@ -644,49 +666,6 @@ fn spawn_hostages(commands: &mut Commands, people: &mut RigFactory) {
 pub(super) struct Calm {
     pub act: Act,
     pub seat: Option<[Vec3; 2]>,
-}
-
-/// Gestes des personnes d'un intérieur : elles lèvent les mains quand le joueur pointe une arme,
-/// puis restent sur le qui-vive un moment. Les clients assis se lèvent d'abord, d'un pas de côté,
-/// et se rassoient ensuite.
-fn react_to_the_gun(
-    time: Res<Time>,
-    action: Res<PlayerAction>,
-    mut people: Query<
-        (&mut Humanoid, &mut Transform, Has<Cashier>, Option<&Calm>),
-        With<InteriorPart>,
-    >,
-    mut scared: Local<f32>,
-) {
-    *scared = if action.aiming {
-        SCARED_SECS
-    } else {
-        (*scared - time.delta_secs()).max(0.0)
-    };
-    let afraid = *scared > 0.0;
-    for (mut person, mut place, cashier, calm) in &mut people {
-        if matches!(person.act, Act::Down { .. }) {
-            continue; // otage couché
-        }
-        let at_ease = match (cashier, calm) {
-            (true, _) => Act::Talk,
-            (false, Some(c)) => c.act,
-            (false, None) => Act::Free,
-        };
-        if let Some([sit, stand]) = calm.and_then(|c| c.seat) {
-            let goal = if afraid { stand } else { sit };
-            let step = (goal - place.translation).clamp_length_max(RISE_SPEED * time.delta_secs());
-            place.translation += step;
-            let up = place.translation.distance(sit) > STAND_ASIDE / 2.0;
-            person.act = match (up, afraid) {
-                (false, _) => Act::Sit,
-                (true, true) => Act::HandsUp,
-                (true, false) => Act::Free,
-            };
-            continue;
-        }
-        person.act = if afraid { Act::HandsUp } else { at_ease };
-    }
 }
 
 /// Où se tient le client au comptoir (plan XZ monde) : le braquage s'y déclenche (P45).
@@ -736,8 +715,12 @@ fn interact(
     mut menu: ResMut<ShopMenu>,
     player: Query<&Transform, With<Player>>,
     vehicles: Query<Enterable, (With<Vehicle>, Without<Player>)>,
+    unrest: Res<Unrest>,
 ) {
     prompt.0 = None;
+    if unrest.closed() && inside.0.is_some() {
+        menu.open = None;
+    }
     if menu.open.is_some() || hands.busy() {
         return;
     }
@@ -774,6 +757,7 @@ fn interact(
             }
         } else if let Some(stock) = p.stock
             && world_of(COUNTER).xz().distance(me) <= COUNTER_RANGE
+            && !unrest.at_gunpoint()
         {
             prompt.0 = Some(if stock == Stock::Arms {
                 "E : voir les armes".to_owned()
@@ -1056,16 +1040,24 @@ fn seed_of(label: &str) -> u64 {
 
 /// La personne qui tient la caisse (P45) : debout derrière le comptoir, face à la porte. Effacée
 /// avec le reste de la pièce (`InteriorPart`).
-fn spawn_cashier(commands: &mut Commands, people: &mut RigFactory, label: &str) {
+fn spawn_cashier(
+    commands: &mut Commands,
+    people: &mut RigFactory,
+    label: &str,
+    stock: Option<Stock>,
+) {
     let person = people.spawn(
         commands,
         Look::shopkeeper(seed_of(label), [0.85, 0.84, 0.80]),
         0.4,
         Transform::from_translation(world_of(CASHIER)).with_rotation(facing(std::f32::consts::PI)),
     );
-    commands
-        .entity(person)
-        .insert((Name::new("Caisse"), InteriorPart, Cashier));
+    commands.entity(person).insert((
+        Name::new("Caisse"),
+        InteriorPart,
+        Cashier,
+        Temper::keeper(stock == Some(Stock::Arms), seed_of(label)),
+    ));
 }
 
 /// Couleur d'accent de la pièce : celle de l'enseigne du commerce.
@@ -1193,6 +1185,7 @@ mod tests {
             .init_resource::<Prompt>()
             .init_resource::<Flash>()
             .init_resource::<ShopMenu>()
+            .init_resource::<Unrest>()
             .init_resource::<Estate>()
             .init_resource::<WantedLevel>()
             .init_resource::<TimeOfDay>()
@@ -1357,6 +1350,7 @@ mod tests {
             .init_resource::<Prompt>()
             .init_resource::<Flash>()
             .init_resource::<ShopMenu>()
+            .init_resource::<Unrest>()
             .init_resource::<Estate>()
             .init_resource::<WantedLevel>()
             .insert_resource(TimeOfDay {
@@ -1515,6 +1509,7 @@ mod tests {
             .init_resource::<Estate>()
             .init_resource::<Gear>()
             .init_resource::<ShopMenu>()
+            .init_resource::<Unrest>()
             .init_resource::<WantedLevel>()
             .insert_resource(Money(500))
             .add_message::<SaveNow>()

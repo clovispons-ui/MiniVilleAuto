@@ -151,6 +151,8 @@ pub struct PoseInput {
     pub flinch: Vec2,
     /// En l'air (saut) : 0 au sol, 1 jambes repliées.
     pub airborne: f32,
+    /// Accroupi : 0 debout, 1 au plus bas.
+    pub crouch: f32,
     /// Volant (−1 à 1), pour les mains du conducteur.
     pub steer: f32,
 }
@@ -170,6 +172,7 @@ impl Default for PoseInput {
             recoil: 0.0,
             flinch: Vec2::ZERO,
             airborne: 0.0,
+            crouch: 0.0,
             steer: 0.0,
         }
     }
@@ -396,6 +399,9 @@ fn hand_facing(dir: Vec3) -> Quat {
     Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize()
 }
 
+/// Accroupi, le bassin descend d'autant (m, pour 1,80 m).
+const CROUCH_DROP: f32 = 0.42;
+
 // --- Pose de base : marche, course, repos --------------------------------------------------------
 
 /// Marche, course ou station debout.
@@ -406,6 +412,7 @@ fn locomotion(sk: &Skeleton, i: &PoseInput) -> Pose {
     let w = i.moving.clamp(0.0, 1.0);
     let ph = i.phase.rem_euclid(1.0);
     let dir = Vec3::new(i.dir.x, 0.0, i.dir.y).normalize_or(Vec3::Z);
+    let low = i.crouch.clamp(0.0, 1.0);
 
     let mut pose = Pose::rest(sk);
     // Station debout : appui qui passe lentement d'une jambe à l'autre, respiration.
@@ -419,13 +426,13 @@ fn locomotion(sk: &Skeleton, i: &PoseInput) -> Pose {
     pose.pelvis = sk.rest[j::PELVIS]
         + Vec3::new(
             lerp(0.012 * sway, lateral, w) * k,
-            lerp(-0.008 + 0.001 * breath, bob, w) * k,
-            0.0,
+            (lerp(-0.008 + 0.001 * breath, bob, w) - CROUCH_DROP * low) * k,
+            -0.06 * low * k,
         );
 
     let hip_yaw = -lerp(0.10, 0.14, run) * (TAU * ph).cos() * w;
     let hip_roll = lerp(0.035 * sway, 0.05 * (TAU * (ph - 0.06)).sin(), w);
-    let tilt = lerp(0.02, lerp(0.05, 0.16, run), w);
+    let tilt = lerp(0.02, lerp(0.05, 0.16, run), w) + 0.30 * low;
     pose.rot[j::PELVIS] = yaw(hip_yaw) * pitch(tilt) * roll(hip_roll);
 
     // Buste : penché dans la course, tourné à l'opposé du bassin, tête stable.
@@ -436,7 +443,7 @@ fn locomotion(sk: &Skeleton, i: &PoseInput) -> Pose {
     );
     let chest_yaw = lerp(0.0, lerp(0.09, 0.20, run) * (TAU * ph).cos(), w);
     let chest = yaw(chest_yaw)
-        * pitch(lean + i.flinch.y * 0.45)
+        * pitch(lean + 0.50 * low + i.flinch.y * 0.45)
         * roll(-hip_roll * 0.6 - i.flinch.x * 0.45);
     pose.rot[j::CHEST] = chest;
     pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(chest, 0.5);
@@ -456,7 +463,9 @@ fn locomotion(sk: &Skeleton, i: &PoseInput) -> Pose {
             i.speed.max(0.3),
             dir,
         );
-        let still = Vec3::new(side * 0.058 * s, ankle, side * 0.018 * s);
+        // Accroupi, un pied devant l'autre.
+        let apart = lerp(0.018, 0.12, low);
+        let still = Vec3::new(side * lerp(0.058, 0.075, low) * s, ankle, side * apart * s);
         Foot {
             ankle: still.lerp(gait.ankle, w),
             pitch: gait.pitch * w,
@@ -517,9 +526,11 @@ fn locomotion(sk: &Skeleton, i: &PoseInput) -> Pose {
         };
         let jump = i.airborne.clamp(0.0, 1.0);
         let a = ArmAngles {
-            flex: lerp(lerp(still.flex, gait.flex, w), 0.5, jump) - i.flinch.y * 0.3,
+            flex: lerp(lerp(still.flex, gait.flex, w), 0.5, jump) - i.flinch.y * 0.3 + 0.35 * low,
             spread: lerp(lerp(still.spread, gait.spread, w), 0.7, jump),
-            elbow: lerp(lerp(still.elbow, gait.elbow, w), 0.8, jump) + i.flinch.length() * 0.6,
+            elbow: lerp(lerp(still.elbow, gait.elbow, w), 0.8, jump)
+                + i.flinch.length() * 0.6
+                + 0.55 * low,
             inward: lerp(still.inward, gait.inward, w),
         };
         pose_arm(&mut pose, joints, side, a);
@@ -1052,6 +1063,27 @@ mod tests {
             speed,
             moving: 1.0,
             ..Default::default()
+        }
+    }
+
+    /// Accroupi, la tête descend d'au moins 40 cm, et les pieds restent où ils étaient.
+    #[test]
+    fn crouching_lowers_the_head_and_keeps_the_feet_on_the_ground() {
+        let sk = sk();
+        for moving in [0.0, 1.0] {
+            for phase in [0.0, 0.3, 0.6] {
+                let up = PoseInput {
+                    moving,
+                    ..walk_input(phase, 1.3)
+                };
+                let low = PoseInput { crouch: 1.0, ..up };
+                let [a, b] = [up, low].map(|i| evaluate(&sk, &i).positions(&sk));
+                let drop = a[j::HEAD].y - b[j::HEAD].y;
+                assert!((0.40..0.75).contains(&drop), "{drop} m");
+                for foot in [j::FOOT_L, j::FOOT_R] {
+                    assert!((a[foot].y - b[foot].y).abs() < 0.02);
+                }
+            }
         }
     }
 

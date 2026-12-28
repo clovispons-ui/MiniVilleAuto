@@ -15,6 +15,7 @@ use bevy::time::Virtual;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::GunShot;
+use super::holes::BulletHole;
 use super::model::{
     PartNode, WeaponKind,
     render::{WeaponAnchors, WeaponPartNode, add_arms, spawn_weapon_model},
@@ -97,6 +98,10 @@ pub(super) struct WeaponWheel {
     selection: usize,
 }
 
+/// Tirs du joueur et projectiles : ce qui réagit à un coup dans la même image passe après.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ShootingSet;
+
 #[derive(Message, Debug, Clone, Copy)]
 pub(crate) struct ExplosionShake {
     pub(crate) pos: Vec3,
@@ -163,6 +168,7 @@ pub(super) fn plugin(app: &mut App) {
             (fire_weapon, tick_projectiles, tick_fx)
                 .chain()
                 .after(super::run_swing)
+                .in_set(ShootingSet)
                 .in_set(GameSet::Simulation)
                 .run_if(in_state(AppState::Playing)),
         )
@@ -264,13 +270,12 @@ fn select_weapon(
     axes: Res<Axes>,
     gear: Res<Gear>,
     mode: Res<State<PlayerMode>>,
-    inside: Res<Inside>,
     mut equipped: ResMut<Equipped>,
     mut wheel: ResMut<WeaponWheel>,
     mut notices: MessageWriter<crate::input::feedback::Notice>,
     phone: Option<Res<crate::hud::phone::Phone>>,
 ) {
-    let can_open = *mode.get() == PlayerMode::OnFoot && inside.0.is_none();
+    let can_open = *mode.get() == PlayerMode::OnFoot;
     if !can_open {
         wheel.open = false;
         return;
@@ -379,14 +384,12 @@ fn cycle_slot(gear: &Gear, current: usize, direction: i32) -> usize {
 fn start_reload(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
-    inside: Res<Inside>,
     equipped: Res<Equipped>,
     gear: Res<Gear>,
     mut fire: ResMut<Fire>,
 ) {
     if !keys.just_pressed(Action::Reload)
         || *mode.get() != PlayerMode::OnFoot
-        || inside.0.is_some()
         || fire.reload_weapon.is_some()
     {
         return;
@@ -608,6 +611,7 @@ struct Output<'w, 's> {
     damage: MessageWriter<'w, Damage>,
     crimes: MessageWriter<'w, CrimeCommitted>,
     shots: MessageWriter<'w, GunShot>,
+    holes: MessageWriter<'w, BulletHole>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
@@ -668,6 +672,7 @@ fn fire_weapon(
         damage,
         crimes,
         shots,
+        holes,
     } = &mut out;
     let dt = time.delta_secs();
     let weapon_index = equipped.0.filter(|&i| gear.owns_weapon(i));
@@ -690,7 +695,6 @@ fn fire_weapon(
     }
     // Aux commandes d'un char ou d'un appareil, la détente sert à son armement (`airfield`).
     let driving = *mode.get() == PlayerMode::Driving && !cars.is_empty();
-    // On peut viser dans un intérieur (braquage, P45) mais pas y tirer.
     let on_foot = *mode.get() == PlayerMode::OnFoot
         && !action.pose.incapacitated()
         && !matches!(action.pose, Pose::PunchRight | Pose::PunchLeft | Pose::Kick);
@@ -712,7 +716,6 @@ fn fire_weapon(
         action.pose = Pose::Free;
     }
     let trigger = locked
-        && inside.0.is_none()
         && (on_foot || (driving && weapon.mode != WeaponMode::Melee))
         && if weapon.auto {
             mouse.pressed(Action::Fire)
@@ -956,6 +959,10 @@ fn fire_weapon(
                     Vec3::Y,
                     &mut rng,
                 );
+                holes.write(BulletHole {
+                    pos: end_point,
+                    normal: Vec3::Y,
+                });
             } else if let Some(hit) = wall_hit {
                 let vehicle_hit =
                     if let Ok((_, _, mut car, _, police)) = vehicles.get_mut(hit.entity) {
@@ -969,6 +976,12 @@ fn fire_weapon(
                     };
                 let kind = particles::impact_kind(names.get(hit.entity).ok(), vehicle_hit, false);
                 particles::impact(particle_fx, kind, end_point, hit.normal, &mut rng);
+                if kind == ParticleKind::Concrete {
+                    holes.write(BulletHole {
+                        pos: end_point,
+                        normal: hit.normal,
+                    });
+                }
             }
         }
     }
@@ -1008,14 +1021,14 @@ fn fire_weapon(
         shots.write(GunShot { pos: muzzle });
         crimes.write(CrimeCommitted {
             kind: CrimeKind::Shooting,
-            pos: me,
+            pos: inside.street(me),
             alarm: false,
         });
     }
     for (_, pos) in hit_ids {
         crimes.write(CrimeCommitted {
             kind: CrimeKind::Assault,
-            pos,
+            pos: inside.street(pos),
             alarm: false,
         });
     }
@@ -1138,6 +1151,7 @@ fn tick_projectiles(
     mut explosions: MessageWriter<ExplosionShake>,
     mut particle_fx: ParticleEmitter,
     mut rng: ResMut<GameRng>,
+    inside: Res<Inside>,
 ) {
     let dt = time.delta_secs();
     let boundary_entities: Vec<Entity> = boundaries.iter().collect();
@@ -1288,7 +1302,7 @@ fn tick_projectiles(
         shots.write(GunShot { pos });
         crimes.write(CrimeCommitted {
             kind: CrimeKind::Assault,
-            pos,
+            pos: inside.street(pos),
             alarm: false,
         });
         explosions.write(ExplosionShake { pos });

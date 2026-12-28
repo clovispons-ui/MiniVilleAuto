@@ -231,6 +231,7 @@ impl Intruder<'_, '_> {
             pos,
             velocity,
             in_car: car.is_some(),
+            low: false,
         }
     }
 

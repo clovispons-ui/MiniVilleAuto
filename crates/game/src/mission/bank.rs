@@ -261,7 +261,10 @@ fn pose_hostages(active: Res<Active>, mut hostages: Query<&mut Humanoid, With<Ho
         .is_some_and(|r| r.heist.phase != Phase::Hostages);
     if lying {
         for mut person in &mut hostages {
-            person.act = Act::Down { face_down: true };
+            // Quelqu'un d'abattu garde sa position.
+            if !matches!(person.act, Act::Down { .. }) {
+                person.act = Act::Down { face_down: true };
+            }
         }
     }
 }

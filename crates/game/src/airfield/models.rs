@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::math::{Mat4, Vec3};
 
+use super::hull;
 use crate::map::MeshData;
 use crate::vehicle::body::mesh::{append, cuboid, cylinder, torus, xf};
 
@@ -197,48 +198,52 @@ fn engine(m: &mut MeshData, p: [f32; 3], r: f32, l: f32, c: Rgb) {
     );
 }
 
+/// Vitre vue du dehors seulement (face à -Z, large de `w`, haute de `h`) : de l'intérieur, on voit
+/// au travers.
+fn one_way_glass(w: f32, h: f32) -> MeshData {
+    let mut m = MeshData::default();
+    let (x, y) = (w / 2.0, h / 2.0);
+    let p = [[-x, -y, 0.0], [x, -y, 0.0], [x, y, 0.0], [-x, y, 0.0]];
+    m.push_triangle([p[0], p[1], p[2]], [0.0, 0.0, -1.0]);
+    m.push_triangle([p[0], p[2], p[3]], [0.0, 0.0, -1.0]);
+    m
+}
+
 /// Hublots : une rangée de petites vitres de chaque côté, de `z0` à `z1`.
 fn windows(m: &mut MeshData, x: f32, y: f32, (z0, z1): (f32, f32), step: f32, size: [f32; 2]) {
     let n = ((z1 - z0) / step) as usize;
-    let pane = cuboid(0.04, size[1], size[0]);
+    let pane = one_way_glass(size[0], size[1]);
     for i in 0..=n {
-        both(|s| part(m, [s * x, y, z0 + i as f32 * step], [0.0; 3], &pane, GLASS));
+        both(|s| {
+            let turn = [0.0, -s * std::f32::consts::FRAC_PI_2, 0.0];
+            part(m, [s * x, y, z0 + i as f32 * step], turn, &pane, GLASS)
+        });
     }
 }
 
 /// Avion de ligne : 37 m de long, 34 m d'envergure. `tail` : couleur de la compagnie.
 pub fn airliner(tail: Rgb) -> Airframe {
     let mut m = MeshData::default();
-    fuselage(
-        &mut m,
-        &[
-            [-18.4, 3.55, 0.12, 0.12],
-            [-18.0, 3.65, 0.75, 0.7],
-            [-17.0, 3.82, 1.3, 1.25],
-            [-15.4, 4.0, 1.78, 1.78],
-            [-13.4, 4.1, 1.98, 1.98],
-            [6.0, 4.1, 1.98, 1.98],
-            [11.0, 4.5, 1.6, 1.6],
-            [16.0, 5.05, 0.85, 0.95],
-            [18.6, 5.35, 0.28, 0.35],
-        ],
-        28,
-        WHITE,
-    );
+    // La coque est percée à la porte avant droite ; son panneau est à part (`hull::hatch`).
+    hull::skin(&mut m);
     // Bande de la compagnie le long des hublots, puis les hublots, le pare-brise et les portes.
-    both(|s| block(&mut m, [s * 1.955, 3.45, -4.0], [0.06, 0.24, 20.0], tail));
+    block(&mut m, [-1.955, 3.45, -4.0], [0.06, 0.24, 20.0], tail);
+    block(&mut m, [1.955, 3.45, -2.5], [0.06, 0.24, 17.0], tail);
     windows(&mut m, 1.965, 4.55, (-12.6, 8.4), 0.95, [0.32, 0.46]);
     for (x, a) in [(-0.62, 0.42), (0.62, -0.42)] {
         part(
             &mut m,
             [x, 4.72, -16.55],
             [-0.62, a, 0.0],
-            &cuboid(1.1, 0.72, 0.06),
+            &one_way_glass(1.1, 0.72),
             GLASS,
         );
     }
     both(|s| {
         for z in [-13.6, 9.2] {
+            if s > 0.0 && z < 0.0 {
+                continue; // la porte où l'on monte
+            }
             block(
                 &mut m,
                 [s * if z < 0.0 { 1.9 } else { 1.72 }, 4.3, z],

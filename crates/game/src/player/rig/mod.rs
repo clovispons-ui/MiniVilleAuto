@@ -72,6 +72,8 @@ pub struct Humanoid {
     /// En l'air (0 à 1) et volant (−1 à 1).
     pub airborne: f32,
     pub steer: f32,
+    /// Accroupi (0 à 1).
+    pub crouch: f32,
     look: Look,
     skeleton: Skeleton,
     joints: [Entity; JOINTS],
@@ -354,6 +356,7 @@ impl RigFactory<'_> {
             act: Act::Free,
             aim_pitch: 0.0,
             airborne: 0.0,
+            crouch: 0.0,
             steer: 0.0,
             look,
             skeleton,
@@ -600,6 +603,7 @@ fn advance(person: &mut Humanoid, global: &GlobalTransform, dt: f32) {
         recoil: person.recoil,
         flinch: Vec2::new(push.x, push.z),
         airborne: person.airborne,
+        crouch: person.crouch,
         steer: person.steer,
     };
     let goal = pose::evaluate(&person.skeleton, &input);

@@ -24,7 +24,7 @@ use crate::combat::model::{WeaponKind, render::spawn_weapon_model};
 use crate::combat::rules::after_hit;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameSet, Health, Player,
-    VehicleHealth,
+    PlayerAction, VehicleHealth,
 };
 use crate::npc::rules::{impact_damage, struck};
 use crate::npc::walk::WalkMap;
@@ -89,6 +89,8 @@ pub(super) struct Officer {
     /// Temps écoulé depuis sa mort.
     down: Option<f32>,
     yaw: f32,
+    /// Plancher sous ses pieds (m) : 0, sauf à l'étage de l'aérogare (`feet_on_floor`).
+    floor: f32,
     /// Vitesse relative et côté préféré : les agents ne bougent pas tous pareil.
     pace: f32,
     /// Temps passé à courir (s) : il s'essouffle (`rules::run_factor`).
@@ -168,6 +170,7 @@ pub(super) fn spawn_officer(
             stagger: 0.0,
             knocked: 0.0,
             slide: Vec2::ZERO,
+            floor: 0.0,
             face_down: false,
             down: None,
             yaw,
@@ -402,6 +405,20 @@ pub(crate) fn steer(
     step: f32,
     side: f32,
 ) -> Option<(Vec2, Vec2)> {
+    steer_at(walks, spatial, pos, 0.0, dir, step, side)
+}
+
+/// `steer` pour quelqu'un dont les pieds sont à `floor` m : à l'étage de l'aérogare, les murs sont
+/// ceux de l'étage.
+fn steer_at(
+    walks: Option<&WalkMap>,
+    spatial: &SpatialQuery,
+    pos: Vec2,
+    floor: f32,
+    dir: Vec2,
+    step: f32,
+    side: f32,
+) -> Option<(Vec2, Vec2)> {
     let cars = SpatialQueryFilter::from_mask([GameLayer::Vehicle, GameLayer::Police]);
     let walls = SpatialQueryFilter::from_mask(GameLayer::Building);
     [0.0_f32, 35.0, -35.0, 70.0, -70.0, 105.0, -105.0]
@@ -410,18 +427,19 @@ pub(crate) fn steer(
             let d = Vec2::from_angle(deg.to_radians() * side).rotate(dir);
             let next = pos + d * step;
             let ray = Dir3::new(Vec3::new(d.x, 0.0, d.y)).ok()?;
-            let from = Vec3::new(pos.x, 0.7, pos.y);
+            let from = Vec3::new(pos.x, floor + 0.7, pos.y);
             let free = match walks {
                 Some(w) => w.clear_step(pos, next),
                 None => spatial
                     .cast_ray(from, ray, step + 0.4, true, &walls)
                     .is_none(),
             };
-            (free
+            // À l'étage, la seule « voiture » est l'avion à quai, dont la porte est ouverte.
+            let car = floor < 0.05
                 && spatial
                     .cast_ray(from, ray, CAR_PROBE, false, &cars)
-                    .is_none())
-            .then_some((next, d))
+                    .is_some();
+            (free && !car).then_some((next, d))
         })
 }
 
@@ -449,13 +467,15 @@ pub(super) fn officer_ai(
     >,
     cam: Single<&Transform, (crate::core::MainCamera, Without<Officer>)>,
     spatial: SpatialQuery,
+    action: Res<PlayerAction>,
     mut custody: ResMut<Custody>,
     mut gun: Gunfire,
 ) {
     let dt = time.delta_secs();
     let stars = here.wanted.stars;
     let plan = response(stars);
-    let target = here.target();
+    let mut target = here.target();
+    target.low = action.crouched && !target.in_car;
     // Caché, il est là où la police l'a vu en dernier.
     let known = here.zone.known;
     let at = here.believed();
@@ -466,7 +486,8 @@ pub(super) fn officer_ai(
     let car_stopped = target.in_car && speed < rules::CAR_STOPPED;
     let helpless = custody.helpless() && !target.in_car;
     let car_fwd = here.car_forward();
-    let walks = walks.as_deref();
+    let storey = here.floor();
+    let town = walks.as_deref();
     // Rang de chaque agent, du plus proche au plus loin, et positions pour s'écarter.
     let mut ranks: Vec<(Entity, Vec2, f32, bool)> = officers
         .iter()
@@ -485,6 +506,11 @@ pub(super) fn officer_ai(
     for (e, mut tf, mut officer, mut person) in &mut officers {
         let officer = &mut *officer;
         let pos = xz(tf.translation);
+        // Le joueur est à un autre étage de l'aérogare : l'escalier d'abord. Là-haut et sur les
+        // marches, les murs de la ville (vus du dessus) ne valent plus : `steer` tire des rayons.
+        let goal_floor = if known { storey } else { officer.floor };
+        let via = here.climb(pos, officer.floor, at, goal_floor);
+        let walks = town.filter(|_| officer.floor < 0.05 && via.is_none());
         if officer.slide != Vec2::ZERO {
             // Projeté par une voiture : il glisse, arrêté par les murs.
             let next = pos + officer.slide * dt;
@@ -524,7 +550,9 @@ pub(super) fn officer_ai(
             *t = (*t - dt).max(0.0);
         }
         let rank = ranks.iter().position(|r| r.0 == e).unwrap_or(usize::MAX);
-        let dist = pos.distance(at);
+        // Un étage d'écart compte comme dix mètres : ni prise, ni matraque à travers le plancher.
+        let apart = (goal_floor - officer.floor).abs();
+        let dist = pos.distance(at).hypot(3.0 * apart);
         if shaken && dist < GRAB_DIST + 0.6 {
             // Le joueur s'arrache : il repousse ceux qui le tenaient.
             officer.stagger = rules::SHAKEN_SECS;
@@ -533,7 +561,14 @@ pub(super) fn officer_ai(
         }
         let to = (at - pos).normalize_or(Vec2::NEG_Y);
         let chest = tf.translation + Vec3::Y * 1.0;
-        officer.sees = !hidden && dist < 70.0 && line_clear(&spatial, chest, target.pos);
+        let clear = if storey.max(officer.floor) > 0.3 {
+            super::line_open(&spatial, chest + Vec3::Y * 0.5, target.pos + Vec3::Y * 0.5)
+        } else {
+            line_clear(&spatial, chest, target.pos)
+        } && (!target.low
+            || dist < 2.5
+            || super::exposed(&spatial, e, chest + Vec3::Y * 0.5, target.chest()));
+        officer.sees = !hidden && dist < 70.0 && clear;
         officer.lost = if officer.sees { 0.0 } else { officer.lost + dt };
 
         // Le joueur est arrêté ou mort : tout le monde se fige, les plus proches le tiennent.
@@ -570,7 +605,8 @@ pub(super) fn officer_ai(
                     continue;
                 }
                 let pace = if stars == 0 { STROLL_SPEED } else { RUN_SPEED };
-                let dir = (car - pos).normalize_or(Vec2::NEG_Y);
+                let way = here.climb(pos, officer.floor, car, 0.0).unwrap_or(car);
+                let dir = (way - pos).normalize_or(Vec2::NEG_Y);
                 advance(&mut tf, officer, walks, &spatial, dir, pace * dt, pace);
             } else if unseen(&cam, &spatial, tf.translation) {
                 if let Some((_, _, mut brain)) = officer.home.and_then(|h| homes.get_mut(h).ok()) {
@@ -650,6 +686,9 @@ pub(super) fn officer_ai(
             // Sonné par un coup : il lâche prise.
         } else if guard {
             // Il garde le barrage.
+        } else if let Some(step) = via {
+            wish = (step - pos).normalize_or(to);
+            pace = RUN_SPEED * 0.85 * officer.pace;
         } else if close_in {
             let stop = if target.in_car { 0.35 } else { 0.85 };
             reach = officer.goal.distance(pos) - stop;
@@ -711,7 +750,7 @@ pub(super) fn officer_ai(
         }
         // Deux corps ne se traversent pas.
         let gap = xz(tf.translation) - at;
-        if known && !target.in_car && gap.length() < BODY_GAP {
+        if known && !target.in_car && apart < 1.0 && gap.length() < BODY_GAP {
             let next = at + gap.normalize_or(-to) * BODY_GAP;
             if walks.is_none_or(|w| w.clear_step(xz(tf.translation), next)) {
                 tf.translation.x = next.x;
@@ -728,7 +767,7 @@ pub(super) fn officer_ai(
         }
 
         // Violences : plaquage, pistolet électrique, matraque, tir.
-        let chest_of = target.pos + Vec3::Y * 0.3;
+        let chest_of = target.chest();
         let muzzle = tf.translation + Vec3::Y * MUZZLE_UP + Vec3::new(to.x, 0.0, to.y) * MUZZLE_FWD;
         let fleeing = known && !target.in_car && speed > TACKLE_SPEED;
         if stance != Force::Cuff
@@ -837,7 +876,8 @@ fn advance(
     pace: f32,
 ) -> bool {
     let pos = xz(tf.translation);
-    let Some((next, d)) = steer(walks, spatial, pos, dir, step, officer.side) else {
+    let floor = officer.floor;
+    let Some((next, d)) = steer_at(walks, spatial, pos, floor, dir, step, officer.side) else {
         return false;
     };
     tf.translation.x = next.x;
@@ -847,6 +887,25 @@ fn advance(
         tf.rotation = facing(officer.yaw);
     }
     true
+}
+
+/// Près de l'aérogare, un agent a les pieds sur la marche ou l'étage où il est.
+fn feet_on_floor(
+    levels: Option<Res<crate::airfield::TerminalLevels>>,
+    mut officers: Query<(&mut Transform, &mut Officer)>,
+) {
+    let Some(levels) = levels else { return };
+    for (mut tf, mut officer) in &mut officers {
+        let floor = levels
+            .floor(officer.floor, xz(tf.translation))
+            .unwrap_or(0.0);
+        if officer.floor != floor {
+            officer.floor = floor;
+        }
+        if floor > 0.0 {
+            tf.translation.y = floor;
+        }
+    }
 }
 
 /// Branche les systèmes des agents dans la chaîne de la police.
@@ -862,6 +921,7 @@ pub(super) fn chain(app: &mut App) {
             officer_damage,
             officer_ai,
             crate::map::feet_on_kerb::<Officer>,
+            feet_on_floor,
             super::custody::arrest,
         )
             .chain()

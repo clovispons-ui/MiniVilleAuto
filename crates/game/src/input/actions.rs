@@ -14,6 +14,7 @@ pub enum Action {
     MoveRight,
     Sprint,
     Jump,
+    Crouch,
     View,
     Interact,
     Confirm,
@@ -65,6 +66,7 @@ const PHONE_NAMES: &[(&str, Action)] = &[
     ("move_right", Action::MoveRight),
     ("sprint", Action::Sprint),
     ("jump", Action::Jump),
+    ("crouch", Action::Crouch),
     ("view", Action::View),
     ("interact", Action::Interact),
     ("confirm", Action::Confirm),
@@ -208,6 +210,7 @@ pub const TABLE: &[Binding] = &[
         &[G::LeftThumb],
     ),
     b(A::Jump, Foot, "Sauter", &[K::Space], &[], &[G::South]),
+    b(A::Crouch, Foot, "S'accroupir", &[K::KeyC], &[], &[]),
     b(A::View, Any, "Changer de vue", &[K::KeyV], &[], &[]),
     b(
         A::Interact,

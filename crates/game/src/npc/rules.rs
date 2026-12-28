@@ -194,6 +194,11 @@ pub fn aimed_at(from: Vec2, aim: Vec2, ped: Vec2, range: f32, half_angle: f32) -
     d > 0.1 && d <= range && (to / d).dot(aim) >= half_angle.cos()
 }
 
+/// Ce qu'un passant a sur lui (€), pour un tirage `u` dans [0, 1[ : souvent peu, parfois beaucoup.
+pub fn pocket_money(u: f32) -> u32 {
+    (12.0 + 60.0 * u + 170.0 * u.powi(6)) as u32
+}
+
 /// Dégâts (PV) d'un piéton heurté à `speed` m/s : 30 PV se perdent vers 6 m/s (22 km/h).
 pub fn impact_damage(speed: f32) -> f32 {
     ((speed - 2.0) * 7.5).max(0.0)
@@ -273,6 +278,13 @@ mod tests {
 
     fn v(x: f32, y: f32) -> Vec2 {
         Vec2::new(x, y)
+    }
+
+    #[test]
+    fn pockets_are_never_empty_and_seldom_full() {
+        assert_eq!(pocket_money(0.0), 12);
+        assert!(pocket_money(0.5) < 50);
+        assert!((200..250).contains(&pocket_money(0.999)));
     }
 
     #[test]
