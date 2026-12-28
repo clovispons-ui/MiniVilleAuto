@@ -455,7 +455,9 @@ pub const GRENADE_RESTITUTION: f32 = 0.48;
 pub const PROJECTILE_GRAVITY: f32 = 9.81;
 pub const HEADSHOT_HEIGHT: f32 = 1.5;
 pub const HEADSHOT_MULTIPLIER: f32 = 2.0;
-pub const HEADSHOT_MARKER_SECS: f32 = 0.15;
+/// Durée du marqueur de touche (s), plus long et rouge pour une balle à la tête ou mortelle.
+pub const HIT_MARKER_SECS: f32 = 0.15;
+pub const KILL_MARKER_SECS: f32 = 0.4;
 pub const WHEEL_SLOWDOWN: f32 = 0.2;
 pub const BLAST_SHAKE_RADIUS: f32 = 45.0;
 
@@ -755,7 +757,7 @@ mod tests {
         assert!(!is_headshot(1.5, 0.0));
         assert!(is_headshot(1.51, 0.0));
         assert_eq!(hit_damage(12.0, true), 24.0);
-        assert_eq!(HEADSHOT_MARKER_SECS, 0.15);
+        assert_eq!(HIT_MARKER_SECS, 0.15);
         assert_eq!(reload_count(24, 4, 12), 8);
         assert_eq!(reload_count(12, 12, 12), 0);
         assert_eq!(reload_count(5, 5, 12), 0);

@@ -1086,6 +1086,34 @@ mod tests {
         assert_eq!(fade_alpha(10.0), 0.0);
     }
 
+    /// La sortie de service mène à une autre porte du quartier, de préférence vers une autre rue,
+    /// ni juste à côté ni au bout de la ville.
+    #[test]
+    fn the_back_way_prefers_another_street() {
+        let site = |x: f32, z: f32, normal: Vec2| Site {
+            pos: Vec2::new(x, z),
+            normal,
+            kind: Kind::Shop,
+            label: "BOUTIQUE",
+            prop: None,
+            venue: None,
+            stock: None,
+        };
+        let doors = [
+            site(0.0, 0.0, Vec2::Y),
+            site(8.0, 0.0, Vec2::Y),
+            site(30.0, 0.0, Vec2::Y),
+            site(20.0, -40.0, Vec2::NEG_Y),
+            site(0.0, -400.0, Vec2::NEG_Y),
+        ];
+        let (out, facing) = back_way(&doors, 0).expect("une issue");
+        assert_eq!(facing, Vec2::NEG_Y);
+        assert!(out.distance(doors[3].pos + Vec2::NEG_Y * OUT_OF_DOOR) < 1e-3);
+        // Sans autre rue à portée, la même rue plus loin ; seul au monde, aucune issue.
+        assert_eq!(back_way(&doors[..3], 0).map(|o| o.1), Some(Vec2::Y));
+        assert!(back_way(&doors[..2], 0).is_none());
+    }
+
     #[test]
     fn nearest_door_respects_the_range() {
         let site = |x: f32| Site {

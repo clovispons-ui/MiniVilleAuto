@@ -32,18 +32,18 @@ use crate::player::OrbitCamera;
 use crate::session::estate::Gear;
 
 /// Rayon (m) et hauteur (m) du cylindre qui représente un piéton pour les balles.
-const BODY_RADIUS: f32 = 0.4;
+pub(super) const BODY_RADIUS: f32 = 0.4;
 /// Point visé au plus près (m) : contre un mur, le tir part quand même vers l'avant.
 const AIM_MIN: f32 = 1.2;
 /// Ce qui arrête un tir : murs, voitures, voitures de police, et le décor de la rue (troncs,
 /// mâts, bancs, abribus : on peut s'abriter derrière).
-const SOLID: [GameLayer; 4] = [
+pub(super) const SOLID: [GameLayer; 4] = [
     GameLayer::Building,
     GameLayer::Vehicle,
     GameLayer::Police,
     GameLayer::Prop,
 ];
-const BODY_HEIGHT: f32 = 1.8;
+pub(super) const BODY_HEIGHT: f32 = 1.8;
 /// Le rayon de visée part de la caméra et porte jusqu'à cette distance (m).
 const AIM_RANGE: f32 = 150.0;
 /// Hauteur de la poitrine du joueur au-dessus de son centre, du toit d'une voiture au-dessus
@@ -69,9 +69,21 @@ pub(crate) struct Fire {
     reload_weapon: Option<usize>,
     pub(crate) kick: f32,
     hit_marker_t: f32,
+    /// La dernière touche était à la tête ou mortelle : marqueur rouge.
+    hit_hard: bool,
 }
 
 impl Fire {
+    /// Affiche le marqueur de touche ; `hard` : à la tête, ou mortelle.
+    fn mark_hit(&mut self, hard: bool) {
+        self.hit_hard = hard;
+        self.hit_marker_t = if hard {
+            rules::KILL_MARKER_SECS
+        } else {
+            rules::HIT_MARKER_SECS
+        };
+    }
+
     /// Avancée du rechargement de l'arme `index`, de 0 à 1 ; `None` : elle ne se recharge pas.
     pub(super) fn reload_progress(&self, index: usize) -> Option<f32> {
         (self.reload_weapon == Some(index))
@@ -484,16 +496,22 @@ fn update_hud(
     wheel: Res<WeaponWheel>,
     time: Res<Time>,
     mut fire: ResMut<Fire>,
-    mut marker: Single<&mut Visibility, (With<HitMarker>, Without<WheelRoot>)>,
+    mut marker: Single<(&mut Visibility, &mut TextColor), (With<HitMarker>, Without<WheelRoot>)>,
     mut wheel_root: Single<&mut Visibility, (With<WheelRoot>, Without<HitMarker>)>,
     mut wheel_text: Single<&mut Text, With<WheelText>>,
 ) {
     fire.hit_marker_t = (fire.hit_marker_t - time.delta_secs()).max(0.0);
-    marker.set_if_neq(if fire.hit_marker_t > 0.0 {
+    let (visible, color) = &mut *marker;
+    visible.set_if_neq(if fire.hit_marker_t > 0.0 {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
+    color.set_if_neq(TextColor(if fire.hit_hard {
+        super::viewmodel::ON_TARGET
+    } else {
+        Color::WHITE
+    }));
     wheel_root.set_if_neq(if wheel.open {
         Visibility::Inherited
     } else {
@@ -766,7 +784,7 @@ fn fire_weapon(
     if weapon.mode == WeaponMode::Melee {
         let forward = cam.forward().xz().normalize_or_zero();
         let from = [me.x, me.z];
-        let mut nearest: Option<(Entity, Vec3, f32)> = None;
+        let mut nearest: Option<(Entity, Vec3, f32, bool)> = None;
         let blow = rules::Blow {
             damage: weapon.damage,
             range: weapon.range,
@@ -782,18 +800,18 @@ fn fire_weapon(
             if rules::in_reach(from, forward.to_array(), at, &blow) {
                 let distance = player.1.translation.distance(tf.translation);
                 if nearest.is_none_or(|hit| distance < hit.2) {
-                    nearest = Some((entity, tf.translation, distance));
+                    nearest = Some((entity, tf.translation, distance, health.hp <= weapon.damage));
                 }
             }
         }
-        if let Some((entity, pos, _)) = nearest {
+        if let Some((entity, pos, _, fatal)) = nearest {
             damage.write(Damage {
                 target: entity,
                 amount: weapon.damage,
                 dir: forward,
             });
             hit_ids.push((entity, pos));
-            fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
+            fire.mark_hit(fatal);
         }
     } else if let Some(speed) = rules::projectile_speed(weapon.mode) {
         let direction = if weapon.mode == WeaponMode::Grenade {
@@ -841,8 +859,12 @@ fn fire_weapon(
         ));
     } else {
         let mut tracers = 0;
+        // Dégâts de la salve par cible : les plombs s'additionnent pour savoir si elle est tombée.
+        let mut wounds: Vec<(Entity, f32)> = Vec::new();
+        let mut hard = false;
         let speed = if on_foot { player.2.xz().length() } else { 0.0 };
-        let spread = weapon.spread_now(action.aiming, speed);
+        let from_car = driving && mouse.pressed(Action::Aim);
+        let spread = weapon.spread_now(action.aiming || from_car, speed);
         for _ in 0..weapon.pellets {
             let d = Vec3::from(rules::spread_dir(
                 base.to_array(),
@@ -856,7 +878,7 @@ fn fire_weapon(
             let wall_d = wall_hit.map_or(weapon.range, |h| h.distance);
             let on_ground = ground < wall_d;
             let wall_d = wall_d.min(ground);
-            let mut best: Option<(Entity, f32, Vec3, bool)> = None;
+            let mut best: Option<(Entity, f32, Vec3, bool, f32)> = None;
             for (e, tf, health) in &targets {
                 if health.hp <= 0.0 {
                     continue;
@@ -876,6 +898,7 @@ fn fire_weapon(
                         t,
                         tf.translation,
                         rules::is_headshot(hit_y, tf.translation.y),
+                        health.hp,
                     ));
                 }
             }
@@ -894,16 +917,28 @@ fn fire_weapon(
                     0.0,
                 );
             }
-            if let Some((e, _, pos, headshot)) = best {
+            if let Some((e, _, pos, headshot, hp)) = best {
+                let amount = rules::hit_damage(weapon.damage, headshot);
+                let total = match wounds.iter_mut().find(|(hit, _)| *hit == e) {
+                    Some((_, sum)) => {
+                        *sum += amount;
+                        *sum
+                    }
+                    None => {
+                        wounds.push((e, amount));
+                        amount
+                    }
+                };
+                hard |= headshot || total >= hp;
                 damage.write(Damage {
                     target: e,
-                    amount: rules::hit_damage(weapon.damage, headshot),
+                    amount,
                     dir: d.xz().normalize_or_zero(),
                 });
                 if !hit_ids.iter().any(|(h, _)| *h == e) {
                     hit_ids.push((e, pos));
                 }
-                fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
+                fire.mark_hit(hard);
                 spawn_fx(
                     commands,
                     fx,
@@ -1266,7 +1301,7 @@ fn tick_projectiles(
                 .map_or(transform.translation, |(_, car)| car);
             let force = rules::blast_falloff(pos.distance(at), rules::BLAST_RADIUS);
             if force > 0.0 {
-                fire.hit_marker_t = rules::HEADSHOT_MARKER_SECS;
+                fire.mark_hit(rules::BLAST_DAMAGE * force >= health.hp);
                 let dir = (at - pos).xz().normalize_or_zero();
                 damage.write(Damage {
                     target,

@@ -12,7 +12,10 @@ use super::layout::COUNTER;
 use super::venues::VENUES;
 use super::{Doors, Flash, Inside, Prompt, Transition};
 use crate::combat::rules::{MAX_AMMO, WEAPONS};
-use crate::core::{DrivenBy, Model, Money, Player, PlayerMode, Police, Vehicle, WantedLevel};
+use crate::core::{
+    DrivenBy, Model, Money, Player, PlayerMode, Police, VEHICLE_MAX_HP, Vehicle, VehicleHealth,
+    WantedLevel,
+};
 use crate::input::Action;
 use crate::session::SaveNow;
 use crate::session::estate::{Estate, Gear, MAX_ITEMS};
@@ -504,7 +507,7 @@ pub(super) fn bodyshop_open(
     }
 }
 
-/// Peinture payée : la voiture conduite est repeinte. Si aucune police ne voit le joueur, les
+/// Peinture payée : la voiture conduite est repeinte et réparée. Si aucune police ne voit le joueur, les
 /// étoiles retombent (la voiture n'est plus reconnaissable).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 pub(super) fn bodyshop_apply(
@@ -515,18 +518,20 @@ pub(super) fn bodyshop_apply(
     mut flash: ResMut<Flash>,
     mut save: MessageWriter<SaveNow>,
     player: Single<Entity, With<Player>>,
-    cars: Query<(Entity, &DrivenBy, &Transform, &Model)>,
+    cars: Query<(Entity, &DrivenBy, &Transform, &Model, &VehicleHealth)>,
     police: Query<&Transform, With<Police>>,
     spatial: SpatialQuery,
 ) {
     let Some((paint, price)) = menu.pending_paint.take() else {
         return;
     };
-    let Some((car, _, tf, model)) = cars.iter().find(|(_, d, ..)| d.0 == *player) else {
+    let Some((car, _, tf, model, health)) = cars.iter().find(|(_, d, ..)| d.0 == *player) else {
         return;
     };
-    if money.0 < price || model.paint == paint {
-        flash.say(if model.paint == paint {
+    // Même teinte sur une voiture abîmée : c'est une réparation.
+    let same = model.paint == paint && health.hp >= VEHICLE_MAX_HP;
+    if money.0 < price || same {
+        flash.say(if same {
             "Elle a déjà cette peinture"
         } else {
             "Pas assez d'argent"
@@ -544,7 +549,10 @@ pub(super) fn bodyshop_apply(
     } else if wanted.stars > 0 {
         flash.say("Repeinte, mais la police te voit encore");
     } else {
-        flash.say(format!("Voiture repeinte : {}", paint_name(paint)));
+        flash.say(format!(
+            "Voiture réparée et repeinte : {}",
+            paint_name(paint)
+        ));
     }
     save.write(SaveNow);
 }

@@ -26,6 +26,7 @@ use super::body::plate;
 use super::body::spec::{BodySpec, KINDS};
 use super::body::wheel::{WheelMount, wheel_mounts};
 use super::catalog;
+use super::dents::Crushable;
 use super::doors::DoorPivot;
 use super::imported::{self, Import, Piece};
 use super::lamps::{self, LampPoints};
@@ -835,6 +836,10 @@ impl Fleet {
                 vis.clone(),
                 ShellLevel(lvl),
             ));
+            // Le niveau simple ne se voit que de loin : il garde sa tôle neuve.
+            if lvl > 0 {
+                e.insert(Crushable);
+            }
             self.dress(&mut e, *part, info);
         }
     }
@@ -876,6 +881,7 @@ impl Fleet {
                                 Mesh3d(mesh.clone()),
                                 Transform::from_translation(-hinge),
                                 range(2),
+                                Crushable,
                             ));
                             self.dress(&mut e, *part, info);
                         }

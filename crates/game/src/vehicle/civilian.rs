@@ -87,7 +87,8 @@ pub fn spawn(
 }
 
 /// Demande de repeinture, posée sur une voiture du catalogue (carrosserie, P40) : les pièces
-/// peintes reçoivent le matériau de la peinture demandée (indice dans la palette).
+/// peintes reçoivent le matériau de la peinture demandée (indice dans la palette), la tôle est
+/// redressée et le moteur réparé.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Repaint(pub usize);
 
@@ -98,9 +99,15 @@ pub(super) fn apply_repaint(
     children: Query<&Children>,
     mut parts: Query<(&mut MeshMaterial3d<CarSkin>, Option<&mut MeshTag>), With<PaintPart>>,
     mut scenes: Query<&mut SceneInfo>,
+    mut health: Query<&mut VehicleHealth>,
+    mut crumpled: Query<(&mut Mesh3d, &super::dents::Crumpled)>,
 ) {
     for (car, model, repaint) in &cars {
         commands.entity(car).remove::<Repaint>();
+        super::dents::straighten(&mut commands, car, &children, &mut crumpled);
+        if let Ok(mut health) = health.get_mut(car) {
+            *health = VehicleHealth::default();
+        }
         if !SPECS[model.spec].paintable {
             continue;
         }

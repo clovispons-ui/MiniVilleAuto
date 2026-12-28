@@ -163,6 +163,11 @@ impl Rig {
         self.car
     }
 
+    /// Repère de la fiche dans celui du corps physique, caisse au repos.
+    pub(super) fn base(&self) -> Transform {
+        self.base
+    }
+
     pub(super) fn new(
         car: Entity,
         base: Transform,

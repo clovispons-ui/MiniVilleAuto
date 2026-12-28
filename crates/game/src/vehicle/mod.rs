@@ -4,6 +4,7 @@ pub mod body;
 pub(crate) mod catalog;
 pub mod civilian;
 mod control;
+mod dents;
 pub(crate) mod doors;
 mod explosion;
 pub mod fleet;
@@ -42,6 +43,7 @@ pub struct VehiclePlugin;
 impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VehicleTuning>()
+            .add_message::<dents::Impact>()
             .add_plugins(bevy::pbr::MaterialPlugin::<skin::CarSkin>::default())
             .add_systems(Startup, visual::setup_fx)
             .add_systems(Update, prepare_fleet.run_if(in_state(AppState::Loading)))
@@ -52,6 +54,9 @@ impl Plugin for VehiclePlugin {
                     fleet::update_detail,
                     fleet::scope_ranges,
                     wet_paint,
+                    (dents::record, dents::crumple)
+                        .chain()
+                        .after(GameSet::Simulation),
                 )
                     .run_if(in_state(AppState::Playing)),
             )
@@ -296,6 +301,8 @@ fn drive(
     tuning: Res<VehicleTuning>,
     weather: Option<Res<crate::world::Weather>>,
     mut crashes: MessageWriter<VehicleCrash>,
+    mut impacts: MessageWriter<dents::Impact>,
+    collisions: Collisions,
     mut cars: Query<DriveData>,
 ) {
     let dt = time.delta_secs();
@@ -316,6 +323,20 @@ fn drive(
         if let Some(prev) = intended.as_deref() {
             let dv = (lin.0 - prev.velocity).length();
             let teleported = tf.translation.distance(prev.position) > TELEPORT_DIST;
+            if !teleported
+                && dv >= dents::MIN_DV
+                && let Some((at, width, other)) = dents::contact(&collisions, car)
+            {
+                let push = lin.0 - prev.velocity;
+                for (car, push) in [(car, push), (other, -push)] {
+                    impacts.write(dents::Impact {
+                        car,
+                        at,
+                        push,
+                        width,
+                    });
+                }
+            }
             if driven && !teleported && dv >= health::MIN_DV {
                 if let Some(h) = health.as_deref_mut() {
                     h.hp = (h.hp - health::crash_damage(dv)).max(0.0);
@@ -422,6 +443,7 @@ pub(crate) fn headless_app() -> App {
     .insert_resource(Gravity(Vec3::ZERO))
     .init_resource::<VehicleTuning>()
     .add_message::<VehicleCrash>()
+    .add_message::<dents::Impact>()
     .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_secs_f64(1.0 / 64.0),
     ))
@@ -474,8 +496,15 @@ mod tests {
         app.cleanup();
 
         let mut top_speed = 0.0_f32;
+        let mut hits = Vec::new();
         for step in 0..64 * 12 {
             app.update();
+            hits.extend(
+                app.world()
+                    .resource::<Messages<dents::Impact>>()
+                    .iter_current_update_messages()
+                    .copied(),
+            );
             let e = app.world().entity(car);
             top_speed = top_speed.max(e.get::<LinearVelocity>().map_or(0.0, |v| v.length()));
             let z = e.get::<Transform>().map_or(0.0, |t| t.translation.z);
@@ -502,5 +531,12 @@ mod tests {
         // rester collé au mur ensuite n'a rien ajouté de fou.
         let hp = e.get::<VehicleHealth>().unwrap().hp;
         assert!(hp < 60.0 && hp > 20.0, "santé après le mur : {hp}");
+        // La tôle est marquée à l'avant, sur toute la largeur, et poussée vers l'arrière.
+        let hit = hits.iter().find(|h| h.car == car).expect("un choc relevé");
+        assert!(
+            hit.at.x.abs() < 0.2 && (hit.at.z + 60.0).abs() < 0.6,
+            "{hit:?}"
+        );
+        assert!(hit.push.z > 15.0 && hit.width > 1.5, "{hit:?}");
     }
 }

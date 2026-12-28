@@ -100,6 +100,12 @@ impl Default for ShowInspector {
     }
 }
 
+/// Ombre des textes posés à même l'image : lisibles devant une façade claire.
+const SHADOW: TextShadow = TextShadow {
+    offset: Vec2::splat(1.5),
+    color: Color::srgba(0.0, 0.0, 0.0, 0.75),
+};
+
 pub struct HudPlugin;
 
 /// Police du jeu (Kenney, CC0), embarquée dans le binaire.
@@ -126,6 +132,11 @@ impl Plugin for HudPlugin {
         minimap::plugin(app);
         phone::plugin(app);
         app.init_resource::<FpsStats>()
+            .init_resource::<session::MoneyDelta>()
+            .add_systems(
+                OnEnter(crate::core::AppState::Playing),
+                session::forget_money,
+            )
             .add_systems(
                 Startup,
                 (set_ui_font, spawn_hud, menu::spawn_loading).chain(),
@@ -145,6 +156,8 @@ impl Plugin for HudPlugin {
                 (
                     banner::update_banner,
                     session::update_session_hud,
+                    session::update_money_delta,
+                    stars::update_eta,
                     health::update_health,
                     weapon::update,
                     hints::update,
@@ -161,9 +174,9 @@ impl Plugin for HudPlugin {
 }
 
 /// Overlay fps en haut à gauche, étoiles en haut à droite, attribution en bas à gauche.
-fn spawn_hud(mut commands: Commands) {
+fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     vignette::spawn(&mut commands);
-    stars::spawn_stars(&mut commands, MARGIN_VH);
+    stars::spawn_stars(&mut commands, &mut images, MARGIN_VH);
     banner::spawn_banner(&mut commands);
     session::spawn_session_hud(&mut commands, MARGIN_VH);
     health::spawn_health(&mut commands, 1.8);

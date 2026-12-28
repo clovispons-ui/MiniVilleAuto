@@ -10,6 +10,7 @@ pub(crate) mod guns;
 pub mod model;
 pub(crate) mod particles;
 pub mod rules;
+pub(crate) mod sight;
 mod viewmodel;
 
 use avian3d::prelude::*;
@@ -66,6 +67,7 @@ impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         guns::plugin(app);
         viewmodel::plugin(app);
+        sight::plugin(app);
         particles::plugin(app);
         app.add_message::<GunShot>()
             .init_resource::<Swing>()

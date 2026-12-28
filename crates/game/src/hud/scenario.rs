@@ -26,13 +26,14 @@
 //! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
 //! | `signal:N` | à pied sur le trottoir du N-ième carrefour à feux de la carte |
 //! | `plaza:N` | au milieu de la N-ième plus grande place piétonne de la carte |
-//! | `crash:N` | au volant, lancé plein gaz contre un tronc ou un mât (le N-ième essai) : la voiture doit s'arrêter dessus |
+//! | `crash:N` | au volant, lancé plein gaz contre un tronc ou un mât (le N-ième essai) : la voiture doit s'arrêter dessus, puis la caméra en fait le tour |
 //! | `cars` | les voitures importées sur la piste, chacune en trois couleurs |
 //! | `ride:N` | à pied devant la voiture N du catalogue : le joueur monte avec E, roule, freine et descend |
 //! | `race:N` | au volant, mené à N × 10 km/h le long des avenues, sans toucher à rien : mesure des saccades |
 //! | `cruise:N` | aux commandes d'un avion au-dessus de la ville, à N × 10 m du sol : pareil |
-//! | `aim:10+N` | pareil, en vue par les yeux du joueur (V) |
 //! | `aim:N` | à pied, l'arme N en main (0 à 7) : au repos, visée, tir en visée, tir au jugé, rechargement |
+//! | `aim:10+N` | pareil, en vue par les yeux du joueur (V) |
+//! | `aim:20+N` | pareil, par la vitre d'une voiture qui roule |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 use avian3d::prelude::{
@@ -97,6 +98,8 @@ const TOUR: [&str; 25] = [
 ];
 /// `crash` et `knock` : élan avant l'obstacle (m), largeur balayée de chaque côté (m).
 const CRASH_RUN: f32 = 24.0;
+/// `crash` : la voiture est lâchée et la caméra en fait le tour à partir de cet instant (s).
+const CRASH_LOOK: f32 = 9.0;
 const CRASH_HALF_WIDTH: f32 = 0.9;
 const TOUR_STAY: f32 = 4.4;
 const TOUR_STOPS: usize = 4;
@@ -186,7 +189,8 @@ fn play(
 ) {
     let dt = time.delta_secs();
     script.t += dt;
-    let driving = matches!(script.name.as_str(), "drive" | "sit" | "crash" | "knock");
+    let driving = matches!(script.name.as_str(), "drive" | "sit" | "crash" | "knock")
+        || (script.name == "aim" && script.stars >= 20);
     if !script.ready && script.t > SETUP {
         script.ready = true;
         let spot = map.as_ref().and_then(|m| match script.name.as_str() {
@@ -258,6 +262,11 @@ fn play(
             }
             _ => {}
         }
+    }
+    if script.name == "crash" && script.t > CRASH_LOOK {
+        cam.yaw = (script.t - CRASH_LOOK) * 0.45;
+        cam.pitch = 0.2;
+        cam.hold_view();
     }
     // La caméra tourne doucement autour du joueur, pour voir la scène de partout.
     if !matches!(
@@ -522,6 +531,8 @@ fn aim(
     mut keys: ResMut<ButtonInput<Action>>,
     mut gear: ResMut<crate::session::estate::Gear>,
     mut equipped: ResMut<crate::combat::guns::Equipped>,
+    time: Res<Time>,
+    mut axes: ResMut<Axes>,
     mut cam: ResMut<OrbitCamera>,
     mut cursor: Single<&mut bevy::window::CursorOptions>,
 ) {
@@ -535,9 +546,13 @@ fn aim(
         gear.loaded[index] = crate::combat::rules::WEAPONS[index].magazine_size;
         equipped.0 = Some(index);
         cam.pitch = 0.12;
-        if script.stars >= 10 {
+        if (10..20).contains(&script.stars) {
             keys.press(Action::View);
         }
+    }
+    if script.stars >= 20 {
+        axes.throttle = 0.35;
+        cam.yaw += time.delta_secs() * 0.15;
     }
     cursor.grab_mode = bevy::window::CursorGrabMode::Locked;
     let t = script.t;
@@ -1114,7 +1129,12 @@ fn crash(
         run.target = Some((c, r, e));
         return;
     };
-    axes.throttle = 1.0;
+    // `crash` : après le choc, la voiture recule de quelques mètres pour montrer sa tôle.
+    axes.throttle = match script.t - CRASH_LOOK {
+        t if script.name == "knock" || t < 0.0 => 1.0,
+        t if t < 1.6 => -0.6,
+        _ => 0.0,
+    };
     axes.steer = 0.0;
     let second = script.t as u32;
     if second != run.second {

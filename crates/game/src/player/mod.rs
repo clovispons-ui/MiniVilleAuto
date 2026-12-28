@@ -13,9 +13,10 @@ use std::f32::consts::PI;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
+pub(crate) use logic::look_at_angles;
 use logic::{
     critically_damped, critically_damped_angle, critically_damped_vec3, ease_angle, fit_driver,
-    look_at_angles, orbit_position, settle, walk_velocity,
+    orbit_position, settle, walk_velocity,
 };
 use serde::Deserialize;
 
@@ -228,6 +229,11 @@ const TITLE_SHOT_SECS: f32 = 10.5;
 impl OrbitCamera {
     pub(crate) fn apply_weapon_recoil(&mut self, amount: f32) {
         self.pitch -= amount;
+    }
+
+    /// Le joueur vise depuis la voiture : la caméra ne revient pas derrière elle.
+    pub(crate) fn hold_view(&mut self) {
+        self.look_idle = 0.0;
     }
 
     /// Vue par les yeux du joueur : au choix (V), ou le temps de viser.

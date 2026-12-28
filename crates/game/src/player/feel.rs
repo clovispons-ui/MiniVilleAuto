@@ -9,17 +9,22 @@ use super::DrivenCar;
 use super::logic::critically_damped;
 use crate::combat::guns::{Equipped, ExplosionShake};
 use crate::combat::rules::WEAPONS;
+use crate::combat::sight::Sight;
 use crate::core::{DrivenBy, Player, PlayerAction, VehicleCrash};
 use crate::input::Axes;
 use crate::session::estate::Gear;
 
-/// FOV à pied, puis base voiture et élargissement maximal en virage (rad). En visée : celui de
-/// l'arme (`Weapon::aim_fov`).
+/// FOV à pied, puis base voiture et élargissement maximal en ligne droite et en virage (rad). En
+/// visée : celui de l'arme (`Weapon::aim_fov`), ou un zoom plus léger depuis une voiture.
 const FOOT_FOV: f32 = super::FOOT_FOV_DEG * PI / 180.0;
 const BASE_FOV: f32 = 57.0 * PI / 180.0;
-const FOV_GAIN: f32 = 7.0 * PI / 180.0;
-/// Vitesse à laquelle le braquage produit le FOV maximal (m/s) et pulsation du ressort.
-const FOV_FULL_SPEED: f32 = 25.0;
+const FOV_SPEED_GAIN: f32 = 9.0 * PI / 180.0;
+const FOV_TURN_GAIN: f32 = 3.0 * PI / 180.0;
+const CAR_AIM_FOV: f32 = 40.0 * PI / 180.0;
+/// Le champ s'ouvre à partir de la première vitesse et atteint son maximum à la seconde (m/s) ;
+/// pulsation du ressort.
+const FOV_FROM_SPEED: f32 = 6.0;
+const FOV_FULL_SPEED: f32 = 36.0;
 const FOV_SPRING_OMEGA: f32 = 9.0;
 /// Plus vif pour porter l'œil à l'optique et l'en retirer.
 const AIM_SPRING_OMEGA: f32 = 24.0;
@@ -36,10 +41,12 @@ pub(super) struct CameraShake {
     fov_velocity: f32,
 }
 
-/// Champ de vision voiture : 57° de base, jusqu'à 7° de plus en virage à vitesse élevée.
+/// Champ de vision voiture : 57° en ville, jusqu'à 9° de plus à pleine vitesse en courbe en S
+/// (la route défile plus vite sur les bords) et 3° de plus en virage.
 pub fn fov_for_speed(speed: f32, steering: f32) -> f32 {
-    BASE_FOV
-        + FOV_GAIN * (speed.abs() / FOV_FULL_SPEED).clamp(0.0, 1.0) * steering.abs().clamp(0.0, 1.0)
+    let t = ((speed.abs() - FOV_FROM_SPEED) / (FOV_FULL_SPEED - FOV_FROM_SPEED)).clamp(0.0, 1.0);
+    let open = t * t * (3.0 - 2.0 * t);
+    BASE_FOV + open * (FOV_SPEED_GAIN + FOV_TURN_GAIN * steering.abs().clamp(0.0, 1.0))
 }
 
 /// Décalage `(x, y, roulis)` de la caméra pour une intensité `trauma` et un temps `t` (s) :
@@ -60,6 +67,7 @@ pub(super) fn camera_feel(
     equipped: Res<Equipped>,
     gear: Res<Gear>,
     orbit: Res<super::OrbitCamera>,
+    sight: Res<Sight>,
     mut crashes: MessageReader<VehicleCrash>,
     mut explosions: MessageReader<ExplosionShake>,
     mut shake: ResMut<CameraShake>,
@@ -87,6 +95,7 @@ pub(super) fn camera_feel(
     let (tf, projection) = &mut *cam;
     if let Projection::Perspective(p) = &mut **projection {
         let target = match car.single() {
+            Ok(_) if sight.from_car => CAR_AIM_FOV,
             Ok(velocity) => fov_for_speed(velocity.length(), axes.steer),
             Err(_) if action.aiming => equipped
                 .0
@@ -94,7 +103,7 @@ pub(super) fn camera_feel(
                 .map_or(FOOT_FOV, |i| WEAPONS[i].aim_fov.to_radians()),
             Err(_) => FOOT_FOV,
         };
-        let omega = if action.aiming || orbit.ads() > 0.0 {
+        let omega = if action.aiming || sight.from_car || orbit.ads() > 0.0 {
             AIM_SPRING_OMEGA
         } else {
             FOV_SPRING_OMEGA
@@ -115,11 +124,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fov_widens_only_for_a_fast_turn_and_is_bounded() {
+    fn fov_widens_with_speed_a_bit_more_in_turns_and_is_bounded() {
         assert_eq!(fov_for_speed(0.0, 1.0), BASE_FOV);
-        assert_eq!(fov_for_speed(25.0, 0.0), BASE_FOV);
-        assert!(fov_for_speed(10.0, 1.0) > BASE_FOV);
-        assert_eq!(fov_for_speed(500.0, 1.0), BASE_FOV + FOV_GAIN);
+        assert_eq!(fov_for_speed(FOV_FROM_SPEED, 0.0), BASE_FOV);
+        assert!(fov_for_speed(20.0, 0.0) > BASE_FOV);
+        assert!(fov_for_speed(35.0, 0.0) > fov_for_speed(20.0, 0.0));
+        assert!(fov_for_speed(20.0, 1.0) > fov_for_speed(20.0, 0.0));
+        assert_eq!(
+            fov_for_speed(500.0, 1.0),
+            BASE_FOV + FOV_SPEED_GAIN + FOV_TURN_GAIN
+        );
         assert_eq!(fov_for_speed(-25.0, 1.0), fov_for_speed(25.0, -1.0));
     }
 

@@ -18,6 +18,7 @@ use super::model::{
     render::{WeaponAnchors, WeaponPartNode},
 };
 use super::rules::{WEAPONS, Weapon, WeaponMode};
+use super::sight::Sight;
 use crate::core::{AppState, GameSet, MainCamera, Player, PlayerAction, PlayerMode};
 use crate::player::OrbitCamera;
 use crate::session::estate::Gear;
@@ -48,6 +49,9 @@ const LONE_DOT: f32 = 0.045;
 const TICK_LEN: f32 = 8.0;
 const TICK_WIDE: f32 = 2.0;
 const TICK_GAP: f32 = 4.0;
+/// Croix au repos, et sur une personne à portée (aussi : marqueur d'une touche mortelle).
+const TICK_COLOR: Color = Color::srgba(1.0, 1.0, 1.0, 0.8);
+pub(super) const ON_TARGET: Color = Color::srgb(1.0, 0.16, 0.12);
 /// Lunette de précision : côté de l'image (px) et rayon clair (part de la demi-hauteur).
 const SCOPE_PX: usize = 512;
 const SCOPE_CLEAR: f32 = 0.9;
@@ -391,7 +395,7 @@ fn setup(
                         height: px(height),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
+                    BackgroundColor(TICK_COLOR),
                 ));
             }
         });
@@ -558,12 +562,13 @@ fn crosshair(
     action: Res<PlayerAction>,
     orbit: Res<OrbitCamera>,
     fire: Res<Fire>,
+    sight: Res<Sight>,
     window: Single<&Window, With<PrimaryWindow>>,
     scale: Res<UiScale>,
     projection: Single<&Projection, MainCamera>,
     player: Single<&LinearVelocity, With<Player>>,
     mut cross: Single<&mut Visibility, With<Crosshair>>,
-    mut ticks: Query<(&Tick, &mut Node)>,
+    mut ticks: Query<(&Tick, &mut Node, &mut BackgroundColor)>,
 ) {
     let on_foot = *mode.get() == PlayerMode::OnFoot;
     let weapon: Option<&Weapon> = equipped
@@ -581,9 +586,15 @@ fn crosshair(
         _ => 1.0,
     };
     let speed = if on_foot { player.0.xz().length() } else { 0.0 };
-    let spread = weapon.spread_now(false, speed) + fire.kick * 0.25;
+    let spread = weapon.spread_now(sight.from_car, speed) + fire.kick * 0.25;
     let gap = tick_gap(spread, fov, window.height() / scale.0.max(0.1));
-    for (tick, mut node) in &mut ticks {
+    let color = if sight.on_target {
+        ON_TARGET
+    } else {
+        TICK_COLOR
+    };
+    for (tick, mut node, mut paint) in &mut ticks {
+        paint.set_if_neq(BackgroundColor(color));
         let (width, height) = tick_size(tick.0);
         let center = tick.0 * (gap + TICK_LEN / 2.0);
         let (left, top) = (px(center.x - width / 2.0), px(center.y - height / 2.0));
