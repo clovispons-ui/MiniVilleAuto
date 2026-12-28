@@ -21,7 +21,7 @@
 //! | `tank` | au volant d'un char, qui avance et tire |
 //! | `base` | à pied, le joueur entre dans la base et attend |
 //! | `terminal:N` | l'aérogare : vues fixes ; `terminal:40`, le joueur le traverse à pied ; `terminal:41`, avec un coup de feu |
-//! | `gate` | l'aérogare : escalier, passerelle de la porte 2, puis aux commandes de l'avion de ligne, qui recule et roule (50 s) |
+//! | `gate` | l'aérogare : escalier, passerelle de la porte 2, cabine, puis aux commandes de l'avion de ligne, qui recule et roule (62 s) ; `gate:1`, avec un pistolet sur soi ; `gate:2`, dans l'allée de la cabine, il vise et tire |
 //! | `map` | la carte entière, ouverte |
 //! | `boat:N` | sur le quai, monte dans le bateau de l'amarrage N, puis navigue plein gaz sur la route du profil (60 s) |
 //! | `signal:N` | à pied sur le trottoir du N-ième carrefour à feux de la carte |
@@ -162,7 +162,7 @@ impl Plugin for ScenarioPlugin {
         .add_systems(
             RunFixedMainLoop,
             (
-                play, tour, airfield, boat, cars, crash, cruise, aim, heist, report,
+                play, tour, airfield, pack_a_gun, boat, cars, crash, cruise, aim, heist, report,
             )
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
@@ -935,6 +935,23 @@ const VIEWS: [([f32; 3], [f32; 3]); 16] = [
     ([1300.0, 60.0, 760.0], [1100.0, 0.0, 620.0]),
 ];
 
+/// `gate:1` et `gate:2` : un pistolet, caché sous la veste ou à la main.
+fn pack_a_gun(
+    script: Res<Script>,
+    mut gear: ResMut<crate::session::estate::Gear>,
+    mut equipped: ResMut<crate::combat::guns::Equipped>,
+    mut packed: Local<bool>,
+) {
+    if script.name != "gate" || script.stars == 0 || !script.ready || *packed {
+        return;
+    }
+    *packed = true;
+    gear.arms |= 1;
+    gear.ammo[0] = 60;
+    gear.loaded[0] = crate::combat::rules::WEAPONS[0].magazine_size;
+    equipped.0 = (script.stars == 2).then_some(0);
+}
+
 /// Aéroport et base : vues fixes, vol, char, intrusion.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
 fn airfield(
@@ -1012,6 +1029,31 @@ fn airfield(
                 keys.press(Action::Map);
             }
         }
+        "gate" if n == 2 => {
+            // Dans l'allée, face à la queue de l'avion : en joue, puis deux coups de feu.
+            if now(0.0) {
+                put([872.0, 396.0]);
+                let y = 3.4 + crate::player::HEIGHT / 2.0;
+                player.0.0.y = y;
+                player.1.translation.y = y;
+                let back = Vec2::from(p.at([872.0, 380.0])) - Vec2::from(p.at([872.0, 396.0]));
+                cam.yaw = (-back.x).atan2(-back.y);
+                cam.pitch = 0.12;
+            }
+            let mut hold = |action: Action, on: bool| {
+                if on {
+                    keys.press(action);
+                } else {
+                    keys.release(action);
+                }
+            };
+            hold(Action::Aim, (3.0..8.0).contains(&t));
+            hold(Action::Crouch, (14.0..14.3).contains(&t));
+            hold(
+                Action::Fire,
+                (6.0..7.5).contains(&t) && (t * 2.0).fract() < 0.5,
+            );
+        }
         "gate" => {
             // De la sûreté à la porte 2 : escalier mécanique, étage, passerelle, cabine de
             // l'avion de ligne. Aux commandes, on recule (frein à l'arrêt), puis on roule.
@@ -1034,7 +1076,8 @@ fn airfield(
                 [872.0, 401.2],
             ];
             if now(0.0) {
-                put([884.8, 454.0]);
+                // Armé, il part du hall : le portique doit sonner.
+                put([884.8, if n == 1 { 467.0 } else { 454.0 }]);
                 *leg = 0;
             }
             keys.release(Action::Interact);

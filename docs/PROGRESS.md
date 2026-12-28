@@ -3249,3 +3249,20 @@ Demande de l'humain : la voiture dérapait dès qu'on tournait ; pouvoir se serv
 - `player/mod.rs` : `CROUCH_SPEED` 1,4 m/s, `CROUCH_EYE_DROP` 0,52 m. `police/fire.rs` : `LOW_CHANCE` 0,7.
 - `npc/mod.rs` : `ROB_RANGE` 3,2 m.
 
+### Scénarios
+- `terminal:12` à `terminal:20` : l'étage et le contrôle ; `terminal:21` à `terminal:25` : l'avion de la porte 2 (cabine, poste de pilotage, porte).
+- `gate` : tout le trajet à pied, des portiques au poste de pilotage, puis l'avion recule et roule. `gate:1` : avec un pistolet sur soi, le portique sonne. `gate:2` : tirer dans la cabine.
+- `heist:4` : fusillade dans une boutique. `aim:30+N` : accroupi, arme N en main.
+
+### Contrôles
+- `cargo test --workspace` : 778 tests du jeu (1 ignoré) et 67 de mapgen, verts ; `clippy -D warnings`, `fmt` et grep des noms de ville propres ; 11 tests de la page du téléphone verts.
+- Nouveaux tests, entre autres : on marche de la porte de l'avion à la queue et au poste de pilotage sans toucher un siège, la coque est trouée à la porte et le panneau la rebouche, on tombe en sortant d'un avion garé loin d'une passerelle, règles du contrôle de sûreté, un passant n'est volé qu'une fois, la caméra reste sous un plafond bas.
+- Captures relues en rendu logiciel : rues de près (Haute), étage et contrôle (Moyenne), `gate`, `gate:1`, `gate:2`, `heist:0`, `heist:4`, `aim:30`.
+
+### Limites
+- **Rien n'a été joué à la main, et les fps ne sont pas mesurés** : pas de carte graphique ici. La conduite n'est jugée que par ses tests (adhérence, rayon de virage, frein à main) : c'est le premier réglage à sentir au volant.
+- L'aérogare est plus lourde (étage, une quarantaine de personnes en plus) : à surveiller sur l'Iris Xe.
+- On ne marche pas dans la cabine pendant le vol : l'avion doit être arrêté. Les passagers disparaissent quand il part. Le fond de la cabine est une cloison peinte, sans toilettes.
+- Les avions privés, les hélicoptères et l'avion de ligne qui décolle tout seul ne se visitent pas.
+- Dans une boutique, les vitrines et le décor ne se cassent pas ; les balles y laissent seulement des trous.
+- `crouch` n'a pas de bouton sur la manette physique (toutes les touches à pied sont prises) : clavier et téléphone seulement.

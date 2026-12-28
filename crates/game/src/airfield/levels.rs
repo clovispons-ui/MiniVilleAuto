@@ -410,16 +410,18 @@ fn stand_on_floor(
     levels: Res<TerminalLevels>,
     mut player: Single<&mut Position, With<Player>>,
     mut falling: Local<f32>,
+    mut aloft: Local<bool>,
 ) {
     let dt = time.delta_secs();
     let p = player.0;
     let feet = p.y - HEIGHT / 2.0;
     let floor = match levels.floor(feet, p.xz()) {
         Some(y) => y,
-        // Loin de tout étage, seul un joueur encore en l'air est l'affaire de ce système.
-        None if (0.01..FLOOR_Y + 0.5).contains(&feet) && *falling > 0.0 => 0.0,
+        // Sorti par la porte d'un avion garé loin de l'aérogare : plus rien dessous, il tombe.
+        None if *aloft && feet > 0.01 => 0.0,
         None => {
             *falling = 0.0;
+            *aloft = false;
             return;
         }
     };
@@ -438,6 +440,7 @@ fn stand_on_floor(
         *falling = 0.0;
         floor
     };
+    *aloft = y > 0.01;
     if (y - feet).abs() > 1e-4 {
         player.0.y = y + HEIGHT / 2.0;
     }
@@ -567,5 +570,38 @@ mod tests {
         let mid = point_on_plan([(WALKWAYS[1][0] + WALKWAYS[1][1]) / 2.0, EAST_Z]);
         assert_eq!(l.carry(FLOOR_Y, mid), Vec2::new(WALKWAY_SPEED, 0.0));
         assert_eq!(l.carry(0.0, mid), Vec2::ZERO);
+    }
+
+    /// Un avion garé en rase campagne : on marche dans sa cabine, puis on tombe en sortant.
+    #[test]
+    fn walking_out_of_a_plane_far_from_the_bridges_ends_on_the_ground() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_systems(Update, stand_on_floor);
+        let plane = (Vec3::new(5000.0, 0.0, 0.0), Quat::IDENTITY);
+        app.insert_resource(TerminalLevels {
+            levels: terminal_levels(),
+            offset: Vec2::ZERO,
+            extent: [0.0, 0.0, 1.0, 1.0],
+            cabins: vec![plane],
+        });
+        let at = |x: f32| plane.0 + Vec3::new(x, FLOOR_Y + HEIGHT / 2.0, AIRLINER_DOOR.z);
+        let player = app.world_mut().spawn((Player, Position(at(0.0)))).id();
+        let step = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(16));
+            app.update();
+            let feet = app.world().get::<Position>(player).map(|p| p.0.y);
+            feet.unwrap_or_default() - HEIGHT / 2.0
+        };
+        assert!((step(&mut app) - FLOOR_Y).abs() < 1e-3);
+        app.world_mut().entity_mut(player).insert(Position(at(4.0)));
+        let first = step(&mut app);
+        assert!(first > 1.0 && first < FLOOR_Y, "il tombe : {first} m");
+        for _ in 0..80 {
+            step(&mut app);
+        }
+        assert!(step(&mut app).abs() < 1e-3);
     }
 }
