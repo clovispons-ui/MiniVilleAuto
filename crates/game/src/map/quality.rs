@@ -191,7 +191,7 @@ const RISE_TO: f32 = 90.0;
 /// Portée de vue à `height` m du sol. Les qualités à brouillard court gagnent le plus : à 200 km/h,
 /// 150 m de visibilité ne laissent pas le temps d'éviter un immeuble.
 pub fn view_reach(q: Quality, height: f32) -> f32 {
-    let gain = if hdr_on(q) { 0.8 } else { 2.0 };
+    let gain = if hdr_on(q) { 0.5 } else { 2.0 };
     let t = ((height - RISE_FROM) / (RISE_TO - RISE_FROM)).clamp(0.0, 1.0);
     fog_end(q) * (1.0 + gain * t * t * (3.0 - 2.0 * t))
 }

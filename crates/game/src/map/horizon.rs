@@ -29,6 +29,11 @@ const SMALL_LOD_MIN: f32 = 80.0;
 pub const FAR_MESH_DIST: f32 = 131.0;
 /// Côté des cases où les sommets se fondent (m) : moins de deux pixels à 60 m.
 pub const FAR_MESH_CELL: f32 = 0.08;
+/// Portée des cheminées, lucarnes et antennes : on les voit de plus loin que le décor de la rue,
+/// mais à 450 m elles ne font plus que deux pixels.
+pub const ROOF_DETAIL_DIST: f32 = 450.0;
+/// En dessous de cette hauteur de caméra (m), rien ne change : on est dans la rue ou à une fenêtre.
+const STREET_LEVEL: f32 = 15.0;
 /// Marge au-delà du brouillard pour garder les cellules de bâtiments visibles avant disparition.
 pub const BUILDING_LOD_MARGIN: f32 = 120.0;
 
@@ -56,6 +61,8 @@ pub enum LodKind {
     /// Petit objet isolé (chaise, corbeille, vélo), de cette hauteur (m) : plus il est petit, plus
     /// il disparaît tôt, et son ombre avec lui.
     Small(f32),
+    /// Cheminées, lucarnes, antennes : jusqu'à `ROOF_DETAIL_DIST`.
+    RoofDetail,
     /// Murs et toits des bâtiments de la carte.
     Buildings,
     /// Boîtes simplifiées de l'anneau extérieur.
@@ -116,6 +123,13 @@ pub fn camera_zoom(projection: &Projection) -> f32 {
         Projection::Perspective(p) => zoom_factor(p.fov),
         _ => 1.0,
     }
+}
+
+/// Distance (m) de l'œil à un chunk situé à `flat` m à l'horizontale, quand la caméra est à
+/// `height` m du sol. En avion, le décor de la rue est loin même juste dessous : sans la hauteur,
+/// les chaises de terrasse seraient dessinées depuis 400 m d'altitude.
+pub fn eye_distance(flat: f32, height: f32) -> f32 {
+    flat.hypot((height - STREET_LEVEL).max(0.0))
 }
 
 /// Distance d'affichage (m) d'un petit objet de hauteur `h`, jamais au-delà du décor fin.
@@ -180,6 +194,39 @@ pub fn outer_ground_mesh(ground: &[Area], water: &[Area]) -> MeshData {
     let solid = super::roads::union_of(ground).union(&super::roads::union_of(water));
     let mut d = MeshData::default();
     super::roads::add_area(&mut d, &big.difference(&solid), OUTER_GROUND_Y);
+    d
+}
+
+/// Boîtes d'une cellule, en un seul maillage : quatre murs et un toit chacune (le dessous ne se
+/// voit jamais).
+pub fn boxes_mesh(boxes: &[&HorizonBox]) -> MeshData {
+    let mut d = MeshData::default();
+    for b in boxes {
+        let turn = Quat::from_rotation_y(b.yaw);
+        let foot = Vec3::new(b.center[0], 0.0, b.center[1]);
+        let (hx, hz) = (b.size[0] / 2.0, b.size[1] / 2.0);
+        let corner = |x: f32, y: f32, z: f32| (foot + turn * Vec3::new(x, y, z)).to_array();
+        let around = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+        let mut face = |p: [[f32; 3]; 4], n: Vec3| {
+            d.push_quad(p, [[0.0; 2]; 4], (turn * n).to_array(), [1.0; 4]);
+        };
+        for (i, n) in [Vec3::NEG_Z, Vec3::X, Vec3::Z, Vec3::NEG_X]
+            .into_iter()
+            .enumerate()
+        {
+            let ([ax, az], [bx, bz]) = (around[i], around[(i + 1) % 4]);
+            face(
+                [
+                    corner(ax, 0.0, az),
+                    corner(bx, 0.0, bz),
+                    corner(bx, b.height, bz),
+                    corner(ax, b.height, az),
+                ],
+                n,
+            );
+        }
+        face(around.map(|[x, z]| corner(x, b.height, z)), Vec3::Y);
+    }
     d
 }
 
@@ -255,9 +302,9 @@ pub fn spawn_horizon(
         NotShadowCaster,
     ));
 
-    // Bâtiments lointains : un seul mesh cube + un seul matériau partagés → Bevy les instancie.
+    // Bâtiments lointains : un maillage par cellule. Une entité par boîte (près de 10 000) coûtait
+    // plus cher au processeur que les triangles à la carte graphique, surtout vu d'avion.
     if !horizon_boxes.is_empty() {
-        let box_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
         let box_mat = materials.add(StandardMaterial {
             base_color: Color::srgb(0.76, 0.72, 0.65),
             perceptual_roughness: 0.95,
@@ -271,29 +318,18 @@ pub fn spawn_horizon(
         }
         for ((cx, cz), list) in cells {
             let center = cell_center(cx, cz, HORIZON_CELL_SIZE);
-            commands
-                .spawn((
-                    Name::new(format!("Horizon Cell {cx},{cz}")),
-                    LodCell {
-                        center,
-                        kind: LodKind::Horizon,
-                        visible: true,
-                    },
-                    Transform::default(),
-                    Visibility::Visible,
-                ))
-                .with_children(|parent| {
-                    for b in list {
-                        parent.spawn((
-                            Mesh3d(box_mesh.clone()),
-                            MeshMaterial3d(box_mat.clone()),
-                            Transform::from_xyz(b.center[0], b.height * 0.5, b.center[1])
-                                .with_rotation(Quat::from_rotation_y(b.yaw))
-                                .with_scale(Vec3::new(b.size[0], b.height, b.size[1])),
-                            NotShadowCaster,
-                        ));
-                    }
-                });
+            commands.spawn((
+                Name::new(format!("Horizon Cell {cx},{cz}")),
+                LodCell {
+                    center,
+                    kind: LodKind::Horizon,
+                    visible: true,
+                },
+                Mesh3d(meshes.add(super::to_mesh(boxes_mesh(&list)))),
+                MeshMaterial3d(box_mat.clone()),
+                Visibility::Visible,
+                NotShadowCaster,
+            ));
         }
     }
 
@@ -356,13 +392,16 @@ pub fn update_lod_cells(
     let cam_xz = Vec2::new(cam.translation.x, cam.translation.z);
     let building_dist = reach.0 + BUILDING_LOD_MARGIN;
     let detail_dist = DETAIL_LOD_DIST.min(building_dist);
+    let roof_dist = ROOF_DETAIL_DIST.min(building_dist);
     for (mut cell, mut vis, swap) in &mut cells {
-        let limit = match cell.kind {
-            LodKind::Detail | LodKind::DetailLight => detail_dist,
-            LodKind::Small(h) => (small_reach(h) / zoom).min(detail_dist),
-            LodKind::Buildings | LodKind::Horizon => building_dist,
+        let flat = cam_xz.distance(cell.center);
+        let eye = eye_distance(flat, cam.translation.y);
+        let (dist, limit) = match cell.kind {
+            LodKind::Detail | LodKind::DetailLight => (eye, detail_dist),
+            LodKind::Small(h) => (eye, (small_reach(h) / zoom).min(detail_dist)),
+            LodKind::RoofDetail => (eye, roof_dist),
+            LodKind::Buildings | LodKind::Horizon => (flat, building_dist),
         };
-        let dist = cam_xz.distance(cell.center);
         let want = step_lod_hysteresis(cell.visible, dist, limit, LOD_HYSTERESIS);
         if want != cell.visible {
             cell.visible = want;
@@ -446,6 +485,38 @@ mod tests {
             "{area} / {expected}"
         );
         assert!(d.positions.iter().all(|p| p[1] == OUTER_GROUND_Y));
+    }
+
+    #[test]
+    fn street_details_are_far_away_from_a_plane() {
+        assert_eq!(eye_distance(50.0, 1.8), 50.0, "dans la rue, rien ne change");
+        assert_eq!(eye_distance(50.0, STREET_LEVEL), 50.0);
+        assert!(eye_distance(0.0, 400.0) > DETAIL_LOD_DIST + LOD_HYSTERESIS);
+        assert!(eye_distance(0.0, 400.0) < ROOF_DETAIL_DIST);
+    }
+
+    #[test]
+    fn a_far_building_is_a_box_with_four_walls_and_a_roof() {
+        let b = HorizonBox {
+            center: [100.0, -40.0],
+            size: [20.0, 8.0],
+            yaw: 0.5,
+            height: 12.0,
+        };
+        let d = boxes_mesh(&[&b, &b]);
+        assert_eq!(d.triangle_count(), 2 * 10);
+        for (p, n) in d.positions.iter().zip(&d.normals) {
+            assert!(p[1] == 0.0 || p[1] == 12.0);
+            // Chaque normale regarde vers le dehors.
+            let out = Vec3::from(*p) - Vec3::new(100.0, 6.0, -40.0);
+            assert!(out.dot(Vec3::from(*n)) > 0.0, "{p:?} {n:?}");
+        }
+        let reach = d.positions.iter().map(|p| {
+            let q = Vec2::new(p[0] - 100.0, p[2] + 40.0);
+            q.length()
+        });
+        let half = 10.0_f32.hypot(4.0);
+        assert!(reach.into_iter().all(|r| (r - half).abs() < 1e-3));
     }
 
     #[test]

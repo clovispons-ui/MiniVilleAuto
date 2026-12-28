@@ -1057,10 +1057,14 @@ fn drive_by(
 fn blink_lights(
     time: Res<Time>,
     fleet: Option<Res<Fleet>>,
+    cars: Query<(), With<Police>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut last: Local<Option<bool>>,
 ) {
     let Some(fleet) = fleet else { return };
+    if cars.is_empty() {
+        return; // changer un matériau n'est pas gratuit : pas pour des voitures absentes
+    }
     let red_on = ((time.elapsed_secs() * LIGHT_BLINK_HZ) as u32).is_multiple_of(2);
     if *last == Some(red_on) {
         return;

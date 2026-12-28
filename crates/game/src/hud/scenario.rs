@@ -29,10 +29,13 @@
 //! | `crash:N` | au volant, lancé plein gaz contre un tronc ou un mât (le N-ième essai) : la voiture doit s'arrêter dessus |
 //! | `cars` | les voitures importées sur la piste, chacune en trois couleurs |
 //! | `ride:N` | à pied devant la voiture N du catalogue : le joueur monte avec E, roule, freine et descend |
+//! | `race:N` | au volant, mené à N × 10 km/h le long des avenues, sans toucher à rien : mesure des saccades |
+//! | `cruise:N` | aux commandes d'un avion au-dessus de la ville, à N × 10 m du sol : pareil |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 use avian3d::prelude::{
-    AngularVelocity, Collider, LinearVelocity, Position, Rotation, SpatialQuery, SpatialQueryFilter,
+    AngularVelocity, Collider, LinearVelocity, Position, Rotation, Sensor, SpatialQuery,
+    SpatialQueryFilter,
 };
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -41,7 +44,7 @@ use crate::airfield::{Aircraft, Tank};
 use crate::combat::GunShot;
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, Health, MapData, Parked, Player, PlayerAction, Police,
-    WantedLevel,
+    VehicleHealth, WantedLevel,
 };
 use crate::input::{Action, Axes};
 use crate::map::StreetSolids;
@@ -124,6 +127,8 @@ struct Script {
     second: u32,
     shots: u32,
     ready: bool,
+    /// Durée réelle des images de la seconde en cours (s).
+    frames: Vec<f32>,
 }
 
 pub struct ScenarioPlugin(pub String, pub u8);
@@ -137,6 +142,7 @@ impl Plugin for ScenarioPlugin {
             second: 0,
             shots: 0,
             ready: false,
+            frames: Vec::new(),
         })
         .add_systems(
             OnEnter(AppState::MainMenu),
@@ -145,11 +151,12 @@ impl Plugin for ScenarioPlugin {
         // Entre la lecture des vraies touches (`PreUpdate`) et la marche (`FixedUpdate`).
         .add_systems(
             RunFixedMainLoop,
-            (play, tour, airfield, boat, cars, crash, report)
+            (play, tour, airfield, boat, cars, crash, cruise, report)
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                 .run_if(in_state(AppState::Playing)),
         )
+        .add_systems(FixedLast, race.run_if(in_state(AppState::Playing)))
         .add_systems(
             PostUpdate,
             hold_view
@@ -504,8 +511,157 @@ fn plaza_spot(map: &MapData, n: usize) -> Option<[f32; 2]> {
 }
 
 fn solo(name: &str) -> bool {
-    AIRFIELD.contains(&name) || matches!(name, "boat" | "cars" | "ride")
+    AIRFIELD.contains(&name) || matches!(name, "boat" | "cars" | "ride" | "cruise" | "race")
 }
+
+/// La plus longue route à peu près droite depuis la rue la plus proche de `from` : à chaque
+/// carrefour, la rue qui tourne le moins et qu'on n'a pas encore prise.
+fn long_road(graph: &mapgen::types::RoadGraph, from: Vec2) -> Vec<Vec2> {
+    let wide = |c: &str| matches!(c, "trunk" | "primary" | "secondary" | "tertiary");
+    let points = |i: usize, forward: bool| -> Vec<Vec2> {
+        let mut p: Vec<Vec2> = graph.edges[i]
+            .points
+            .iter()
+            .map(|q| Vec2::from(*q))
+            .collect();
+        if !forward {
+            p.reverse();
+        }
+        p
+    };
+    let first = (0..graph.edges.len())
+        .filter(|&i| wide(&graph.edges[i].class))
+        .min_by(|&a, &b| {
+            let d = |i: usize| Vec2::from(graph.edges[i].points[0]).distance(from);
+            d(a).total_cmp(&d(b))
+        });
+    let Some(first) = first else {
+        return Vec::new();
+    };
+    let mut road = points(first, true);
+    let mut used = vec![first];
+    let mut node = graph.edges[first].b;
+    while used.len() < 400 {
+        let n = road.len();
+        let heading = road[n - 1] - road[n - 2];
+        let next = graph
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| wide(&e.class) && !used.contains(i) && (e.a == node || e.b == node))
+            .map(|(i, e)| (i, e.a == node, points(i, e.a == node)))
+            .min_by(|a, b| {
+                let turn = |p: &[Vec2]| heading.angle_to(p[1] - p[0]).abs();
+                turn(&a.2).total_cmp(&turn(&b.2))
+            });
+        let Some((i, forward, p)) = next else { break };
+        used.push(i);
+        node = if forward {
+            graph.edges[i].b
+        } else {
+            graph.edges[i].a
+        };
+        road.extend(p.into_iter().skip(1));
+    }
+    road
+}
+
+/// `race:N` : la voiture du joueur glisse le long de l'avenue, à vitesse constante. Elle traverse
+/// les autres (`Sensor`) et ne s'abîme pas : seule la vitesse d'affichage compte.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // système Bevy
+fn race(
+    mut commands: Commands,
+    mut wanted: ResMut<WantedLevel>,
+    mut player: Single<&mut Health, With<Player>>,
+    script: Res<Script>,
+    time: Res<Time>,
+    graph: Option<Res<crate::core::RoadGraph>>,
+    mut enter: MessageWriter<EnterVehicleRequest>,
+    parked: Query<(Entity, &Transform), With<Parked>>,
+    mut car: Query<
+        (
+            Entity,
+            &mut Position,
+            &mut Rotation,
+            &mut LinearVelocity,
+            &mut VehicleHealth,
+        ),
+        With<DrivenBy>,
+    >,
+    mut run: Local<(Vec<Vec2>, f32, bool)>,
+) {
+    let (true, Some(graph)) = (script.name == "race" && script.ready, graph) else {
+        return;
+    };
+    let (road, done, asked) = &mut *run;
+    if !*asked {
+        *asked = true;
+        *road = long_road(&graph.0, Vec2::ZERO);
+        let start = road.first().copied().unwrap_or_default();
+        let near = parked.iter().min_by(|a, b| {
+            let d = |tf: &Transform| tf.translation.xz().distance(start);
+            d(a.1).total_cmp(&d(b.1))
+        });
+        if let Some((car, _)) = near {
+            enter.write(EnterVehicleRequest { vehicle: car });
+        }
+    }
+    let Ok((car, mut pos, mut rot, mut vel, mut hp)) = car.single_mut() else {
+        return;
+    };
+    if *done == 0.0 {
+        // Sans `VehicleInput`, la conduite l'ignore : ni frein, ni choc calculé au démarrage.
+        commands
+            .entity(car)
+            .insert(Sensor)
+            .remove::<crate::core::VehicleInput>();
+    }
+    (wanted.stars, wanted.heat) = (0, 0.0);
+    (hp.hp, player.hp) = (100.0, 100.0);
+    let speed = f32::from(script.stars) / 0.36;
+    *done += speed * time.delta_secs();
+    let Some((at, dir)) = crate::traffic::rules::point_along(road, *done) else {
+        return;
+    };
+    // Le cap suit la route en douceur, comme le ferait un conducteur.
+    let goal = Quat::from_rotation_y((-dir.x).atan2(-dir.y));
+    rot.0 = rot.0.slerp(goal, (time.delta_secs() * 6.0).min(1.0));
+    (pos.0.x, pos.0.z) = (at.x, at.y);
+    vel.0 = Vec3::new(dir.x, 0.0, dir.y) * speed;
+}
+
+/// `cruise:N` : un avion est mis en vol à l'ouest de la ville et la traverse, plein gaz, droit
+/// devant lui.
+fn cruise(
+    script: Res<Script>,
+    time: Res<Time>,
+    mut axes: ResMut<Axes>,
+    mut enter: MessageWriter<EnterVehicleRequest>,
+    mut planes: Query<(Entity, &mut Position, &mut Aircraft), Without<Player>>,
+) {
+    if script.name != "cruise" || !script.ready {
+        return;
+    }
+    axes.throttle = 1.0;
+    let t = script.t - SETUP;
+    let now = |at: f32| t >= at && t - time.delta_secs() < at;
+    // Toujours le même chasseur : l'ordre de la requête change quand le joueur monte dedans.
+    let plane = planes
+        .iter_mut()
+        .filter(|p| !p.2.hovers() && p.2.armed())
+        .min_by_key(|p| p.0);
+    let Some((plane, mut pos, mut flight)) = plane else {
+        return;
+    };
+    if now(0.2) {
+        enter.write(EnterVehicleRequest { vehicle: plane });
+    }
+    if now(0.8) {
+        pos.0 = Vec3::new(-900.0, f32::from(script.stars) * 10.0, 100.0);
+        flight.in_flight(-std::f32::consts::FRAC_PI_2);
+    }
+}
+
 /// Vues de `airfield`, dans le plan du terrain : œil puis cible, en `(u, hauteur, v)`.
 const VIEWS: [([f32; 3], [f32; 3]); 16] = [
     ([1390.0, 170.0, 900.0], [700.0, 0.0, 350.0]),
@@ -947,6 +1103,7 @@ fn crash(
 fn report(
     mut commands: Commands,
     mut script: ResMut<Script>,
+    real: Res<Time<Real>>,
     wanted: Res<WantedLevel>,
     zone: Res<crate::police::SearchZone>,
     action: Res<PlayerAction>,
@@ -956,12 +1113,24 @@ fn report(
     driven: Query<(&Transform, &LinearVelocity), With<DrivenBy>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    script.frames.push(real.delta_secs());
     let second = script.t as u32;
     if second != script.second {
         script.second = second;
         let car = driven.iter().next();
         let me = car.map_or(player.0.translation, |c| c.0.translation);
         let speed = car.map_or(player.1.0, |c| c.1.0).xz().length();
+        let frame = |ms: f32| ms * 1000.0;
+        let (mean, worst) = (
+            script.frames.iter().sum::<f32>() / script.frames.len().max(1) as f32,
+            script.frames.iter().copied().fold(0.0, f32::max),
+        );
+        info!(
+            "SCENARIO images : {:.0} ms en moyenne, {:.0} ms au pire",
+            frame(mean),
+            frame(worst)
+        );
+        script.frames.clear();
         let mut officers: Vec<i32> = people
             .iter()
             .filter(|(n, _)| n.as_str() == "Agent de police")

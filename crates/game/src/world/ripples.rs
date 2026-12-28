@@ -22,13 +22,19 @@ const MIN_RAIN: f32 = 0.15;
 const MIN_WET: f32 = 0.2;
 /// Éclat d'un anneau (blanc bleuté, assez fort pour qu'on le voie sur l'asphalte sombre).
 const GAIN: f32 = 0.9;
+/// Nombre d'éclats différents. Les anneaux se partagent ces matériaux et en changent au fil de leur
+/// vie : modifier un matériau par anneau à chaque image coûtait plusieurs millisecondes sous la pluie.
+const SHADES: usize = 10;
 
 #[derive(Component)]
 struct Ripple {
     age: f32,
     life: f32,
-    material: Handle<StandardMaterial>,
 }
+
+/// Les matériaux partagés, du plus pâle au plus vif.
+#[derive(Resource)]
+struct RippleShades([Handle<StandardMaterial>; SHADES]);
 
 #[derive(Resource)]
 struct RippleRng(XorShift64);
@@ -42,6 +48,11 @@ pub fn ripple_size(t: f32) -> f32 {
 pub fn ripple_alpha(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     (t * 8.0).min(1.0) * (1.0 - t) * (1.0 - t)
+}
+
+/// Matériau d'un anneau d'éclat `alpha` (0 à 1), ou rien s'il ne se voit plus.
+pub fn ripple_shade(alpha: f32) -> Option<usize> {
+    ((alpha.clamp(0.0, 1.0) * SHADES as f32).round() as usize).checked_sub(1)
 }
 
 /// Texture : un anneau flou (alpha) sur fond blanc.
@@ -81,24 +92,26 @@ fn spawn_ripples(
     let quad = meshes.add(Rectangle::new(1.0, 1.0));
     let tex = images.add(ring_image());
     let mut rng = XorShift64::new(0x5249_5050);
-    for i in 0..RIPPLES {
-        let material = materials.add(StandardMaterial {
-            base_color: Color::LinearRgba(LinearRgba::new(0.7, 0.8, 1.0, 0.0)),
+    let shades: [Handle<StandardMaterial>; SHADES] = std::array::from_fn(|i| {
+        let a = (i + 1) as f32 / SHADES as f32 * GAIN;
+        materials.add(StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba::new(0.7 * a, 0.8 * a, a, 1.0)),
             base_color_texture: Some(tex.clone()),
             unlit: true,
             alpha_mode: AlphaMode::Add,
             ..default()
-        });
+        })
+    });
+    for i in 0..RIPPLES {
         commands.spawn((
             Name::new(format!("Rond de pluie {i}")),
             Ripple {
                 // Dates de naissance étalées : les anneaux ne battent pas tous en même temps.
                 age: rng.next_f32() * LIFE.0,
                 life: LIFE.0,
-                material: material.clone(),
             },
             Mesh3d(quad.clone()),
-            MeshMaterial3d(material),
+            MeshMaterial3d(shades[0].clone()),
             // À plat : le quad regarde vers le haut.
             Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
             Visibility::Hidden,
@@ -106,6 +119,7 @@ fn spawn_ripples(
         ));
     }
     commands.insert_resource(RippleRng(rng));
+    commands.insert_resource(RippleShades(shades));
 }
 
 fn update_ripples(
@@ -113,18 +127,24 @@ fn update_ripples(
     weather: Res<Weather>,
     inside: Option<Res<crate::interior::Inside>>,
     cam: Single<&GlobalTransform, crate::core::MainCamera>,
-    rng: Option<ResMut<RippleRng>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut ripples: Query<(&mut Ripple, &mut Transform, &mut Visibility)>,
+    (rng, shades): (Option<ResMut<RippleRng>>, Option<Res<RippleShades>>),
+    mut ripples: Query<(
+        &mut Ripple,
+        &mut Transform,
+        &mut Visibility,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
 ) {
-    let Some(mut rng) = rng else { return };
+    let (Some(mut rng), Some(shades)) = (rng, shades) else {
+        return;
+    };
     let sheltered = inside.is_some_and(|i| i.0.is_some())
         || crate::airfield::under_roof(cam.translation().xz());
     let active = !sheltered && weather.rain > MIN_RAIN && weather.wet > MIN_WET;
     let eye = cam.translation();
     let dt = time.delta_secs();
     let k = weather.rain.min(1.0) * weather.wet.min(1.0);
-    for (mut r, mut tf, mut vis) in &mut ripples {
+    for (mut r, mut tf, mut vis, mut paint) in &mut ripples {
         r.age += dt;
         if r.age >= r.life {
             r.age = 0.0;
@@ -141,9 +161,12 @@ fn update_ripples(
         }
         let t = r.age / r.life;
         tf.scale = Vec3::splat(ripple_size(t));
-        if let Some(mut m) = materials.get_mut(&r.material) {
-            let a = ripple_alpha(t) * k * GAIN;
-            m.base_color = Color::LinearRgba(LinearRgba::new(0.7 * a, 0.8 * a, 1.0 * a, 1.0));
+        let Some(shade) = ripple_shade(ripple_alpha(t) * k) else {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        if paint.0 != shades.0[shade] {
+            paint.0 = shades.0[shade].clone();
         }
         vis.set_if_neq(Visibility::Inherited);
     }
@@ -166,5 +189,13 @@ mod tests {
         assert!(ripple_alpha(0.15) > ripple_alpha(0.7));
         assert!(ripple_alpha(1.0).abs() < 1e-6);
         assert!((0.0..=1.0).contains(&ripple_alpha(0.3)));
+    }
+
+    #[test]
+    fn a_faint_ripple_is_hidden_and_a_bright_one_takes_the_last_shade() {
+        assert_eq!(ripple_shade(0.0), None);
+        assert_eq!(ripple_shade(0.02), None);
+        assert_eq!(ripple_shade(1.0), Some(SHADES - 1));
+        assert!(ripple_shade(0.3) < ripple_shade(0.7));
     }
 }

@@ -303,6 +303,17 @@ impl Aircraft {
     pub(crate) fn face(&mut self, yaw: f32) {
         self.flight.yaw = yaw;
     }
+
+    /// Déjà en vol, à pleine vitesse, vers `yaw` (scénarios).
+    pub(crate) fn in_flight(&mut self, yaw: f32) {
+        self.flight = Flight {
+            yaw,
+            speed: self.craft.perf().max_speed,
+            spool: 1.0,
+            airborne: true,
+            ..Default::default()
+        };
+    }
 }
 
 pub(super) fn plugin(app: &mut App) {

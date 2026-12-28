@@ -30,6 +30,7 @@ mod roads;
 mod roof;
 pub(crate) mod shopfront;
 pub(crate) mod shops;
+mod smooth;
 pub(crate) mod solids;
 mod squares;
 
@@ -202,6 +203,7 @@ impl Plugin for MapPlugin {
                 neon::plugin,
                 dynres::DynResPlugin,
                 fine::plugin,
+                smooth::plugin,
                 mirror::plugin,
             ))
             .add_plugins(MaterialPlugin::<RoadMaterial>::default())
@@ -1154,7 +1156,7 @@ fn spawn_map(
             details,
             &roof,
             false,
-            Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Buildings)),
+            Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::RoofDetail)),
         );
     }
 
@@ -1190,7 +1192,7 @@ fn spawn_map(
             curbs,
             &curb,
             false,
-            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Buildings)),
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
         );
     }
     let junctions = roads::junctions(&map.graph);

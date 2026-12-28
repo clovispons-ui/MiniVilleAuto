@@ -158,12 +158,18 @@ fn apply_sky(
         };
     }
     // Relief en silhouette : teinte du profil fondue dans la brume du ciel (80 % ciel, 20 % relief).
-    if let Some((handle, base)) = horizon.as_ref().and_then(|h| h.relief.as_ref())
-        && let Some(mut m) = materials.get_mut(handle)
-    {
+    if let Some((handle, base)) = horizon.as_ref().and_then(|h| h.relief.as_ref()) {
         let day = 1.0 - s.night * 0.85;
-        let mix_c = [0, 1, 2].map(|i| s.sky[i] * 0.78 + base[i] * day * 0.22);
-        m.base_color = rgb(mix_c);
+        // Par pas d'un trois-centième : toucher un matériau fait revérifier toute la ville au
+        // moteur, et le ciel, lui, change un peu à chaque image.
+        let mix_c =
+            [0, 1, 2].map(|i| ((s.sky[i] * 0.78 + base[i] * day * 0.22) * 300.0).round() / 300.0);
+        let color = rgb(mix_c);
+        if materials.get(handle).is_some_and(|m| m.base_color != color)
+            && let Some(mut m) = materials.get_mut(handle)
+        {
+            m.base_color = color;
+        }
     }
     ambience.night = s.night;
 }

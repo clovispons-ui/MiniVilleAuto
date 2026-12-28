@@ -57,6 +57,8 @@ const DESPAWN_DIST: f32 = 110.0;
 /// Au-delà du nombre visé plus cette marge, un piéton hors de vue et à plus de `SPAWN_MIN` du
 /// joueur s'en va (on arrive d'une rue animée dans un coin calme).
 pub(crate) const EXCESS_SLACK: usize = 4;
+/// Hauteur de caméra (m) au-dessus de laquelle la foule n'est plus renouvelée.
+const CROWD_CEILING: f32 = 90.0;
 /// Délai entre deux apparitions groupées (s) et essais de lieu par groupe.
 pub(crate) const SPAWN_TICK: f32 = 0.25;
 const SPAWN_TRIES: usize = 10;
@@ -725,7 +727,9 @@ fn manage_peds(
     let tick = timer.0.tick(time.delta()).just_finished();
     if tick {
         state.motion.update(me, SPAWN_TICK);
-        state.target = ped_goal(&walks, me);
+        // D'avion, un passant ne fait que quelques pixels : la foule attend le retour au sol.
+        let aloft = cam.iter().any(|c| c.translation.y > CROWD_CEILING);
+        state.target = if aloft { 0 } else { ped_goal(&walks, me) };
     }
     let center = ped_center(me, state.motion.vel);
     let view = crate::traffic::camera_view(&cam, me, town.indoors());

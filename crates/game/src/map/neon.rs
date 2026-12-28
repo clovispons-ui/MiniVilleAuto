@@ -61,6 +61,9 @@ const PATCH_GAIN: f32 = 0.8;
 /// Les néons éclairent plus fort le sol que les enseignes ordinaires.
 const PATCH_NEON_BOOST: f32 = 1.7;
 const PATCH_TEX: usize = 64;
+/// Durée d'un état des néons (s), et hauteur de caméra (m) au-dessus de laquelle ils se figent.
+const NEON_STEP: f32 = 0.35;
+const BLINK_CEILING: f32 = 80.0;
 
 /// Affiches : grille de 3 colonnes × 2 rangées de 170 × 256 px dans l'atlas de 512 px.
 const AD_COLS: usize = 3;
@@ -124,7 +127,7 @@ pub fn cross_lit(step: usize, cell: usize) -> bool {
 
 /// Étape de la croix à l'instant `t` (s) : une étape toutes les 0,35 s.
 fn cross_step(t: f32) -> usize {
-    (t / 0.35).max(0.0) as usize % 8
+    (t / NEON_STEP).max(0.0) as usize % 8
 }
 
 /// Grésillement du tube de bar : 1,0 presque tout le temps, creux brefs et rares.
@@ -139,9 +142,9 @@ pub fn flicker(t: f32) -> f32 {
     }
 }
 
-/// Jeu d'ampoules (0 ou 1) allumé à l'instant `t` : elles s'alternent quatre fois par seconde.
+/// Jeu d'ampoules (0 ou 1) allumé à l'instant `t` : elles s'alternent à chaque pas de néon.
 pub fn bulbs_lit(t: f32, set: usize) -> bool {
-    (t.max(0.0) * 4.0) as usize % 2 == set
+    (t.max(0.0) / NEON_STEP) as usize % 2 == set
 }
 
 /// Gain d'un néon selon la part de nuit (`on` de 0 à 1).
@@ -551,13 +554,21 @@ fn animate_neon(
     time: Res<Time>,
     ambience: Option<Res<Ambience>>,
     mats: Option<Res<NeonMats>>,
+    cam: Query<&GlobalTransform, crate::core::MainCamera>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut last: Local<Option<Levels>>,
 ) {
     let (Some(mats), Some(ambience)) = (mats, ambience) else {
         return;
     };
-    let now = levels(time.elapsed_secs(), lights_on(ambience.night));
+    // D'avion, on ne voit pas une enseigne clignoter, et chaque changement a un coût.
+    let aloft = cam.iter().any(|c| c.translation().y > BLINK_CEILING);
+    if aloft && last.is_some() {
+        return;
+    }
+    // Tout change au même rythme : trois mises à jour par seconde au lieu d'une vingtaine.
+    let t = (time.elapsed_secs() / NEON_STEP).floor() * NEON_STEP;
+    let now = levels(t + 0.01, lights_on(ambience.night));
     if *last == Some(now) {
         return;
     }
@@ -657,7 +668,7 @@ mod tests {
             let t = i as f32 * 0.13;
             assert_ne!(bulbs_lit(t, 0), bulbs_lit(t, 1));
         }
-        assert_ne!(bulbs_lit(0.0, 0), bulbs_lit(0.3, 0));
+        assert_ne!(bulbs_lit(0.0, 0), bulbs_lit(NEON_STEP * 1.5, 0));
     }
 
     #[test]

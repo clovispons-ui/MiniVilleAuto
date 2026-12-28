@@ -41,7 +41,7 @@ Il faut un GPU compatible Vulkan (Intel, AMD ou NVIDIA avec son pilote).
    ./minivilleauto
    ```
 
-   Ordinateur peu puissant : `./minivilleauto --low` (qualité basse ; réglable aussi dans Options : Basse, Moyenne, Haute par défaut, Ultra). Au lancement : `--quality=low|medium|high|ultra`. Ultra ajoute le brouillard volumétrique (rayons de soleil). En Haute et Ultra, la **résolution dynamique** baisse la définition de 0,25 sous 28,5 images par seconde et la remonte au-dessus de 45 (`--no-dynres` la coupe ; la pause affiche la moyenne et le 1 % bas). `--env` active la carte d'environnement (reflets du ciel) : instable sur l'Iris Xe en Haute et Ultra, voir `docs/PROGRESS.md` (P57).
+   Ordinateur peu puissant : `./minivilleauto --low` (qualité basse ; réglable aussi dans Options : Basse, Moyenne, Haute par défaut, Ultra). Au lancement : `--quality=low|medium|high|ultra`. Ultra ajoute le brouillard volumétrique (rayons de soleil). En Haute et Ultra, la **résolution dynamique** baisse la définition à 0,75 sous 36 images par seconde, à 0,5 sous 28,5, et la remonte au-dessus de 50 (`--no-dynres` la coupe ; la pause affiche la moyenne et le 1 % bas). `--env` active la carte d'environnement (reflets du ciel) : instable sur l'Iris Xe en Haute et Ultra, voir `docs/PROGRESS.md` (P57).
 
 ## Installation (depuis les sources)
 
