@@ -26,6 +26,8 @@ pub struct RoadParams {
     pub sky_low: Vec4,
     /// rgb : ciel au zénith ; w : 1 si l'image du miroir montre la chaussée (`mirror.rs`).
     pub sky_high: Vec4,
+    /// x : 1 pour mélanger deux prises décalées de la texture, qui ne se répète alors plus.
+    pub look: Vec4,
 }
 
 /// Extension du matériau standard, pour tous les sols (P84).

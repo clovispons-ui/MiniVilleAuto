@@ -21,6 +21,8 @@ struct Road {
     sky_low: vec4<f32>,
     // rgb = ciel au zénith, w = 1 si l'image du miroir montre la chaussée (Cinéma, sol mouillé).
     sky_high: vec4<f32>,
+    // x = 1 : deux prises décalées de la texture, choisies par un bruit large (plus de répétition).
+    look: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> road: Road;
@@ -55,6 +57,18 @@ fn value_noise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Gravillon : une pierre claire ou sombre par cellule de `size` mètres, qui s'efface dès qu'un pixel
+// (`px` mètres au sol) ne peut plus la montrer. Rend un écart de couleur entre -1 et 1.
+fn gravel(at: vec2<f32>, size: f32, px: f32) -> f32 {
+    let q = at / size;
+    let cell = floor(q);
+    let salt = hash12(cell + vec2<f32>(3.7, 9.1));
+    let middle = vec2<f32>(0.5) + (vec2<f32>(salt, hash12(cell + vec2<f32>(17.3, 1.9))) - 0.5) * 0.5;
+    let stone = 1.0 - smoothstep(0.28, 0.56, distance(q - cell, middle));
+    let tone = mix(-0.45, (hash12(cell) - 0.4) * 1.9, stone);
+    return tone * (1.0 - smoothstep(0.3, 0.95, px / size));
+}
+
 fn puddle_amount(xz: vec2<f32>, wet: f32) -> f32 {
     let n = 0.62 * value_noise(xz / 7.0) + 0.38 * value_noise(xz / 2.7 + vec2<f32>(31.4, 17.9));
     let threshold = 0.80 - 0.22 * wet;
@@ -75,8 +89,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Bordures (faces verticales) : la texture court le long du mur.
     let at = select(vec2<f32>(world.x + world.z, world.y), world.xz, flat_ground);
     let uv = at / road.sky_low.w;
-    let texel = textureSample(colour_texture, colour_sampler, uv);
-    let relief = textureSample(relief_texture, colour_sampler, uv);
+    var texel = textureSample(colour_texture, colour_sampler, uv);
+    var relief = textureSample(relief_texture, colour_sampler, uv);
+    if road.look.x > 0.5 {
+        // Chaque palier d'un bruit large lit la texture ailleurs ; entre deux paliers, on fond l'un
+        // dans l'autre (d'après la « texture repetition » d'Inigo Quilez). Les dérivées viennent de
+        // `uv`, sinon le changement de palier se verrait comme un trait flou.
+        let dx = dpdx(uv);
+        let dy = dpdy(uv);
+        let level = value_noise(at / 4.7 + vec2<f32>(5.0, 2.0)) * 8.0;
+        let near = floor(level);
+        let shift_a = sin(vec2<f32>(3.0, 7.0) * near);
+        let shift_b = sin(vec2<f32>(3.0, 7.0) * (near + 1.0));
+        let colour_a = textureSampleGrad(colour_texture, colour_sampler, uv + shift_a, dx, dy);
+        let colour_b = textureSampleGrad(colour_texture, colour_sampler, uv + shift_b, dx, dy);
+        let gap = dot(colour_a.rgb - colour_b.rgb, vec3<f32>(1.0));
+        let blend = smoothstep(0.2, 0.8, fract(level) - 0.1 * gap);
+        texel = mix(colour_a, colour_b, blend);
+        relief = mix(
+            textureSampleGrad(relief_texture, colour_sampler, uv + shift_a, dx, dy),
+            textureSampleGrad(relief_texture, colour_sampler, uv + shift_b, dx, dy),
+            blend,
+        );
+    }
     let to_eye = world - view.world_position.xyz;
     let dist = length(to_eye);
     let dir = to_eye / dist;
@@ -85,6 +120,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let large = value_noise(at / 11.0) * 0.6 + value_noise(at / 3.3 + vec2<f32>(7.7, 3.1)) * 0.4;
     let stain = 1.0 + (large - 0.5) * road.wet.w;
     var colour = pbr_input.material.base_color.rgb * texel.rgb * stain;
+    if road.look.x > 0.5 {
+        let px = max(length(dpdx(at)), length(dpdy(at)));
+        colour *= 1.0 + 0.42 * gravel(at, 0.012, px) + 0.20 * gravel(at + 0.7, 0.037, px);
+    }
 
     // Relief : la texture est à plat, x vers l'est et le haut de l'image vers le nord. Il s'efface
     // au loin, où il ne ferait que scintiller.

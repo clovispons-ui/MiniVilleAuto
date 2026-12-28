@@ -30,12 +30,12 @@ Chaque asset tiers ajouté au dépôt est listé ici avec sa licence (CC0, MIT o
 | « Drive » (Radio Néon) | zane-little-music (OpenGameArt) | https://opengameart.org/content/drive-0 | CC0 1.0 | `music/drive.ogg` |
 | « Signal Pursuit » (Radio Néon) | vitalezzz (OpenGameArt) | https://opengameart.org/content/signal-pursuit | CC0 1.0 | `music/signal.ogg` |
 | « Night Prowler » (Radio Néon) | section31 (OpenGameArt) | https://opengameart.org/content/night-prowler | CC0 1.0 | `music/prowler.ogg` |
-| Asphalt 031 (chaussée), couleur, relief et rugosité | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Asphalt031 | CC0 1.0 | `textures/asphalt.png`, `textures/asphalt_nrm.png` |
+| Asphalt Pit Lane (chaussée), 1K, couleur, relief et rugosité ; couleur désaturée | Poly Haven (Dimitrios Savva) | https://polyhaven.com/a/asphalt_pit_lane | CC0 1.0 | `textures/asphalt.png`, `textures/asphalt_nrm.png` |
 | Concrete Pavement (trottoirs), couleur, relief et rugosité | Poly Haven | https://polyhaven.com/a/concrete_pavement | CC0 1.0 | `textures/sidewalk.png`, `textures/sidewalk_nrm.png` |
 | Floor Pattern 02 (places pavées), couleur, relief et rugosité | Poly Haven | https://polyhaven.com/a/floor_pattern_02 | CC0 1.0 | `textures/ground.png`, `textures/ground_nrm.png` |
 | Grass 004 (pelouses), couleur, relief et rugosité | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Grass004 | CC0 1.0 | `textures/grass.png`, `textures/grass_nrm.png` |
 | Plaster 003 (grain de la pierre des façades), relief et rugosité | ambientCG (Lennart Demes) | https://ambientcg.com/view?id=Plaster003 | CC0 1.0 | `textures/stone_nrm.png` |
-| Asphalt 02 (chaussée, qualité Cinéma), 2K, couleur, relief et rugosité | Poly Haven (Rob Tuytel) | https://polyhaven.com/a/asphalt_02 | CC0 1.0 | `textures/cinema/asphalt.png`, `textures/cinema/asphalt_nrm.png` |
+| Asphalt Pit Lane (chaussée, qualité Cinéma), 2K, couleur, relief et rugosité ; couleur désaturée | Poly Haven (Dimitrios Savva) | https://polyhaven.com/a/asphalt_pit_lane | CC0 1.0 | `textures/cinema/asphalt.png`, `textures/cinema/asphalt_nrm.png` |
 | Granite Tile 04 (trottoirs en dalles de granit, qualité Cinéma), 2K, couleur, relief et rugosité | Poly Haven (Amal Kumar) | https://polyhaven.com/a/granite_tile_04 | CC0 1.0 | `textures/cinema/sidewalk.png`, `textures/cinema/sidewalk_nrm.png` |
 | Cobblestone Floor 08 (places en pavés de granit, qualité Cinéma), 2K, couleur, relief et rugosité | Poly Haven (Rob Tuytel) | https://polyhaven.com/a/cobblestone_floor_08 | CC0 1.0 | `textures/cinema/ground.png`, `textures/cinema/ground_nrm.png` |
 | Plaster Grey 04 (grain et patine de la pierre des façades, qualité Cinéma), 2K, relief et rugosité | Poly Haven (Rob Tuytel) | https://polyhaven.com/a/plaster_grey_04 | CC0 1.0 | `textures/cinema/stone_nrm.png` |

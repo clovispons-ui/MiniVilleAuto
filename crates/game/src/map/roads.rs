@@ -30,7 +30,7 @@ pub const CURB_H: f32 = 0.15;
 const SIDEWALK_W: f32 = 2.0;
 const FOOTWAY_W: f32 = 2.5;
 /// Côté d'une répétition de texture (m) : UV en mètres, comme les façades.
-pub const ASPHALT_TILE: f32 = 3.2;
+pub const ASPHALT_TILE: f32 = 2.4;
 pub const SIDEWALK_TILE: f32 = 1.8;
 /// Classes de route sans trottoir (allées de parking, voies d'accès).
 const NO_SIDEWALK: [&str; 1] = ["service"];

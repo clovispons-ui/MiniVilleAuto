@@ -20,7 +20,7 @@ from PIL import Image, ImageStat
 OUT = Path(__file__).resolve().parent.parent / "assets/textures"
 # nom : (dossier, saturation, couleur moyenne visée en sRGB ou None, écrire la couleur)
 SETS = {
-    "asphalt": ("Asphalt031", 0.6, 118, True),
+    "asphalt": ("asphalt_pit_lane", 0.18, 106, True),
     "sidewalk": ("ph_concrete_pavement", 0.12, 148, True),
     "ground": ("ph_floor_pattern_02", 0.35, 120, True),
     "grass": ("Grass004", 0.75, 92, True),
@@ -28,7 +28,7 @@ SETS = {
 }
 # Qualité Cinéma (hors plan) : textures scannées en 2K, couleurs moins désaturées.
 CINEMA_SETS = {
-    "asphalt": ("asphalt_02", 0.55, 118, True),
+    "asphalt": ("asphalt_pit_lane", 0.18, 106, True),
     "sidewalk": ("granite_tile_04", 0.35, 150, True),
     "ground": ("cobblestone_floor_08", 0.45, 124, True),
     "stone": ("plaster_grey_04", 0.0, 128, False),

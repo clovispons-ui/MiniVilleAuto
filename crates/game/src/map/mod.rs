@@ -34,6 +34,7 @@ mod smooth;
 pub(crate) mod solids;
 mod squares;
 pub(crate) mod streets;
+mod wear;
 
 pub use fine::{FLAG, FineLooks, Kind as FineKind};
 pub use horizon::{DistantLights, HorizonVisuals, LodCell, LodKind, camera_zoom, update_lod_cells};
@@ -206,6 +207,7 @@ impl Plugin for MapPlugin {
                 fine::plugin,
                 smooth::plugin,
                 mirror::plugin,
+                wear::plugin,
             ))
             .add_plugins(MaterialPlugin::<RoadMaterial>::default())
             .add_plugins(MaterialPlugin::<FacadeMaterial>::default())
@@ -247,6 +249,12 @@ impl Paint for Handle<FacadeMaterial> {
 }
 
 impl Paint for Handle<RoadMaterial> {
+    fn put(&self, e: &mut EntityCommands) {
+        e.insert(MeshMaterial3d(self.clone()));
+    }
+}
+
+impl Paint for Handle<wear::WearMaterial> {
     fn put(&self, e: &mut EntityCommands) {
         e.insert(MeshMaterial3d(self.clone()));
     }
@@ -753,6 +761,7 @@ fn spawn_map(
     mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut facade_materials: ResMut<Assets<FacadeMaterial>>,
     (mut images, mut fine): (ResMut<Assets<Image>>, ResMut<FineLooks>),
+    mut wear_materials: ResMut<Assets<wear::WearMaterial>>,
     quality: Res<Quality>,
 ) {
     // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche. Le style des façades
@@ -834,6 +843,8 @@ fn spawn_map(
     fine.register(&decor, FineKind::Decor);
     // Sols (P84) : un seul shader, une texture de couleur et une de relief par matière.
     let mut ground_material = |name: &str, tint, tile: f32, puddles, relief, stains| {
+        // Le bitume couvre de longues lignes droites : sa texture ne doit jamais se répéter.
+        let untiled = if name == "asphalt" { 1.0 } else { 0.0 };
         let (dir, tile) = texture_set(looks, name, tile);
         let mut texture = |suffix: &str, srgb| {
             images.add(tiled_texture(&format!("{dir}/{name}{suffix}.png"), srgb))
@@ -848,6 +859,7 @@ fn spawn_map(
                     wet: Vec4::new(0.0, puddles, relief, stains),
                     sky_low: Vec4::new(0.0, 0.0, 0.0, tile),
                     sky_high: Vec4::ZERO,
+                    look: Vec4::new(untiled, 0.0, 0.0, 0.0),
                 },
                 colour: Some(texture("", true)),
                 relief: Some(texture("_nrm", false)),
@@ -868,6 +880,7 @@ fn spawn_map(
     let grass = ground_material("grass", GRASS_TINT, GRASS_TILE, 0.0, 1.0, 0.60);
     let curb = ground_material("sidewalk", CURB_TINT, roads::SIDEWALK_TILE, 0.0, 0.6, 0.30);
     let concrete = ground_material("asphalt", CONCRETE_TINT, CONCRETE_TILE, 0.7, 0.5, 0.40);
+    let wear = wear_materials.add(wear::WearMaterial::default());
     // Marquages usés (P64) : la peinture blanche est trouée par un masque répété tous les 3 m.
     let marking = images.add(repeat_mask_image(decals::worn_mask(), 128));
     let marking = materials.add(StandardMaterial {
@@ -1233,6 +1246,16 @@ fn spawn_map(
         );
     }
     let junctions = roads::junctions(&map.graph);
+    // Usure de la chaussée, dans le repère de chaque rue (traces de roues, joints, fissures).
+    for ((cx, cz), d) in wear::strips(&map.roads, &junctions) {
+        spawn_lod(
+            &format!("Road wear {cx},{cz}"),
+            d,
+            &wear,
+            false,
+            Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Buildings)),
+        );
+    }
     let mut quads = roads::road_lines(&map.roads, &junctions);
     let lines = quads.len();
     for c in &map.crossings {
@@ -1495,6 +1518,7 @@ fn spawn_map(
         props.lamps.iter().map(|p| Vec3::from(*p)).collect(),
     ));
     commands.insert_resource(lens_mats);
+    commands.insert_resource(wear::WearLook(wear));
     commands.insert_resource(NightLit {
         walls: wall.clone(),
         shops: shop_material.clone(),
