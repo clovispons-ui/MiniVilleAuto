@@ -61,6 +61,9 @@ pub enum LodKind {
     /// Petit objet isolé (chaise, corbeille, vélo), de cette hauteur (m) : plus il est petit, plus
     /// il disparaît tôt, et son ombre avec lui.
     Small(f32),
+    /// Garde-corps à plat d'une case de façade : comme `Detail`, mais caché quand la case est garnie
+    /// de pièces modélisées (`kit.rs`).
+    Rail(super::dressing::Cell),
     /// Cheminées, lucarnes, antennes : jusqu'à `ROOF_DETAIL_DIST`.
     RoofDetail,
     /// Murs et toits des bâtiments de la carte.
@@ -378,6 +381,7 @@ pub fn spawn_horizon(
 /// avec 24 m d'hystérésis.
 pub fn update_lod_cells(
     reach: Res<ViewReach>,
+    kit: Res<super::kit::KitReach>,
     camera: Query<(&Transform, &Projection), crate::core::MainCamera>,
     mut cells: Query<(
         &mut LodCell,
@@ -397,12 +401,15 @@ pub fn update_lod_cells(
         let flat = cam_xz.distance(cell.center);
         let eye = eye_distance(flat, cam.translation.y);
         let (dist, limit) = match cell.kind {
-            LodKind::Detail | LodKind::DetailLight => (eye, detail_dist),
+            LodKind::Detail | LodKind::DetailLight | LodKind::Rail(_) => (eye, detail_dist),
             LodKind::Small(h) => (eye, (small_reach(h) / zoom).min(detail_dist)),
             LodKind::RoofDetail => (eye, roof_dist),
             LodKind::Buildings | LodKind::Horizon => (flat, building_dist),
         };
-        let want = step_lod_hysteresis(cell.visible, dist, limit, LOD_HYSTERESIS);
+        let mut want = step_lod_hysteresis(cell.visible, dist, limit, LOD_HYSTERESIS);
+        if let LodKind::Rail(c) = cell.kind {
+            want &= !super::dressing::shown(c, cam.translation.to_array(), kit.0);
+        }
         if want != cell.visible {
             cell.visible = want;
             *vis = if want {

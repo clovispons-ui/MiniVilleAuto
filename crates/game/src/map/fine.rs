@@ -2,8 +2,9 @@
 //! pierre, métal des toits, décor de rue, personnages).
 //!
 //! Le décor est construit avec le matériau standard de Bevy. En Cinéma, un système remplace ce
-//! matériau, sur chaque entité qui le porte, par sa version fine ; dans les autres qualités, il
-//! remet l'original. Rien ne change donc hors Cinéma, et on peut changer de qualité en jeu.
+//! matériau, sur chaque entité qui le porte, par sa version fine. En Haute et Ultra, il pose une
+//! version simple, qui ajoute seulement la lumière précalculée de la ville (`light.rs`) ; en Basse
+//! et Moyenne, il remet l'original. On peut changer de qualité en jeu.
 
 use std::collections::HashMap;
 
@@ -12,7 +13,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
-use super::quality::{Quality, cinema_on};
+use super::light::{BakedLight, LitMaterial};
+use super::quality::{Quality, cinema_on, hdr_on};
 use super::water_y;
 use crate::core::TimeOfDay;
 use crate::world::{Weather, sky_for};
@@ -49,6 +51,8 @@ pub enum Kind {
     River,
     /// Un bassin d'eau claire : on voit le fond et ses caustiques.
     Basin,
+    /// Rien de plus que la lumière précalculée (feuillage, balcons, marquages).
+    Lit,
 }
 
 /// Alpha de sommet qui marque la toile ou la peau. Le matériau standard, opaque, l'ignore.
@@ -75,6 +79,12 @@ pub struct SurfaceExt {
     #[texture(101)]
     #[sampler(102)]
     pub grain: Option<Handle<Image>>,
+    /// Lumière précalculée de la ville (`light.rs`).
+    #[uniform(110)]
+    pub baked: super::light::BakedParams,
+    #[texture(111, dimension = "3d")]
+    #[sampler(112)]
+    pub sky_volume: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for SurfaceExt {
@@ -111,18 +121,41 @@ impl MaterialExtension for WaterExt {
     }
 }
 
-/// La version fine d'un matériau, fabriquée à la première entrée en Cinéma.
+/// La version fine ou éclairée d'un matériau, fabriquée la première fois qu'il la faut.
 #[derive(Clone, Debug)]
 enum Upgrade {
     Surface(Handle<SurfaceMaterial>),
     Water(Handle<WaterMaterial>),
+    Lit(Handle<LitMaterial>),
 }
 
-/// Matériaux standard à raffiner en Cinéma. Le propriétaire d'un matériau l'inscrit une fois.
+/// Version posée sur les matériaux inscrits, selon la qualité.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Level {
+    /// Le matériau standard d'origine.
+    Plain,
+    /// La lumière précalculée seulement (l'eau garde son matériau d'origine).
+    Lit,
+    /// La version fine de chaque genre.
+    Fine,
+}
+
+/// `baked` : la lumière de la ville a été précalculée.
+fn level_of(q: Quality, baked: bool) -> Level {
+    if cinema_on(q) {
+        Level::Fine
+    } else if hdr_on(q) && baked {
+        Level::Lit
+    } else {
+        Level::Plain
+    }
+}
+
+/// Matériaux standard à remplacer. Le propriétaire d'un matériau l'inscrit une fois.
 #[derive(Resource, Default)]
 pub struct FineLooks {
     kinds: HashMap<AssetId<StandardMaterial>, (Handle<StandardMaterial>, Kind)>,
-    upgrades: HashMap<AssetId<StandardMaterial>, Upgrade>,
+    upgrades: HashMap<(AssetId<StandardMaterial>, Level), Upgrade>,
     grain: Option<Handle<Image>>,
 }
 
@@ -139,7 +172,7 @@ impl FineLooks {
 
 /// Le matériau standard d'une entité passée en version fine, pour revenir en arrière.
 #[derive(Component)]
-struct Plain(Handle<StandardMaterial>);
+struct Plain(Handle<StandardMaterial>, Level);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<FineLooks>()
@@ -159,7 +192,7 @@ fn surface_params(kind: Kind) -> Option<SurfaceParams> {
         Kind::Decor => (2.0, Vec4::new(0.7, 0.25, 0.25, 0.20), 0.0),
         Kind::Person => (3.0, Vec4::new(1.0, 1.0, 0.0, 0.0), 0.0),
         Kind::Avatar => (4.0, Vec4::new(1.0, 1.0, 0.0, 0.0), 0.0),
-        Kind::River | Kind::Basin => return None,
+        Kind::River | Kind::Basin | Kind::Lit => return None,
     };
     Some(SurfaceParams {
         detail,
@@ -186,15 +219,17 @@ fn water_params(kind: Kind) -> WaterParams {
     }
 }
 
-/// Remplace les matériaux inscrits par leur version fine en Cinéma, et les remet sinon.
+/// Remplace les matériaux inscrits par la version de la qualité en cours, et remet l'original quand
+/// elle change.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // système Bevy
 fn dress_up(
     mut commands: Commands,
-    quality: Res<Quality>,
+    (quality, baked): (Res<Quality>, Option<Res<BakedLight>>),
     mut looks: ResMut<FineLooks>,
     standard: Res<Assets<StandardMaterial>>,
     mut surfaces: ResMut<Assets<SurfaceMaterial>>,
     mut waters: ResMut<Assets<WaterMaterial>>,
+    mut lits: ResMut<Assets<LitMaterial>>,
     all: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
     changed: Query<
         (Entity, &MeshMaterial3d<StandardMaterial>),
@@ -202,44 +237,64 @@ fn dress_up(
     >,
     dressed: Query<(Entity, &Plain)>,
 ) {
-    if !cinema_on(*quality) {
+    let level = level_of(*quality, baked.is_some());
+    // Habillés pour une autre qualité : l'original revient, et la bonne version le remplace à
+    // l'image suivante (il compte alors comme un nouveau venu).
+    if quality.is_changed() {
         for (e, plain) in &dressed {
-            commands
-                .entity(e)
-                .insert(MeshMaterial3d(plain.0.clone()))
-                .remove::<(
-                    Plain,
-                    MeshMaterial3d<SurfaceMaterial>,
-                    MeshMaterial3d<WaterMaterial>,
-                )>();
+            if plain.1 != level {
+                commands
+                    .entity(e)
+                    .insert(MeshMaterial3d(plain.0.clone()))
+                    .remove::<(
+                        Plain,
+                        MeshMaterial3d<SurfaceMaterial>,
+                        MeshMaterial3d<WaterMaterial>,
+                        MeshMaterial3d<LitMaterial>,
+                    )>();
+            }
         }
+    }
+    if level == Level::Plain {
         return;
     }
     let mut dress = |looks: &mut FineLooks, e: Entity, m: &MeshMaterial3d<StandardMaterial>| {
         let Some((plain, kind)) = looks.kinds.get(&m.0.id()).cloned() else {
             return;
         };
-        let upgrade = match looks.upgrades.get(&plain.id()) {
+        if level == Level::Lit && matches!(kind, Kind::River | Kind::Basin) {
+            return;
+        }
+        let upgrade = match looks.upgrades.get(&(plain.id(), level)) {
             Some(u) => u.clone(),
             None => {
                 let Some(base) = standard.get(&plain) else {
                     return;
                 };
-                let u = upgrade(base, kind, looks.grain.clone(), &mut surfaces, &mut waters);
-                looks.upgrades.insert(plain.id(), u.clone());
+                let u = if level == Level::Lit || kind == Kind::Lit {
+                    Upgrade::Lit(lits.add(LitMaterial {
+                        base: base.clone(),
+                        extension: default(),
+                    }))
+                } else {
+                    upgrade(base, kind, looks.grain.clone(), &mut surfaces, &mut waters)
+                };
+                looks.upgrades.insert((plain.id(), level), u.clone());
                 u
             }
         };
         let mut e = commands.entity(e);
         e.remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(Plain(plain));
+            .insert(Plain(plain, level));
         match upgrade {
             Upgrade::Surface(h) => e.insert(MeshMaterial3d(h)),
             Upgrade::Water(h) => e.insert(MeshMaterial3d(h)),
+            Upgrade::Lit(h) => e.insert(MeshMaterial3d(h)),
         };
     };
     // Tout revoir si la qualité ou la liste a changé ; sinon, seulement les nouveaux venus.
-    if quality.is_changed() || looks.is_changed() {
+    let started = baked.is_some_and(|b| b.is_added());
+    if quality.is_changed() || looks.is_changed() || started {
         let looks = looks.bypass_change_detection();
         for (e, m) in &all {
             dress(looks, e, m);
@@ -268,6 +323,7 @@ fn upgrade(
                     Kind::Avatar => base.metallic_roughness_texture.clone(),
                     _ => grain,
                 },
+                ..default()
             },
         })),
         None => {
@@ -337,6 +393,7 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_asset::<SurfaceMaterial>()
             .init_asset::<WaterMaterial>()
+            .init_asset::<LitMaterial>()
             .insert_resource(Quality::Cinema)
             .init_resource::<FineLooks>()
             .add_systems(PostUpdate, dress_up);
@@ -379,6 +436,20 @@ mod tests {
         app.update();
         assert!(!fine(&app, stone));
         assert_eq!(plain(&app, stone), Some(a));
+    }
+
+    #[test]
+    fn only_hdr_levels_with_a_baked_city_get_the_lit_version() {
+        for (q, baked, want) in [
+            (Quality::Low, true, Level::Plain),
+            (Quality::Medium, true, Level::Plain),
+            (Quality::High, true, Level::Lit),
+            (Quality::High, false, Level::Plain),
+            (Quality::Ultra, true, Level::Lit),
+        ] {
+            assert_eq!(level_of(q, baked), want, "{q:?}, {baked}");
+        }
+        assert!(surface_params(Kind::Lit).is_none());
     }
 
     #[test]

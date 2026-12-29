@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 26/12/2026 (P84 à P87 terminés ; puis hors plan : décor en dur, fluidité, effets Cinéma, personnages et voitures importés).
+Dernière mise à jour : 29/12/2026 (P84 à P87 terminés ; puis hors plan, en dernier : façades modélisées dans Blender et lumière précalculée).
 
 ## Prompts
 
@@ -3032,7 +3032,7 @@ Demande de l'humain : tirer d'une vidéo (« Slow and Furious », ali.builds.thi
 | Draw call batching | déjà fait : chunks fusionnés et multidraw de Bevy, environ 60 à 240 draw calls |
 | Level of detail | **complété** : passants, devantures, décor, voitures lointaines, petit mobilier, feux |
 | Billboard impostors | écarté : l'horizon est déjà en boîtes, les arbres en cartes de feuilles |
-| Light baking | écarté : le soleil tourne, et les lampadaires sont une réserve fixe de lumières sans ombre |
+| Light baking | écarté : le soleil tourne, et les lampadaires sont une réserve fixe de lumières sans ombre. Repris autrement le 29/12/2026 : seule la part de ciel visible est précalculée |
 | Object pooling | déjà fait (particules, lumières, halos ; 56 tenues de passants gardées en cache) |
 | Mesh quantization | **appliqué en partie** : normales, couleurs, poids des os ; ni positions ni UV |
 | Trim sheets | déjà fait : atlas de façades, d'enseignes et d'affiches |
@@ -3266,3 +3266,54 @@ Demande de l'humain : la voiture dérapait dès qu'on tournait ; pouvoir se serv
 - Les avions privés, les hélicoptères et l'avion de ligne qui décolle tout seul ne se visitent pas.
 - Dans une boutique, les vitrines et le décor ne se cassent pas ; les balles y laissent seulement des trous.
 - `crouch` n'a pas de bouton sur la manette physique (toutes les touches à pied sont prises) : clavier et téléphone seulement.
+
+## Hors plan — façades Blender et lumière précalculée (29/12/2026)
+Demande de l'humain : regarder les vidéos Instagram de villes faites avec Blender et three.js, en faire un résumé et, si la méthode est bonne, refaire le graphisme du jeu.
+
+### Ce que font ces vidéos
+Les reels eux-mêmes n'ont pas pu être ouverts (Instagram demande un compte). Le résumé vient d'articles et de dépôts qui décrivent la même méthode : Blender ne modélise que ce qui se répète, le code le recopie des milliers de fois en instances, et la lumière indirecte est calculée à l'avance dans Cycles. Le reste (HDR, tone mapping, SSAO, bloom, brouillard, niveaux de détail), le jeu l'avait déjà. Il lui manquait ces deux points : la refonte ne touche qu'eux.
+
+### Fait
+- **Kit de façade** (`tools/blender_kit.py`, `assets/models/kit/facade.glb`) : huit pièces, en version complète et allégée. Encadrements simple, à corniche, à fronton triangulaire ou cintré ; garde-corps de fenêtre et de balcon filant ; console ; modillons. L'occlusion des creux est cuite par Cycles dans l'alpha des couleurs de sommet.
+- **Pose** (`map/dressing.rs`, sans Bevy) : note chaque pièce à poser (685 000 pour Paris), par cases de 25 m. Frontons au deuxième étage seulement, choisis par immeuble ; rien ne dépasse sous un balcon filant.
+- **Affichage** (`map/kit.rs`, `kit.wesl`) : seules les cases proches sont garnies. Au-delà, `facade.wesl` dessine les mêmes éléments à plat, avec la même règle de case, donc jamais les deux.
+- **Lumière du ciel** (`map/baked.rs`, `map/light.rs`, `light.wesl`) : au chargement, on calcule la part de ciel que voit chaque point de la ville et de quel côté elle est. Le soleil, l'heure et la pluie restent en direct. Une ruelle est plus sombre qu'une place, l'ombre est bleutée en haut et chaude en bas. La nuit, la lueur de la ville éclaire les places.
+- **Tous les matériaux** la reçoivent en Haute et Ultra (`lit.wesl`, par `fine.rs`), et en Cinéma par leur version fine.
+- **Cinéma** (`map/relief.rs`) : les moulures en boîtes et les garde-corps en texture sont remplacés par le kit. Restent les fenêtres creusées et les bandeaux d'étage.
+
+### Hors du périmètre habituel
+- `vehicle/skin.rs` : deux champs de plus (la lumière précalculée des voitures). `world/mod.rs` : `env` et `sky_for` visibles du reste du jeu, `sun.w` laissé au kit.
+- `map/mod.rs` : la visibilité des cellules (`update_lod_cells`) passe après la caméra.
+
+### Réglages
+| Constante | Valeur | Rôle |
+|---|---|---|
+| `kit.rs`, `reach` | Haute 60 / 13 m, Ultra 85 / 20 m, Cinéma 125 / 34 m, sinon 0 | rayon garni / distance des pièces complètes |
+| `baked.rs`, `CELL`, `LAYER` | 3,2 m, 4 m | finesse du volume (55 Mo pour Paris) |
+| `light.wesl`, `ADAPT` | 0,6 | contraste entre ruelle et place (1 : physique, trop sombre) |
+| `light.rs`, `GLOW` | 1,5 | lueur de la ville la nuit |
+
+### Comparer et régénérer
+- `--no-kit` et `--no-baked` : l'ancien rendu, pour comparer.
+- `python -I tools/blender_kit.py [--preview <image>]` refait le kit (Python avec le module `bpy` de Blender 5.3 ; 1 min 15 s).
+
+### Mesures
+Banc en rendu logiciel, Haute, 960 × 540, avant puis après. Les durées d'image y varient de -16 à +11 % selon le lieu : c'est du bruit, elles ne disent rien de l'Iris Xe.
+
+| Lieu | Triangles | Draw calls | Meshes visibles |
+|---|---|---|---|
+| Place Vendôme | 1 153 k → 1 194 k | 143 → 193 | 1 091 → 1 601 |
+| Rue des Pyramides | 1 267 k → 1 554 k | 268 → 337 | 1 347 → 4 337 |
+| Rue Saint-Honoré | 1 256 k → 1 597 k | 235 → 283 | 1 286 → 4 140 |
+
+Chargement : 4,1 s de plus en build `dev` (4 cœurs).
+
+### Contrôles
+- 796 tests du jeu (1 ignoré) et 67 de mapgen verts, `clippy -D warnings`, `fmt` et grep des noms de ville propres.
+- Captures relues : Haute à 11 h sous la pluie, 15 h, 19 h 30 et 22 h ; Cinéma à 17 h ; Moyenne, un bar et une vue aérienne à 15 h (inchangés ou presque).
+
+### Limites
+- **Les fps sur l'Iris Xe ne sont pas mesurés.** Si Haute passe sous 45 fps : baisser d'abord le rayon de 60 m dans `kit.rs`, puis `CELL` à 4 m.
+- Le rez-de-chaussée, les toits et les monuments ne sont pas dans le kit.
+- Le passage du dessin à plat à la pièce, à la limite du rayon, n'a été vu que sur images fixes : à juger en roulant, surtout sur les frontons (le dessin à plat n'en a pas).
+- La lumière précalculée ignore ce qui bouge (voitures, passants) et les monuments posés hors de la liste des bâtiments.

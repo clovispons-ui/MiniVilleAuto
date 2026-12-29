@@ -10,7 +10,8 @@ use mapgen::types::Building;
 
 use super::balcony;
 use super::bounds::in_ring;
-use super::facade::{CORNICE_V, STOREY_H, grand_bands, upper_bays};
+use super::dressing::{Cell, cell_of};
+use super::facade::{Band, CORNICE_V, STOREY_H, UPPER_BAY_W, grand_bands, upper_bays};
 use super::geometry::MeshData;
 
 /// Retrait du haut du brisis (pente raide) et du terrasson (pente douce), et hauteur du terrasson (m).
@@ -26,8 +27,10 @@ const CORNICE_DRIP: f32 = 0.16;
 /// Un mur est mitoyen si un autre bâtiment commence à moins de cette distance (m).
 const PARTY_GAP: f32 = 0.45;
 /// Balcon filant : saillie, épaisseur de la dalle, longueur de mur minimale (m).
-const BALCONY_OUT: f32 = 0.72;
-const SLAB: f32 = 0.16;
+pub const BALCONY_OUT: f32 = 0.72;
+pub const SLAB: f32 = 0.16;
+/// Retrait d'un balcon filant aux deux bouts du mur (m).
+const BALCONY_END: f32 = 0.25;
 pub const BALCONY_MIN_WALL: f32 = 5.0;
 /// Lucarnes : largeur, hauteur, recul de la face, marge au bout du mur (m).
 const DORMER_W: f32 = 1.42;
@@ -286,11 +289,26 @@ pub fn long_balcony_floors(wall_h: f32) -> Vec<usize> {
         .collect()
 }
 
+/// Hauteur du dessus de la dalle d'un balcon filant, à l'étage `floor`.
+pub fn long_balcony_top(bands: &[Band], floor: usize) -> f32 {
+    bands[floor].y0 + 0.10
+}
+
+/// Travées du garde-corps d'un balcon filant sur un mur de `len` m : (milieu, largeur).
+pub fn rail_spans(len: f32) -> Vec<(f32, f32)> {
+    let total = len - 2.0 * BALCONY_END;
+    let n = (total / UPPER_BAY_W).round().max(1.0);
+    (0..n as usize)
+        .map(|k| (BALCONY_END + (k as f32 + 0.5) * total / n, total / n))
+        .collect()
+}
+
 /// Balcons filants : au deuxième étage, et au dernier si l'immeuble a au moins cinq étages. La
-/// dalle est en pierre (`walls`), le garde-corps en fonte (`rails`, texture à barreaux répétée).
+/// dalle est en pierre (`walls`). Le garde-corps (texture à barreaux répétée) est rangé par case de
+/// `dressing.rs` : `kit.rs` cache les cases proches et y met des garde-corps modélisés.
 pub fn add_long_balconies(
     walls: &mut MeshData,
-    rails: &mut MeshData,
+    rails: &mut HashMap<Cell, MeshData>,
     b: &Building,
     party: &[Option<usize>],
     c: Colors,
@@ -305,8 +323,8 @@ pub fn add_long_balconies(
             continue;
         }
         for &k in &floors {
-            let top = bands[k].y0 + 0.10;
-            let (s0, s1, o) = (0.25, e.len - 0.25, BALCONY_OUT);
+            let top = long_balcony_top(&bands, k);
+            let (s0, s1, o) = (BALCONY_END, e.len - BALCONY_END, BALCONY_OUT);
             let y0 = top - SLAB;
             let quads = [
                 (
@@ -359,9 +377,13 @@ pub fn add_long_balconies(
                 walls.push_quad(q, PLAIN_UV, n, c.stone);
             }
             let (r, y1) = (o - 0.05, top + balcony::RAIL_H);
-            let (u, v) = ((s1 - s0) / balcony::WIDTH, balcony::RAIL_V);
-            let mut rail = |a: (f32, f32), z: (f32, f32), u: f32, n| {
-                rails.push_quad(
+            let v = balcony::RAIL_V;
+            let mut rail = |a: (f32, f32), z: (f32, f32), n| {
+                let (len, middle) = ((z.0 - a.0).hypot(z.1 - a.1), (a.0 + z.0) / 2.0);
+                let u = len / balcony::WIDTH;
+                // Même case que la pièce du kit : le milieu de la travée, sur la rampe.
+                let [x, _, y] = e.at(middle.clamp(s0, s1), (a.1 + z.1) / 2.0, 0.0);
+                rails.entry(cell_of([x, y])).or_default().push_quad(
                     [
                         e.at(a.0, a.1, top),
                         e.at(z.0, z.1, top),
@@ -373,9 +395,12 @@ pub fn add_long_balconies(
                     [1.0; 4],
                 );
             };
-            rail((s0, r), (s1, r), u, e.normal(1.0, 0.0));
-            rail((s0, 0.0), (s0, r), r / balcony::WIDTH, e.along(-1.0));
-            rail((s1, 0.0), (s1, r), r / balcony::WIDTH, e.along(1.0));
+            for (centre, width) in rail_spans(e.len) {
+                let half = width / 2.0;
+                rail((centre - half, r), (centre + half, r), e.normal(1.0, 0.0));
+            }
+            rail((s0, 0.0), (s0, r), e.along(-1.0));
+            rail((s1, 0.0), (s1, r), e.along(1.0));
         }
     }
 }
@@ -761,13 +786,18 @@ mod tests {
     #[test]
     fn long_balconies_hang_on_street_walls_only() {
         let b = block(0.0);
-        let (mut w, mut r) = (MeshData::default(), MeshData::default());
-        add_long_balconies(&mut w, &mut r, &b, &[None, Some(1), Some(1), Some(1)], C);
-        // Un seul mur libre, deux étages de balcons, trois garde-corps par balcon.
-        assert_eq!(r.positions.len(), 2 * 3 * 4);
-        assert!(
-            r.positions.iter().all(|p| p[2] >= -1e-4),
-            "du côté de la rue"
+        let (mut w, mut cells) = (MeshData::default(), HashMap::new());
+        add_long_balconies(
+            &mut w,
+            &mut cells,
+            &b,
+            &[None, Some(1), Some(1), Some(1)],
+            C,
         );
+        let r: Vec<_> = cells.values().flat_map(|d| &d.positions).collect();
+        // Un seul mur libre, deux étages de balcons : un quad par travée et deux retours au mur.
+        let len = Edge::of(&b.outer, 0).expect("mur").len;
+        assert_eq!(r.len(), 2 * (rail_spans(len).len() + 2) * 4);
+        assert!(r.iter().all(|p| p[2] >= -1e-4), "du côté de la rue");
     }
 }

@@ -12,6 +12,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, globals},
     pbr_ambient::ambient_light,
 };
+import super::light::{Baked, baked_light};
 
 struct Road {
     // x = humidité du sol (0 sec, 1 détrempé), y = flaques (0 ou 1), z = force du relief,
@@ -33,6 +34,9 @@ struct Road {
 // Reflet de la rue vu par la caméra miroir (`crates/game/src/map/mirror.rs`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var mirror_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var mirror_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> baked: Baked;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var sky_volume: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(112) var sky_volume_sampler: sampler;
 
 // Distance (m) à laquelle on suppose les objets reflétés, et flou du bitume mouillé sans flaque.
 const REFLECT_AT: f32 = 9.0;
@@ -142,6 +146,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
     pbr_input.material.perceptual_roughness = rough;
     pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(1.0), p);
+    pbr_input.diffuse_occlusion *= baked_light(sky_volume, sky_volume_sampler, baked, world, pbr_input.N);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

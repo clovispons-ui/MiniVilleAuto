@@ -32,7 +32,8 @@ pub struct FacadeParams {
     /// relief (Cinéma, 0 ou 1) : moulures et embrasures sont de la géométrie, le shader ne dessine
     /// plus leurs ombres.
     pub style: Vec4,
-    /// Direction vers le soleil ou la lune (ombre dans les embrasures).
+    /// xyz : direction vers le soleil ou la lune (ombre dans les embrasures) ; w : rayon garni de
+    /// pièces modélisées (m, `kit.rs`).
     pub sun: Vec4,
     /// Ciel reflété par les vitres : horizon et zénith (linéaire).
     pub sky_low: Vec4,
@@ -48,6 +49,12 @@ pub struct FacadeExt {
     #[texture(101)]
     #[sampler(102)]
     pub stone: Option<Handle<Image>>,
+    /// Lumière précalculée de la ville (`light.rs`).
+    #[uniform(110)]
+    pub baked: super::light::BakedParams,
+    #[texture(111, dimension = "3d")]
+    #[sampler(112)]
+    pub sky_volume: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for FacadeExt {
@@ -88,7 +95,11 @@ impl FacadeExt {
         for (slot, c) in p.rooms.iter_mut().zip(&style.room_colors) {
             *slot = Vec4::new(c[0], c[1], c[2], 1.0);
         }
-        Self { params: p, stone }
+        Self {
+            params: p,
+            stone,
+            ..default()
+        }
     }
 
     /// Lampes allumées (`lamps`, 0 à 1) et lumière du jour (`day`, 0 à 1) ; appelé par `world/`.

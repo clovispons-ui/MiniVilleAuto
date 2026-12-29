@@ -17,6 +17,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, globals},
     shadows::fetch_directional_shadow,
 };
+import super::light::{Baked, baked_light};
 
 struct Fine {
     // x = côté du grain (m), y = force du relief, z = force des taches, w = variation de rugosité.
@@ -29,6 +30,9 @@ struct Fine {
 // R, V = relief (normale OpenGL), B = rugosité, A = couleur en gris. Genre 4 : R = peau.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var grain_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var grain_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> baked: Baked;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var sky_volume: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(112) var sky_volume_sampler: sampler;
 
 const PI: f32 = 3.14159265;
 // Lumière qui a traversé la peau (rougie par le sang), et sa force.
@@ -208,6 +212,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
     pbr_input.material.perceptual_roughness = rough;
+    pbr_input.diffuse_occlusion *= baked_light(sky_volume, sky_volume_sampler, baked, p, pbr_input.N);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

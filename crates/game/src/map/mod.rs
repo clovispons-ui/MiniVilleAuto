@@ -1,12 +1,14 @@
 //! Chargement de la map et rendu : un mesh fusionné par chunk de 100 m et par matériau.
 //! Avec la feature `dev`, F2 dessine le graphe routier (`debug`).
 
+mod baked;
 mod balcony;
 mod bounds;
 mod clutter;
 #[cfg(feature = "dev")]
 mod debug;
 mod decals;
+mod dressing;
 mod dynres;
 mod facade;
 mod facade_mat;
@@ -14,8 +16,10 @@ mod fine;
 mod geometry;
 mod horizon;
 pub(crate) mod kerb;
+mod kit;
 mod landmarks;
 mod lettering;
+pub(crate) mod light;
 mod mansard;
 mod mirror;
 mod monuments;
@@ -135,8 +139,10 @@ const FACADE_TINTS: [Color; 5] = [
 ];
 /// Part de blanc mélangée à la teinte pour le bandeau de corniche.
 const CORNICE_LIGHTEN: f32 = 0.45;
-/// Moulures des fenêtres en relief (Cinéma) : un peu plus claires que le mur, moins que la corniche.
+/// Bandeaux d'étage en relief (Cinéma) : un peu plus clairs que le mur, moins que la corniche.
 const TRIM_LIGHTEN: f32 = 0.18;
+/// Pièces modélisées (`kit.rs`) : même teinte que les moulures dessinées par `facade.wesl`.
+const KIT_LIGHTEN: f32 = 1.07;
 /// Feuillage des platanes (Cinéma) : seuil de transparence et part de lumière qui traverse.
 const LEAF_ALPHA_CUTOFF: f32 = 0.4;
 const LEAF_TRANSMISSION: f32 = 0.35;
@@ -199,12 +205,15 @@ impl Plugin for MapPlugin {
             .add_systems(
                 PostUpdate,
                 (horizon::update_lod_cells, horizon::update_relief_visibility)
+                    .after(CameraPlaced)
                     .before(TransformSystems::Propagate),
             )
             .add_plugins((
                 neon::plugin,
                 dynres::DynResPlugin,
                 fine::plugin,
+                light::plugin,
+                kit::plugin,
                 smooth::plugin,
                 mirror::plugin,
                 wear::plugin,
@@ -642,7 +651,7 @@ fn spawn_clutter(
     map: &MapData,
     trees: clutter::Trees,
     decor: &Handle<StandardMaterial>,
-    materials: &mut Assets<StandardMaterial>,
+    (materials, fine): (&mut Assets<StandardMaterial>, &mut FineLooks),
     images: &mut Assets<Image>,
     spawn_lod: &mut impl FnMut(
         &str,
@@ -683,6 +692,7 @@ fn spawn_clutter(
             diffuse_transmission: LEAF_TRANSMISSION,
             ..default()
         });
+        fine.register(&leaf_material, FineKind::Lit);
         for ((cx, cz), d) in clutter.leaves {
             spawn_lod(
                 &format!("Leaves {cx},{cz}"),
@@ -762,6 +772,7 @@ fn spawn_map(
     mut facade_materials: ResMut<Assets<FacadeMaterial>>,
     (mut images, mut fine): (ResMut<Assets<Image>>, ResMut<FineLooks>),
     mut wear_materials: ResMut<Assets<wear::WearMaterial>>,
+    (assets, mut kit_materials): (Res<AssetServer>, ResMut<Assets<kit::KitMaterial>>),
     quality: Res<Quality>,
 ) {
     // Murs : texture × couleur de sommet (teinte du bâtiment), base blanche. Le style des façades
@@ -779,7 +790,8 @@ fn spawn_map(
     let (stone_dir, stone_tile) = texture_set(looks, "stone", STONE_TILE);
     let stone_grain = images.add(tiled_texture(&format!("{stone_dir}/stone_nrm.png"), false));
     fine.set_grain(stone_grain.clone());
-    let mut facade_ext = facade_mat::FacadeExt::from_style(style, Some(stone_grain), relief_on);
+    let mut facade_ext =
+        facade_mat::FacadeExt::from_style(style, Some(stone_grain.clone()), relief_on);
     if stone_dir != NORMAL_TEXTURES {
         facade_ext.params.style.w = stone_tile;
     }
@@ -841,6 +853,7 @@ fn spawn_map(
     fine.register(&quay, FineKind::Stone { tile: 1.8 });
     fine.register(&roof, FineKind::Metal);
     fine.register(&decor, FineKind::Decor);
+    fine.register(&balcony_material, FineKind::Lit);
     // Sols (P84) : un seul shader, une texture de couleur et une de relief par matière.
     let mut ground_material = |name: &str, tint, tile: f32, puddles, relief, stains| {
         // Le bitume couvre de longues lignes droites : sa texture ne doit jamais se répéter.
@@ -863,7 +876,7 @@ fn spawn_map(
                 },
                 colour: Some(texture("", true)),
                 relief: Some(texture("_nrm", false)),
-                mirror: None,
+                ..default()
             },
         })
     };
@@ -890,7 +903,13 @@ fn spawn_map(
         perceptual_roughness: 0.85,
         ..default()
     });
+    fine.register(&marking, FineKind::Lit);
     // `casts_shadow = false` pour le sol, l'eau et les routes : rien à ombrer dessous.
+    // Lumière du ciel précalculée pour toute la ville.
+    if let Some(baked) = light::build(&map, &map.trees, style.mansard_height, &mut images) {
+        commands.insert_resource(baked);
+    }
+
     let mut spawn_lod = |name: &str,
                          data: MeshData,
                          material: &dyn Paint,
@@ -1035,6 +1054,9 @@ fn spawn_map(
         .map(|p| p.building.as_str())
         .collect();
     let mut balconies: HashMap<(i32, i32), MeshData> = HashMap::new();
+    // Balcons filants, et poses des pièces modélisées (`kit.rs`), par cases plus petites.
+    let mut long_rails: HashMap<dressing::Cell, MeshData> = HashMap::new();
+    let mut spots = dressing::Spots::default();
     for (bi, b) in map.buildings.iter().enumerate() {
         let [walls, plain, roofs, details] = buildings
             .entry(chunk_of(ring_centroid(&b.outer)))
@@ -1060,15 +1082,29 @@ fn spawn_map(
         let tall = b.wall_h >= mansard::MIN_WALL_H;
         for (k, ring) in std::iter::once(&b.outer).chain(&b.holes).enumerate() {
             let seed = (h >> 24) as u32 % 16 + k as u32;
+            let shared: Vec<bool> = party[bi][k].iter().map(Option::is_some).collect();
             // Façade en relief (Cinéma) : la rue seulement, ni les murs mitoyens ni les cours.
-            let relief_party: Option<Vec<bool>> =
-                (relief_on && k == 0).then(|| party[bi][0].iter().map(Option::is_some).collect());
+            let relief_party = (relief_on && k == 0).then_some(&shared);
+            if style.haussmann {
+                dressing::dress(
+                    &mut spots,
+                    &dressing::Front {
+                        ring,
+                        party: &shared,
+                        wall_h: b.wall_h,
+                        hash: h,
+                        balconies: option.balcony && tall && k == 0,
+                        cornice: tall,
+                        trim: tint.map(|c| c * KIT_LIGHTEN),
+                    },
+                );
+            }
             let mut holes: Vec<geometry::Recess> = if k == 0 {
                 recesses.get(&bi).cloned().unwrap_or_default()
             } else {
                 Vec::new()
             };
-            if let Some(flags) = &relief_party {
+            if let Some(flags) = relief_party {
                 holes.extend(relief::window_recesses(ring, b.wall_h, flags));
             }
             walls.add_facade(
@@ -1083,14 +1119,10 @@ fn spawn_map(
                 cornice,
                 &holes,
             );
-            if let Some(flags) = &relief_party {
-                let rails = balconies
-                    .entry(chunk_of(ring_centroid(&b.outer)))
-                    .or_default();
+            if let Some(flags) = relief_party {
                 let trim = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * TRIM_LIGHTEN);
                 relief::add_relief(
                     walls,
-                    rails,
                     ring,
                     b.wall_h,
                     flags,
@@ -1131,10 +1163,7 @@ fn spawn_map(
         if style.haussmann && tall {
             mansard::add_cornice(walls, roofs, b, &party[bi], relief);
             if option.balcony {
-                let rails = balconies
-                    .entry(chunk_of(ring_centroid(&b.outer)))
-                    .or_default();
-                mansard::add_long_balconies(walls, rails, b, &party[bi][0], relief);
+                mansard::add_long_balconies(walls, &mut long_rails, b, &party[bi][0], relief);
             }
         }
         // Combles à la Mansart ; un bâtiment trop bas ou trop étroit garde l'ancien toit.
@@ -1181,6 +1210,15 @@ fn spawn_map(
             &balcony_material,
             true,
             Some(((cx, cz), geometry::CHUNK_SIZE, horizon::LodKind::Detail)),
+        );
+    }
+    for (cell, d) in long_rails {
+        spawn_lod(
+            &format!("Long balconies {},{}", cell.0, cell.1),
+            d,
+            &balcony_material,
+            true,
+            Some((cell, dressing::CELL, horizon::LodKind::Rail(cell))),
         );
     }
     for ((cx, cz), [walls, plain, roofs, details]) in buildings {
@@ -1301,6 +1339,7 @@ fn spawn_map(
             Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
         );
     }
+    fine.register(&decal_material, FineKind::Lit);
     info!(
         "routes : {road_tris} triangles, {lines} morceaux de ligne, {stripes} bandes de zébra, \
          {} lignes d'arrêt, {:.0} ms",
@@ -1375,7 +1414,7 @@ fn spawn_map(
             &map,
             plane_trees,
             &decor,
-            &mut materials,
+            (&mut materials, &mut fine),
             &mut images,
             &mut spawn_lod,
         );
@@ -1404,6 +1443,7 @@ fn spawn_map(
         perceptual_roughness: 0.75,
         ..default()
     });
+    fine.register(&poster_material, FineKind::Lit);
     let posters = decals::posters(&map, &placed);
     for ((cx, cz), d) in decals::poster_meshes(&posters) {
         spawn_lod(
@@ -1459,6 +1499,14 @@ fn spawn_map(
             Some(((cx, cz), roads::ROAD_CHUNK, horizon::LodKind::Detail)),
         );
     }
+    kit::install(
+        &mut commands,
+        &assets,
+        &mut kit_materials,
+        spots,
+        Some(stone_grain),
+        wall.clone(),
+    );
     commands.insert_resource(neon_mats);
     commands.insert_resource(neon::AdState::new());
     // Feux : une entité par lentille (disque ou bonhomme), allumée ou éteinte.

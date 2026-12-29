@@ -42,6 +42,10 @@ Chaque asset tiers ajouté au dépôt est listé ici avec sa licence (CC0, MIT o
 | Kloofendal 48d Partly Cloudy (Pure Sky), ciel HDRI 1K (carte d'environnement, option `--env`) | Poly Haven (Greg Zaal, retouches Jarod Guest) | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky | CC0 1.0 | `hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr` |
 | Kenney Fonts (police du HUD : Kenney Future Narrow, accents français et « € ») | Kenney | https://kenney.nl/assets/kenney-fonts | CC0 1.0 | `fonts/kenney_future_narrow.ttf`, `fonts/License.txt` |
 
+## Modèles faits pour le projet
+
+- `models/kit/facade.glb` : encadrements, frontons, garde-corps, consoles et modillons des façades. Modélisés par le code (`tools/blender_kit.py`) dans Blender, qui y cuit l'occlusion ambiante avec Cycles. Aucun modèle tiers. Sous la licence du projet.
+
 ## Code tiers porté (licence MIT)
 
 Dépôt `pattssun/GTA-Times-Square`, commit `46247fd70c84b1059c1e2bbf3e3291f36e0c8fdb` (30/11/2026). Seul le code est repris ; ni ses assets ni ses noms de marques. Fichiers d'origine cités dans l'en-tête de chaque fichier porté.

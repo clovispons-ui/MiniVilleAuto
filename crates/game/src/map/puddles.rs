@@ -45,6 +45,12 @@ pub struct RoadExt {
     #[texture(104)]
     #[sampler(105)]
     pub mirror: Option<Handle<Image>>,
+    /// Lumière précalculée de la ville (`light.rs`).
+    #[uniform(110)]
+    pub baked: super::light::BakedParams,
+    #[texture(111, dimension = "3d")]
+    #[sampler(112)]
+    pub sky_volume: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for RoadExt {

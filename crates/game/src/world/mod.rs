@@ -6,7 +6,7 @@
 //! (mesures et captures).
 
 mod dome;
-mod env;
+pub(crate) mod env;
 mod lights;
 pub use lights::lights_on;
 mod look;
@@ -24,7 +24,7 @@ use crate::map::{
     fog_start,
 };
 pub use look::{LookSettings, ScreenBlur, tonemapper, vignette};
-pub use sky::{golden_hour, sky_for};
+pub use sky::{Sky, golden_hour, sky_for};
 pub use weather::{Weather, grip_factor};
 
 /// Traits de pluie en Medium (la moitié en Low), rayon et hauteur du volume autour de la caméra (m).
@@ -260,7 +260,8 @@ fn apply_wet(
     }
     if let Some(mut m) = walls.get_mut(&lit.walls) {
         let p = &mut m.extension.params;
-        (p.sun, p.sky_low, p.sky_high) = (sun.extend(0.0), now[1], now[2]);
+        // `sun.w` appartient au kit de façade (`map/kit.rs`).
+        (p.sun, p.sky_low, p.sky_high) = (sun.extend(p.sun.w), now[1], now[2]);
     }
 }
 

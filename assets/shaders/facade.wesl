@@ -17,6 +17,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::{view, globals},
 };
+import super::light::{Baked, baked_light};
 
 struct Facade {
     // x = lampes allumées (0 à 1), y = lumière du jour (0 à 1), z = fenêtres en profondeur (0 ou 1),
@@ -31,7 +32,8 @@ struct Facade {
     // relief (0 ou 1), w = côté d'une répétition de la pierre scannée (Cinéma, m ; 0 : texture
     // normale de 2,4 m).
     style: vec4<f32>,
-    // Direction vers le soleil ou la lune.
+    // xyz = direction vers le soleil ou la lune ; w = rayon (m) garni de pièces modélisées autour de
+    // la caméra (`kit.rs`, 0 : aucune).
     sun: vec4<f32>,
     // Ciel reflété par les vitres : horizon et zénith (rgb linéaire).
     sky_low: vec4<f32>,
@@ -42,6 +44,9 @@ struct Facade {
 // Pierre (P84) : R, V = relief, B = rugosité, A = variation de couleur (0,5 = neutre).
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var stone_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var stone_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> baked: Baked;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var sky_volume: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(112) var sky_volume_sampler: sampler;
 
 const STONE: vec3<f32> = vec3<f32>(0.96, 0.93, 0.86);
 const JOINT: vec3<f32> = vec3<f32>(0.82, 0.78, 0.70);
@@ -292,12 +297,25 @@ fn ashlar(p: vec2<f32>, tint: vec3<f32>, w: f32, course: f32, joint: f32) -> Sur
     return s;
 }
 
+// Côté d'une case de pièces modélisées (m) : le `CELL` de `dressing.rs`.
+const KIT_CELL: f32 = 25.0;
+// Hauteur de caméra (m) à partir de laquelle on s'éloigne des façades : le `TOP` de `dressing.rs`.
+const KIT_TOP: f32 = 20.0;
+
+// La fenêtre centrée en `c` (x, z) porte-t-elle ses pièces modélisées ? Même règle que `shown`.
+fn kit_here(c: vec2<f32>) -> bool {
+    let middle = (floor(c / KIT_CELL) + 0.5) * KIT_CELL;
+    let eye = view.world_position;
+    return length(vec3<f32>(middle - eye.xz, max(eye.y - KIT_TOP, 0.0))) < facade.sun.w;
+}
+
 // Étage haussmannien. `p` : x depuis le milieu de la travée, y depuis le plancher (étage de 3 m).
 // `wall` : mètres le long du mur et en hauteur. `ld` : regard dans le repère du mur (x à droite,
 // y en haut, z vers l'intérieur). `sun` : direction du soleil dans ce repère (z vers l'extérieur).
-// `relief` : les moulures sont de la géométrie (pas d'ombre dessinée) ; `recessed` : ce fragment
-// est au fond d'une fenêtre creusée (pas d'embrasure dessinée, garde-corps posé devant).
-fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, tint: vec3<f32>, w: f32, floor_index: i32, shutters: i32, closed: bool, blank: bool, relief: bool, recessed: bool) -> Surface {
+// `relief` : les bandeaux sont de la géométrie (pas d'ombre dessinée) ; `recessed` : ce fragment est
+// au fond d'une fenêtre creusée (pas d'embrasure dessinée) ; `kit` : l'encadrement et le garde-corps
+// sont des pièces modélisées, posées devant.
+fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, tint: vec3<f32>, w: f32, floor_index: i32, shutters: i32, closed: bool, blank: bool, relief: bool, recessed: bool, kit: bool) -> Surface {
     var s = ashlar(wall, tint, w, 0.38, 0.006);
     let trim = tint * 1.07;
 
@@ -328,7 +346,7 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
     if floor_index <= 3 {
         let hood = box_sd(p, vec2<f32>(0.0, 2.80), vec2<f32>(0.86, 0.07));
         let under = box_sd(p, vec2<f32>(0.0, 2.64), vec2<f32>(0.82, 0.10));
-        if !relief {
+        if !kit {
             s.colour *= 1.0 - 0.45 * cover(under, max(w, 0.05));
         }
         let h = cover(hood, w);
@@ -341,8 +359,8 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
         let paint = facade.shutters[shutters].rgb;
         let lame = fract(p.y / 0.055);
         let slat = mix(mix(0.62, 1.05, lame), 0.85, clamp(w / 0.04, 0.0, 1.0));
-        // En relief, le chambranle saillant cacherait le bord des vantaux : on les écarte un peu.
-        let leaf_x = select(vec2<f32>(0.87, 0.28), vec2<f32>(0.96, 0.22), relief);
+        // Un chambranle modélisé cacherait le bord des vantaux : on les écarte un peu.
+        let leaf_x = select(vec2<f32>(0.87, 0.28), vec2<f32>(0.98, 0.24), kit);
         let leaf = box_sd(vec2<f32>(abs(p.x), p.y), vec2<f32>(leaf_x.x, 1.40), vec2<f32>(leaf_x.y, 1.12));
         let rail = step(-0.045, leaf);
         let c = cover(leaf, w);
@@ -395,9 +413,9 @@ fn upper_storey(p: vec2<f32>, wall: vec2<f32>, ld: vec3<f32>, sun: vec3<f32>, ti
         s.glass_at = vec2<f32>(q.x + 2.0, q.y);
     }
 
-    // Garde-corps en fonte devant la fenêtre (en relief, c'est un vrai garde-corps posé devant).
+    // Garde-corps en fonte devant la fenêtre (loin de la caméra : de près, c'est une pièce du kit).
     let area = box_sd(p, vec2<f32>(0.0, 0.70), vec2<f32>(0.60, 0.44));
-    if area < 0.0 && !recessed {
+    if area < 0.0 && !kit {
         let bar = abs(fract(p.x / 0.10) - 0.5) * 0.10 - 0.007;
         let rails = min(abs(p.y - 1.11) - 0.022, min(abs(p.y - 0.97) - 0.009, abs(p.y - 0.30) - 0.012));
         let motif = vec2<f32>((fract(p.x / 0.20) - 0.5) * 0.20, p.y - 0.63);
@@ -474,8 +492,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let sun_dir = facade.sun.xyz;
             let sun = vec3<f32>(dot(sun_dir, tangent), sun_dir.y, dot(sun_dir, n));
             let closed = hash13(key + vec3<f32>(2.2, 8.4, 1.9)) < 0.14;
+            // Milieu de la fenêtre, sur le mur : `metres` = largeur d'une travée.
+            let metres = length(vec2<f32>(dpdx(wall.x), dpdy(wall.x))) / max(length(vec2<f32>(dpdx(u), dpdy(u))), 1.0e-7);
+            let centre = in.world_position.xz - tangent.xz * ((fract(u) - 0.5) * metres) + select(vec2<f32>(0.0), n.xz * 0.24, recessed);
+            let kit = kit_here(centre);
             let blank = fract(u) < 0.03 && abs(dpdx(in.uv.x)) + abs(dpdy(in.uv.x)) < 1.0e-6;
-            let s = upper_storey(p, wall, local, sun, tint, pixel, storey, level - 2, closed, blank, relief, recessed);
+            let s = upper_storey(p, wall, local, sun, tint, pixel, storey, level - 2, closed, blank, relief, recessed, kit);
             base = vec4<f32>(s.colour, base.a);
             pbr_input.material.perceptual_roughness = s.rough;
             let relief = s.tilt * (1.0 - smoothstep(0.03, 0.12, pixel));
@@ -567,9 +589,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let c = pbr_input.material.base_color.rgb;
         let soiled = c * dirt * mix(vec3<f32>(1.0), vec3<f32>(0.97, 0.98, 1.0), streak);
         pbr_input.material.base_color = vec4<f32>(mix(c, soiled, stone_part), pbr_input.material.base_color.a);
-        // La rue étroite cache une partie du ciel : moins de lumière ambiante au pied des murs.
-        pbr_input.diffuse_occlusion *= mix(0.66, 1.0, smoothstep(0.0, 9.0, wall.y));
+        // La rue étroite cache une partie du ciel : moins de lumière ambiante au pied des murs (sans
+        // lumière précalculée, qui le sait déjà).
+        if baked.min.w < 0.5 {
+            pbr_input.diffuse_occlusion *= mix(0.66, 1.0, smoothstep(0.0, 9.0, wall.y));
+        }
     }
+    pbr_input.diffuse_occlusion *= baked_light(sky_volume, sky_volume_sampler, baked, in.world_position.xyz, pbr_input.N);
 
     var interior = vec3<f32>(0.0);
     var fresnel = 0.0;

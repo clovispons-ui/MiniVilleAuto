@@ -37,6 +37,12 @@ pub struct SkinParams {
 pub struct SkinExt {
     #[uniform(100)]
     pub params: SkinParams,
+    /// Lumière précalculée de la ville (`light.rs`).
+    #[uniform(110)]
+    pub baked: crate::map::light::BakedParams,
+    #[texture(111, dimension = "3d")]
+    #[sampler(112)]
+    pub sky_volume: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for SkinExt {
@@ -56,6 +62,7 @@ pub fn skin(base: StandardMaterial, dirt: f32, glass: bool) -> CarSkin {
                 sky_high: Vec4::new(0.18, 0.32, 0.6, 0.0),
                 look: Vec4::new(dirt, 0.0, if glass { 1.0 } else { 0.0 }, REFLECT_GAIN),
             },
+            ..default()
         },
     }
 }

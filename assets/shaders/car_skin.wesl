@@ -17,6 +17,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import super::light::{Baked, baked_light};
 
 struct Skin {
     // Ciel reflété : horizon et zénith (rgb linéaire). sky_low.w = 1 : voiture importée.
@@ -27,6 +28,9 @@ struct Skin {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> skin: Skin;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> baked: Baked;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var sky_volume: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(112) var sky_volume_sampler: sampler;
 
 // Boue et poussière sèches (linéaire).
 const GRIME: vec3<f32> = vec3<f32>(0.075, 0.066, 0.052);
@@ -94,6 +98,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.9, dirt);
     pbr_input.material.clearcoat = pbr_input.material.clearcoat * (1.0 - dirt);
     pbr_input.material.metallic = pbr_input.material.metallic * (1.0 - dirt);
+
+    pbr_input.diffuse_occlusion *= baked_light(sky_volume, sky_volume_sampler, baked, in.world_position.xyz, n);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
