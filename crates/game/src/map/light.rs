@@ -35,7 +35,7 @@ const SKY_HUE: f32 = 0.5;
 /// Lueur de la ville la nuit : les lampadaires éclairent la brume, qui éclaire les rues et les places
 /// (couleur sRGB, force par rapport à l'ambiante de la nuit, part que renvoient les murs).
 const CITY_GLOW: [f32; 3] = [1.0, 0.80, 0.60];
-const GLOW: f32 = 1.5;
+const GLOW: f32 = 0.4;
 const GLOW_BOUNCE: f32 = 0.3;
 /// Écart à partir duquel les matériaux sont renvoyés à la carte graphique.
 const VISIBLE: f32 = 0.012;
@@ -301,16 +301,16 @@ mod tests {
             sky_for(0.0, 0.0, false),
         );
         assert!(level(&noon) > 1.4 * level(&rain));
-        // En lumière absolue : la nuit, l'ambiante du jeu est cinq fois plus faible, et la lueur de
-        // la ville ne la remplace pas.
-        assert!(level(&noon) * noon.ambient > 4.0 * level(&night) * night.ambient);
+        // En lumière absolue : l'ambiante de la nuit est forte (il faut y voir), mais la rue ne
+        // renvoie presque plus rien.
+        assert!(level(&noon) * noon.ambient > 2.0 * level(&night) * night.ambient);
     }
 
     #[test]
     fn the_city_glows_at_night_only() {
         let sky = |h| indirect(&sky_for(h, 0.0, false)).0;
-        assert!(luminance(sky(0.0)) > 1.8 * luminance(sky(13.0)));
-        assert!(sky(0.0).x > 1.5 * sky(13.0).x, "lueur chaude");
+        assert!(luminance(sky(0.0)) > 1.25 * luminance(sky(13.0)));
+        assert!(sky(0.0).x > 1.4 * sky(13.0).x, "lueur chaude");
     }
 
     #[test]

@@ -3291,7 +3291,7 @@ Les reels eux-mêmes n'ont pas pu être ouverts (Instagram demande un compte). L
 | `kit.rs`, `reach` | Haute 60 / 13 m, Ultra 85 / 20 m, Cinéma 125 / 34 m, sinon 0 | rayon garni / distance des pièces complètes |
 | `baked.rs`, `CELL`, `LAYER` | 3,2 m, 4 m | finesse du volume (55 Mo pour Paris) |
 | `light.wesl`, `ADAPT` | 0,6 | contraste entre ruelle et place (1 : physique, trop sombre) |
-| `light.rs`, `GLOW` | 1,5 | lueur de la ville la nuit |
+| `light.rs`, `GLOW` | 0,4 (1,5 avant la nuit éclaircie, voir plus bas) | lueur de la ville la nuit |
 
 ### Comparer et régénérer
 - `--no-kit` et `--no-baked` : l'ancien rendu, pour comparer.
@@ -3317,3 +3317,24 @@ Chargement : 4,1 s de plus en build `dev` (4 cœurs).
 - Le rez-de-chaussée, les toits et les monuments ne sont pas dans le kit.
 - Le passage du dessin à plat à la pièce, à la limite du rayon, n'a été vu que sur images fixes : à juger en roulant, surtout sur les frontons (le dessin à plat n'en a pas).
 - La lumière précalculée ignore ce qui bouge (voitures, passants) et les monuments posés hors de la liste des bâtiments.
+
+## Hors plan — nuit lisible (29/12/2026)
+Retour de l'humain : « On ne voit rien de nuit ».
+
+### Cause
+Les lampadaires ne bordent que les rues. Sur les places, dans les jardins et sur les quais, il ne restait que l'ambiante de nuit, cinq fois plus faible que le jour, et le contraste de l'étalonnage (1,12) poussait ces valeurs au noir. Mesuré à 23 h sur six vues : trois vues avaient de 32 à 62 % de pixels presque noirs, en Haute comme en Moyenne. L'ancien rendu (`--no-baked`) était aussi sombre : la lueur de ville ajoutée avec la lumière précalculée ne suffisait pas.
+
+### Fait
+- `world/sky.rs` : lune 450 → 1 300 lux, ambiante de nuit 120 → 500, ciel moins noir, raccord du crépuscule. Sous la pluie, la nuit, les nuages renvoient la lumière de la ville.
+- `world/look.rs` : contraste de 1,12 à 1,05 la nuit.
+- `world/env.rs` : en Cinéma, la carte de ciel éclaire 60 % moins la nuit (`ENV_NIGHT_CUT`) ; ajoutée à la nouvelle ambiante, elle donnait un jour gris.
+- `map/light.rs` : `GLOW` ramené de 1,5 à 0,4, sinon Haute serait bien plus claire que Moyenne.
+
+### Contrôles
+- Pixels presque noirs (moins de 20 sur 255) à 23 h, sur les six mêmes vues : au plus 4 %, en Haute comme en Moyenne.
+- Nouveau test `no_hour_is_too_dark_to_play` : l'ambiante ne descend jamais sous 450, à toute heure, avec ou sans pluie. Trois tests qui décrivaient l'ancienne nuit (lune sous 600 lux, ciel presque noir, forte lueur) sont recalés sur la nouvelle.
+- Captures relues : 19 h, 23 h (Haute, Moyenne, Cinéma), 23 h sous la pluie, un bar à 23 h.
+
+### Limites
+- Jugé sur des captures : la luminosité ressentie dépend de l'écran. Pour régler : `amb_b` du premier point de `STOPS` (`sky.rs`).
+- Les places et les jardins n'ont toujours pas de lampadaires à eux.

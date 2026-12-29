@@ -44,25 +44,27 @@ const MOON_BELOW: f32 = -0.10;
 /// Hauteur minimale de la lumière : évite des ombres rasantes infinies et un éclairage par-dessous.
 const MIN_LIGHT_Y: f32 = 0.05;
 
+/// La nuit est une nuit de cinéma, bien plus claire que la vraie : les lampadaires ne bordent que les
+/// rues, et sans cette ambiante les places, les jardins et les quais seraient noirs.
 const STOPS: [Stop; 8] = [
     Stop {
         y: -0.30,
-        sky: [0.030, 0.040, 0.075],
-        zenith: [0.008, 0.014, 0.040],
+        sky: [0.125, 0.125, 0.175],
+        zenith: [0.030, 0.045, 0.105],
         light: MOON,
-        lux: 450.0,
-        amb: [0.48, 0.56, 0.90],
-        amb_b: 120.0,
+        lux: 1300.0,
+        amb: [0.60, 0.66, 0.90],
+        amb_b: 500.0,
         night: 1.0,
     },
     Stop {
         y: -0.10,
-        sky: [0.085, 0.085, 0.160],
-        zenith: [0.020, 0.032, 0.095],
+        sky: [0.150, 0.140, 0.200],
+        zenith: [0.035, 0.050, 0.125],
         light: MOON,
-        lux: 450.0,
-        amb: [0.52, 0.56, 0.86],
-        amb_b: 140.0,
+        lux: 1300.0,
+        amb: [0.62, 0.65, 0.88],
+        amb_b: 500.0,
         night: 0.95,
     },
     Stop {
@@ -70,9 +72,9 @@ const STOPS: [Stop; 8] = [
         sky: [0.36, 0.24, 0.27],
         zenith: [0.07, 0.09, 0.22],
         light: [1.0, 0.45, 0.25],
-        lux: 900.0,
-        amb: [0.66, 0.58, 0.80],
-        amb_b: 190.0,
+        lux: 1400.0,
+        amb: [0.68, 0.63, 0.82],
+        amb_b: 500.0,
         night: 0.7,
     },
     Stop {
@@ -82,7 +84,7 @@ const STOPS: [Stop; 8] = [
         light: [1.0, 0.55, 0.25],
         lux: 2500.0,
         amb: [0.80, 0.70, 0.82],
-        amb_b: 290.0,
+        amb_b: 500.0,
         night: 0.35,
     },
     Stop {
@@ -92,7 +94,7 @@ const STOPS: [Stop; 8] = [
         light: [1.0, 0.76, 0.52],
         lux: 6000.0,
         amb: [0.80, 0.81, 0.92],
-        amb_b: 480.0,
+        amb_b: 540.0,
         night: 0.05,
     },
     Stop {
@@ -153,11 +155,13 @@ pub fn sky_at(hours: f32, rain: f32) -> Sky {
     let mut ambient = a.amb_b + (b.amb_b - a.amb_b) * t;
     let night = a.night + (b.night - a.night) * t;
     // Pluie : ciel gris et plus sombre, soleil voilé, ambiante un peu relevée (lumière diffuse).
-    let grey = (sky[0] + sky[1] + sky[2]) / 3.0 * 0.75;
+    // La nuit, c'est l'inverse : les nuages renvoient les lumières de la ville. Le sol mouillé, plus
+    // sombre, a besoin de cette lumière pour rester visible.
+    let grey = (sky[0] + sky[1] + sky[2]) / 3.0 * (0.75 + 0.55 * night);
     sky = lerp3(sky, [grey; 3], 0.75 * rain);
     let zenith = lerp3(lerp3(a.zenith, b.zenith, t), [grey * 0.8; 3], 0.85 * rain);
-    lux *= 1.0 - 0.9 * rain;
-    ambient *= 1.0 + 0.35 * rain;
+    lux *= 1.0 - (0.9 - 0.3 * night) * rain;
+    ambient *= 1.0 + (0.35 + 0.75 * night) * rain;
 
     let dir = if y > MOON_BELOW { sun } else { sun.map(|c| -c) };
     let mut d = [dir[0], dir[1].max(MIN_LIGHT_Y), dir[2]];
@@ -260,14 +264,25 @@ mod tests {
         let (noon, night, dusk) = (sky_at(12.0, 0.0), sky_at(0.0, 0.0), sky_at(18.0, 0.0));
         assert!(noon.lux > 9000.0 && noon.night == 0.0);
         assert!(noon.sky[2] > noon.sky[0], "ciel bleu à midi");
-        assert!(night.lux < 600.0 && night.night > 0.99);
-        assert!(lum(night.sky) < 0.05 && lum(noon.sky) > 0.5);
+        assert!(night.lux < 0.2 * noon.lux && night.night > 0.99);
+        assert!(lum(night.sky) < 0.15 && lum(noon.sky) > 0.5);
         assert!(
             dusk.sky[0] > dusk.sky[2],
             "ciel orangé au coucher : {:?}",
             dusk.sky
         );
         assert!(dusk.night > 0.2 && dusk.night < 0.5);
+    }
+
+    /// Loin de tout lampadaire, il reste de quoi voir où l'on marche, à toute heure.
+    #[test]
+    fn no_hour_is_too_dark_to_play() {
+        for i in 0..=240 {
+            for rain in [0.0, 1.0] {
+                let s = sky_at(i as f32 * 0.1, rain);
+                assert!(s.ambient >= 450.0, "{} h : {}", i as f32 * 0.1, s.ambient);
+            }
+        }
     }
 
     #[test]

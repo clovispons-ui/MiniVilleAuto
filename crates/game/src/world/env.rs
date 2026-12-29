@@ -44,6 +44,9 @@ const ENV_GAIN: f32 = 3.0;
 /// En Cinéma, la carte éclaire moins : dans une rue, les immeubles cachent la moitié du ciel, ce que
 /// la carte ignore. Plus fort, les murs à l'ombre deviennent blancs.
 const ENV_GAIN_CINEMA: f32 = 1.2;
+/// Part de cette carte retirée en pleine nuit : l'ambiante du jeu y est déjà relevée, et les deux
+/// ensemble feraient de la nuit un jour gris.
+const ENV_NIGHT_CUT: f32 = 0.6;
 /// Part de la couleur du ciel dans la teinte de la carte (le reste est neutre) : à 1, les murs à
 /// l'ombre virent au bleu.
 const TINT_SHARE: f32 = 0.55;
@@ -431,7 +434,8 @@ fn apply_env(
     } else {
         ENV_GAIN
     };
-    let intensity = gain * sky_for(tod.hours, weather.rain, cinema_on(*quality)).ambient;
+    let s = sky_for(tod.hours, weather.rain, cinema_on(*quality));
+    let intensity = gain * s.ambient * (1.0 - ENV_NIGHT_CUT * s.night);
     for (camera, env) in &mut cameras {
         let on = gate.on(*quality);
         match (on, sky.maps.as_ref(), env) {

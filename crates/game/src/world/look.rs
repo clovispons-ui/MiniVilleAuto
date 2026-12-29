@@ -44,7 +44,8 @@ const NIGHT: (f32, Grade) = (
     Grade {
         exposure: 1.06,
         saturation: 1.16,
-        contrast: 1.12,
+        // Presque neutre : plus haut, les zones loin des lampadaires virent au noir.
+        contrast: 1.05,
         bloom: 0.32,
         ev_bias: 0.6,
     },
