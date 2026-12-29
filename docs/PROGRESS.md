@@ -3344,7 +3344,8 @@ Demande de l'humain : un audit complet du jeu, du plus petit défaut au plus gra
 
 ### Méthode
 - Lecture de tout le code par zone (police et trafic, joueur et entrées, missions et piétons, intérieurs, véhicules, combat et bateaux, HUD, monde et audio, aéroport, façades, rues, mapgen) : 226 constats, chacun revérifié dans le code avant d'être corrigé.
-- Les 43 scénarios joués en rendu logiciel, avant et après, captures relues.
+- Les 43 scénarios joués en rendu logiciel, avant et après les correctifs, captures relues ; ceux que touchent les correctifs de relecture rejoués ensuite.
+- Contrôles à la fin : 818 tests du jeu et 67 de mapgen réussis (1 ignoré), 18 tests Python, 11 tests JavaScript, clippy et format sans remarque.
 - Deux relectures du diff complet, à la recherche de régressions.
 
 ### Les plus graves, corrigés
@@ -3361,7 +3362,7 @@ Demande de l'humain : un audit complet du jeu, du plus petit défaut au plus gra
 Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non centré, monuments bas qui flottaient à l'horizon, parcs absents de la minimap.
 
 ### Cartes régénérées
-- `assets/map/paris.json` : 2 783 → 2 772 bâtiments (immeubles encastrés), 2 476 → 2 472 chemins (dans l'eau), 9 690 → 9 654 boîtes d'horizon, contour jouable 299 → 295 points.
+- `assets/map/paris.json` : 2 783 → 2 782 bâtiments (les immeubles de rive sont rognés au bord des places au lieu de s'y encastrer), 2 476 → 2 472 chemins (dans l'eau), 9 690 → 9 685 boîtes d'horizon, 6 285 → 6 281 arbres, contour jouable 299 → 297 points.
 - `assets/map/libourne.json` : trois champs vides ajoutés, rien d'autre.
 
 ### Réglages nouveaux ou changés
@@ -3375,3 +3376,25 @@ Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non
 | `police/roadblock.rs`, `AHEAD_RANGE` | 90 à 220 m | où un barrage peut se poser |
 | `pieces.rs`, `MAX_LOSS` | 3,4 m/s | perte de vitesse au plus dans une rangée de mobilier |
 | `player/mod.rs`, `CAM_JUMP` | 25 m | au-delà, la caméra saute au lieu de glisser |
+| `world/dome.rs`, `RADIUS` | 12 000 m (6 000) | le ciel reste derrière les collines, vues du bout de la carte |
+| `input/feedback.rs`, `OWN_SHOT_RIDING` | 10 m | la manette vibre pour un tir parti de sa propre voiture |
+
+### Régressions des correctifs, trouvées par les relectures et corrigées
+- Des trous de 3 à 19 m entre les immeubles, au bord des places : les lots de rive sont maintenant coupés à la ligne de la couronne (`district.rs`, `Corner`), avec un test « pas de trou » en plus du test « pas de recouvrement ».
+- Les collines reculées à 5 500 m passaient derrière le dôme du ciel : dôme agrandi, avec un test.
+- Le code d'étage des lucarnes était aussi celui d'un vrai neuvième étage, qui perdait ses fenêtres modélisées : il passe à 15 (`DORMER_STOREY`).
+- Un abribus sur 91 disparaissait, repoussé dans un immeuble : il se pose alors sur le trottoir d'en face.
+- La police patinait en marche arrière avant de repartir ; les voitures civiles s'arrêtaient à une sirène là où elles n'ont pas la place de se ranger ; une voiture de mission pouvait être vendue au receleur ; un nom de rue de l'autre rive pouvait s'afficher.
+- L'étage de l'aérogare n'arrêtait ni les grenades ni les balles tirées d'en bas : son plancher est aussi un plafond (`combat/ground.rs`).
+
+### Laissé en l'état, à décider par l'humain
+- La caméra peut traverser le boîtier d'un feu ou un store : elle n'évite que les bâtiments, choix documenté dans `player/mod.rs`.
+- L'Arc de Triomphe paraît flotter à l'horizon vu de l'aéroport : sans brouillard, pour rester visible au bout des Champs-Élysées.
+- La salle de la carrosserie ne se visite pas à pied.
+- La vignette rouge des dégâts est faite de bandes nettes.
+
+### Limites
+- Tout a été joué en rendu logiciel, sans carte graphique, par les scénarios automatiques. Rien n'est mesuré sur l'Iris Xe (banc `--bench` à relancer) et personne n'a joué à la main, ni écouté les sons, ni essayé la manette.
+
+### À reprendre
+- Scénario `boat:0` : le bateau-mouche s'arrête net contre la vedette amarrée devant lui et y reste tant qu'on garde les gaz. Avant l'audit, les bateaux se traversaient. À vérifier : marche arrière et virage suffisent-ils à se dégager ? Sinon, espacer les amarrages ou corriger `boat/hull.rs`, `advance`.
