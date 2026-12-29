@@ -15,7 +15,7 @@ use std::f32::consts::{PI, TAU};
 
 use serde::Deserialize;
 
-use crate::buildings::is_ccw_from_above;
+use crate::buildings::{is_ccw_from_above, signed_area_xz};
 use crate::rng::XorShift64;
 use crate::types::{Area, Building, HorizonBox, Neighborhood, Rect, Road};
 
@@ -37,6 +37,10 @@ const CROSS_W: f32 = 15.0;
 const CROSS_OPEN: f32 = 0.55;
 /// Profondeur de l'immeuble qui ferme une percée (part de la profondeur des immeubles).
 const CLOSE_DEPTH: f32 = 0.6;
+/// L'immeuble au fond d'une percée de place déborde de cet angle (rad) derrière ses voisins.
+const VISTA_LAP: f32 = 0.02;
+/// Un immeuble de rive rogné par une place garde au moins cette emprise (m²).
+const MIN_LOT_AREA: f64 = 12.0;
 /// Hauteur du toit (m) des immeubles de rive : mansarde parisienne.
 const ROOF_H: [f32; 2] = [4.5, 6.5];
 /// Arbres d'alignement : pas le long du trottoir (m), recul depuis la bordure (m).
@@ -628,20 +632,28 @@ fn avenue(b: &mut Builder, a: &Avenue, roads: &[Road]) {
             .map_or(0.0, |(_, s)| square_front(s) + 2.0)
     };
     let (start_clear, end_clear) = (clear(a.points[0]), clear(a.points[n - 1]));
-    // Les immeubles, eux, commencent derrière la couronne de la place.
-    let crown = |tip: [f32; 2]| {
-        b.p.square_at(tip).map_or(0.0, |(_, s)| {
-            let back = square_front(s) + s.depth;
-            (back * back - front * front).max(0.0).sqrt() + 1.0
-        })
-    };
-    let (start_crown, end_crown) = (crown(a.points[0]), crown(a.points[n - 1]));
     let total: f32 = a.points.windows(2).map(|w| dist(w[0], w[1])).sum();
     let reach = a
         .sides
         .iter()
         .map(|s| s.depth)
         .fold(a.depth * (1.0 + CLOSE_DEPTH), f32::max);
+    // Les places des deux bouts, vues depuis chaque rive.
+    let corners = |side: f32| -> Vec<Corner> {
+        let ends = [
+            (a.points[0], a.points[1], 0.0, side),
+            (a.points[n - 1], a.points[n - 2], total, -side),
+        ];
+        ends.into_iter()
+            .filter_map(|(tip, next, from, left)| {
+                let (_, s) = b.p.square_at(tip)?;
+                let dir = if from > 0.0 { -1.0 } else { 1.0 };
+                let slope = corner_angle(s, unit(tip, next), left, front).tan();
+                Some(Corner { from, dir, slope })
+            })
+            .collect()
+    };
+    let corners = [corners(1.0), corners(-1.0)];
     let mut walked = 0.0;
     for w in a.points.windows(2) {
         let (sa, sb) = (w[0], w[1]);
@@ -651,15 +663,14 @@ fn avenue(b: &mut Builder, a: &Avenue, roads: &[Road]) {
         if s1 > s0 {
             // Sol pavé d'une façade à l'autre (la chaussée est dessinée par-dessus).
             b.plaza(band(sa, sb, s0, s1, -front, front));
-            for side in [1.0f32, -1.0] {
+            for (side, corners) in [1.0f32, -1.0].into_iter().zip(&corners) {
                 let seg = Segment {
                     a: sa,
                     b: sb,
                     walked,
                     side,
                 };
-                let lots = (start_crown - walked, total - end_crown - walked);
-                rive(b, a, &seg, (s0, s1), lots);
+                rive(b, a, &seg, (s0, s1), corners);
                 trees(b, a, &seg, s0, s1);
             }
         }
@@ -678,6 +689,61 @@ fn avenue(b: &mut Builder, a: &Avenue, roads: &[Road]) {
     });
 }
 
+/// Une place au bout d'une avenue : le bord de sa couronne d'immeubles (ou d'une de ses percées) part
+/// de son centre et s'écarte de l'avenue. Les immeubles de rive s'arrêtent à cette ligne : ils se
+/// touchent sans se recouvrir, et sans laisser de trou entre les façades.
+struct Corner {
+    /// Centre de la place (m depuis le début du tracé), et sens où part l'avenue (±1).
+    from: f32,
+    dir: f32,
+    /// Écart à l'axe par mètre parcouru.
+    slope: f32,
+}
+
+impl Corner {
+    /// De combien (m) le point `[parcouru, écart à l'axe]` est du côté de l'avenue.
+    fn room(&self, p: [f32; 2]) -> f32 {
+        (p[0] - self.from) * self.dir * self.slope - p[1]
+    }
+
+    /// La part du polygone convexe `ring` qui est du côté de l'avenue.
+    fn cut(&self, ring: &[[f32; 2]]) -> Vec<[f32; 2]> {
+        let mut kept = Vec::with_capacity(ring.len() + 1);
+        for i in 0..ring.len() {
+            let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+            let (dp, dq) = (self.room(p), self.room(q));
+            if dp >= 0.0 {
+                kept.push(p);
+            }
+            if (dp > 0.0 && dq < 0.0) || (dp < 0.0 && dq > 0.0) {
+                kept.push(lerp(p, q, dp / (dp - dq)));
+            }
+        }
+        kept
+    }
+}
+
+/// Angle (rad) entre l'avenue partie de la place `s` dans la direction `along` et le premier
+/// immeuble de la place du côté `side` (1 : à gauche) : la couronne, ouverte de `front` m, ou une
+/// percée plus proche.
+fn corner_angle(s: &Square, along: [f32; 2], side: f32, front: f32) -> f32 {
+    let axis = along[1].atan2(along[0]);
+    let crown = (front / square_front(s)).clamp(0.0, 0.99).asin();
+    s.vistas
+        .iter()
+        .filter_map(|v| {
+            // À gauche, les angles décroissent (X est, Z sud).
+            let off = wrap((axis - v[0].to_radians()) * side);
+            (off < PI).then_some(off - vista_half(s, v) - VISTA_LAP)
+        })
+        .fold(crown, f32::min)
+}
+
+/// Demi-angle (rad) d'une percée de place.
+fn vista_half(s: &Square, v: &[f32; 2]) -> f32 {
+    ((v[1] / 2.0) / square_front(s)).clamp(0.0, 0.99).asin()
+}
+
 /// Un côté d'un segment d'avenue.
 struct Segment {
     a: [f32; 2],
@@ -691,6 +757,20 @@ struct Segment {
 impl Segment {
     fn band(&self, s0: f32, s1: f32, o0: f32, o1: f32) -> Vec<[f32; 2]> {
         band(self.a, self.b, s0, s1, self.side * o0, self.side * o1)
+    }
+
+    /// Emprise d'un immeuble de `s.0` à `s.1` le long de la rive et de `o.0` à `o.1` en profondeur,
+    /// sans ce qui est déjà bâti par une place. `None` s'il n'en reste presque rien.
+    fn lot(&self, s: (f32, f32), o: (f32, f32), corners: &[Corner]) -> Option<Vec<[f32; 2]>> {
+        let (s0, s1) = (self.walked + s.0, self.walked + s.1);
+        let whole = vec![[s0, o.0], [s1, o.0], [s1, o.1], [s0, o.1]];
+        let ring: Vec<[f32; 2]> = corners
+            .iter()
+            .fold(whole, |lot, c| c.cut(&lot))
+            .into_iter()
+            .map(|p| self.at(p[0] - self.walked, p[1]))
+            .collect();
+        (signed_area_xz(&ring).abs() > MIN_LOT_AREA).then(|| ccw(ring))
     }
 
     fn at(&self, s: f32, o: f32) -> [f32; 2] {
@@ -725,15 +805,15 @@ fn side_kind(a: &Avenue, seg: &Segment, s: f32) -> (&'static str, f32) {
         })
 }
 
-/// Immeubles, percées, jardins et esplanades d'un côté d'un segment d'avenue, de `s0` à `s1` ;
-/// immeubles et percées seulement entre `lots.0` et `lots.1` (hors des couronnes des places).
-fn rive(b: &mut Builder, a: &Avenue, seg: &Segment, (s0, s1): (f32, f32), lots: (f32, f32)) {
+/// Immeubles, percées, jardins et esplanades d'un côté d'un segment d'avenue, de `s0` à `s1` ; les
+/// immeubles s'arrêtent à ceux des places (`corners`).
+fn rive(b: &mut Builder, a: &Avenue, seg: &Segment, (s0, s1): (f32, f32), corners: &[Corner]) {
     let front = a.roadway / 2.0 + a.sidewalk;
     let back = front + a.depth;
     let open = front + a.depth * CROSS_OPEN;
     let mut s = s0;
     let mut next_cross = if a.cross_every > 0.0 {
-        s0.max(lots.0) + a.cross_every * (0.5 + 0.5 * b.rng.next_f32())
+        s0 + a.cross_every * (0.5 + 0.5 * b.rng.next_f32())
     } else {
         f32::MAX
     };
@@ -770,17 +850,14 @@ fn rive(b: &mut Builder, a: &Avenue, seg: &Segment, (s0, s1): (f32, f32), lots: 
             s = e;
             continue;
         }
-        if s < lots.0 || s >= lots.1 - 4.0 {
-            s += 1.0;
-            continue;
-        }
-        let s1 = s1.min(lots.1);
         if s + CROSS_W / 2.0 >= next_cross {
             // Rue transversale : sol pavé, puis un immeuble qui ferme la vue.
             let (c0, c1) = (s, (s + CROSS_W).min(s1));
             b.plaza(seg.band(c0, c1, front, open + 1.0));
-            let ring = seg.band(c0 - 1.0, c1 + 1.0, open, back + a.depth * CLOSE_DEPTH);
-            b.building(ring, a.height);
+            let deep = (open, back + a.depth * CLOSE_DEPTH);
+            if let Some(ring) = seg.lot((c0 - 1.0, c1 + 1.0), deep, corners) {
+                b.building(ring, a.height);
+            }
             b.out.shapes.push(seg.band(c0 - 0.5, c1 + 0.5, 0.0, open));
             s = c1;
             next_cross = s + a.cross_every * (0.8 + 0.4 * b.rng.next_f32());
@@ -799,7 +876,9 @@ fn rive(b: &mut Builder, a: &Avenue, seg: &Segment, (s0, s1): (f32, f32), lots: 
         }
         let e = f.min(e).max(s + 1.0);
         if e - s >= 4.0 {
-            b.building(seg.band(s, e, front, back), a.height);
+            if let Some(ring) = seg.lot((s, e), (front, back), corners) {
+                b.building(ring, a.height);
+            }
             b.fronts.push(Front {
                 at: seg.at(s, back + a.depth * CLOSE_DEPTH),
                 along: unit(seg.a, seg.b),
@@ -908,7 +987,7 @@ fn square(b: &mut Builder, index: usize, s: &Square) {
         .collect();
     let open = front + s.depth * CROSS_OPEN;
     for v in &s.vistas {
-        let half = ((v[1] / 2.0) / front).clamp(0.0, 0.99).asin();
+        let half = vista_half(s, v);
         let dir = v[0].to_radians();
         blocked.push((dir - half, dir + half));
         // Vue fermée : sol pavé, puis un immeuble au fond de la percée.
@@ -917,8 +996,8 @@ fn square(b: &mut Builder, index: usize, s: &Square) {
             c,
             open,
             back + s.depth * CLOSE_DEPTH,
-            dir - half - 0.02,
-            dir + half + 0.02,
+            dir - half - VISTA_LAP,
+            dir + half + VISTA_LAP,
         );
         b.building(ring, s.height);
     }
@@ -1202,6 +1281,19 @@ mod tests {
                     "{} et {} : {ca:?} {cb:?}",
                     a.id,
                     b.id
+                );
+            }
+        }
+        // Et ils ne laissent pas de trou : juste derrière la ligne des façades de l'avenue ouest,
+        // tout est bâti dès la place.
+        let (c, along) = ([-900.0, 0.0], unit([-900.0, 0.0], [-1300.0, -100.0]));
+        for side in [1.0, -1.0] {
+            for i in 1..200 {
+                let at = add(c, along, 82.0 + 0.5 * i as f32);
+                let p = add(at, left_of(along), side * (10.0 + 8.0 + 1.0));
+                assert!(
+                    d.buildings.iter().any(|b| inside(&b.outer, p)),
+                    "trou en {p:?}"
                 );
             }
         }
