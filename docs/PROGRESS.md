@@ -3345,7 +3345,7 @@ Demande de l'humain : un audit complet du jeu, du plus petit défaut au plus gra
 ### Méthode
 - Lecture de tout le code par zone (police et trafic, joueur et entrées, missions et piétons, intérieurs, véhicules, combat et bateaux, HUD, monde et audio, aéroport, façades, rues, mapgen) : 226 constats, chacun revérifié dans le code avant d'être corrigé.
 - Les 43 scénarios joués en rendu logiciel, avant et après les correctifs, captures relues ; ceux que touchent les correctifs de relecture rejoués ensuite.
-- Contrôles à la fin : 818 tests du jeu et 67 de mapgen réussis (1 ignoré), 18 tests Python, 11 tests JavaScript, clippy et format sans remarque.
+- Contrôles à la fin : 819 tests du jeu et 67 de mapgen réussis (1 ignoré), 18 tests Python, 11 tests JavaScript, clippy et format sans remarque.
 - Deux relectures du diff complet, à la recherche de régressions.
 
 ### Les plus graves, corrigés
@@ -3396,5 +3396,6 @@ Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non
 ### Limites
 - Tout a été joué en rendu logiciel, sans carte graphique, par les scénarios automatiques. Rien n'est mesuré sur l'Iris Xe (banc `--bench` à relancer) et personne n'a joué à la main, ni écouté les sons, ni essayé la manette.
 
-### À reprendre
-- Scénario `boat:0` : le bateau-mouche s'arrête net contre la vedette amarrée devant lui et y reste tant qu'on garde les gaz. Avant l'audit, les bateaux se traversaient. À vérifier : marche arrière et virage suffisent-ils à se dégager ? Sinon, espacer les amarrages ou corriger `boat/hull.rs`, `advance`.
+### Bateau arrêté contre un autre (`boat:0`)
+- Les bateaux ne se traversent plus, donc une étrave plantée droit dans une vedette amarrée s'arrête. Garder les gaz ne suffit pas, même barre à fond : l'arrière touche le quai. Un coup de marche arrière, puis la barre au large, et il passe à côté (test `a_boat_stuck_behind_a_moored_one_gets_away`).
+- Le pilote automatique du scénario ne sait pas reculer, et la route du profil part de l'amarrage 3. Pour voir une vraie navigation, jouer `boat:3`.

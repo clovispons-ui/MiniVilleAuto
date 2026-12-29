@@ -529,6 +529,47 @@ mod tests {
         assert!(back.speed < -3.0 && back.velocity().y > 3.0, "{back:?}");
     }
 
+    /// Un bateau-mouche à quai, une vedette amarrée 33 m devant lui : le premier amarrage de la
+    /// carte. Rend sa place après `orders` (gaz, barre, secondes).
+    fn behind_a_moored_boat(orders: &[(f32, f32, f32)]) -> (Vec2, Motion) {
+        let w = Waterway::new(&canal(), vec![], -6.0);
+        let h = hull(BoatKind::RiverCruiser);
+        // Cap vers +X, quai à droite (+Z).
+        let yaw = -std::f32::consts::FRAC_PI_2;
+        let moored = Berth {
+            pos: Vec2::new(55.0, 28.0),
+            yaw,
+            half: hull(BoatKind::Speedboat).half,
+        };
+        let mut pos = Vec2::new(0.0, 26.0);
+        let mut m = Motion {
+            yaw,
+            ..Motion::default()
+        };
+        let dt = 1.0 / 60.0;
+        for &(throttle, steer, secs) in orders {
+            for _ in 0..(secs / dt) as usize {
+                let s = advance(&w, &[moored], &h, pos, m, Helm { throttle, steer }, dt);
+                (pos, m) = (s.pos, s.motion);
+            }
+        }
+        (pos, m)
+    }
+
+    #[test]
+    fn a_boat_stuck_behind_a_moored_one_gets_away() {
+        // En s'écartant du quai dès le départ, il ne touche rien.
+        let (pos, _) = behind_a_moored_boat(&[(1.0, -1.0, 20.0)]);
+        assert!(pos.y < 10.0, "{pos}");
+        // Barre vers le quai : il finit l'étrave dans la vedette.
+        let ram = (1.0, 1.0, 25.0);
+        let (pos, m) = behind_a_moored_boat(&[ram]);
+        assert!(pos.x < 34.0 && m.speed.abs() < 0.5, "{pos} {m:?}");
+        // Un coup de marche arrière, barre au large : il passe à côté.
+        let (pos, m) = behind_a_moored_boat(&[ram, (-1.0, 0.0, 12.0), (1.0, -1.0, 20.0)]);
+        assert!(pos.y < 10.0 && m.speed > 5.0, "{pos} {m:?}");
+    }
+
     #[test]
     fn the_quay_stops_the_boat_and_it_slides_along() {
         let w = Waterway::new(&canal(), vec![], -6.0);
