@@ -742,6 +742,22 @@ fn off_the_road(roads: &[Road], p: [f32; 2], gap: f32) -> [f32; 2] {
     }
 }
 
+/// Place d'un abribus près de l'arrêt `p` : au bord de la chaussée, ou sur le trottoir d'en face si
+/// un immeuble touche la rue de ce côté-ci.
+fn shelter_spot(roads: &[Road], p: [f32; 2], blocked: &Blocked) -> Option<[f32; 2]> {
+    let here = off_the_road(roads, p, 1.0);
+    let across = roads
+        .iter()
+        .flat_map(|r| r.points.windows(2).map(|w| project(p, w[0], w[1])))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        // Symétrique de `here` par rapport à l'axe de la rue.
+        .map(|(c, _)| [0, 1].map(|k| 2.0 * c[k] - here[k]));
+    [Some(here), across]
+        .into_iter()
+        .flatten()
+        .find(|q| !blocked.in_building(*q) && !blocked.on_road(*q))
+}
+
 /// Repère d'un banc ou d'un abribus en `p` : `x` le long de la rue la plus proche, `z` vers
 /// elle. Sans rue à moins de `FACE_ROAD_MAX`, repère aligné sur les axes.
 fn frame_facing_road(roads: &[Road], p: [f32; 2]) -> Frame {
@@ -1035,8 +1051,7 @@ pub fn build(map: &MapFile, kerb: &Kerb, trees: bool) -> Props {
         }
     }
     for &p in &map.bus_stops {
-        let p = off_the_road(&map.roads, p, 1.0);
-        if !blocked.in_building(p) && !blocked.on_road(p) {
+        if let Some(p) = shelter_spot(&map.roads, p, &blocked) {
             let f = frame_facing_road(&map.roads, p);
             put(p, &|d| lifted(d, ground(p), |d| add_shelter(d, f)));
             solids.extend(shelter_solids(f));
@@ -1415,6 +1430,19 @@ mod tests {
             assert!(d.normals.iter().all(|n| *n == [0.0, 0.0, 1.0]));
         }
         assert!(width(&walk) > width(&stand) + 0.1);
+    }
+
+    /// Un arrêt collé à un immeuble trouve sa place en face.
+    #[test]
+    fn every_bus_stop_of_the_city_has_a_shelter() {
+        let map = crate::map::test_map();
+        let blocked = Blocked::new(&map);
+        for &p in &map.bus_stops {
+            assert!(
+                shelter_spot(&map.roads, p, &blocked).is_some(),
+                "arrêt sans abri en {p:?}"
+            );
+        }
     }
 
     fn test_map() -> MapFile {

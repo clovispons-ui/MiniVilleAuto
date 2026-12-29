@@ -495,8 +495,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // Milieu de la fenêtre, sur le mur : `metres` = largeur d'une travée.
             let metres = length(vec2<f32>(dpdx(wall.x), dpdy(wall.x))) / max(length(vec2<f32>(dpdx(u), dpdy(u))), 1.0e-7);
             let centre = in.world_position.xz - tangent.xz * ((fract(u) - 0.5) * metres) + select(vec2<f32>(0.0), n.xz * 0.24, recessed);
-            // Étage 9 : lucarnes, pignons et murs trop bas, où aucune pièce n'est posée.
-            let kit = storey != 9 && kit_here(centre);
+            // Étage 15 (`DORMER_STOREY`) : lucarnes, pignons et murs trop bas, où aucune pièce n'est posée.
+            let kit = storey != 15 && kit_here(centre);
             let blank = fract(u) < 0.03 && abs(dpdx(in.uv.x)) + abs(dpdy(in.uv.x)) < 1.0e-6;
             let s = upper_storey(p, wall, local, sun, tint, pixel, storey, level - 2, closed, blank, relief, recessed, kit);
             base = vec4<f32>(s.colour, base.a);

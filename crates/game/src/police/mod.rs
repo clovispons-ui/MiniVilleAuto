@@ -1072,6 +1072,12 @@ fn chase(
             speed_cap
         };
         let (steer, throttle) = ai::steer_throttle(fwd, pos, speed, speed_cap, near, far);
+        // Encore en marche arrière : freiner à fond d'abord, le frein suit la pédale.
+        let throttle = if speed < -0.5 && throttle > 0.0 {
+            1.0
+        } else {
+            throttle
+        };
         if direct && stopped && pos.distance(target) < PULL_UP_DIST {
             brain.stuck = ai::Stuck::default();
             *input = VehicleInput {

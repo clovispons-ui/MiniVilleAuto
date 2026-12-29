@@ -19,6 +19,8 @@ use crate::player::HEIGHT;
 pub const FLOOR_Y: f32 = 3.4;
 /// Épaisseur de la dalle (m).
 pub const SLAB: f32 = 0.35;
+/// Dessous du plancher de l'étage : le plafond du rez-de-chaussée (m).
+pub const UNDERSIDE: f32 = FLOOR_Y - SLAB;
 /// Hauteur libre d'une passerelle (m).
 pub const BRIDGE_H: f32 = 2.8;
 /// Au-dessus de cette hauteur (m), on est à l'étage.
@@ -142,10 +144,15 @@ impl Levels {
                 return y;
             }
         }
-        if current > UPPER && self.decks.iter().any(|b| inside(b, p)) {
+        if current > UPPER && self.covered(p) {
             return FLOOR_Y;
         }
         0.0
+    }
+
+    /// Vrai si le plancher de l'étage (ou d'une passerelle) passe au-dessus de `p`.
+    pub fn covered(&self, p: [f32; 2]) -> bool {
+        self.decks.iter().any(|b| inside(b, p))
     }
 
     /// Vitesse (m/s) que l'escalier ou le tapis sous les pieds donne à quelqu'un à `y` m.
@@ -367,6 +374,11 @@ impl TerminalLevels {
         self.plan(at).map(|p| self.levels.floor(current, p))
     }
 
+    /// Vrai si le plancher de l'étage passe au-dessus de `at`.
+    pub fn covered(&self, at: Vec2) -> bool {
+        self.plan(at).is_some_and(|p| self.levels.covered(p))
+    }
+
     /// Prochain point à rejoindre pour changer d'étage (voir `Levels::detour`).
     pub fn detour(&self, from: Vec2, y: f32, to: Vec2, to_y: f32) -> Option<Vec2> {
         let from = self.plan(from)?;
@@ -494,11 +506,13 @@ mod tests {
         let p = point_on_plan([40.0, -9.0]);
         assert_eq!(l.floor(0.0, p), 0.0);
         assert_eq!(l.floor(FLOOR_Y, p), FLOOR_Y);
+        assert!(l.covered(p), "le rez-de-chaussée a un plafond");
         // Sous le haut d'un escalier, on ne monte pas d'un coup.
         let s = l.stairs[0];
         let near_top = Vec2::from(s.head) - (Vec2::from(s.head) - Vec2::from(s.foot)) * 0.1;
         assert_eq!(l.floor(0.0, near_top.into()), 0.0);
         assert_eq!(l.floor(FLOOR_Y, [0.0, 0.0]), 0.0, "hors de l'étage");
+        assert!(!l.covered([0.0, 0.0]));
     }
 
     /// Les morceaux couvrent tout sauf les vides, sans se chevaucher.

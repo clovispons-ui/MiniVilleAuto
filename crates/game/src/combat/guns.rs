@@ -1007,16 +1007,17 @@ fn fire_weapon(
             } else if on_ground && under.is_some_and(|g| g.water) {
                 particles::splash(particle_fx, end_point, &mut rng);
             } else if on_ground {
+                let normal = under.map_or(Vec3::Y, |g| g.normal);
                 particles::impact(
                     particle_fx,
                     ParticleKind::Asphalt,
                     end_point,
-                    Vec3::Y,
+                    normal,
                     &mut rng,
                 );
                 holes.write(BulletHole {
                     pos: end_point,
-                    normal: Vec3::Y,
+                    normal,
                 });
             } else if let Some(hit) = wall_hit {
                 let vehicle_hit =
@@ -1274,6 +1275,11 @@ fn tick_projectiles(
                 .ok()
                 .and_then(|ray| spatial.cast_ray(start, ray, distance, true, &filter))
         });
+        let wall_hit = wall_hit.map(|hit| (hit.distance, hit.normal));
+        let ceiling = direction
+            .and_then(|dir| floor.ceiling(start, dir))
+            .filter(|d| *d <= distance && wall_hit.is_none_or(|wall| *d < wall.0));
+        let wall_hit = ceiling.map(|d| (d, Vec3::NEG_Y)).or(wall_hit);
         let mut person_hit: Option<(Entity, f32)> = None;
         if let Some(dir) = direction {
             for (target, target_tf, health) in &people {
@@ -1287,7 +1293,7 @@ fn tick_projectiles(
                     BODY_RADIUS,
                     BODY_HEIGHT,
                 ) && hit_distance <= distance
-                    && wall_hit.is_none_or(|wall| hit_distance < wall.distance)
+                    && wall_hit.is_none_or(|wall| hit_distance < wall.0)
                     && person_hit.is_none_or(|hit| hit_distance < hit.1)
                 {
                     person_hit = Some((target, hit_distance));
@@ -1302,18 +1308,18 @@ fn tick_projectiles(
             ));
             continue;
         }
-        if let (Some(hit), Some(dir)) = (wall_hit, direction) {
+        if let (Some((at, normal)), Some(dir)) = (wall_hit, direction) {
             if projectile.mode == WeaponMode::Rocket {
-                detonations.push((entity, start + dir * hit.distance, projectile.owner));
+                detonations.push((entity, start + dir * at, projectile.owner));
             } else {
-                let normal = hit.normal.normalize_or_zero();
+                let normal = normal.normalize_or_zero();
                 projectile.velocity = Vec3::from(rules::bounced_velocity(
                     projectile.velocity.to_array(),
                     normal.to_array(),
                     rules::GRENADE_RESTITUTION,
                 )) * 0.82;
                 projectile.bounces = projectile.bounces.saturating_add(1);
-                transform.translation = start + dir * (hit.distance - 0.04).max(0.0);
+                transform.translation = start + dir * (at - 0.04).max(0.0);
                 if projectile.bounces >= 8 || projectile.velocity.length() < 1.0 {
                     detonations.push((entity, transform.translation, projectile.owner));
                 } else {

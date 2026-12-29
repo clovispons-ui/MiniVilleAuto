@@ -717,10 +717,10 @@ fn controls(craft: Craft, device: LastDevice) -> &'static str {
         // Garé nez contre l'aérogare : il faut d'abord reculer.
         return match device {
             LastDevice::Keyboard => {
-                "FREINER À L'ARRÊT POUR RECULER · AVANCER POUR ACCÉLÉRER · ESPACE DÉCOLLER"
+                "À L'ARRÊT, FREINER POUR RECULER\nAVANCER POUR ACCÉLÉRER · ESPACE DÉCOLLER"
             }
             LastDevice::Gamepad => {
-                "LT À L'ARRÊT POUR RECULER · RT ACCÉLÉRER · STICK EN ARRIÈRE DÉCOLLER"
+                "À L'ARRÊT, LT POUR RECULER\nRT ACCÉLÉRER · STICK EN ARRIÈRE DÉCOLLER"
             }
         };
     }

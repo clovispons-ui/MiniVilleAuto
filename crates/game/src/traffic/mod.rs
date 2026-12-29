@@ -131,6 +131,8 @@ struct Net {
     stops: Vec<f32>,
     /// Règle de voie de chaque arête (décalage, sens imposé, interdite).
     lanes: Vec<LaneRule>,
+    /// Une voiture est garée le long de cette arête : il n'y a pas la place de se ranger.
+    parked: Vec<bool>,
     /// Murs des bâtiments : voies trop étroites, et ce qui cache une voiture à la caméra.
     walls: WallGrid,
 }
@@ -597,6 +599,7 @@ impl Net {
                 .map(|(i, _)| i)
                 .collect(),
             lanes,
+            parked,
             walls,
         }
     }
@@ -974,7 +977,11 @@ fn drive_traffic(
             && ai.pull_over.is_none()
             && remaining(&ai.cur.path, pos) > LANE_LOCK_DIST
         {
-            ai.pull_over = Some(curb_room(&net.walls, pos, fwd));
+            ai.pull_over = Some(if net.parked[ai.cur.edge] {
+                0.0
+            } else {
+                curb_room(&net.walls, pos, fwd)
+            });
             ai.detour = None;
         }
 
@@ -1027,9 +1034,14 @@ fn drive_traffic(
             }
         }
         if siren_near {
-            // Rangée, elle attend que la sirène soit passée.
-            let there = ai.pull_over.is_some() && (ai.goal() - ai.side).abs() < 0.1;
-            cap = cap.min(if there { 0.0 } else { PULL_OVER_SPEED });
+            // Rangée, elle attend que la sirène soit passée. Sans place pour se ranger, s'arrêter
+            // boucherait la rue : elle continue jusqu'à la suivante.
+            let there = (ai.goal() - ai.side).abs() < 0.1;
+            cap = cap.min(match ai.pull_over {
+                Some(0.0) => f32::INFINITY,
+                Some(_) if there => 0.0,
+                _ => PULL_OVER_SPEED,
+            });
             why = "sirène";
         }
         // Le véhicule devant nous, le long de la trajectoire (et pas tout droit : dans un virage,
@@ -1137,7 +1149,8 @@ fn wrecked(hp: Option<&VehicleHealth>) -> bool {
     hp.is_some_and(|h| h.hp <= 0.0)
 }
 
-/// De combien (m) une voiture en `pos` peut se serrer à droite sans toucher un mur.
+/// De combien (m) une voiture en `pos` peut se serrer à droite sans toucher un mur (0 : pas de
+/// place).
 fn curb_room(walls: &WallGrid, pos: Vec2, fwd: Vec2) -> f32 {
     let right = Vec2::new(-fwd.y, fwd.x);
     let steps = [PULL_OVER_OFFSET, PULL_OVER_OFFSET * 0.5];
@@ -1333,6 +1346,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, e)| lane_rule(20.0, e.width, e.oneway, false, i))
                 .collect(),
+            parked: vec![false; graph.edges.len()],
             walls: WallGrid::new([], 20.0),
         };
         (graph, net)

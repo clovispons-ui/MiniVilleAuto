@@ -15,9 +15,10 @@ use super::sky::sky_for;
 use crate::core::TimeOfDay;
 use crate::map::{Quality, SUN_GLOW, SUN_GLOW_EXPONENT, cinema_on, hdr_on};
 
-/// Rayon du dôme (m) : derrière tout ce qui se voit de loin (relief, tour, lumières), qui dépasse
-/// le plan lointain de la caméra. Celui-ci ne sert qu'à trier ce qu'on dessine, il ne coupe rien.
-const RADIUS: f32 = 6000.0;
+/// Rayon du dôme (m) : derrière tout ce qui se voit de loin (relief, tour, lumières), même depuis le
+/// bout opposé de la carte, puisque le dôme suit la caméra et pas le relief. Il dépasse le plan
+/// lointain de la caméra, qui ne sert qu'à trier ce qu'on dessine : il ne coupe rien.
+const RADIUS: f32 = 12_000.0;
 /// Part du ciel couverte de nuages par temps sec, et sous la pluie.
 const CLOUDS: (f32, f32) = (0.46, 1.0);
 /// Éclat du disque du soleil (assez fort pour le bloom) et de la lune.
@@ -133,4 +134,22 @@ fn follow_camera(
     let t = Transform::from_translation(eye.translation()).with_scale(Vec3::splat(-RADIUS));
     *dome.0 = t;
     *dome.1 = GlobalTransform::from(t);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le relief est centré sur la ville, le dôme sur la caméra : du bout de la carte, la colline
+    /// d'en face doit rester devant le ciel.
+    #[test]
+    fn the_hills_stay_in_front_of_the_sky() {
+        let horizon = crate::city::profile().horizon.as_ref().expect("horizon");
+        let area = crate::map::test_map().play_extent();
+        let far = [area.min, area.max]
+            .iter()
+            .flat_map(|p| p.iter().map(|c| c.abs()))
+            .fold(0.0, f32::max);
+        assert!(horizon.distance + far * std::f32::consts::SQRT_2 < RADIUS);
+    }
 }

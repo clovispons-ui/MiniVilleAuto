@@ -47,8 +47,10 @@ const SHOCK_MAX_MS: u32 = 140;
 pub const DEATH_PATTERN: [u32; 3] = [180, 70, 180];
 /// Un tir.
 pub const SHOT_MS: u32 = 12;
-/// Un coup de feu parti à moins de ça du joueur (m) est le sien : la bouche du canon est à un mètre.
+/// Un coup de feu parti à moins de ça du joueur (m) est le sien : à pied, la bouche du canon est à
+/// un mètre ; aux commandes d'un char ou d'un avion, à six ou sept.
 const OWN_SHOT: f32 = 3.0;
+const OWN_SHOT_RIDING: f32 = 10.0;
 /// Plus de dégâts que ça fait vibrer (PV).
 pub const HURT_MIN: f32 = 3.0;
 pub const HURT_MS: u32 = 35;
@@ -231,7 +233,7 @@ fn vibrate(remote: &Remote, haptics: &mut Haptics, pattern: &[u32]) {
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par évènement du jeu
 pub fn vibration_events(
     player: Query<(Entity, &Transform), With<Player>>,
-    cars: Query<(&DrivenBy, &LinearVelocity, &Transform), With<Vehicle>>,
+    rides: Query<(&DrivenBy, &LinearVelocity, &Transform), Without<Player>>,
     action: Res<PlayerAction>,
     mut crashes: MessageReader<VehicleCrash>,
     mut damage: MessageReader<Damage>,
@@ -243,9 +245,11 @@ pub fn vibration_events(
     let Ok((me, body)) = player.single() else {
         return;
     };
-    let ride = cars.iter().find(|(d, ..)| d.0 == me);
-    // Au volant, son corps reste là où il est monté.
-    let hand = ride.map_or(body.translation, |(.., t)| t.translation);
+    let ride = rides.iter().find(|(d, ..)| d.0 == me);
+    // Au volant ou aux commandes, son corps reste là où il est monté.
+    let (hand, reach) = ride.map_or((body.translation, OWN_SHOT), |(.., t)| {
+        (t.translation, OWN_SHOT_RIDING)
+    });
     for crash in crashes.read() {
         let speed = ride.map_or(0.0, |(_, v, _)| v.length());
         if let Some(p) = shock_pattern((speed + crash.dv) * 3.6) {
@@ -261,7 +265,7 @@ pub fn vibration_events(
     }
     // Les tirs des autres passent par le même message : seule son arme vibre.
     for shot in shots.read() {
-        if shot.pos.distance(hand) < OWN_SHOT {
+        if shot.pos.distance(hand) < reach {
             vibrate(&remote, &mut haptics, &[SHOT_MS]);
         }
     }

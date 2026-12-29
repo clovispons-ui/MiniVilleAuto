@@ -19,6 +19,7 @@ use crate::core::{
     AppState, CarDelivered, DrivenBy, GameRng, GameSet, MapData, Money, Player, PlayerBusted,
     PlayerMode, SessionScore, Stolen, TimeOfDay, Vehicle, WantedLevel,
 };
+use crate::input::feedback::Notice;
 use crate::interior::Inside;
 use crate::mission::{Done, MissionCar};
 use crate::player::StepOut;
@@ -214,21 +215,40 @@ fn deliver(
     mut order: ResMut<FenceOrder>,
     mut rng: ResMut<GameRng>,
     cars: Query<
-        (Entity, &Vehicle, &DrivenBy, &Transform, &LinearVelocity),
-        // La voiture d'une mission n'est pas à vendre : elle serait payée deux fois.
-        (With<Stolen>, Without<Player>, Without<MissionCar>),
+        (
+            Entity,
+            &Vehicle,
+            &DrivenBy,
+            &Transform,
+            &LinearVelocity,
+            Has<MissionCar>,
+        ),
+        (With<Stolen>, Without<Player>),
     >,
+    mission: Option<Res<crate::mission::Current>>,
     mut step_out: StepOut,
     mut delivered: MessageWriter<CarDelivered>,
     mut refused: MessageWriter<DeliveryRefused>,
+    mut notices: MessageWriter<Notice>,
 ) {
     let garage = Vec2::from(map.garage);
-    let Some((car, vehicle, _, tf, _)) = cars.iter().find(|(_, _, d, tf, v)| {
+    let Some((car, vehicle, _, tf, _, for_mission)) = cars.iter().find(|(_, _, d, tf, v, _)| {
         d.0 == step_out.player.0 && in_garage(tf.translation.xz(), garage, v.length())
     }) else {
         tracker.refused = false;
         return;
     };
+    if for_mission {
+        // Elle n'est pas à vendre : elle serait payée deux fois. Rien à dire pendant la mission,
+        // qui se termine peut-être ici.
+        if !tracker.refused && !mission.is_some_and(|m| m.running()) {
+            notices.write(Notice(
+                "Voiture de mission : le receleur n'en veut pas".into(),
+            ));
+        }
+        tracker.refused = true;
+        return;
+    }
     if wanted.stars > 0 {
         if !tracker.refused {
             refused.write(DeliveryRefused);
@@ -312,10 +332,19 @@ impl Whereabouts<'_, '_> {
     }
 }
 
-/// Le point de rue jouable le plus proche de `p`.
+/// Un point de rue jouable près de `p`. `is_playable` coûte cher et la sauvegarde passe souvent :
+/// on trie d'abord les rues, puis la première qui convient est la bonne.
 fn street_near(map: &MapData, p: [f32; 2]) -> Option<[f32; 2]> {
-    let accept = |q| crate::map::is_playable(map, q, STREET_MARGIN);
-    crate::vehicle::nearest_road_point(&map.roads, p, &accept).map(|(q, _)| q)
+    let mut near: Vec<[f32; 2]> = map
+        .roads
+        .iter()
+        .filter_map(|r| crate::vehicle::nearest_road_point(std::slice::from_ref(r), p, &|_| true))
+        .map(|(q, _)| q)
+        .collect();
+    let dist = |q: &[f32; 2]| Vec2::from(*q).distance_squared(p.into());
+    near.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
+    near.into_iter()
+        .find(|q| crate::map::is_playable(map, *q, STREET_MARGIN))
 }
 
 /// Distance (m) aux bords de la ville d'un point de reprise.
@@ -455,6 +484,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .add_message::<DeliveryRefused>()
+            .add_message::<Notice>()
             .insert_resource(map)
             .insert_resource(StartMode::Continue(save.clone()))
             .insert_resource(Money(999))

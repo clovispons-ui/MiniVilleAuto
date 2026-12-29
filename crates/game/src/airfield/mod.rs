@@ -35,7 +35,7 @@ use crate::map::{LampPosts, LodCell, LodKind, MeshData, NightLit, to_mesh};
 use crate::world::Ambience;
 
 pub(crate) use aircraft::{Aircraft, OUT_OF_REACH, stand};
-pub(crate) use levels::TerminalLevels;
+pub(crate) use levels::{TerminalLevels, UNDERSIDE};
 pub(crate) use tank::Tank;
 pub(crate) use terminal::strips;
 

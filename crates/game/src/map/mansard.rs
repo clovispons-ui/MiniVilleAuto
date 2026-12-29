@@ -523,8 +523,9 @@ fn add_dormers(
             continue;
         }
         let (s0, s1, f) = (s - DORMER_W / 2.0, s + DORMER_W / 2.0, -DORMER_BACK);
-        // Face : une fenêtre d'étage dessinée par le shader (étage 9 : sans fronton), réduite.
-        let centre = (64 * 9 + 1024 * (seed % 16)) as f32 + k as f32 + 0.5;
+        // Face : une fenêtre d'étage dessinée par le shader (étage `DORMER_STOREY`), réduite.
+        let centre =
+            (64 * super::facade::DORMER_STOREY + 1024 * (seed % 16)) as f32 + k as f32 + 0.5;
         let half = 0.72 / super::facade::UPPER_BAY_W;
         let v = |y: f32| 0.98 - 0.48 * y / STOREY_H;
         walls.push_quad(

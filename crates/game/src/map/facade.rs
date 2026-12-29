@@ -34,6 +34,10 @@ pub fn upper_bays(len: f32) -> usize {
     }
 }
 
+/// Étage qui ne désigne que les lucarnes et les pignons, où aucune pièce modélisée n'est posée. Le
+/// dernier des 16 que le shader sait lire (`facade.wesl`) : aucun immeuble ne monte si haut.
+pub const DORMER_STOREY: u32 = 15;
+
 /// u de début et de fin d'un mur haussmannien, à l'étage `storey` (0 : rez-de-chaussée). `seed`
 /// distingue les murs (0 à 15). À l'étage, `u` = travée + 64 × étage + 1024 × `seed` ; le shader
 /// des façades relit ces trois nombres. Au rez-de-chaussée, `u` compte les cellules de l'atlas.
@@ -48,7 +52,7 @@ pub fn grand_u(len: f32, storey: usize, seed: u32, offset: f32) -> (f32, f32) {
         let cells = (len / BAY_W).round().max(1.0);
         return (start, start + cells / ATLAS_COLS as f32);
     }
-    let start = (64 * storey.min(15) as u32 + 1024 * seed) as f32;
+    let start = (64 * storey.min(DORMER_STOREY as usize - 1) as u32 + 1024 * seed) as f32;
     match upper_bays(len) {
         0 => (start + 0.01, start + 0.01),
         n => (start, start + n as f32),

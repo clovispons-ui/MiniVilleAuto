@@ -306,7 +306,7 @@ fn board(
     notices.write(Notice(
         match *device {
             LastDevice::Keyboard => {
-                "AVANCER / RECULER : GAZ · GAUCHE / DROITE : BARRE · E À QUAI : DESCENDRE"
+                "AVANCER / RECULER : GAZ · GAUCHE / DROITE : BARRE\nE À QUAI : DESCENDRE"
             }
             LastDevice::Gamepad => "RT : GAZ · LT : MARCHE ARRIÈRE · STICK : BARRE",
         }

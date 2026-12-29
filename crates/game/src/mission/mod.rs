@@ -12,7 +12,7 @@ pub mod script;
 mod thugs;
 
 pub(crate) use activity::{ActivityRequest, Kind, PhoneInfo};
-pub(crate) use runner::{Done, MissionCar};
+pub(crate) use runner::{Current, Done, MissionCar};
 pub(crate) use thugs::spawn_thug;
 
 use bevy::prelude::*;

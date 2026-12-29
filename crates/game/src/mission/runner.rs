@@ -82,7 +82,13 @@ impl Points {
 
 /// La mission en cours.
 #[derive(Resource, Default)]
-pub(super) struct Current(pub Option<Run>);
+pub(crate) struct Current(pub(super) Option<Run>);
+
+impl Current {
+    pub(crate) fn running(&self) -> bool {
+        self.0.is_some()
+    }
+}
 
 pub(super) struct Run {
     def: usize,
