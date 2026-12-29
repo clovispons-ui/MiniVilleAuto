@@ -390,6 +390,10 @@ pub struct Overlay<'a> {
     pub cops: &'a [[f32; 2]],
     /// Zone de recherche de la police (P44) : centre et rayon en mètres.
     pub search: Option<([f32; 2], f32)>,
+    /// Quartier encore surveillé une fois la police semée : le même cercle, en bleu.
+    pub watched: Option<([f32; 2], f32)>,
+    /// Témoins au téléphone avec la police.
+    pub callers: &'a [[f32; 2]],
     /// Planques (P39) : position et couleur (or à vendre, vert à soi), dessinées en maisons.
     pub homes: &'a [([f32; 2], Rgba)],
     /// Donneurs de mission (P47) : un disque jaune, collé au bord de la minimap quand il est loin.
@@ -408,6 +412,8 @@ pub struct Overlay<'a> {
 const ROUTE_CASING: Rgba = [30, 30, 36, 255];
 const COP_RED: Rgba = [235, 50, 50, 255];
 const SEARCH_COLOR: Rgba = [255, 170, 40, 255];
+const WATCHED_COLOR: Rgba = [110, 170, 255, 255];
+const CALLER_COLOR: Rgba = [255, 255, 255, 255];
 /// La zone de recherche est un cercle en tirets : nombre de segments et largeur du trait.
 const SEARCH_SEGMENTS: usize = 72;
 const SEARCH_WIDTH: f32 = 3.0;
@@ -461,14 +467,17 @@ pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
         c.disc(at(0.0, 0.6), r * 0.8, ROUTE_CASING);
         c.disc(at(0.0, 0.6), r * 0.55, color);
     }
-    if let Some((center, radius)) = o.search {
+    for (ring, color) in [(o.watched, WATCHED_COLOR), (o.search, SEARCH_COLOR)] {
+        let Some((center, radius)) = ring else {
+            continue;
+        };
         let at = |k: usize| {
             let a = k as f32 / SEARCH_SEGMENTS as f32 * std::f32::consts::TAU;
             v.to_view([center[0] + radius * a.cos(), center[1] + radius * a.sin()])
         };
         // Un segment sur deux : un trait en tirets, qui ne cache pas la carte dessous.
         for k in (0..SEARCH_SEGMENTS).step_by(2) {
-            c.line(at(k), at(k + 1), SEARCH_WIDTH, SEARCH_COLOR);
+            c.line(at(k), at(k + 1), SEARCH_WIDTH, color);
         }
     }
     for (i, &p) in o.cops.iter().enumerate() {
@@ -476,6 +485,11 @@ pub fn draw_overlay(c: &mut Canvas, v: &View, round: bool, o: &Overlay) {
         let red = (i % 2 == 0) == o.blink;
         c.disc(m, 4.5, ROUTE_CASING);
         c.disc(m, 3.2, if red { COP_RED } else { COP_BLUE });
+    }
+    for &p in o.callers {
+        let m = v.to_view(p);
+        c.disc(m, 5.0, COP_RED);
+        c.disc(m, 3.0, CALLER_COLOR);
     }
     let me = v.to_view(o.me);
     let tip = v.to_view([o.me[0] + o.forward[0], o.me[1] + o.forward[1]]);
@@ -627,6 +641,8 @@ mod tests {
             beacon: None,
             cops: &[],
             search: None,
+            watched: None,
+            callers: &[],
             homes: &[],
             givers: &[],
             me: [50.0, 50.0],
@@ -691,6 +707,8 @@ mod tests {
             beacon: None,
             cops: &[],
             search: Some(([0.0, 0.0], 25.0)),
+            watched: None,
+            callers: &[],
             homes: &[],
             givers: &[],
             me: [0.0, 0.0],

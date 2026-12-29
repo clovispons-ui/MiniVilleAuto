@@ -50,7 +50,7 @@ CONTENT_TYPES = {
 # Noms d'actions acceptés (liste blanche, voir Action::from_name côté jeu).
 BUTTONS = frozenset(
     "move_up move_down move_left move_right sprint jump crouch view interact confirm pause back map phone "
-    "fire aim pick clear melee kick medkit snack reload weapon_wheel slot0 slot1 slot2 slot3 slot4 "
+    "fire aim pick clear melee kick medkit snack mask greet taunt reload weapon_wheel slot0 slot1 slot2 slot3 slot4 "
     "slot5 slot6 slot7 slot8 handbrake horn rescue garage radio".split()
 )
 

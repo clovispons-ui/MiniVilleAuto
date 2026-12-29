@@ -95,6 +95,14 @@ pub enum Act {
     },
     /// Au volant.
     Drive,
+    /// À vélo ou en scooter, mains au guidon.
+    Ride {
+        scooter: bool,
+    },
+    /// En chute libre (0), puis pendu sous une voile (1).
+    Skydive {
+        canopy: f32,
+    },
     /// Assis sur un siège, mains sur les cuisses.
     Sit,
     /// Parle avec les mains.
@@ -105,6 +113,8 @@ pub enum Act {
     Cuffed,
     /// Téléphone à l'oreille.
     Phone,
+    /// Filme avec son téléphone, tenu à deux mains devant le visage.
+    Film,
     /// Parapluie tenu devant soi.
     Umbrella,
     /// Empoigne quelqu'un, les deux mains devant soi.
@@ -819,6 +829,116 @@ fn drive(sk: &Skeleton, i: &PoseInput) -> Pose {
     pose
 }
 
+/// Chute libre : bras et jambes écartés, un peu pliés. Sous la voile : pendu, les mains aux
+/// commandes au-dessus des épaules. Le corps entier est incliné par `skydive::pose_dive`.
+fn skydive(sk: &Skeleton, i: &PoseInput, canopy: f32) -> Pose {
+    let k = sk.build.stature / 1.8;
+    let mut pose = Pose::rest(sk);
+    // Cambré à plat ventre.
+    pose.rot[j::CHEST] = pitch(-0.22 * (1.0 - canopy));
+    pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(pose.rot[j::CHEST], 0.5);
+    let head = pitch(-0.45 * (1.0 - canopy)) * yaw(i.steer * 0.25);
+    pose.rot[j::HEAD] = head;
+    pose.rot[j::NECK] = pose.rot[j::CHEST].slerp(head, 0.6);
+    for (joints, side) in [(LEG_L, 1.0_f32), (LEG_R, -1.0)] {
+        let hip = pose.pelvis + pose.rot[j::PELVIS] * sk.rest[joints[0]];
+        let free = hip + Vec3::new(side * 0.26, -0.62, -0.40) * k;
+        let hung = hip + Vec3::new(side * 0.07, -0.78, 0.16) * k;
+        let foot = Foot {
+            ankle: free.lerp(hung, canopy),
+            pitch: -0.5,
+            toe: 0.0,
+            stance: false,
+        };
+        let pole = Vec3::Z + Vec3::X * side * 0.3;
+        solve_leg(&mut pose, sk, joints, hip, foot, side * 0.12, pole);
+    }
+    for (joints, side) in [(ARM_L, 1.0_f32), (ARM_R, -1.0)] {
+        // Tirer une commande fait tourner de ce côté.
+        let pull = (i.steer * side).max(0.0) * 0.28;
+        let free = Vec3::new(side * 0.62, 1.62, 0.12) * k;
+        let hung = Vec3::new(side * 0.27, 1.86 - pull, 0.16) * k;
+        let pole = Vec3::new(side, -0.6 * canopy, -0.4);
+        reach_arm(&mut pose, sk, joints, free.lerp(hung, canopy), pole);
+    }
+    pose
+}
+
+/// Selle, poignées et pédales des deux-roues de `map/clutter.rs`, depuis le sol (m).
+const SADDLE: [(f32, f32); 2] = [(0.95, -0.20), (0.76, -0.20)];
+const GRIP: [(f32, f32, f32); 2] = [(0.24, 1.01, 0.42), (0.27, 1.03, 0.40)];
+const CRANK: (f32, f32, f32) = (0.30, -0.05, 0.16);
+const FLOOR: (f32, f32) = (0.31, 0.20);
+
+/// À vélo : penché, les jambes tournent. En scooter : droit, les pieds sur le plancher. À l'arrêt,
+/// le pied gauche touche le sol.
+fn ride(sk: &Skeleton, i: &PoseInput, scooter: bool) -> Pose {
+    let k = sk.build.stature / 1.8;
+    let model = usize::from(scooter);
+    let mut pose = Pose::rest(sk);
+    let (high, back) = SADDLE[model];
+    pose.pelvis = Vec3::new(0.0, high + 0.10 * k, back);
+    let bend = if scooter { 0.24 } else { 0.58 };
+    pose.rot[j::PELVIS] = pitch(bend * 0.6);
+    let chest = pitch(bend) * roll(i.steer * 0.06);
+    pose.rot[j::CHEST] = chest;
+    pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(chest, 0.5);
+    let head = yaw(i.steer * 0.30) * pitch(0.04);
+    pose.rot[j::HEAD] = head;
+    pose.rot[j::NECK] = chest.slerp(head, 0.6);
+    let rolling = i.moving.clamp(0.0, 1.0);
+    for (joints, side, turn) in [(LEG_L, 1.0_f32, 0.0), (LEG_R, -1.0, 0.5)] {
+        let hip = pose.pelvis + pose.rot[j::PELVIS] * sk.rest[joints[0]];
+        let on = if scooter {
+            Vec3::new(side * 0.11 * k, FLOOR.0 + sk.ankle_height(), FLOOR.1)
+        } else {
+            let a = (i.phase + turn) * std::f32::consts::TAU;
+            let (up, ahead, r) = CRANK;
+            Vec3::new(
+                side * 0.10 * k,
+                up + r * a.cos() + sk.ankle_height(),
+                ahead + r * a.sin() - 0.05,
+            )
+        };
+        let down = Vec3::new(side * 0.30 * k, sk.ankle_height(), 0.08);
+        let ankle = if side > 0.0 {
+            down.lerp(on, rolling)
+        } else {
+            on
+        };
+        let foot = Foot {
+            ankle,
+            pitch: 0.12,
+            toe: 0.0,
+            stance: true,
+        };
+        solve_leg(
+            &mut pose,
+            sk,
+            joints,
+            hip,
+            foot,
+            side * 0.08,
+            Vec3::Z + Vec3::Y * 0.4 + Vec3::X * side * 0.15,
+        );
+    }
+    let (wide, up, ahead) = GRIP[model];
+    for (joints, side) in [(ARM_L, 1.0_f32), (ARM_R, -1.0)] {
+        let bar = Quat::from_rotation_y(i.steer * 0.35) * Vec3::X * side * wide;
+        // Le poignet reste derrière la poignée, d'une main.
+        let hand = Vec3::new(bar.x, up + 0.04, ahead + bar.z - 0.08);
+        reach_arm(
+            &mut pose,
+            sk,
+            joints,
+            hand,
+            Vec3::new(side * 0.8, -0.8, -0.3),
+        );
+        pose.rot[joints[2]] = hand_facing(Vec3::new(-side * 0.15, -0.15, 1.0));
+    }
+    pose
+}
+
 /// Bassin d'une personne assise : `SEAT_TOP` est le dessus du siège, un peu derrière les pieds.
 pub const SEAT_TOP: f32 = 0.43;
 const SIT_BACK: f32 = 0.10;
@@ -939,6 +1059,19 @@ fn phone(base: Pose, sk: &Skeleton) -> Pose {
     pose
 }
 
+/// Les deux mains à hauteur des yeux, à un avant-bras du visage.
+fn film(base: Pose, sk: &Skeleton) -> Pose {
+    let mut pose = base;
+    let k = sk.build.stature / 1.8;
+    let eyes = pose.positions(sk)[j::HEAD] + Vec3::new(0.0, 0.01, 0.34) * k;
+    for (arm, hand, side) in [(ARM_L, j::HAND_L, 1.0), (ARM_R, j::HAND_R, -1.0)] {
+        let at = eyes + Vec3::new(0.055 * side, -0.05, 0.0) * k;
+        reach_arm(&mut pose, sk, arm, at, Vec3::new(0.5 * side, -1.0, 0.0));
+        pose.rot[hand] = hand_facing(Vec3::new(-0.25 * side, 0.95, 0.15));
+    }
+    pose
+}
+
 fn umbrella(base: Pose, sk: &Skeleton) -> Pose {
     let mut pose = base;
     let k = sk.build.stature / 1.8;
@@ -1017,6 +1150,8 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
     match i.act {
         Act::Drive => return drive(sk, i),
         Act::Sit => return sit(sk, i),
+        Act::Ride { scooter } => return ride(sk, i, scooter),
+        Act::Skydive { canopy } => return skydive(sk, i, canopy),
         Act::Down { face_down } => {
             let standing = locomotion(
                 sk,
@@ -1031,7 +1166,12 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
     }
     let base = locomotion(sk, i);
     match i.act {
-        Act::Free | Act::Drive | Act::Sit | Act::Down { .. } => base,
+        Act::Free
+        | Act::Drive
+        | Act::Sit
+        | Act::Ride { .. }
+        | Act::Skydive { .. }
+        | Act::Down { .. } => base,
         Act::Aim { long } => aim(base, sk, i, long),
         Act::Carry => carry(base, sk),
         Act::PunchRight => punch(base, sk, i, true),
@@ -1041,6 +1181,7 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
         Act::HandsUp => hands_up(base, sk, i),
         Act::Cuffed => cuffed(base, sk),
         Act::Phone => phone(base, sk),
+        Act::Film => film(base, sk),
         Act::Umbrella => umbrella(base, sk),
         Act::Grab => grab(base, sk),
         Act::Hail => hail(base, sk, i),

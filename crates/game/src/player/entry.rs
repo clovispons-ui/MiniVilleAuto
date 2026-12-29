@@ -2,6 +2,8 @@
 pub(super) enum Phase {
     #[default]
     Approach,
+    /// Portière verrouillée : elle attend que `breakin` l'ouvre.
+    Force,
     Open,
     Sit,
     Close,
@@ -12,6 +14,7 @@ pub(super) enum Phase {
 pub(super) struct Timeline {
     phase: Phase,
     elapsed: f32,
+    locked: bool,
 }
 
 /// L'approche dure le temps de marcher jusqu'à la portière, entre ces deux bornes (s). Bloqué en
@@ -24,6 +27,22 @@ const CLOSE: f32 = 0.7;
 const SHORT_CLOSE: f32 = 0.2;
 
 impl Timeline {
+    /// La montée dans une voiture verrouillée : il faut forcer la portière avant de l'ouvrir.
+    pub(super) fn locked() -> Self {
+        Self {
+            locked: true,
+            ..Self::default()
+        }
+    }
+
+    /// La portière a cédé.
+    pub(super) fn unlock(&mut self) {
+        self.locked = false;
+        if self.phase == Phase::Force {
+            (self.phase, self.elapsed) = (Phase::Open, 0.0);
+        }
+    }
+
     pub(super) fn phase(self) -> Phase {
         self.phase
     }
@@ -33,7 +52,10 @@ impl Timeline {
         if self.phase == Phase::Finished {
             return true;
         }
-        if shorten {
+        if self.phase == Phase::Force {
+            return false;
+        }
+        if shorten && !self.locked {
             if self.phase != Phase::Close {
                 self.phase = Phase::Close;
                 self.elapsed = 0.0;
@@ -48,6 +70,7 @@ impl Timeline {
             Phase::Open => OPEN,
             Phase::Sit => SIT,
             Phase::Close => CLOSE,
+            Phase::Force => return false,
             Phase::Finished => return true,
         };
         if self.elapsed < duration {
@@ -55,7 +78,8 @@ impl Timeline {
         }
         self.elapsed = 0.0;
         self.phase = match self.phase {
-            Phase::Approach => Phase::Open,
+            Phase::Approach if self.locked => Phase::Force,
+            Phase::Approach | Phase::Force => Phase::Open,
             Phase::Open => Phase::Sit,
             Phase::Sit => Phase::Close,
             Phase::Close | Phase::Finished => Phase::Finished,
@@ -87,6 +111,23 @@ mod tests {
         assert!((duration(0.0) - APPROACH_MIN - rest).abs() < 0.05);
         assert!((duration(1.5) - 1.5 - rest).abs() < 0.05);
         assert!((duration(60.0) - APPROACH_MAX - rest).abs() < 0.05);
+    }
+
+    /// Verrouillée, la portière attend, même si on s'impatiente.
+    #[test]
+    fn a_locked_door_waits_until_it_is_forced() {
+        let mut timeline = Timeline::locked();
+        for _ in 0..1000 {
+            assert!(!timeline.advance(0.01, true, true));
+        }
+        assert_eq!(timeline.phase(), Phase::Force);
+        timeline.unlock();
+        assert_eq!(timeline.phase(), Phase::Open);
+        let mut left = 0.0;
+        while !timeline.advance(0.01, false, true) {
+            left += 0.01;
+        }
+        assert!((left - OPEN - SIT - CLOSE).abs() < 0.05, "{left}");
     }
 
     #[test]

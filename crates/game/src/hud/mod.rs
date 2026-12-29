@@ -4,9 +4,11 @@
 
 mod banner;
 mod bench;
+pub(crate) mod feed;
 mod fps;
 mod health;
 mod hints;
+mod lockpick;
 mod menu;
 pub(crate) mod minimap;
 mod pairing;
@@ -14,6 +16,8 @@ pub(crate) mod phone;
 mod scenario;
 mod session;
 mod settings;
+mod sought;
+mod speech;
 mod stars;
 mod street;
 mod vignette;
@@ -163,6 +167,7 @@ impl Plugin for HudPlugin {
         menu::plugin(app);
         minimap::plugin(app);
         phone::plugin(app);
+        feed::plugin(app);
         app.init_resource::<FpsStats>()
             .init_resource::<session::MoneyDelta>()
             .add_systems(
@@ -196,6 +201,10 @@ impl Plugin for HudPlugin {
                     hints::update,
                     vignette::update,
                     street::update_street,
+                    sought::update,
+                    sought::update_calls,
+                    lockpick::update,
+                    speech::update,
                 )
                     .in_set(crate::core::GameSet::Ui)
                     .run_if(in_state(crate::core::AppState::Playing)),
@@ -210,11 +219,14 @@ impl Plugin for HudPlugin {
 fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     vignette::spawn(&mut commands);
     stars::spawn_stars(&mut commands, &mut images, MARGIN_VH);
+    sought::spawn(&mut commands, &mut images, MARGIN_VH);
     banner::spawn_banner(&mut commands);
     session::spawn_session_hud(&mut commands, MARGIN_VH);
     health::spawn_health(&mut commands, 1.8);
     street::spawn_street(&mut commands);
     hints::spawn(&mut commands);
+    lockpick::spawn(&mut commands);
+    speech::spawn(&mut commands);
     weapon::spawn(&mut commands);
     pairing::spawn_pairing(&mut commands);
     let font = TextFont {

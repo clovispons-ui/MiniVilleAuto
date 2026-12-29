@@ -116,6 +116,11 @@ impl Humanoid {
         self.hand
     }
 
+    /// L'os de la tête, pour ce qui se porte dessus.
+    pub fn head(&self) -> Entity {
+        self.joints[j::HEAD]
+    }
+
     pub fn look(&self) -> &Look {
         &self.look
     }

@@ -12,6 +12,7 @@ mod health;
 mod horn;
 pub mod imported;
 mod lamps;
+pub mod lock;
 mod parked;
 pub mod skin;
 mod visual;
@@ -41,6 +42,7 @@ impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VehicleTuning>()
             .add_message::<dents::Impact>()
+            .add_message::<lock::TrackerPing>()
             .add_plugins(bevy::pbr::MaterialPlugin::<skin::CarSkin>::default())
             .add_systems(Startup, visual::setup_fx)
             .add_systems(Update, prepare_fleet.run_if(in_state(AppState::Loading)))
@@ -92,6 +94,7 @@ impl Plugin for VehiclePlugin {
                     on_exit_request,
                     parked::steal,
                     parked::blink_alarm,
+                    lock::track,
                 )
                     .in_set(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),

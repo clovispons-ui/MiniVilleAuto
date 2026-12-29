@@ -55,6 +55,12 @@ pub const OUTFITS: [Outfit; 5] = [
     },
 ];
 
+/// Cagoule : les témoins ne peuvent plus décrire le visage (voir `police::report`).
+pub const MASK_PRICE: u32 = 90;
+/// Crochets pour les serrures de voiture : lot, et plus qu'on en porte.
+pub const PICKS_PRICE: u32 = 60;
+pub const PICKS_PACK: u32 = 3;
+pub const PICKS_MAX: u32 = 12;
 pub const SNACK_PRICE: u32 = 8;
 pub const MEAL_PRICE: u32 = 20;
 pub const MEDKIT_PRICE: u32 = 60;
@@ -107,6 +113,10 @@ pub enum Effect {
     Snacks(u32),
     Medkits(u32),
     Outfit(usize),
+    /// Cagoule, mise et retirée avec sa touche.
+    Mask,
+    /// Des crochets de serrurier.
+    Picks(u32),
     Car(usize),
     Paint(usize),
     /// Une arme (indice dans `WEAPONS`) avec ses premières munitions.
@@ -161,6 +171,7 @@ pub fn offers(stock: Stock) -> Vec<Offer> {
             .iter()
             .enumerate()
             .map(|(i, o)| offer(o.name, o.price, Effect::Outfit(i)))
+            .chain([offer("Cagoule", MASK_PRICE, Effect::Mask)])
             .collect(),
         Stock::Dealer => SPECS
             .iter()
@@ -191,6 +202,11 @@ pub fn offers(stock: Stock) -> Vec<Offer> {
                         )
                     }),
             )
+            .chain([offer(
+                &format!("Crochets de serrurier ({PICKS_PACK})"),
+                PICKS_PRICE,
+                Effect::Picks(PICKS_PACK),
+            )])
             .collect(),
         Stock::Paint => (0..palette().len())
             .map(|i| offer(&paint_name(i), REPAINT_PRICE, Effect::Paint(i)))
@@ -229,7 +245,19 @@ pub fn purchase(
             gear.outfit = i;
             Ok(Outcome::Done(format!("Tu portes : {}", OUTFITS[i].name)))
         }
+        Effect::Mask if gear.mask => Err("Tu as déjà une cagoule".to_owned()),
         _ if *money < offer.price => Err(missing(offer.price)),
+        Effect::Picks(_) if gear.picks >= PICKS_MAX => Err(format!("{PICKS_MAX} crochets au plus")),
+        Effect::Picks(n) => {
+            gear.picks = (gear.picks + n).min(PICKS_MAX);
+            *money -= offer.price;
+            Ok(Outcome::Done(format!("{} crochets en poche", gear.picks)))
+        }
+        Effect::Mask => {
+            gear.mask = true;
+            *money -= offer.price;
+            Ok(Outcome::Done("Cagoule achetée : mets-la avec B".to_owned()))
+        }
         Effect::Snacks(n) | Effect::Medkits(n) => {
             let (stock, label) = match offer.effect {
                 Effect::Snacks(_) => (&mut gear.snacks, "vivres"),
@@ -355,6 +383,7 @@ pub fn menu_text(
     for (i, o) in rows.iter().enumerate().skip(first).take(MAX_ROWS) {
         let price = match o.effect {
             Effect::Outfit(k) if gear.owns_outfit(k) => "acheté".to_owned(),
+            Effect::Mask if gear.mask => "acheté".to_owned(),
             _ => format!("{} €", format_money(o.price)),
         };
         let mark = if i == selected { ">" } else { " " };
@@ -681,7 +710,7 @@ mod tests {
         }
         assert_eq!(offers(Stock::Dealer).len(), SPECS.len());
         assert_eq!(offers(Stock::Paint).len(), palette().len());
-        assert_eq!(offers(Stock::Clothes).len(), OUTFITS.len());
+        assert_eq!(offers(Stock::Clothes).len(), OUTFITS.len() + 1, "cagoule");
         assert!(OUTFITS.len() <= 32, "masque de bits u32");
     }
 
@@ -738,6 +767,17 @@ mod tests {
     }
 
     #[test]
+    fn the_hood_is_sold_once() {
+        let (mut money, mut gear, mut estate) = rich();
+        let hood = find(Stock::Clothes, "Cagoule");
+        purchase(&hood, &mut money, &mut gear, &mut estate).expect("cagoule");
+        assert!(gear.mask && !gear.masked);
+        assert_eq!(money, 100_000 - MASK_PRICE);
+        assert!(purchase(&hood, &mut money, &mut gear, &mut estate).is_err());
+        assert_eq!(money, 100_000 - MASK_PRICE);
+    }
+
+    #[test]
     fn outfits_are_paid_once_then_free_to_wear() {
         let (mut money, mut gear, mut estate) = rich();
         let red = find(Stock::Clothes, "rouge");
@@ -778,8 +818,16 @@ mod tests {
         let rows = offers(Stock::Arms);
         assert_eq!(
             rows.len(),
-            WEAPONS.len() + WEAPONS.iter().filter(|w| w.uses_ammo).count()
+            WEAPONS.len() + WEAPONS.iter().filter(|w| w.uses_ammo).count() + 1,
+            "et les crochets"
         );
+        let picks = find(Stock::Arms, "Crochets");
+        for _ in 0..PICKS_MAX / PICKS_PACK {
+            purchase(&picks, &mut money, &mut gear, &mut estate).expect("crochets");
+        }
+        assert_eq!(gear.picks, PICKS_MAX);
+        assert!(purchase(&picks, &mut money, &mut gear, &mut estate).is_err());
+        money = 100_000;
         // Des munitions sans l'arme : refusé, rien ne change.
         assert!(purchase(&rows[WEAPONS.len()], &mut money, &mut gear, &mut estate).is_err());
         assert_eq!((money, gear.ammo), (100_000, [0; 8]));

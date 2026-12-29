@@ -14,6 +14,8 @@ pub const WET_GRIP_LOSS: f32 = 0.15;
 pub const PUDDLE_GRIP_LOSS: f32 = 0.05;
 /// Probabilité qu'une nouvelle période soit pluvieuse.
 pub const RAIN_CHANCE: f32 = 0.3;
+/// Une pluie au moins aussi forte est un orage : deux averses sur cinq.
+pub const STORM_RAIN: f32 = 0.8;
 /// Durée d'une période de météo stable : de 90 à 240 s.
 pub const PERIOD_MIN: f32 = 90.0;
 pub const PERIOD_SPAN: f32 = 150.0;
@@ -29,6 +31,15 @@ pub struct Weather {
     pub timer: f32,
     /// Humidité du sol, de 0 (sec) à 1 (détrempé) : en retard sur la pluie (`step_wet`).
     pub wet: f32,
+    /// Cette pluie est un orage (`storm`).
+    pub storm: bool,
+}
+
+impl Weather {
+    /// L'orage gronde : une averse d'orage, une fois qu'elle est bien là.
+    pub fn stormy(&self) -> bool {
+        self.storm && self.rain > STORM_RAIN * 0.8
+    }
 }
 
 /// Humidité du sol après `dt` secondes : monte en 25 s tant qu'il pleut, redescend en 60 s sinon.
@@ -57,6 +68,7 @@ pub fn step(w: &mut Weather, dt: f32, r1: f32, r2: f32) {
         } else {
             0.0
         };
+        w.storm = w.target >= STORM_RAIN;
         w.timer = PERIOD_MIN + PERIOD_SPAN * r2;
     }
     let max = RAIN_RATE * dt;
@@ -89,6 +101,20 @@ mod tests {
             step(&mut w, 1.0, 0.9, 0.9);
         }
         assert_eq!(w.rain, 0.0);
+    }
+
+    #[test]
+    fn only_the_heaviest_rain_is_a_storm() {
+        let mut w = Weather::default();
+        step(&mut w, 1.0, 0.05, 0.5);
+        assert!(w.target > 0.5 && !w.storm, "une averse");
+        w.timer = 0.0;
+        step(&mut w, 1.0, 0.29, 0.5);
+        assert!(w.storm && !w.stormy(), "il faut que la pluie arrive");
+        for _ in 0..20 {
+            step(&mut w, 0.5, 0.29, 0.5);
+        }
+        assert!(w.stormy());
     }
 
     #[test]

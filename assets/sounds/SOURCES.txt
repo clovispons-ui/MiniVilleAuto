@@ -14,3 +14,5 @@ P36 (18/12/2026) : ambiances, pas et klaxon téléchargés de freesound.org (ape
 P42 (18/12/2026) : sons de tir, licence CC0 vérifiée sur chaque page freesound.
 shot_pistol.ogg   « Pistol Shot » par Kodack                    https://freesound.org/people/Kodack/sounds/253736/  (aussi utilisé, accéléré, pour le pistolet-mitrailleur)
 shot_shotgun.ogg  « shotgun with clink » par CraftyIndividual   https://freesound.org/people/CraftyIndividual/sounds/418435/
+
+Orage (29/12/2026) : thunder.ogg est calculé par tools/thunder.py (bruit filtré), sans enregistrement. CC0.

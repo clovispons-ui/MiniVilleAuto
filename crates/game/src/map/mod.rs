@@ -33,6 +33,7 @@ mod quay;
 mod relief;
 mod roads;
 mod roof;
+pub(crate) mod rooftop;
 pub(crate) mod shopfront;
 pub(crate) mod shops;
 mod smooth;
@@ -1465,6 +1466,11 @@ fn spawn_map(
         );
         street_solids.extend(solids);
         loose.extend(pieces);
+    } else {
+        // Les deux-roues se conduisent (`player::bike`) : ils existent dans toutes les qualités et
+        // toutes les villes, même quand le reste de la rue dense est coupé.
+        let bikes = clutter::build(&map, &kerb, clutter::Trees::Off).pieces;
+        loose.extend(bikes.into_iter().filter(|p| p.kind.rideable()));
     }
     let lamp_material = materials.add(StandardMaterial {
         emissive: LinearRgba::BLACK,

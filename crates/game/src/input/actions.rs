@@ -32,6 +32,11 @@ pub enum Action {
     Kick,
     Medkit,
     Snack,
+    /// Mettre ou retirer la cagoule.
+    Mask,
+    /// Saluer ou provoquer la personne en face.
+    Greet,
+    Taunt,
     Reload,
     WeaponWheel,
     Slot0,
@@ -83,6 +88,9 @@ const PHONE_NAMES: &[(&str, Action)] = &[
     ("kick", Action::Kick),
     ("medkit", Action::Medkit),
     ("snack", Action::Snack),
+    ("mask", Action::Mask),
+    ("greet", Action::Greet),
+    ("taunt", Action::Taunt),
     ("reload", Action::Reload),
     ("weapon_wheel", Action::WeaponWheel),
     ("slot0", Action::Slot0),
@@ -268,6 +276,9 @@ pub const TABLE: &[Binding] = &[
         &[],
         &[G::RightTrigger],
     ),
+    b(A::Mask, Any, "Cagoule", &[K::KeyB], &[], &[]),
+    b(A::Greet, Foot, "Saluer", &[K::KeyT], &[], &[]),
+    b(A::Taunt, Foot, "Provoquer", &[K::KeyY], &[], &[]),
     b(A::Reload, Foot, "Recharger", &[K::KeyR], &[], &[]),
     b(A::WeaponWheel, Foot, "Roue des armes", &[K::KeyQ], &[], &[]),
     b(A::Slot0, Foot, "Mains nues", &[K::Digit0], &[], &[]),
@@ -349,6 +360,7 @@ pub fn binding_hint(action: Action, device: LastDevice) -> Option<&'static str> 
 
 fn key_hint(key: KeyCode) -> &'static str {
     match key {
+        KeyCode::KeyB => "B",
         KeyCode::KeyE => "E",
         KeyCode::KeyM => "M",
         KeyCode::KeyP => "P",

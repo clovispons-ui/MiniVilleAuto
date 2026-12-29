@@ -48,7 +48,7 @@ fn window_size(args: &[String]) -> WindowResolution {
 }
 
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits),
-/// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--dry` (temps sec),
+/// `--hour=22` (fige l'heure), `--rain` (pluie forte), `--storm` (orage), `--dry` (temps sec),
 /// `--size=1920x1080` (fenêtre), `--city=<id>` (profil de ville),
 /// `--quality=low|medium|high|ultra|cinema` (qualité graphique), `--blur=<px>` (flou de l'écran,
 /// essais), `--aces` (tonemapping ACES au lieu d'AgX), `--no-mirror` (sans reflet miroir),
@@ -141,4 +141,56 @@ fn main() {
     ));
 
     app.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::schedule::Schedules;
+
+    /// Deux paramètres d'un système qui se marchent dessus (`error[B0001]`) ne se voient ni à la
+    /// compilation ni dans les tests de chaque règle : le jeu plante au lancement. Ici, tous les
+    /// systèmes sont préparés comme au lancement, sans fenêtre ni carte graphique.
+    #[test]
+    fn no_system_conflicts_with_itself() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::state::app::StatesPlugin,
+            bevy::image::ImagePlugin::default(),
+            bevy::mesh::MeshPlugin,
+            core::CorePlugin,
+            input::InputPlugin,
+            vehicle::VehiclePlugin,
+            player::PlayerPlugin,
+            police::PolicePlugin,
+            session::SessionPlugin,
+            hud::HudPlugin,
+        ));
+        app.add_plugins((
+            traffic::TrafficPlugin,
+            npc::NpcPlugin,
+            interior::InteriorPlugin,
+            combat::CombatPlugin,
+            mission::MissionPlugin,
+            airfield::AirfieldPlugin,
+            boat::BoatPlugin,
+            hud::ScenarioPlugin("bike".into(), 0),
+        ));
+        let labels: Vec<_> = app
+            .world()
+            .resource::<Schedules>()
+            .iter()
+            .map(|(_, schedule)| schedule.label())
+            .collect();
+        assert!(labels.len() > 10, "{} calendriers", labels.len());
+        for label in labels {
+            app.world_mut().schedule_scope(label, |world, schedule| {
+                if let Err(e) = schedule.initialize(world) {
+                    panic!("{label:?} : {e:?}");
+                }
+            });
+        }
+    }
 }

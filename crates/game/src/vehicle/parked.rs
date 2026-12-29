@@ -7,10 +7,12 @@ use mapgen::parking::{self, overlaps_building, parking_spots};
 use super::car_physics;
 use super::catalog::{self, SPECS};
 use super::fleet::Fleet;
+use super::lock::{Forced, Lock, Tracker, lock_for};
 use crate::core::{
-    CrimeCommitted, CrimeKind, EnterVehicleRequest, GameRng, MapData, Model, Parked, RoadGraph,
-    Stolen, Vehicle, VehicleHealth, VehicleInput, XorShift64,
+    CrimeCommitted, CrimeKind, EnterVehicleRequest, MapData, Model, Parked, RoadGraph, Stolen,
+    Vehicle, VehicleHealth, VehicleInput, XorShift64,
 };
+use crate::input::feedback::Notice;
 
 /// Amortissement d'une voiture garée (1/s) : on la pousse, elle s'arrête vite.
 const PARKED_LINEAR_DAMPING: f32 = 4.0;
@@ -19,8 +21,6 @@ const PARKED_ANGULAR_DAMPING: f32 = 6.0;
 const SPAWN_CLEARANCE: f32 = 6.0;
 /// Distance minimale aux murs invisibles (comme la touche R).
 const EDGE_MARGIN: f32 = 2.5;
-/// Probabilité qu'un vol déclenche l'alarme.
-const ALARM_CHANCE: f32 = 0.5;
 /// Durée du clignotement et nombre d'allumages par seconde.
 const ALARM_SECS: f32 = 3.0;
 const ALARM_BLINK_HZ: f32 = 4.0;
@@ -32,6 +32,12 @@ const HAZARD_HEIGHT: f32 = 0.45;
 #[derive(Component)]
 pub struct Alarm {
     left: f32,
+}
+
+impl Alarm {
+    pub fn start() -> Self {
+        Self { left: ALARM_SECS }
+    }
 }
 
 /// Feux de détresse cachés d'une voiture garée (entité enfant, affichée pendant l'alarme).
@@ -57,10 +63,11 @@ pub(super) fn spawn_parked(
 
     // Modèles tirés avec une graine fixe : la même ville à chaque partie.
     let mut rng = XorShift64::new(parking::SEED ^ 0xCA75);
+    let mut lock_rng = XorShift64::new(parking::SEED ^ 0x10C4);
     let chic = super::civilian::chic(&map);
     let spots = parking_spots(&graph, parking::SEED);
     let total = spots.len();
-    let mut spawned = 0;
+    let (mut spawned, mut locked) = (0, 0);
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     for spot in spots {
         let chic = chic.at(spot.pos);
@@ -119,42 +126,51 @@ pub(super) fn spawn_parked(
             ))
             .add_child(hazard)
             .id();
+        if let Some(lock) = lock_for(m.value, lock_rng.next_f32(), lock_rng.next_f32()) {
+            commands.entity(car).insert(lock);
+            locked += 1;
+        }
         fleet.attach(&mut commands, car, m.body(), paint);
         spawned += 1;
     }
     info!("catalogue : {kinds:?}");
     info!(
-        "{spawned} voitures garées ({} places retirées : bâtiment, bord ou apparition)",
+        "{spawned} voitures garées, {locked} verrouillées ({} places retirées : bâtiment, bord ou apparition)",
         total - spawned
     );
 }
 
-/// Monter dans une voiture garée = vol : `Parked` → `Stolen`, `CrimeCommitted`, alarme 1 fois sur 2.
-/// La voiture reçoit ses commandes et perd son amortissement (sinon sa vitesse serait bridée).
+/// Monter dans une voiture garée = vol : `Parked` → `Stolen`, `CrimeCommitted`. Si l'alarme a déjà
+/// sonné pendant l'effraction, le vol est signalé depuis (`lock::Forced`). La voiture reçoit ses commandes et perd son amortissement (sinon sa vitesse serait bridée).
 pub(super) fn steal(
     mut commands: Commands,
     mut requests: MessageReader<EnterVehicleRequest>,
-    cars: Query<&Transform, With<Parked>>,
-    mut rng: ResMut<GameRng>,
+    cars: Query<(&Transform, Option<&Forced>, Option<&Model>), With<Parked>>,
     mut crimes: MessageWriter<CrimeCommitted>,
+    mut notices: MessageWriter<Notice>,
 ) {
     for req in requests.read() {
-        let Ok(tf) = cars.get(req.vehicle) else {
+        let Ok((tf, forced, model)) = cars.get(req.vehicle) else {
             continue; // déjà volée : pas de nouveau crime
         };
-        let alarm = rng.chance(ALARM_CHANCE);
+        let forced = forced.copied().unwrap_or_default();
         let mut car = commands.entity(req.vehicle);
-        car.remove::<(Parked, LinearDamping, AngularDamping)>()
+        car.remove::<(Parked, Lock, Forced, LinearDamping, AngularDamping)>()
             .insert((Stolen, VehicleInput::default()));
-        if alarm {
-            car.insert(Alarm { left: ALARM_SECS });
+        if forced.tracked {
+            car.insert(Tracker::new(model.map_or(0, |m| m.paint)));
+            notices.write(Notice(
+                "TRACEUR GPS À BORD : repeins-la ou abandonne-la".into(),
+            ));
         }
-        crimes.write(CrimeCommitted {
-            kind: CrimeKind::CarTheft,
-            pos: tf.translation,
-            alarm,
-        });
-        info!("crime: CarTheft alarm={alarm}");
+        if !forced.rang {
+            crimes.write(CrimeCommitted {
+                kind: CrimeKind::CarTheft,
+                pos: tf.translation,
+                alarm: false,
+            });
+        }
+        info!("vol de voiture : {forced:?}");
     }
 }
 
@@ -193,7 +209,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .add_message::<EnterVehicleRequest>()
             .add_message::<CrimeCommitted>()
-            .insert_resource(GameRng(XorShift64::new(1)))
+            .add_message::<Notice>()
             .add_systems(Update, steal);
         let car = app
             .world_mut()
@@ -220,11 +236,37 @@ mod tests {
         let e = app.world().entity(car);
         assert!(e.contains::<Stolen>() && e.contains::<VehicleInput>());
         assert!(!e.contains::<Parked>() && !e.contains::<LinearDamping>());
-        assert_eq!(e.contains::<Alarm>(), first[0].alarm);
+        assert!(!first[0].alarm, "portière ouverte : pas d'alarme");
 
         app.world_mut()
             .write_message(EnterVehicleRequest { vehicle: car });
         app.update();
         assert!(crimes(&mut app).is_empty());
+    }
+
+    /// L'alarme a sonné quand la vitre a cassé : monter ensuite n'est pas un second crime.
+    #[test]
+    fn a_theft_already_reported_by_the_alarm_counts_once() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<EnterVehicleRequest>()
+            .add_message::<CrimeCommitted>()
+            .add_message::<Notice>()
+            .add_systems(Update, steal);
+        let forced = Forced {
+            rang: true,
+            tracked: true,
+        };
+        let car = app
+            .world_mut()
+            .spawn((Parked, Transform::default(), forced))
+            .id();
+        app.world_mut()
+            .write_message(EnterVehicleRequest { vehicle: car });
+        app.update();
+        let crimes = app.world().resource::<Messages<CrimeCommitted>>();
+        assert!(crimes.is_empty());
+        let e = app.world().entity(car);
+        assert!(e.contains::<Tracker>() && !e.contains::<Forced>());
     }
 }

@@ -5,12 +5,17 @@
 //!
 //! La police ne sait où est le joueur que si l'une d'elles le voit (`SearchZone::known`), comme
 //! dans GTA. Sinon elle fouille la zone de recherche autour de sa dernière position connue.
+//!
+//! Un crime qu'elle n'a pas vu ne compte que si un témoin l'appelle, et elle ne reconnaît le joueur
+//! que s'il ressemble encore au signalement (`report`).
 
 pub mod ai;
 mod air;
 mod custody;
+pub(crate) use custody::Custody;
 pub(crate) mod fire;
 pub(crate) mod officers;
+pub mod report;
 mod roadblock;
 pub mod rules;
 
@@ -29,11 +34,14 @@ use crate::core::{
 };
 #[cfg(feature = "dev")]
 use crate::input::Action;
+use crate::input::feedback::Notice;
 use crate::interior::Inside;
 use crate::map::streets::Streets;
 use crate::vehicle::VehicleTuning;
 use crate::vehicle::fleet::{self, Fleet};
+use crate::vehicle::lock::TrackerPing;
 use fire::{Gunfire, Shot, Target};
+use report::{CALL_DELAY, Case, Cases, Description, Glance, HotZone, PlayerLook, WitnessCall};
 
 /// Portée de la vue d'une police (m) : témoin d'un vol et « en vue » pour la recherche.
 const SIGHT_RANGE: f32 = 60.0;
@@ -58,6 +66,11 @@ const SPAWN_EDGE_MARGIN: f32 = 3.0;
 /// Après un appel, la première voiture apparaît ce temps (s) avant la fin du délai : c'est ce qu'il
 /// lui faut pour venir de `SPAWN_RANGE`. Elle est donc sur place quand le décompte s'achève.
 const DRIVE_IN: f32 = 8.0;
+/// Patrouille d'un quartier encore chaud : part de la vitesse maximale, délai entre deux envois (s),
+/// et distance du joueur à la zone au-delà de laquelle on n'en envoie plus (m).
+const PATROL_SPEED: f32 = 0.3;
+const PATROL_EVERY: f32 = 6.0;
+const PATROL_REACH: f32 = 160.0;
 /// Passé le délai, la recherche attend encore qu'une voiture entre dans la zone, au plus ce temps
 /// (s) : elle peut être prise dans un embouteillage, ou n'avoir aucun chemin.
 const LATE_MAX: f32 = 15.0;
@@ -95,6 +108,10 @@ const SEARCH_REACHED: f32 = 14.0;
 /// Les premières secondes de recherche, la police sait encore dans quoi roule le joueur : changer
 /// de véhicule trop tôt ne la trompe pas (s).
 const SWAP_SETTLE: f32 = 3.0;
+/// Une alarme a sonné : la voiture où le joueur monte dans ce délai (s) est celle qu'on cherche.
+const ALARM_CAR: f32 = 8.0;
+/// Temps (s) avant l'arrivée des voitures qu'un traceur GPS appelle.
+const PING_DELAY: f32 = 8.0;
 /// Hors du champ de la caméra, ou au-delà de cette distance (m) : une police peut y apparaître.
 const SPAWN_UNSEEN_DIST: f32 = 250.0;
 
@@ -126,6 +143,11 @@ impl Plugin for PolicePlugin {
             .init_resource::<custody::Custody>()
             .init_resource::<SearchZone>()
             .init_resource::<Dispatch>()
+            .init_resource::<Description>()
+            .init_resource::<HotZone>()
+            .init_resource::<Cases>()
+            .init_resource::<report::Callers>()
+            .add_message::<WitnessCall>()
             .add_systems(
                 OnEnter(AppState::Playing),
                 (start_fresh, custody::spawn_struggle_ui),
@@ -146,6 +168,8 @@ impl Plugin for PolicePlugin {
                 Update,
                 (
                     on_crimes,
+                    on_calls,
+                    on_pings,
                     update_wanted,
                     spawn_police,
                     despawn_police,
@@ -191,6 +215,8 @@ pub struct PoliceAi {
     shot_in: f32,
     /// Point de la zone de recherche qu'elle fouille quand plus personne ne voit le joueur.
     search: Option<Vec2>,
+    /// Elle tourne dans un quartier encore chaud (`report::HotZone`), sans poursuivre personne.
+    patrol: bool,
 }
 
 impl Default for PoliceAi {
@@ -203,6 +229,7 @@ impl Default for PoliceAi {
             out: 0,
             shot_in: 1.0,
             search: None,
+            patrol: false,
         }
     }
 }
@@ -276,6 +303,8 @@ pub struct SearchZone {
     pub outside: bool,
     /// Part de la recherche écoulée, de 0 à 1 (le HUD clignote plus vite à la fin).
     pub progress: f32,
+    /// Une police dévisage le joueur : à 1, elle l'a reconnu.
+    pub doubt: f32,
     /// Véhicule où la police l'a vu en dernier (`None` : à pied), et bonus de changement déjà donné.
     seen_in: Option<Entity>,
     swapped: bool,
@@ -399,7 +428,10 @@ fn start_fresh(
     mut zone: ResMut<SearchZone>,
     mut trail: ResMut<officers::Trail>,
     mut dispatch: ResMut<Dispatch>,
+    (mut wanted_for, mut hot, mut cases): (ResMut<Description>, ResMut<HotZone>, ResMut<Cases>),
 ) {
+    (*wanted_for, *hot) = (Description::default(), HotZone::default());
+    cases.0.clear();
     *dispatch = Dispatch::default();
     *trail = officers::Trail::default();
     *arrest = Arrest::default();
@@ -579,14 +611,19 @@ fn spots(spatial: &SpatialQuery, eye: &Transform, on_foot: bool, to: Vec3) -> bo
 /// Applique les crimes de l'image au niveau de recherche. Témoin : une police qui voit le lieu
 /// (tout autour d'elle : elle entend aussi). Un crime signalé sans police sur place recentre la
 /// recherche sur son lieu. Une rafale de crimes du même type ne compte qu'une fois
-/// (`rules::crime_cooldown`).
+/// (`rules::crime_cooldown`). Ce que ni la police, ni une alarme, ni une caméra (intérieurs,
+/// aéroport) n'a vu attend un témoin (`report::Cases`).
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn on_crimes(
     time: Res<Time>,
     mut crimes: MessageReader<CrimeCommitted>,
     cops: Query<Lookout, Or<(With<Police>, With<officers::Officer>)>>,
     spatial: SpatialQuery,
+    inside: Res<Inside>,
     mut wanted: ResMut<WantedLevel>,
     mut zone: ResMut<SearchZone>,
+    (mut cases, mut sought): (ResMut<Cases>, ResMut<Description>),
+    look: PlayerLook,
     mut recent: Local<Vec<(CrimeKind, f32)>>,
 ) {
     let now = time.elapsed_secs();
@@ -602,9 +639,31 @@ fn on_crimes(
         ) || cops.iter().any(|(_, t, officer, hp, crew, block)| {
             awake(officer, hp, crew, block) && sees(&spatial, t.translation, c.pos)
         });
+        let filmed = inside.0.is_some() || crate::airfield::under_roof(xz(c.pos));
+        if !police_saw && !c.alarm && !filmed {
+            cases.0.push(Case {
+                kind: c.kind,
+                pos: xz(c.pos),
+                age: 0.0,
+                look: look.now(),
+            });
+            info!(
+                "{:?} : personne de la police ne l'a vu, au tour des témoins",
+                c.kind
+            );
+            continue;
+        }
         let before = *wanted;
         *wanted = rules::apply_crime(*wanted, c.kind, c.alarm, police_saw);
         let reported = rules::reported(c.kind, c.alarm, police_saw);
+        if police_saw || filmed {
+            // Vu tel qu'il est à l'instant : `update_wanted` complète le signalement.
+            sought.active = false;
+        } else if c.kind == CrimeKind::CarTheft {
+            // L'alarme décrit la voiture, pas le voleur.
+            sought.active = true;
+            sought.alarm_car = ALARM_CAR;
+        }
         if wanted.stars > 0 && (reported || wanted.stars > before.stars) {
             zone.last_seen = Some(xz(c.pos));
             if police_saw {
@@ -619,9 +678,106 @@ fn on_crimes(
     }
 }
 
-/// Fait vivre le niveau : une police qui voit le joueur (champ de vue, ou hélicoptère proche) le
-/// signale à toutes les autres ; caché, la recherche avance, plus vite hors de la zone, et prend
-/// toutes les étoiles d'un coup à la fin. Changer de véhicule hors de vue l'abrège.
+/// Un témoin a fini son appel : les étoiles tombent, le signalement se complète, et les premières
+/// voitures partent. Un appel n'indique que le lieu du crime, jamais où est le joueur maintenant.
+fn on_calls(
+    mut calls: MessageReader<WitnessCall>,
+    mut wanted: ResMut<WantedLevel>,
+    mut zone: ResMut<SearchZone>,
+    mut dispatch: ResMut<Dispatch>,
+    mut sought: ResMut<Description>,
+    mut notices: MessageWriter<Notice>,
+) {
+    for call in calls.read() {
+        let before = *wanted;
+        for kind in &call.crimes {
+            *wanted = rules::apply_crime(*wanted, *kind, true, false);
+        }
+        if wanted.stars == 0 {
+            continue;
+        }
+        sought.report(call.seen.as_ref());
+        dispatch.call(before.stars, CALL_DELAY);
+        if !zone.known {
+            zone.last_seen = Some(call.pos);
+        }
+        notices.write(Notice(sought.summary()));
+        info!(
+            "appel d'un témoin ({:?}, vu : {}) : recherche {} → {}",
+            call.crimes,
+            call.seen.is_some(),
+            before.stars,
+            wanted.stars
+        );
+    }
+}
+
+/// Le traceur GPS d'une voiture volée donne sa position : la recherche repart de là.
+fn on_pings(
+    mut pings: MessageReader<TrackerPing>,
+    mut wanted: ResMut<WantedLevel>,
+    mut zone: ResMut<SearchZone>,
+    mut dispatch: ResMut<Dispatch>,
+    mut sought: ResMut<Description>,
+    mut notices: MessageWriter<Notice>,
+) {
+    for ping in pings.read() {
+        let before = wanted.stars;
+        wanted.stars = wanted.stars.max(1);
+        wanted.seen_timer = 0.0;
+        if before == 0 {
+            *sought = Description::default();
+            dispatch.call(0, PING_DELAY);
+            notices.write(Notice("LE TRACEUR GPS TE SIGNALE".into()));
+        }
+        sought.active = true;
+        sought.car = Some(report::CarLook {
+            id: ping.car.to_bits(),
+            paint: ping.paint,
+        });
+        if !zone.known {
+            zone.last_seen = Some(xz(ping.pos));
+        }
+        info!("traceur GPS : recherche {before} → {}", wanted.stars);
+    }
+}
+
+/// Distance de la police éveillée la plus proche qui a `to` dans son champ de vue, sans mur entre
+/// les deux, parmi celles à moins de `within` m. `low` : hauteur d'un joueur accroupi, qu'une
+/// voiture suffit à cacher.
+fn nearest_eye(
+    cops: &Query<Lookout, Or<(With<Police>, With<officers::Officer>)>>,
+    spatial: &SpatialQuery,
+    to: Vec3,
+    within: f32,
+    low: Option<f32>,
+) -> Option<f32> {
+    cops.iter()
+        .map(|(e, t, officer, hp, crew, block)| {
+            let dist = xz(t.translation).distance(xz(to));
+            (
+                dist,
+                e,
+                t,
+                officer.is_some(),
+                awake(officer, hp, crew, block),
+            )
+        })
+        .filter(|(dist, e, t, on_foot, awake)| {
+            let eye = t.translation.with_y(1.5);
+            *dist <= within
+                && *awake
+                && spots(spatial, t, *on_foot, to)
+                && low.is_none_or(|y| exposed(spatial, *e, eye, to.with_y(y)))
+        })
+        .map(|(dist, ..)| dist)
+        .min_by(f32::total_cmp)
+}
+
+/// Fait vivre le niveau : une police qui voit le joueur (champ de vue, ou hélicoptère proche) et le
+/// reconnaît (`Description::glance`) le signale à toutes les autres ; caché, la recherche avance, plus vite hors de la zone, et prend
+/// toutes les étoiles d'un coup à la fin. Changer de véhicule hors de vue l'abrège. Semée, elle garde
+/// un moment le quartier à l'œil (`HotZone`).
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn update_wanted(
     time: Res<Time>,
@@ -636,6 +792,9 @@ fn update_wanted(
     mut dispatch: ResMut<Dispatch>,
     mut wanted: ResMut<WantedLevel>,
     mut zone: ResMut<SearchZone>,
+    (mut sought, mut hot): (ResMut<Description>, ResMut<HotZone>),
+    (look, custody): (PlayerLook, Res<custody::Custody>),
+    mut notices: MessageWriter<Notice>,
     mut hidden_for: Local<f32>,
 ) {
     let dt = time.delta_secs();
@@ -649,34 +808,78 @@ fn update_wanted(
     } else {
         f32::INFINITY
     };
-    if wanted.stars == 0 {
-        dispatch.step(dt, true);
-        // Sans étoile, seuls les points des petits délits s'effacent peu à peu.
-        let calmer = rules::tick(*wanted, dt, false, false);
-        wanted.set_if_neq(calmer);
-        *zone = SearchZone::default();
-        return;
-    }
     let (target, _) = target_state(*player, &cars, &inside);
     let at = xz(target);
     let vehicle = rides.iter().find(|(_, d)| d.0 == player.0).map(|(e, _)| e);
     // Accroupi derrière une voiture, il échappe aux regards ; pas à celui de l'hélicoptère, qui
     // voit même à travers les bâtiments, mais pas loin.
-    let low = action.crouched && vehicle.is_none();
-    let spotted = inside.0.is_none()
-        && (cops
-            .iter()
-            .filter(|(_, t, ..)| xz(t.translation).distance(at) <= sight)
-            .any(|(e, t, officer, hp, crew, block)| {
-                let eye = t.translation.with_y(1.5);
-                awake(officer, hp, crew, block)
-                    && spots(&spatial, t, officer.is_some(), target)
-                    && (!low || exposed(&spatial, e, eye, target.with_y(LOW_BODY)))
-            })
-            || (*hidden_for <= 0.0
-                && helis
-                    .iter()
-                    .any(|t| xz(t.translation).distance(at) <= air::SIGHT)));
+    let low = (action.crouched && vehicle.is_none()).then_some(LOW_BODY);
+    let me = look.now();
+    let armed = custody.threat > 0.0;
+    if sought.alarm_car > 0.0 {
+        sought.alarm_car -= dt;
+        if me.car.is_some() {
+            (sought.car, sought.alarm_car) = (me.car, 0.0);
+        }
+    }
+    if wanted.stars == 0 {
+        dispatch.step(dt, true);
+        // Sans étoile, seuls les points des petits délits s'effacent peu à peu.
+        let calmer = rules::tick(*wanted, dt, false, false);
+        wanted.set_if_neq(calmer);
+        if hot.active() {
+            hot.left = (hot.left - dt).max(0.0);
+        }
+        if !hot.active() {
+            // Quartier calme : l'affaire est classée.
+            hot.set_if_neq(HotZone::default());
+            sought.set_if_neq(Description::default());
+            *zone = SearchZone::default();
+            return;
+        }
+        let doubt = zone.doubt;
+        *zone = SearchZone::default();
+        let glance = sought.glance(&me, armed).map(HotZone::glance);
+        if let Some(glance) = glance.filter(|_| hot.holds(at) && inside.0.is_none()) {
+            let eye = nearest_eye(&cops, &spatial, target, sight.min(glance.range), low);
+            zone.doubt = glance.doubt(doubt, dt, eye);
+        }
+        if zone.doubt >= 1.0 {
+            wanted.stars = hot.comeback();
+            zone.last_seen = Some(at);
+            zone.track = rules::TRACK_GRACE;
+            zone.seen_in = vehicle;
+            *hot = HotZone::default();
+            sought.learn(&me);
+            notices.write(Notice("RECONNU PAR UNE PATROUILLE".into()));
+            info!("zone chaude : reconnu, recherche 0 → {}", wanted.stars);
+        }
+        return;
+    }
+    if hot.active() {
+        *hot = HotZone::default();
+    }
+    if !sought.active {
+        // Ni témoin ni alarme de voiture (braquage, mission, base) : la police sait qui elle veut.
+        sought.learn(&me);
+    }
+    let glance = sought.glance(&me, armed).filter(|_| inside.0.is_none());
+    let mut spotted = false;
+    if let Some(glance) = glance {
+        let eye = nearest_eye(&cops, &spatial, target, sight.min(glance.range), low);
+        zone.doubt = glance.doubt(zone.doubt, dt, eye);
+        let watched = *hidden_for <= 0.0
+            && glance == Glance::SURE
+            && helis
+                .iter()
+                .any(|t| xz(t.translation).distance(at) <= air::SIGHT);
+        spotted = watched || (eye.is_some() && zone.doubt >= 1.0);
+    } else {
+        zone.doubt = 0.0;
+    }
+    if spotted {
+        sought.learn(&me);
+    }
     zone.track = if spotted {
         rules::TRACK_GRACE
     } else {
@@ -709,7 +912,11 @@ fn update_wanted(
     };
     if wanted.stars == 0 {
         *zone = SearchZone::default();
-        info!("recherche : {before} → 0, police semée");
+        *hot = HotZone::after(center, before);
+        info!(
+            "recherche : {before} → 0, police semée ; quartier chaud pendant {:.0} s",
+            hot.left
+        );
         return;
     }
     zone.known = known;
@@ -767,11 +974,16 @@ fn spawn_police(
     cam: Single<&Transform, crate::core::MainCamera>,
     cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
     zone: Res<SearchZone>,
-    dispatch: Res<Dispatch>,
+    (dispatch, hot): (Res<Dispatch>, Res<HotZone>),
     spatial: SpatialQuery,
     mut wait: Local<f32>,
 ) {
     *wait -= time.delta_secs();
+    let target = xz(target_state(*player, &cars, &inside).0);
+    let patrol = wanted.stars == 0 && hot.active();
+    if patrol && hot.center.distance(target) > hot.radius + PATROL_REACH {
+        return; // il est loin : personne à surveiller
+    }
     if dispatch.far() && wanted.stars > 0 && !zone.known {
         return; // alertée, encore loin (mais un appel ne retarde pas une police déjà en chasse)
     }
@@ -781,12 +993,20 @@ fn spawn_police(
         .filter(|(_, hp, ai)| hp.hp > 0.0 && !ai.abandoned())
         .count();
     let plan = rules::response(wanted.stars);
-    if active >= plan.cars || *wait > 0.0 {
+    let (fleet_size, every) = if patrol {
+        (hot.patrols(), PATROL_EVERY)
+    } else {
+        (plan.cars, plan.car_every)
+    };
+    if active >= fleet_size || *wait > 0.0 {
         return;
     }
-    *wait = plan.car_every;
-    let target = xz(target_state(*player, &cars, &inside).0);
-    let believed = zone.believed(target);
+    *wait = every;
+    let (believed, radius) = if patrol {
+        (hot.center, hot.radius)
+    } else {
+        (zone.believed(target), rules::search_radius(wanted.stars))
+    };
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let nodes: Vec<Vec2> = graph.nodes.iter().map(|&p| Vec2::from(p)).collect();
     let usable = |i: &usize| {
@@ -806,7 +1026,7 @@ fn spawn_police(
     } else {
         // Autour de la zone aussi : à 1 étoile, elle est plus petite que la distance minimale
         // d'apparition, et les renforts y entrent par les rues.
-        let area = (believed, rules::search_radius(wanted.stars) + SPAWN_RANGE.0);
+        let area = (believed, radius + SPAWN_RANGE.0);
         ai::search_spawn_candidates(
             &nodes,
             target,
@@ -861,7 +1081,10 @@ fn spawn_police(
             .spawn((
                 Name::new("Police IA"),
                 Police,
-                PoliceAi::default(),
+                PoliceAi {
+                    patrol,
+                    ..default()
+                },
                 VehicleHealth::default(),
                 VehicleInput::default(),
                 Transform::from_translation(at).looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y),
@@ -907,19 +1130,32 @@ fn despawn_police(
     inside: Res<Inside>,
     cam: Single<&Transform, crate::core::MainCamera>,
     spatial: SpatialQuery,
+    hot: Res<HotZone>,
     mut cops: Query<(
         Entity,
         &Transform,
         &VehicleHealth,
-        &PoliceAi,
+        &mut PoliceAi,
         &mut VehicleInput,
     )>,
 ) {
     let target = target_state(*player, &cars, &inside).0;
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
-    for (cop, tf, hp, brain, mut input) in &mut cops {
+    let mut patrols = if wanted.stars == 0 { hot.patrols() } else { 0 };
+    for (cop, tf, hp, mut brain, mut input) in &mut cops {
         let useless = hp.hp <= 0.0 || brain.abandoned();
         if wanted.stars > 0 && !useless {
+            brain.patrol = false;
+            continue;
+        }
+        // Les premières voitures encore entières restent patrouiller dans le quartier.
+        let near = xz(tf.translation).distance(hot.center) < hot.radius + DESPAWN_DIST;
+        let stays = !useless && near && patrols > 0;
+        if stays != brain.patrol {
+            (brain.patrol, brain.search) = (stays, None);
+        }
+        if stays {
+            patrols -= 1;
             continue;
         }
         *input = VehicleInput {
@@ -963,17 +1199,22 @@ fn chase(
         &mut PoliceAi,
     )>,
     (cinematic, arrest): (Res<LifeCinematic>, Res<Arrest>),
-    zone: Res<SearchZone>,
+    (zone, hot): (Res<SearchZone>, Res<HotZone>),
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
-    if wanted.stars == 0 {
+    let patrolling = wanted.stars == 0;
+    if patrolling && !hot.active() {
         return;
     }
     let (actual, vel) = target_state(*player, &cars, &inside);
     let known = zone.known;
     // Caché : la police vise sa dernière position connue, immobile.
-    let target = zone.believed(xz(actual));
+    let target = if patrolling {
+        hot.center
+    } else {
+        zone.believed(xz(actual))
+    };
     let target3 = Vec3::new(target.x, actual.y, target.y);
     let vel = if known { vel } else { Vec3::ZERO };
     let driving = cars.iter().any(|(d, ..)| d.0 == player.0);
@@ -981,14 +1222,18 @@ fn chase(
     let stopped = known && (!driving || xz(vel).length() < rules::CAR_STOPPED);
     let over = cinematic.0.outcome().is_some() || arrest.0.is_some();
     let heading = xz(vel).normalize_or_zero();
-    let radius = rules::search_radius(wanted.stars);
+    let radius = if patrolling {
+        hot.radius
+    } else {
+        rules::search_radius(wanted.stars)
+    };
     // Là où on l'a vu, ramené à la rue : la voiture s'arrête devant, elle n'entre pas dans le mur.
     let scene = streets.nearest(target);
     let mut slot = 0;
     let view = xz(*cam.forward()).normalize_or(Vec2::NEG_Y);
     let dt = time.delta_secs();
     for (cop, tf, lin, hp, mut input, mut brain) in &mut cops {
-        if hp.hp <= 0.0 || brain.abandoned() {
+        if hp.hp <= 0.0 || brain.abandoned() || (patrolling && !brain.patrol) {
             continue; // `despawn_police` s'en occupe
         }
         let pos = xz(tf.translation);
@@ -1061,6 +1306,8 @@ fn chase(
         };
         let speed_cap = if known {
             rules::chase_speed_cap(wanted.stars, pos.distance(target), tuning.max_speed)
+        } else if patrolling {
+            tuning.max_speed * PATROL_SPEED
         } else if brain.search == Some(scene) {
             tuning.max_speed * rules::RESPONSE_SPEED
         } else {

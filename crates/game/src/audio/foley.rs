@@ -1,4 +1,4 @@
-//! Bruitages de la rue (P36) : pas du joueur, klaxons du trafic.
+//! Bruitages de la rue (P36) : pas du joueur, klaxons du trafic, portières forcées.
 
 use avian3d::prelude::LinearVelocity;
 use bevy::audio::{SpatialScale, Volume};
@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 use super::SPATIAL_SCALE;
 use crate::core::{AppState, GameRng, GameSet, Player, PlayerMode};
+use crate::player::breakin::BreakInNoise;
 use crate::player::rig::Humanoid;
 use crate::traffic::Honk;
 
@@ -19,6 +20,11 @@ const STEP_INTERVAL: (f32, f32) = (0.25, 0.6);
 const MAX_HONKS: usize = 2;
 const HONK_RANGE: f32 = 130.0;
 const HONK_INTERVAL: (f32, f32) = (14.0, 38.0);
+/// Portière forcée : le choc de tôle joué vite fait une vitre, un pas joué vite fait un déclic.
+/// Volume et vitesse de lecture.
+const GLASS: (f32, f32) = (0.4, 2.3);
+const CLICK: (f32, f32) = (0.35, 2.6);
+const SNAP: (f32, f32) = (0.5, 1.7);
 
 /// Intervalle entre deux pas pour une vitesse donnée : plus on va vite, plus ils se rapprochent.
 pub fn step_interval(speed: f32) -> f32 {
@@ -29,6 +35,7 @@ pub fn step_interval(speed: f32) -> f32 {
 struct Foley {
     steps: Vec<Handle<AudioSource>>,
     honk: Handle<AudioSource>,
+    crash: Handle<AudioSource>,
 }
 
 #[derive(Component)]
@@ -39,7 +46,7 @@ pub struct FoleyPlugin;
 impl Plugin for FoleyPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, load)
-            .add_systems(Update, (footsteps, honks).in_set(GameSet::Ui));
+            .add_systems(Update, (footsteps, honks, break_ins).in_set(GameSet::Ui));
     }
 }
 
@@ -49,6 +56,7 @@ fn load(mut commands: Commands, assets: Res<AssetServer>) {
             .map(|i| assets.load(format!("sounds/step_{i}.ogg")))
             .collect(),
         honk: assets.load("sounds/honk.ogg"),
+        crash: assets.load("sounds/crash.ogg"),
     });
 }
 
@@ -119,6 +127,28 @@ fn honks(
                 .with_speed(0.85 + 0.3 * rng.next_f32()),
             Transform::from_translation(*pos),
         ));
+    }
+}
+
+/// Vitre cassée, goupille en place, crochet cassé.
+fn break_ins(mut commands: Commands, foley: Res<Foley>, mut noises: MessageReader<BreakInNoise>) {
+    for noise in noises.read() {
+        let (source, (volume, speed), at) = match *noise {
+            BreakInNoise::Glass(at) => (&foley.crash, GLASS, Some(at)),
+            BreakInNoise::Click => (&foley.steps[0], CLICK, None),
+            BreakInNoise::Snap => (&foley.steps[1], SNAP, None),
+        };
+        let mut sound = commands.spawn((
+            AudioPlayer::new(source.clone()),
+            PlaybackSettings::DESPAWN
+                .with_spatial(at.is_some())
+                .with_spatial_scale(SpatialScale::new(SPATIAL_SCALE))
+                .with_volume(Volume::Linear(volume))
+                .with_speed(speed),
+        ));
+        if let Some(at) = at {
+            sound.insert(Transform::from_translation(at));
+        }
     }
 }
 

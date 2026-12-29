@@ -37,7 +37,17 @@
 //! | `aim:20+N` | pareil, par la vitre d'une voiture qui roule |
 //! | `heist:N` | braquage d'une boutique jusqu'à l'alarme, puis fuite à pied : par la porte (0), par la sortie de service (1), ou en se laissant d'abord attraper (2) |
 //! | `paint:N` | à pied : pose une voiture N devant la carrosserie, entre, la fait repeindre au comptoir et ressort |
+//! | `witness:N` | sur une place, un coup de feu devant témoins (0), avec la cagoule (1), en tenant les témoins en joue (2), ou avec la cagoule mise après l'appel (3) (60 s) |
+//! | `theft:N` | devant une voiture verrouillée : au crochet (0), vitre cassée (1), voiture à traceur (2), au crochet en ratant (3) |
+//! | `scene:N` | sur une place : pigeons (0), chien en laisse à caresser (1), vol à l'arraché, sac rendu (2) ou gardé (3) |
+//! | `bike:N` | près d'un deux-roues garé : vélo (0), scooter (1), scooter jusqu'au choc (2) |
+//! | `talk:N` | aborde les passants : les salue (0), les provoque jusqu'à la bagarre (1), les salue en étant redouté (2) ou célèbre (3) |
+//! | `dive:N` | saute d'un avion au-dessus de la ville et ouvre son parachute (0) ou non (2) ; ou du bord d'un toit (1) |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
+
+mod crime;
+mod sky;
+mod street;
 
 use avian3d::prelude::{
     AngularVelocity, Collider, LinearVelocity, Position, Rotation, Sensor, SpatialQuery,
@@ -163,7 +173,23 @@ impl Plugin for ScenarioPlugin {
         .add_systems(
             RunFixedMainLoop,
             (
-                play, tour, airfield, pack_a_gun, boat, cars, crash, cruise, aim, heist, paint,
+                play,
+                tour,
+                airfield,
+                pack_a_gun,
+                boat,
+                cars,
+                crash,
+                cruise,
+                aim,
+                heist,
+                paint,
+                crime::witness,
+                crime::theft,
+                street::street,
+                street::bike,
+                street::talk,
+                sky::dive,
                 report,
             )
                 .chain()
@@ -574,7 +600,20 @@ fn solo(name: &str) -> bool {
     AIRFIELD.contains(&name)
         || matches!(
             name,
-            "boat" | "cars" | "ride" | "cruise" | "race" | "aim" | "heist" | "paint"
+            "boat"
+                | "cars"
+                | "ride"
+                | "cruise"
+                | "race"
+                | "aim"
+                | "heist"
+                | "paint"
+                | "witness"
+                | "theft"
+                | "scene"
+                | "bike"
+                | "dive"
+                | "talk"
         )
 }
 
@@ -1581,6 +1620,12 @@ fn report(
         "boat" => BOAT_LENGTH,
         "ride" => RIDE_LENGTH,
         "heist" => HEIST_LENGTH,
+        "witness" => crime::WITNESS_LENGTH,
+        "theft" => crime::THEFT_LENGTH,
+        "scene" => street::STREET_LENGTH,
+        "bike" => street::BIKE_LENGTH,
+        "talk" => street::TALK_LENGTH,
+        "dive" => sky::DIVE_LENGTH,
         _ => LENGTH,
     };
     if script.t > length {

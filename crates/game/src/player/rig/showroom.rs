@@ -212,6 +212,7 @@ fn setup(mut commands: Commands, mut factory: RigFactory) {
         Act::HandsUp,
         Act::Cuffed,
         Act::Phone,
+        Act::Film,
         Act::Talk,
         Act::Cower,
         Act::Drive,

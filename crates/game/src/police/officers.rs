@@ -660,7 +660,7 @@ pub(super) fn officer_ai(
                 && rules::gap_to_car(pos.into(), at.into(), car_fwd.into(), CAR_HALF)
                     < GRAB_CAR_DIST
         } else {
-            dist < GRAB_DIST
+            dist < GRAB_DIST && (tf.translation.y - target.pos.y).abs() < 2.5
         } && officer.sees;
         // Qui va au corps à corps ? Tout le monde pour une interpellation ; seulement les deux
         // plus proches quand les autres tiennent le joueur en joue.

@@ -405,6 +405,27 @@ pub fn add_long_balconies(
     }
 }
 
+/// Les étages des combles d'un bâtiment, du haut des murs au dessus : anneaux et hauteur (m).
+pub struct Tiers {
+    /// Recul (m) du haut du brisis.
+    lean: f32,
+    pub levels: Vec<(Vec<Vec<P2>>, f32)>,
+}
+
+/// Combles de hauteur `height` posés sur `b`, ou `None` s'il est trop étroit.
+pub fn tiers(b: &Building, party: &[Vec<Option<usize>>], height: f32) -> Option<Tiers> {
+    let base: Vec<Vec<P2>> = rings(b).cloned().collect();
+    let (lean, steep) = [STEEP_INSET, STEEP_INSET * 0.5]
+        .into_iter()
+        .find_map(|d| Some((d, inset_free(&base, party, d)?)))?;
+    let (y0, y1) = (b.wall_h, b.wall_h + height);
+    // Terrasson : une seconde pente, douce, si la place le permet ; puis le dessus, plat.
+    let inner = inset_free(&steep, party, TOP_INSET);
+    let mut levels = vec![(base, y0), (steep, y1)];
+    levels.extend(inner.map(|r| (r, y1 + TOP_RISE)));
+    Some(Tiers { lean, levels })
+}
+
 /// Combles à la Mansart de hauteur `height` : brisis raide avec lucarnes, terrasson presque plat,
 /// murs mitoyens droits avec leurs cheminées. `false` si le bâtiment est trop étroit : rien n'est
 /// ajouté, et l'appelant pose un toit plat. Lucarnes et mitres vont dans `details`, un mesh sans ombre
@@ -420,15 +441,14 @@ pub fn add_mansard(
     seed: u32,
     c: Colors,
 ) -> bool {
-    let base: Vec<Vec<P2>> = rings(b).cloned().collect();
-    let Some((d, steep)) = [STEEP_INSET, STEEP_INSET * 0.5]
-        .into_iter()
-        .find_map(|d| Some((d, inset_free(&base, party, d)?)))
-    else {
+    let Some(Tiers { lean: d, levels }) = tiers(b, party, height) else {
         return false;
     };
-    let (y0, y1) = (b.wall_h, b.wall_h + height);
-    for (r, (ring, up)) in base.iter().zip(&steep).enumerate() {
+    let [(base, y0), (steep, y1), rest @ ..] = levels.as_slice() else {
+        return false;
+    };
+    let (y0, y1) = (*y0, *y1);
+    for (r, (ring, up)) in base.iter().zip(steep).enumerate() {
         for i in 0..ring.len() {
             let Some(e) = Edge::of(ring, i) else { continue };
             let j = (i + 1) % ring.len();
@@ -458,11 +478,10 @@ pub fn add_mansard(
             }
         }
     }
-    // Terrasson : une seconde pente, douce, si la place le permet ; puis le dessus, plat.
     let mut top = (steep, y1);
-    if let Some(inner) = inset_free(&top.0, party, TOP_INSET) {
-        let y2 = y1 + TOP_RISE;
-        for (r, (ring, up)) in top.0.iter().zip(&inner).enumerate() {
+    if let Some((inner, y2)) = rest.first() {
+        let y2 = *y2;
+        for (r, (ring, up)) in steep.iter().zip(inner).enumerate() {
             for i in 0..ring.len() {
                 let Some(e) = Edge::of(ring, i) else { continue };
                 let j = (i + 1) % ring.len();

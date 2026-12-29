@@ -11,6 +11,7 @@ use crate::input::Action;
 use crate::interior::Inside;
 use crate::mission::{ActivityRequest, Kind, PhoneInfo, jobs};
 use crate::player::Cutscene;
+use crate::session::estate::Gear;
 
 const PANEL_COLOR: Color = Color::srgba(0.05, 0.07, 0.12, 0.88);
 const TEXT_COLOR: Color = Color::srgb(0.9, 0.95, 1.0);
@@ -123,6 +124,7 @@ fn setup(mut commands: Commands, mut phone: ResMut<Phone>) {
             position_type: PositionType::Absolute,
             right: percent(3),
             top: percent(28),
+            width: Val::Vw(36.0),
             padding: UiRect::all(Val::Vh(1.4)),
             display: Display::None,
             ..default()
@@ -186,7 +188,7 @@ pub(crate) fn use_phone(
 
 fn show_phone(
     phone: Res<Phone>,
-    info: Res<PhoneInfo>,
+    (info, feed, gear): (Res<PhoneInfo>, Res<super::feed::Feed>, Res<Gear>),
     mut panel: Single<(&mut Text, &mut Node), With<PhonePanel>>,
 ) {
     let display = if phone.open {
@@ -198,7 +200,11 @@ fn show_phone(
         panel.1.display = display;
     }
     if phone.open {
-        let text = lines(&info).join("\n");
+        let mut text = lines(&info);
+        text.extend(feed.lines(gear.views));
+        let profile = crate::npc::chat::profile(gear.manners);
+        text.push(format!("PROFIL : {profile}"));
+        let text = text.join("\n");
         if panel.0.0 != text {
             panel.0.0 = text;
         }

@@ -95,6 +95,14 @@ pub fn parse(text: &str) -> Option<SaveData> {
         arms: count("arms"),
         ammo,
         loaded,
+        mask: v.get("mask").and_then(Value::as_bool).unwrap_or(false),
+        masked: false,
+        picks: count("picks"),
+        views: count("views"),
+        manners: v
+            .get("manners")
+            .and_then(Value::as_i64)
+            .map_or(0, |m| m.clamp(-100, 100) as i32),
     }
     .sanitized();
     Some(SaveData {
@@ -126,6 +134,10 @@ pub fn to_json(s: &SaveData) -> String {
         "arms": s.gear.arms,
         "ammo": s.gear.ammo,
         "loaded": s.gear.loaded,
+        "mask": s.gear.mask,
+        "picks": s.gear.picks,
+        "views": s.gear.views,
+        "manners": s.gear.manners,
         "missions": s.missions,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
@@ -189,6 +201,11 @@ mod tests {
                 arms: 0b101,
                 ammo: [12, 0, 7, 0, 0, 0, 0, 0],
                 loaded: [6, 0, 4, 0, 0, 0, 0, 0],
+                mask: true,
+                masked: false,
+                picks: 2,
+                views: 41_000,
+                manners: -12,
             },
             missions: vec!["colis_du_quai".into()],
         }

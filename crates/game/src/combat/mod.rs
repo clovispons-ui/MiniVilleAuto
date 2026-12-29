@@ -296,6 +296,7 @@ fn run_swing(
     mut damage: MessageWriter<Damage>,
     mut crimes: MessageWriter<CrimeCommitted>,
     inside: Res<Inside>,
+    brawlers: Query<(), With<crate::npc::chat::Brawler>>,
 ) {
     let Some(blow) = swing.blow else { return };
     swing.t += time.delta_secs();
@@ -314,6 +315,9 @@ fn run_swing(
                     amount: blow.damage,
                     dir: Vec2::from(forward),
                 });
+                if brawlers.contains(target) {
+                    continue; // il se bat aussi : ce n'est pas une agression
+                }
                 crimes.write(CrimeCommitted {
                     kind: CrimeKind::Assault,
                     pos: inside.street(tf.translation),
@@ -377,6 +381,9 @@ fn car_hits_player(
     }
     if *mode.get() != PlayerMode::OnFoot || *cooldown > 0.0 {
         return;
+    }
+    if player.1.translation.y > 3.0 {
+        return; // sous un parachute ou sur un toit
     }
     let me = player.1.translation.xz();
     for (tf, vel, body, driven) in &cars {

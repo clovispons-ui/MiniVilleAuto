@@ -2,7 +2,7 @@
 //! lampadaires qui s'allument), lumières de la nuit (`lights`), pluie aléatoire (traits autour de la caméra, sol mouillé).
 //!
 //! Le soleil reste la seule lumière à ombre ; la nuit il joue le rôle de la lune.
-//! Lancement : `--hour=22` fige l'heure, `--rain` force une pluie forte, `--dry` un temps sec
+//! Lancement : `--hour=22` fige l'heure, `--rain` force une pluie forte, `--storm` un orage, `--dry` un temps sec
 //! (mesures et captures).
 
 mod dome;
@@ -12,6 +12,7 @@ pub use lights::lights_on;
 mod look;
 mod ripples;
 mod sky;
+mod storm;
 mod weather;
 
 use bevy::light::NotShadowCaster;
@@ -68,13 +69,15 @@ impl Plugin for WorldPlugin {
                 Err(_) => warn!("--hour=H : heure illisible « {h} »"),
             }
         }
-        let weather = if args.iter().any(|a| a == "--rain") {
-            // Pluie forte et stable : la période ne se termine jamais.
+        let storm = args.iter().any(|a| a == "--storm");
+        let weather = if storm || args.iter().any(|a| a == "--rain") {
+            // Pluie forte (ou orage) et stable : la période ne se termine jamais.
             Weather {
                 rain: 1.0,
                 target: 1.0,
                 timer: f32::MAX,
                 wet: 1.0,
+                storm,
             }
         } else if args.iter().any(|a| a == "--dry") {
             // Temps sec et stable (mesures et captures comparables).
@@ -90,6 +93,7 @@ impl Plugin for WorldPlugin {
         ripples::plugin(app);
         env::plugin(app);
         dome::plugin(app);
+        storm::plugin(app);
         app.insert_resource(weather)
             .register_type::<Weather>()
             .init_resource::<Ambience>()
@@ -106,6 +110,15 @@ impl Plugin for WorldPlugin {
                 )
                     .chain(),
             );
+    }
+}
+
+/// Vent (m/s, plan XZ) : il ne souffle vraiment que pendant l'orage.
+pub(crate) fn wind(weather: &Weather, time: &Time) -> Vec2 {
+    if weather.stormy() {
+        storm::gust(time.elapsed_secs())
+    } else {
+        Vec2::ZERO
     }
 }
 
@@ -334,6 +347,10 @@ fn update_rain(
         (weather.rain * max as f32) as usize
     };
     let dt = time.delta_secs();
+    // L'orage souffle : les traits se couchent et passent de travers.
+    let wind = wind(&weather, &time);
+    let fall = (RAIN_SPEED.0 + RAIN_SPEED.1) / 2.0;
+    let lean = Quat::from_rotation_arc(Vec3::Y, Vec3::new(-wind.x, fall, -wind.y).normalize());
     for (i, (mut drop, mut tf, mut vis)) in drops.iter_mut().enumerate() {
         let want = if i < active {
             Visibility::Visible
@@ -350,6 +367,15 @@ fn update_rain(
         if drop.offset.y < -RAIN_HEIGHT / 2.0 {
             drop.offset.y += RAIN_HEIGHT;
         }
+        let flat = drop.offset.xz() + wind * dt;
+        // Sorti du volume : il rentre par l'autre bord.
+        let flat = if flat.length() > RAIN_RADIUS {
+            -flat * 0.98
+        } else {
+            flat
+        };
+        (drop.offset.x, drop.offset.z) = (flat.x, flat.y);
+        tf.rotation = lean;
         tf.translation = camera.translation + drop.offset;
     }
     // Les traits ne brillent pas la nuit : leur opacité baisse avec la nuit.

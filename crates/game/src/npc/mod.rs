@@ -9,10 +9,16 @@
 //! Pas de corps physique : tout est calculé à la main.
 
 pub mod alert;
+pub(crate) mod chat;
+pub(crate) mod dogs;
 pub(crate) mod extras;
+mod film;
 mod haunts;
+pub(crate) mod pigeons;
 pub mod rules;
+pub(crate) mod snatch;
 pub mod walk;
+mod witness;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -21,7 +27,7 @@ use crate::combat::GunShot;
 use crate::combat::rules::{PED_HP, after_hit};
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameRng, GameSet, Health, MapData,
-    Money, Player, PlayerAction, PlayerMode, Police, RoadGraph, TrafficLights, Vehicle,
+    Money, Player, PlayerAction, PlayerMode, Police, RoadGraph, TimeOfDay, TrafficLights, Vehicle,
     WantedLevel,
 };
 use crate::input::actions::Action;
@@ -218,6 +224,8 @@ struct Ped {
     noticed: u32,
     /// Ses poches sont déjà vides.
     robbed: bool,
+    /// Au téléphone avec la police (`witness`).
+    calling: bool,
 }
 
 impl Ped {
@@ -237,6 +245,7 @@ impl Ped {
             face_down: false,
             noticed: 0,
             robbed: false,
+            calling: false,
         }
     }
 
@@ -339,6 +348,10 @@ pub struct NpcPlugin;
 impl Plugin for NpcPlugin {
     fn build(&self, app: &mut App) {
         extras::plugin(app);
+        pigeons::plugin(app);
+        dogs::plugin(app);
+        snatch::plugin(app);
+        chat::plugin(app);
         app.insert_resource(SpawnTimer(Timer::from_seconds(
             SPAWN_TICK,
             TimerMode::Repeating,
@@ -359,6 +372,8 @@ impl Plugin for NpcPlugin {
                 ped_damage,
                 (hear_gunshots, see_violence, see_the_police, feel_alerts).chain(),
                 fear_the_gun,
+                (witness::find_witnesses, witness::make_calls).chain(),
+                (film::film_crimes, film::film_the_star),
                 move_peds,
                 animate_peds,
             )
@@ -387,7 +402,9 @@ fn clear_peds(
     mut alerts: ResMut<Alerts>,
     mut posts: ResMut<PostHolders>,
     mut hosts: ResMut<haunts::Hosts>,
+    mut callers: ResMut<crate::police::report::Callers>,
 ) {
+    callers.0.clear();
     alerts.clear();
     posts.0.clear();
     hosts.forget();
@@ -753,7 +770,14 @@ fn manage_peds(
     (mut rng, alerts): (ResMut<GameRng>, Res<Alerts>),
     town: InTown,
     cam: Query<&Transform, crate::core::MainCamera>,
-    mut peds: Query<(Entity, &Transform, &Ped, &mut PedVisual, Has<Settled>)>,
+    mut peds: Query<(
+        Entity,
+        &Transform,
+        &Ped,
+        &mut PedVisual,
+        Has<Settled>,
+        Has<witness::Caller>,
+    )>,
     models: Query<&Humanoid>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
     mut state: Local<Crowd>,
@@ -783,7 +807,7 @@ fn manage_peds(
     let mut thinned = false;
     let mut alive = 0;
     let mut spots: Vec<Vec2> = Vec::new();
-    for (e, tf, ped, mut visual, settled) in &mut peds {
+    for (e, tf, ped, mut visual, settled, caller) in &mut peds {
         let pos = tf.translation.xz();
         let distance = pos.distance(me);
         let unseen = !view.sees_ped(walks.walls(), pos);
@@ -798,7 +822,8 @@ fn manage_peds(
             && ped.calm()
             && !ped.posted()
             && ped_thins_out(me, pos, unseen, &everyone);
-        if far || gone || extra || thin {
+        // Un témoin va au bout de son appel, même si le joueur est déjà loin.
+        if (far || gone || extra || thin) && !caller {
             excess = excess.saturating_sub(usize::from(extra && !far && !gone));
             thinned |= thin && !far && !gone && !extra;
             commands.entity(e).despawn();
@@ -1245,7 +1270,7 @@ fn feel_alerts(
                 ped.state = State::Idle {
                     left: range(&mut rng, ONLOOK_RANGE),
                     act: if rng.0.chance(0.5) {
-                        Act::Phone
+                        Act::Film
                     } else {
                         Act::Free
                     },
@@ -1283,7 +1308,9 @@ fn fear_the_gun(
     let aim = Vec2::new(-cam.yaw.sin(), -cam.yaw.cos());
     for (tf, mut ped) in &mut peds {
         let pos = tf.translation.xz();
-        if !(ped.calm() || matches!(ped.state, State::Surrender { .. }))
+        // Un témoin qui téléphone en fuyant s'arrête aussi.
+        let holdable = ped.calm() || ped.calling || matches!(ped.state, State::Surrender { .. });
+        if !holdable
             || !aimed_at(from, aim, pos, GUN_RANGE, GUN_ANGLE)
             || !same_floor(tf.translation, player.translation)
             || !walks.clear(from, pos)
@@ -1440,9 +1467,10 @@ fn move_peds(
     player: Query<&Transform, OnFoot>,
     kerb: Option<Res<crate::map::Kerb>>,
     solids: Option<Res<crate::map::StreetSolids>>,
-    alerts: Res<Alerts>,
+    (alerts, weather): (Res<Alerts>, Option<Res<crate::world::Weather>>),
     mut peds: Query<(Entity, &mut Transform, &mut Ped, &mut Health)>,
 ) {
+    let rain = weather.map_or(0.0, |w| w.rain);
     let Some(walks) = walks else { return };
     let dt = time.delta_secs();
     let later = TrafficLights {
@@ -1505,7 +1533,7 @@ fn move_peds(
                     let pace = (ped.speed - WALK_RANGE.0) / (WALK_RANGE.1 - WALK_RANGE.0);
                     FLEE_SPEED * (0.9 + 0.2 * pace.clamp(0.0, 1.0))
                 } else {
-                    ped.speed
+                    ped.speed * rules::rain_pace(rain, ped.umbrella)
                 };
                 let dir = follow_path(ped, speed * dt);
                 if dir != Vec2::ZERO {
@@ -1689,9 +1717,11 @@ fn move_peds(
 /// Ce que fait le corps pour chaque état.
 fn act_of(ped: &Ped, umbrella: bool) -> Act {
     match ped.state {
+        State::Walk if ped.calling => Act::Phone,
         State::Walk if umbrella => Act::Umbrella,
         State::Walk => ped.habit,
         State::Idle { act, .. } => act,
+        State::Dodge { .. } | State::Flee { .. } if ped.calling => Act::Phone,
         State::Dodge { .. } | State::Flee { .. } => Act::Free,
         State::Cower { .. } => Act::Cower,
         State::Surrender { .. } => Act::HandsUp,

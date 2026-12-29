@@ -345,6 +345,7 @@ pub struct Snapshot<'w, 's> {
     gear: Res<'w, Gear>,
     player: Query<'w, 's, (Entity, &'static Health, &'static Transform), With<Player>>,
     cars: Query<'w, 's, CarRow, With<Vehicle>>,
+    locks: Query<'w, 's, (), With<crate::vehicle::lock::Lock>>,
     aircraft: Query<
         'w,
         's,
@@ -459,7 +460,7 @@ impl Snapshot<'_, '_> {
                 offers.push(Offer {
                     action: Action::Interact,
                     priority: PRIORITY_CAR,
-                    label: car_label(car.6),
+                    label: car_label(car.6, self.locks.contains(car.0)),
                 });
             }
         }
@@ -468,11 +469,12 @@ impl Snapshot<'_, '_> {
     }
 }
 
-/// Libellé du bouton pour monter dans une voiture.
-fn car_label(model: Option<&Model>) -> String {
+/// Libellé du bouton pour monter dans une voiture, ou en forcer la portière.
+fn car_label(model: Option<&Model>, locked: bool) -> String {
+    let verb = if locked { "Forcer" } else { "Monter" };
     model.and_then(|m| SPECS.get(m.spec)).map_or_else(
-        || "Monter".to_owned(),
-        |spec| format!("Monter · {}", spec.full_name()),
+        || verb.to_owned(),
+        |spec| format!("{verb} · {}", spec.full_name()),
     )
 }
 
@@ -560,7 +562,8 @@ mod tests {
             }),
             "la porte passe avant la voiture"
         );
-        assert_eq!(car_label(None), "Monter");
+        assert_eq!(car_label(None, false), "Monter");
+        assert_eq!(car_label(None, true), "Forcer");
     }
 
     #[test]

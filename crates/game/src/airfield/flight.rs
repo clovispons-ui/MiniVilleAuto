@@ -8,6 +8,7 @@ use bevy::math::{EulerRot, Quat, Vec2, Vec3};
 use mapgen::types::MapFile;
 
 use super::site::Solid;
+use crate::map::rooftop::{Rooftop, covers};
 
 const GRAVITY: f32 = 9.8;
 /// Plafond (m) : la montée s'éteint doucement avant.
@@ -261,23 +262,36 @@ struct Obstacle {
     max: Vec2,
     /// Contour exact ; vide : le rectangle.
     ring: Vec<[f32; 2]>,
+    /// Cours : de l'air jusqu'au sol.
+    holes: Vec<Vec<[f32; 2]>>,
     y0: f32,
     y1: f32,
+    /// Forme du toit d'un immeuble de la ville ; sinon, plat à `y1`.
+    roof: Option<Rooftop>,
 }
 
 impl Obstacle {
+    /// Hauteur (m) de son toit sous le point `p`.
+    fn height(&self, p: Vec3) -> f32 {
+        self.roof.as_ref().map_or(self.y1, |r| r.height([p.x, p.z]))
+    }
+
     fn covers(&self, p: Vec2) -> bool {
         p.cmpge(self.min).all()
             && p.cmple(self.max).all()
-            && (self.ring.is_empty() || crate::map::props::point_in_ring([p.x, p.y], &self.ring))
+            && (self.ring.is_empty() || covers(&self.ring, &self.holes, [p.x, p.y]))
     }
 }
 
 impl Obstacles {
     pub fn new(map: &MapFile, solids: &[Solid]) -> Self {
         let mut all = Self::default();
-        for b in &map.buildings {
-            all.push(b.outer.clone(), 0.0, b.wall_h + b.roof_h);
+        let mansard = crate::city::profile().facade_style.mansard_height;
+        for (b, roof) in map.buildings.iter().zip(Rooftop::all(map, mansard)) {
+            all.push(b.outer.clone(), 0.0, roof.top());
+            if let Some(o) = all.items.last_mut() {
+                (o.holes, o.roof) = (b.holes.clone(), Some(roof));
+            }
         }
         for b in &map.horizon_buildings {
             let (s, c) = b.yaw.sin_cos();
@@ -288,6 +302,8 @@ impl Obstacles {
         }
         for s in solids {
             all.add(Obstacle {
+                holes: vec![],
+                roof: None,
                 min: Vec2::new(s.min.x, s.min.z),
                 max: Vec2::new(s.max.x, s.max.z),
                 ring: vec![],
@@ -307,6 +323,8 @@ impl Obstacles {
             min,
             max,
             ring,
+            holes: vec![],
+            roof: None,
             y0,
             y1,
         });
@@ -336,15 +354,15 @@ impl Obstacles {
     /// Hauteur de ce qui se trouve sous le point : un toit s'il est au-dessus, sinon le sol.
     pub fn floor(&self, p: Vec3) -> f32 {
         self.at(Vec2::new(p.x, p.z))
-            .filter(|o| p.y >= o.y1 - ROOF_STEP)
-            .map(|o| o.y1)
+            .map(|o| o.height(p))
+            .filter(|top| p.y >= top - ROOF_STEP)
             .fold(0.0, f32::max)
     }
 
     /// Le point est-il dans quelque chose de solide ?
     pub fn inside(&self, p: Vec3) -> bool {
         self.at(Vec2::new(p.x, p.z))
-            .any(|o| p.y > o.y0 && p.y < o.y1 - ROOF_STEP)
+            .any(|o| p.y > o.y0 && p.y < o.height(p) - ROOF_STEP)
     }
 }
 

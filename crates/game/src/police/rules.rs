@@ -334,7 +334,7 @@ fn crime_heat(kind: CrimeKind, alarm: bool, police_saw: bool) -> (f32, u8) {
         CrimeKind::PoliceCollision => (25.0, u8::from(police_saw)),
         CrimeKind::CarJack => (40.0, 1),
         CrimeKind::RunOver => (45.0, 1),
-        CrimeKind::Assault => (30.0, u8::from(police_saw)),
+        CrimeKind::Assault => (30.0, u8::from(alarm || police_saw)),
         CrimeKind::Shooting => (20.0, 1),
         CrimeKind::Murder => (70.0, if police_saw { 2 } else { 1 }),
         CrimeKind::OfficerHit => (45.0, 1),

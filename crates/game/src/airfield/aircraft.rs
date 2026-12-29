@@ -29,11 +29,15 @@ use crate::input::{Action, Axes, LastDevice, Offers, feedback::Notice};
 use crate::interior::{InTown, InteractSet, Prompt};
 use crate::map::to_mesh;
 use crate::player::rig::Humanoid;
+use crate::player::skydive::{self, Skydive};
 use crate::player::{HEIGHT, Occupied, StepOut, nearest_enterable};
 use crate::vehicle::fleet::DriverSeat;
 
 /// Sous cette vitesse (m/s), au sol, on peut descendre.
 const EXIT_SPEED: f32 = 2.0;
+/// Sauter en vol : à quelle distance sous l'appareil (m), et part de sa vitesse gardée.
+const JUMP_UNDER: f32 = 3.5;
+const JUMP_CARRY: f32 = 0.6;
 /// Un choc au sol sous cette vitesse arrête l'appareil au lieu de le détruire.
 const BUMP_SPEED: f32 = 7.0;
 /// Vitesse (m/s) à laquelle il s'écarte alors du mur.
@@ -288,6 +292,16 @@ impl Airspace {
             home: (lo + hi) / 2.0,
             half: (hi - lo) / 2.0,
         }
+    }
+
+    /// Hauteur du toit ou du sol sous ce point.
+    pub(crate) fn floor(&self, p: Vec3) -> f32 {
+        self.obstacles.floor(p)
+    }
+
+    /// Ce point est-il dans un bâtiment ou un obstacle ?
+    pub(crate) fn inside(&self, p: Vec3) -> bool {
+        self.obstacles.inside(p)
     }
 }
 
@@ -736,7 +750,8 @@ fn controls(craft: Craft, device: LastDevice) -> &'static str {
 fn leave(
     mut commands: Commands,
     keys: Res<ButtonInput<Action>>,
-    map: Res<MapData>,
+    (map, airspace): (Res<MapData>, Option<Res<Airspace>>),
+    mut dive: ResMut<Skydive>,
     mut pulled: MessageReader<PulledOut>,
     mut aircraft: Query<
         (
@@ -767,17 +782,30 @@ fn leave(
     if !(forced || keys.just_pressed(Action::Interact)) {
         return;
     }
+    let floor = airspace.map_or(0.0, |s| s.floor(tf.translation));
+    // En vol, assez haut : il saute, avec un parachute.
+    if !forced && a.flight.airborne && tf.translation.y - floor > skydive::MIN_JUMP {
+        commands.entity(e).remove::<DrivenBy>();
+        physics
+            .p1()
+            .to(&mut commands, tf.translation - Vec3::Y * JUMP_UNDER);
+        *dive = Skydive::leap(vel.0 * JUMP_CARRY, tf.translation.y - floor);
+        notices.write(Notice("ESPACE : OUVRIR LE PARACHUTE".into()));
+        return;
+    }
     let grounded = !a.flight.airborne && tf.translation.y < 0.6;
+    // Un hélicoptère se pose aussi sur un toit : on en descend, et on peut sauter du bord.
+    let roof = !a.flight.airborne && floor > 1.0 && (tf.translation.y - floor).abs() < 0.6;
     // La cabine d'un avion de ligne n'a de plancher qu'à l'arrêt complet.
     let stopped = match a.craft {
         Craft::Airliner(_) => a.wreck.is_some() || a.at_rest(tf),
         _ => vel.length() <= EXIT_SPEED,
     };
-    if !forced && !(grounded && stopped) {
-        let what = if grounded {
+    if !forced && !((grounded || roof) && stopped) {
+        let what = if grounded || roof {
             "ARRÊTE-TOI POUR DESCENDRE"
         } else {
-            "POSE-TOI AU SOL POUR DESCENDRE"
+            "MONTE PLUS HAUT POUR SAUTER, OU POSE-TOI"
         };
         notices.write(Notice(what.into()));
         return;
@@ -787,6 +815,14 @@ fn leave(
         commands.entity(e).remove::<DrivenBy>();
         a.flight.speed = 0.0;
         physics.p1().to(&mut commands, cabin::vestibule(tf));
+        return;
+    }
+    if roof {
+        commands.entity(e).remove::<DrivenBy>();
+        physics
+            .p1()
+            .to(&mut commands, tf.translation.with_y(floor + HEIGHT / 2.0));
+        *dive = Skydive::Roof(floor);
         return;
     }
     let (half, _) = a.craft.size();

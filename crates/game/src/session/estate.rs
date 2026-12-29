@@ -67,6 +67,15 @@ pub struct Gear {
     pub ammo: [u32; 8],
     /// Cartouches déjà chargées dans le chargeur.
     pub loaded: [u32; 8],
+    /// Cagoule : possédée, et portée en ce moment (jamais au chargement d'une partie).
+    pub mask: bool,
+    pub masked: bool,
+    /// Crochets pour les serrures de voiture.
+    pub picks: u32,
+    /// Vues cumulées sur le fil : la notoriété du joueur.
+    pub views: u32,
+    /// Conduite, de -100 (redouté) à 100 (héros du quartier) : voir `npc::chat`.
+    pub manners: i32,
 }
 
 impl Default for Gear {
@@ -79,6 +88,11 @@ impl Default for Gear {
             arms: 0,
             ammo: [0; 8],
             loaded: [0; 8],
+            mask: false,
+            masked: false,
+            picks: 0,
+            views: 0,
+            manners: 0,
         }
     }
 }
@@ -107,6 +121,8 @@ impl Gear {
         if self.outfit >= OUTFITS.len() || self.wardrobe & (1 << self.outfit) == 0 {
             self.outfit = 0;
         }
+        self.masked &= self.mask;
+        self.picks = self.picks.min(crate::interior::shop::PICKS_MAX);
         self.arms &= (1 << WEAPONS.len()) - 1;
         self.ammo = self.ammo.map(|a| a.min(MAX_AMMO));
         self.loaded = std::array::from_fn(|i| {
@@ -229,8 +245,15 @@ mod tests {
             arms: 0b1_0000_1111,
             ammo: [5, 5000, 0, 0, 0, 0, 0, 0],
             loaded: [5, 5000, 0, 0, 0, 0, 0, 0],
+            mask: false,
+            masked: true,
+            picks: 999,
+            views: 12,
+            manners: 0,
         }
         .sanitized();
+        assert!(!g.masked, "cagoule portée sans l'avoir");
+        assert_eq!(g.picks, crate::interior::shop::PICKS_MAX);
         assert_eq!((g.medkits, g.snacks), (MAX_ITEMS, 3));
         assert_eq!(g.wardrobe, 1, "bits inconnus retirés, tenue 0 toujours là");
         assert_eq!(g.outfit, 0);

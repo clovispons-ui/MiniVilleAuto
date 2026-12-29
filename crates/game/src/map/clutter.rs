@@ -478,34 +478,107 @@ fn add_scooter(d: &mut MeshData, f: Frame, paint: [f32; 4]) {
             TYRE,
         );
     }
-    add_box(d, f, (-0.05, 0.0), y + 0.30, (1.0, 0.32, 0.32), paint);
-    add_box(
-        d,
-        f,
-        (-0.17, 0.0),
-        y + 0.62,
-        (0.56, 0.11, 0.28),
-        [0.02, 0.02, 0.02, 1.0],
-    );
-    add_box(d, f, (0.47, 0.0), y + 0.30, (0.12, 0.72, 0.36), paint);
+    let seat = [0.02, 0.02, 0.02, 1.0];
+    // Coque arrière arrondie, garde-boue et feu.
     add_tube(
         d,
-        at(0.50, 0.95, 0.0),
-        at(0.56, 1.06, 0.0),
-        (0.03, 0.03),
-        5,
+        at(-0.70, 0.52, 0.0),
+        at(-0.02, 0.46, 0.0),
+        (0.11, 0.19),
+        10,
+        true,
+        paint,
+    );
+    add_tube(
+        d,
+        at(-0.05, 0.30, 0.0),
+        at(-0.05, 0.62, 0.0),
+        (0.15, 0.15),
+        8,
+        true,
+        paint,
+    );
+    add_box(d, f, (-0.72, 0.0), y + 0.50, (0.03, 0.07, 0.14), SIGN_RED);
+    // Selle : longue, un peu relevée derrière.
+    add_tube(
+        d,
+        at(-0.62, 0.68, 0.0),
+        at(0.0, 0.64, 0.0),
+        (0.10, 0.12),
+        8,
+        true,
+        seat,
+    );
+    // Plancher où l'on pose les pieds.
+    add_box(d, f, (0.17, 0.0), y + 0.26, (0.44, 0.05, 0.34), paint);
+    // Tablier et fourche, du plancher au guidon.
+    add_tube(
+        d,
+        at(0.36, 0.28, 0.0),
+        at(0.44, 0.90, 0.0),
+        (0.17, 0.12),
+        8,
+        true,
+        paint,
+    );
+    add_tube(
+        d,
+        at(0.46, 0.80, 0.0),
+        at(0.62, 0.24, 0.0),
+        (0.035, 0.03),
+        6,
         false,
         IRON,
     );
+    // Garde-boue avant, phare, guidon et rétroviseurs.
+    add_box(d, f, (0.62, 0.0), y + 0.43, (0.34, 0.03, 0.13), paint);
     add_tube(
         d,
-        at(0.56, 1.06, -0.31),
-        at(0.56, 1.06, 0.31),
+        at(0.50, 0.88, 0.0),
+        at(0.57, 0.88, 0.0),
+        (0.075, 0.065),
+        10,
+        true,
+        [0.85, 0.85, 0.80, 1.0],
+    );
+    add_tube(
+        d,
+        at(0.42, 0.88, 0.0),
+        at(0.40, 1.02, 0.0),
+        (0.05, 0.03),
+        6,
+        false,
+        paint,
+    );
+    add_tube(
+        d,
+        at(0.40, 1.02, -0.32),
+        at(0.40, 1.02, 0.32),
         (0.016, 0.016),
-        5,
+        6,
         true,
         IRON,
     );
+    for side in [-1.0, 1.0] {
+        add_tube(
+            d,
+            at(0.40, 1.02, side * 0.21),
+            at(0.45, 1.17, side * 0.29),
+            (0.006, 0.006),
+            4,
+            false,
+            IRON,
+        );
+        add_tube(
+            d,
+            at(0.44, 1.19, side * 0.30),
+            at(0.46, 1.19, side * 0.30),
+            (0.05, 0.05),
+            8,
+            true,
+            IRON,
+        );
+    }
 }
 
 /// Vélo : deux roues en anneau, cadre en tubes, selle et guidon.
@@ -951,10 +1024,12 @@ pub fn build(map: &MapFile, kerb: &Kerb, trees: Trees) -> Clutter {
                     Piece::new(PieceKind::Scooter, c.p, CURB_H, (0.55, 1.1), shade, |d| {
                         add_scooter(d, f, paint)
                     })
+                    .headed(x)
                 } else {
                     Piece::new(PieceKind::Bicycle, c.p, CURB_H, (0.5, 1.05), shade, |d| {
                         add_bicycle(d, f, paint)
                     })
+                    .headed(x)
                 });
                 taken.add(c.p, 0.6);
                 out.counts.two_wheelers += 1;

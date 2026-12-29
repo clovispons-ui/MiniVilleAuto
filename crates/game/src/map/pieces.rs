@@ -55,6 +55,8 @@ const SPIN_MAX: f32 = 9.0;
 /// comme à l'endroit où l'objet est tombé (m). Au-delà de la portée du détail (260 m + 24).
 const RESTORE_AFTER: f32 = 20.0;
 const RESTORE_DIST: f32 = 300.0;
+/// Un objet emporté attend sous le sol, à cette hauteur (m).
+const TAKEN_DEPTH: f32 = -60.0;
 /// Côté d'une case de l'index des objets (m).
 const INDEX_CELL: f32 = 8.0;
 
@@ -74,6 +76,11 @@ pub enum PieceKind {
 }
 
 impl PieceKind {
+    /// Un deux-roues, que le joueur peut prendre.
+    pub fn rideable(self) -> bool {
+        matches!(self, Self::Bicycle | Self::Scooter)
+    }
+
     /// Part de sa vitesse que perd la voiture qui l'arrache.
     pub fn drag(self) -> f32 {
         match self {
@@ -118,6 +125,8 @@ pub struct Piece {
     /// Rayon de son emprise et hauteur (m).
     pub r: f32,
     pub h: f32,
+    /// Vers où regarde l'avant d'un deux-roues.
+    pub heading: [f32; 2],
     /// Projette une ombre (terrasses ; mobilier de la rue dense seulement en Cinéma).
     pub shadow: bool,
     pub mesh: MeshData,
@@ -141,9 +150,15 @@ impl Piece {
             base,
             r,
             h,
+            heading: [1.0, 0.0],
             shadow,
             mesh,
         }
+    }
+
+    /// Précise vers où regarde l'avant.
+    pub fn headed(self, heading: [f32; 2]) -> Self {
+        Self { heading, ..self }
     }
 
     /// Pivot de l'objet : le milieu de sa hauteur, au-dessus de son pied.
@@ -301,6 +316,8 @@ pub struct Loose {
     home: Vec3,
     r: f32,
     h: f32,
+    /// Vers où regarde l'avant d'un deux-roues.
+    heading: Vec2,
     /// Demi-boîte de son maillage : un parasol dépasse beaucoup de l'emprise de son pied.
     half: Vec3,
     flight: Option<Flight>,
@@ -315,6 +332,48 @@ impl Loose {
     /// Sa place (pivot).
     pub fn home(&self) -> Vec3 {
         self.home
+    }
+
+    pub fn kind(&self) -> PieceKind {
+        self.kind
+    }
+
+    pub fn heading(&self) -> Vec2 {
+        self.heading
+    }
+
+    /// Hauteur (m) de son pivot au-dessus du sol.
+    pub fn half_height(&self) -> f32 {
+        self.h / 2.0
+    }
+
+    /// Quelqu'un l'emporte : sa place reste vide jusqu'à ce que personne ne la voie. L'appelant
+    /// retire son collider.
+    pub fn take(&mut self, tf: &mut Transform) {
+        let away = self.home.with_y(TAKEN_DEPTH);
+        tf.translation = away;
+        self.flight = Some(Flight {
+            pos: away,
+            vel: Vec3::ZERO,
+            rot: Quat::IDENTITY,
+            spin: Vec3::ZERO,
+            resting: true,
+            age: 0.0,
+        });
+    }
+
+    /// Percuté depuis `from` à la vitesse `vel` : il s'envole ou bascule. L'appelant retire son
+    /// collider. `jitter` : trois tirages entre 0 et 1.
+    pub fn throw(&mut self, from: Vec2, vel: Vec2, jitter: [f32; 3]) {
+        let (vel, spin) = launch(from, vel, self.home.xz(), self.kind, jitter);
+        self.flight = Some(Flight {
+            pos: self.home,
+            vel,
+            rot: Quat::IDENTITY,
+            spin,
+            resting: false,
+            age: 0.0,
+        });
     }
 
     /// Son rayon d'emprise (m).
@@ -340,7 +399,7 @@ impl LooseIndex {
     }
 
     /// Les objets dont la place est à moins de `r` m (plus leur rayon) de `p`.
-    fn near(&self, p: Vec2, r: f32) -> impl Iterator<Item = Entity> + '_ {
+    pub fn near(&self, p: Vec2, r: f32) -> impl Iterator<Item = Entity> + '_ {
         let reach = r + self.widest;
         let lo = Self::cell(p - Vec2::splat(reach));
         let hi = Self::cell(p + Vec2::splat(reach));
@@ -393,6 +452,7 @@ pub(super) fn spawn_pieces(
                 home: pivot,
                 r: p.r,
                 h: p.h,
+                heading: p.heading.into(),
                 half,
                 flight: None,
             },
@@ -449,15 +509,7 @@ pub(super) fn knock_pieces(
             }
             let jitter = [rng.0.next_f32(), rng.0.next_f32(), rng.0.next_f32()];
             let now = lin.0.xz();
-            let (v, spin) = launch(car, now, at, loose.kind, jitter);
-            loose.flight = Some(Flight {
-                pos: loose.home,
-                vel: v,
-                rot: Quat::IDENTITY,
-                spin,
-                resting: false,
-                age: 0.0,
-            });
+            loose.throw(car, now, jitter);
             let slowed = after_knock(now, loose.kind);
             lin.0.x = slowed.x;
             lin.0.z = slowed.y;

@@ -1,9 +1,13 @@
 //! Joueur à pied : capsule (personnage généré par le code, voir `rig`), monter/descendre d'un véhicule, caméra 3e personne à la souris.
 
+pub(crate) mod bike;
+pub(crate) mod breakin;
 pub(crate) mod character;
 mod cutscene;
 mod entry;
 mod feel;
+mod hood;
+pub(crate) mod skydive;
 pub(crate) use cutscene::{Cutscene, Shot};
 pub mod logic;
 pub(crate) mod rig;
@@ -36,6 +40,7 @@ use crate::session::estate::Gear;
 use crate::traffic::CarJackRequest;
 use crate::vehicle::doors::DoorIntent;
 use crate::vehicle::fleet::DriverSeat;
+use crate::vehicle::lock::Lock;
 use entry::{Phase as EntryPhase, Timeline as EntryTimeline};
 use rig::{Humanoid, RigFactory, look::Look, pose::Act};
 
@@ -55,6 +60,8 @@ const SPRINT_SPEED: f32 = 6.4;
 const SPRINT_HOLD_SECS: f32 = 0.2;
 /// Distance max (centre à centre, en plan) pour monter ; vitesse max du véhicule pour descendre.
 const ENTER_RANGE: f32 = 3.0;
+/// Durée (s) d'un plaquage, bras tendus.
+const LUNGE_SECS: f32 = 0.45;
 pub(crate) const EXIT_MAX_SPEED: f32 = 3.0;
 /// Écart latéral du joueur au centre du véhicule à la sortie (demi-largeur 0,9 + rayon + marge).
 const EXIT_SIDE: f32 = 1.6;
@@ -95,6 +102,7 @@ pub(crate) struct Occupied<'w> {
     action: Option<Res<'w, PlayerAction>>,
     boarding: Option<Res<'w, VehicleTransition>>,
     scene: Option<Res<'w, Cutscene>>,
+    dive: Option<Res<'w, skydive::Skydive>>,
 }
 
 impl Occupied<'_> {
@@ -102,11 +110,53 @@ impl Occupied<'_> {
         self.helpless()
             || self.boarding.as_ref().is_some_and(|t| t.running())
             || self.scene.as_ref().is_some_and(|s| s.freezes())
+            || self.dive.as_ref().is_some_and(|d| d.falling())
     }
 
     /// À terre, sonné ou menotté.
     pub fn helpless(&self) -> bool {
         self.action.as_ref().is_some_and(|a| a.pose.incapacitated())
+    }
+}
+
+/// Un geste du joueur à pied que son corps joue à la place de sa pose normale (caresser un chien).
+/// Marcher, viser ou frapper l'interrompt.
+#[derive(Resource, Default)]
+pub(crate) struct Gesture {
+    act: Act,
+    left: f32,
+    /// Vers quoi il se tourne (plan XZ).
+    face: Vec2,
+    /// Se fait en courant ; sinon, sur place, accroupi (caresser un chien) ou debout (saluer).
+    moving: bool,
+    standing: bool,
+}
+
+impl Gesture {
+    pub fn start(&mut self, act: Act, secs: f32, face: Vec2) {
+        *self = Self {
+            act,
+            left: secs,
+            face: face.normalize_or(Vec2::NEG_Y),
+            moving: false,
+            standing: false,
+        };
+    }
+
+    /// Un bras tendu en pleine course (plaquer quelqu'un) : ne s'arrête pas en marchant.
+    pub fn lunge(&mut self, face: Vec2) {
+        self.start(Act::Grab, LUNGE_SECS, face);
+        self.moving = true;
+    }
+
+    /// Un geste debout (saluer) : contrairement à `start`, il ne s'accroupit pas.
+    pub fn wave(&mut self, act: Act, secs: f32, face: Vec2) {
+        self.start(act, secs, face);
+        self.standing = true;
+    }
+
+    pub fn active(&self) -> bool {
+        self.left > 0.0
     }
 }
 
@@ -394,10 +444,13 @@ impl Plugin for PlayerPlugin {
                 )
                     .in_set(GameSet::Input),
             )
+            .init_resource::<breakin::BreakIn>()
+            .init_resource::<Gesture>()
+            .add_message::<breakin::BreakInNoise>()
             .add_systems(
                 Update,
                 (
-                    advance_vehicle_transition,
+                    (breakin::force_door, advance_vehicle_transition).chain(),
                     on_enter_request,
                     on_exit_request,
                     on_busted,
@@ -423,6 +476,9 @@ impl Plugin for PlayerPlugin {
             );
         app.add_systems(OnExit(AppState::Playing), feel::reset_fov);
         cutscene::plugin(app);
+        hood::plugin(app);
+        bike::plugin(app);
+        skydive::plugin(app);
         rig::plugin(app);
     }
 }
@@ -548,7 +604,12 @@ fn animate_player(
     cam: Res<OrbitCamera>,
     equipped: Res<Equipped>,
     fire: Res<Fire>,
-    (shop, scene): (Res<ShopMenu>, Res<Cutscene>),
+    (shop, scene, run, mut gesture): (
+        Res<ShopMenu>,
+        Res<Cutscene>,
+        Res<breakin::BreakIn>,
+        ResMut<Gesture>,
+    ),
     mut hits: MessageReader<Damage>,
     kerb: Option<Res<crate::map::Kerb>>,
     body: Single<(Entity, &LinearVelocity, &Transform), With<Player>>,
@@ -641,13 +702,30 @@ fn animate_player(
         Pose::HandsUp => Act::HandsUp,
         Pose::Cuffed => Act::Cuffed,
     };
-    person.act = act;
+    // Bouger ou se battre met fin au geste.
+    let walks = body.1.0.xz().length() > IDLE_BELOW && !gesture.moving;
+    let busy = action.pose != Pose::Free || walks;
+    gesture.left = if busy {
+        0.0
+    } else {
+        (gesture.left - dt).max(0.0)
+    };
+    let doing = gesture.active().then_some((gesture.act, gesture.face));
+    let forcing = run.act().map(|act| (act, run.facing));
+    let doing = forcing.or(doing);
+    if gesture.active() && !gesture.moving && !gesture.standing {
+        person.crouch = 1.0 - person.airborne;
+    }
+    person.act = doing.map_or(act, |d| d.0);
     person.aim_pitch = -cam.pitch;
     person.kick((fire.kick * RECOIL_POSE).min(1.0));
 
     let v = body.1.0.with_y(0.0);
     let old = model.yaw;
-    if matches!(action.pose, Pose::Free | Pose::HandsUp) {
+    if let Some((_, face)) = doing {
+        // Tourné vers la portière qu'il force, ou le chien qu'il caresse.
+        model.yaw = ease_angle(old, (-face.x).atan2(-face.y), TURN_RATE, dt);
+    } else if matches!(action.pose, Pose::Free | Pose::HandsUp) {
         // Le corps se tourne vers sa direction de déplacement.
         if v.length() >= IDLE_BELOW {
             model.yaw = ease_angle(old, (-v.x).atan2(-v.z), TURN_RATE, dt);
@@ -773,9 +851,12 @@ fn walk(
     action: Res<PlayerAction>,
     transition: Res<VehicleTransition>,
     shop: Res<ShopMenu>,
-    scene: Res<Cutscene>,
+    (scene, riding, dive): (Res<Cutscene>, Res<bike::Riding>, Res<skydive::Skydive>),
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
+    if riding.0.is_some() || dive.falling() {
+        return; // `bike::ride` ou `skydive::fall` le fait avancer
+    }
     if transition.active.is_some() {
         return; // `advance_vehicle_transition` le mène à la portière
     }
@@ -816,7 +897,7 @@ fn request_enter(
     keys: Res<ButtonInput<Action>>,
     player: Single<(Entity, &Transform), With<Player>>,
     cars: Query<Enterable, With<Vehicle>>,
-    seats: Query<&DriverSeat>,
+    (seats, locks): (Query<&DriverSeat>, Query<(), With<Lock>>),
     bodies: Query<&Collider>,
     doors: Option<Res<Doors>>,
     action: Res<PlayerAction>,
@@ -857,7 +938,11 @@ fn request_enter(
         kind: TransitionKind::Enter,
         approach: approach.with_y(player.1.translation.y),
         exit_position: Vec3::ZERO,
-        timeline: EntryTimeline::default(),
+        timeline: if locks.contains(vehicle) {
+            EntryTimeline::locked()
+        } else {
+            EntryTimeline::default()
+        },
         skip_armed: false,
     });
     commands.entity(vehicle).insert(DoorIntent {
@@ -899,7 +984,9 @@ pub(crate) fn nearest_enterable<'a>(
     >,
 ) -> Option<Entity> {
     let flat = |p: Vec3| p.with_y(0.0);
-    cars.filter(|(_, _, v, traffic, _)| !traffic || v.length() < crate::traffic::JACK_MAX_SPEED)
+    // Pas depuis un toit ou sous un parachute.
+    cars.filter(|(_, t, ..)| (t.translation.y - player.y).abs() < 3.0)
+        .filter(|(_, _, v, traffic, _)| !traffic || v.length() < crate::traffic::JACK_MAX_SPEED)
         .filter(|(.., hp)| hp.is_none_or(|h| h.hp > 0.0))
         .map(|(e, t, ..)| (e, flat(t.translation).distance(flat(player))))
         .filter(|(_, d)| *d <= ENTER_RANGE)
@@ -1286,7 +1373,7 @@ fn orbit_camera(
     ),
     cursor: Single<&CursorOptions>,
     keys: Res<ButtonInput<Action>>,
-    (mode, scene): (Res<State<PlayerMode>>, Res<Cutscene>),
+    (mode, scene, dive): (Res<State<PlayerMode>>, Res<Cutscene>, Res<skydive::Skydive>),
     mut orbit: ResMut<OrbitCamera>,
     action: Res<PlayerAction>,
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
@@ -1470,7 +1557,7 @@ fn orbit_camera(
                 if shoulder {
                     CAM_DIST_AIM
                 } else {
-                    CAM_DIST_FOOT
+                    CAM_DIST_FOOT + dive.pull_back()
                 },
                 Vec3::new(orbit.yaw.cos(), 0.0, -orbit.yaw.sin()) * shift,
             )
@@ -1509,7 +1596,7 @@ fn orbit_camera(
         CAM_SPRING_OMEGA,
         dt,
     );
-    if plane.is_some() {
+    if plane.is_some() || (on_foot && dive.falling()) {
         // À 100 m/s, le ressort traînerait 20 m derrière l'appareil : la caméra y reste fixée.
         orbit.focus = target_focus;
         orbit.focus_velocity = Vec3::ZERO;

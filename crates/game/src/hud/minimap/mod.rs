@@ -22,6 +22,7 @@ use crate::core::{
 use crate::input::{Action, Axes};
 use crate::interior::{Inside, Mark, PropertyMarks};
 use crate::map::streets::Streets;
+use crate::police::report::{Callers, HotZone};
 use raster::{Canvas, Grid, Overlay, Rgba, View};
 use route::Route;
 
@@ -63,6 +64,10 @@ struct CityGrid(Grid);
 #[derive(Resource, Default)]
 pub struct MissionMarks(pub Vec<[f32; 2]>);
 
+/// Scènes de rue en cours (voleur à rattraper, sac à rendre), montrées comme les missions.
+#[derive(Resource, Default)]
+pub struct StreetMarks(pub Vec<[f32; 2]>);
+
 /// Destination posée par le joueur sur la carte entière.
 #[derive(Resource, Default)]
 pub struct Waypoint(pub Option<[f32; 2]>);
@@ -102,6 +107,7 @@ struct PhoneCursor;
 pub fn plugin(app: &mut App) {
     app.init_resource::<Waypoint>()
         .init_resource::<MissionMarks>()
+        .init_resource::<StreetMarks>()
         .init_resource::<MapOpen>()
         .init_resource::<Nav>()
         .add_systems(Startup, setup_images)
@@ -306,6 +312,9 @@ fn locate(
 #[allow(clippy::type_complexity)] // requête filtrée de Bevy
 struct Patrols<'w, 's> {
     wanted: Res<'w, WantedLevel>,
+    zone: Res<'w, crate::police::SearchZone>,
+    hot: Res<'w, HotZone>,
+    callers: Res<'w, Callers>,
     police: Query<
         'w,
         's,
@@ -316,7 +325,7 @@ struct Patrols<'w, 's> {
 
 impl Patrols<'_, '_> {
     fn chasing(&self) -> Vec<[f32; 2]> {
-        if self.wanted.stars == 0 {
+        if self.wanted.stars == 0 && !self.hot.active() {
             return Vec::new();
         }
         self.police
@@ -324,6 +333,18 @@ impl Patrols<'_, '_> {
             .filter(|(_, hp)| hp.is_none_or(|h| h.hp > 0.0))
             .map(|(t, _)| [t.translation.x, t.translation.z])
             .collect()
+    }
+
+    /// Le quartier encore surveillé, une fois la police semée.
+    fn watched(&self) -> Option<([f32; 2], f32)> {
+        self.hot
+            .active()
+            .then(|| (self.hot.center.into(), self.hot.radius))
+    }
+
+    /// Les témoins au téléphone.
+    fn callers(&self) -> Vec<[f32; 2]> {
+        self.callers.0.iter().map(|c| c.pos.xz().into()).collect()
     }
 }
 
@@ -528,8 +549,7 @@ fn draw_minimap(
     locator: Locator,
     police: Patrols,
     marks: Res<PropertyMarks>,
-    zone: Res<crate::police::SearchZone>,
-    givers: Res<MissionMarks>,
+    (givers, scenes): (Res<MissionMarks>, Res<StreetMarks>),
     mut text: Single<&mut Text, With<RouteText>>,
 ) {
     let (Some(grid), Some(me)) = (grid, locator.me()) else {
@@ -547,7 +567,8 @@ fn draw_minimap(
         width: MINI_WIDTH_PX,
         height: MINI_HEIGHT_PX,
     };
-    let cops = police.chasing();
+    let (cops, callers) = (police.chasing(), police.callers());
+    let givers = [&givers.0[..], &scenes.0[..]].concat();
     let homes = home_icons(&marks);
     let overlay = overlay_for(
         map.garage,
@@ -560,8 +581,10 @@ fn draw_minimap(
         true,
     );
     let overlay = Overlay {
-        search: zone.zone,
-        givers: &givers.0,
+        search: police.zone.zone,
+        watched: police.watched(),
+        callers: &callers,
+        givers: &givers,
         ..overlay
     };
     if let Some(mut image) = assets.get_mut(&images.mini) {
@@ -583,8 +606,7 @@ fn draw_full_map(
     locator: Locator,
     police: Patrols,
     marks: Res<PropertyMarks>,
-    zone: Res<crate::police::SearchZone>,
-    givers: Res<MissionMarks>,
+    (givers, scenes): (Res<MissionMarks>, Res<StreetMarks>),
     mut base: Local<Option<Vec<u8>>>,
     mut last_draw: Local<f32>,
 ) {
@@ -599,7 +621,8 @@ fn draw_full_map(
     let (Some(grid), Some(me)) = (grid, locator.me()) else {
         return;
     };
-    let cops = police.chasing();
+    let (cops, callers) = (police.chasing(), police.callers());
+    let givers = [&givers.0[..], &scenes.0[..]].concat();
     let homes = home_icons(&marks);
     let overlay = overlay_for(
         map.garage,
@@ -612,8 +635,10 @@ fn draw_full_map(
         false,
     );
     let overlay = Overlay {
-        search: zone.zone,
-        givers: &givers.0,
+        search: police.zone.zone,
+        watched: police.watched(),
+        callers: &callers,
+        givers: &givers,
         ..overlay
     };
     if let Some(mut image) = assets.get_mut(&images.full)
@@ -668,6 +693,8 @@ fn overlay_for<'a>(
         beacon: Some((garage, GARAGE_COLOR)),
         cops,
         search: None,
+        watched: None,
+        callers: &[],
         homes,
         givers: &[],
         me: me.pos,

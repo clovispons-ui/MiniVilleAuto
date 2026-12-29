@@ -27,7 +27,7 @@ const SHOT_THREAT_SECS: f32 = 12.0;
 const HELD_SLOWDOWN: f32 = 0.45;
 
 #[derive(Resource, Debug, Default)]
-pub(super) struct Custody {
+pub(crate) struct Custody {
     /// Prise, de 0 (libre) à 1 (menotté).
     pub grab: f32,
     /// Agents au contact à cette image.

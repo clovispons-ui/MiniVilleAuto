@@ -194,6 +194,15 @@ pub fn aimed_at(from: Vec2, aim: Vec2, ped: Vec2, range: f32, half_angle: f32) -
     d > 0.1 && d <= range && (to / d).dot(aim) >= half_angle.cos()
 }
 
+/// Sous l'averse, celui qui n'a pas de parapluie presse le pas, puis trottine.
+pub fn rain_pace(rain: f32, umbrella: bool) -> f32 {
+    if umbrella {
+        1.0
+    } else {
+        1.0 + 0.75 * ((rain - 0.3) / 0.7).clamp(0.0, 1.0)
+    }
+}
+
 /// Ce qu'un passant a sur lui (€), pour un tirage `u` dans [0, 1[ : souvent peu, parfois beaucoup.
 pub fn pocket_money(u: f32) -> u32 {
     (12.0 + 60.0 * u + 170.0 * u.powi(6)) as u32
@@ -467,5 +476,13 @@ mod tests {
         assert!(walkable_class("residential") && walkable_class("service"));
         assert!(!walkable_class("motorway"));
         assert!((sidewalk_offset(6.0) - 4.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rain_makes_people_hurry_unless_they_are_covered() {
+        assert_eq!(rain_pace(0.0, false), 1.0);
+        assert_eq!(rain_pace(1.0, true), 1.0);
+        assert_eq!(rain_pace(1.0, false), 1.75);
+        assert!(rain_pace(0.6, false) > 1.0 && rain_pace(0.6, false) < 1.75);
     }
 }

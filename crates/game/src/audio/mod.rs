@@ -123,7 +123,7 @@ impl Plugin for SoundPlugin {
                     add_listener,
                     add_sirens,
                     siren_volume,
-                    engine,
+                    (engine, scooter),
                     crash.run_if(in_state(AppState::Playing)),
                     alarms,
                 )
@@ -351,6 +351,56 @@ fn engine(
     }
 }
 
+/// Le moteur du scooter que conduit le joueur : la boucle des voitures, plus aiguë et plus discrète.
+#[derive(Component)]
+struct ScooterVoice;
+
+/// Vitesse de lecture et volume du moteur d'un scooter, à l'arrêt puis à fond.
+const SCOOTER_PITCH: (f32, f32) = (1.55, 2.7);
+const SCOOTER_VOLUME: (f32, f32) = (0.25, 0.6);
+
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn scooter(
+    mut commands: Commands,
+    time: Res<Time>,
+    state: Res<State<AppState>>,
+    settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
+    sounds: Res<Sounds>,
+    riding: Res<crate::player::bike::Riding>,
+    mut voices: Query<(Entity, Option<&mut AudioSink>), With<ScooterVoice>>,
+) {
+    let ride = riding
+        .0
+        .filter(|r| r.kind == crate::player::bike::BikeKind::Scooter)
+        .filter(|_| *state.get() == AppState::Playing);
+    let Some(ride) = ride else {
+        for (voice, _) in &voices {
+            commands.entity(voice).despawn();
+        }
+        return;
+    };
+    if voices.is_empty() {
+        commands.spawn((
+            ScooterVoice,
+            AudioPlayer::new(sounds.engine.clone()),
+            PlaybackSettings::LOOP.with_volume(Volume::SILENT),
+        ));
+    }
+    let rev = (ride.motion.speed.abs() / ride.kind.specs().top).clamp(0.0, 1.0);
+    let loud = (0.6 * rev + 0.4 * ride.gas).min(1.0);
+    let mix = |(lo, hi): (f32, f32), t: f32| lo + (hi - lo) * t;
+    for (_, sink) in &mut voices {
+        let Some(mut sink) = sink else { continue };
+        let k = 1.0 - (-ENGINE_SMOOTHING * time.delta_secs()).exp();
+        let target = mix(SCOOTER_PITCH, rev) + 0.2 * ride.gas;
+        sink.set_speed(sink.speed() + (target - sink.speed()) * k);
+        sink.set_volume(
+            settings.volume(ENGINE_VOLUME * mix(SCOOTER_VOLUME, loud) * cinematic.0.audio_gain()),
+        );
+    }
+}
+
 /// Volume relatif d'un choc selon la variation de vitesse (m/s) ; `None` sous le seuil.
 fn crash_loudness(dv: f32) -> Option<f32> {
     (dv >= CRASH_MIN_DV).then(|| (dv / CRASH_FULL_DV).clamp(0.3, 1.0))
@@ -469,6 +519,7 @@ mod tests {
             "step_2",
             "step_3",
             "step_4",
+            "thunder",
         ] {
             let path = format!(
                 "{}/../../assets/sounds/{name}.ogg",
