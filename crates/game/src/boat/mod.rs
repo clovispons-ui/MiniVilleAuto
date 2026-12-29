@@ -14,18 +14,19 @@ use bevy::prelude::*;
 use mapgen::city::BoatKind;
 
 use crate::audio::AudioSettings;
+use crate::combat::LifeCinematic;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, EnterVehicleRequest, GameLayer, GameSet,
-    MapData, Pause, Player, PlayerMode, PulledOut, Vehicle, VehicleHealth,
+    MapData, Pause, Player, PlayerMode, PulledOut, Traffic, Vehicle, VehicleHealth,
 };
 use crate::input::offers::PRIORITY_CRAFT;
 use crate::input::{Action, Axes, LastDevice, Offers, feedback::Notice};
-use crate::interior::InteractSet;
+use crate::interior::{InTown, InteractSet, Prompt};
 use crate::map::{BridgePlan, to_mesh};
 use crate::player::rig::Humanoid;
-use crate::player::{HEIGHT, Occupied, StepOut};
+use crate::player::{HEIGHT, Occupied, StepOut, nearest_enterable};
 use crate::vehicle::fleet::DriverSeat;
-use hull::{Helm, Hull, IMPACT_SAFE, Motion, Waterway, advance, attitude};
+use hull::{Berth, Helm, Hull, IMPACT_SAFE, Motion, Waterway, advance, attitude};
 
 /// Portée pour monter (m) : du joueur, sur le quai, au bord de la coque.
 const BOARD_REACH: f32 = 3.5;
@@ -58,6 +59,8 @@ pub struct Boat {
     mooring: Option<usize>,
     /// Temps depuis le naufrage (s).
     wreck: Option<f32>,
+    /// Le joueur l'a déjà volé : y remonter n'est pas un nouveau vol.
+    stolen: bool,
 }
 
 /// Le maillage du bateau, qui porte l'assiette visible.
@@ -195,6 +198,7 @@ fn spawn(
                 phase: at[0] * 0.37 + at[1] * 0.11,
                 mooring,
                 wreck: None,
+                stolen: false,
             },
             VehicleHealth { hp: h.hp },
             DriverSeat {
@@ -236,18 +240,27 @@ fn gap_to_hull(tf: &Transform, h: &Hull, p: Vec2) -> f32 {
         .length()
 }
 
+/// Ce que `nearest_enterable` regarde d'une voiture.
+type Enterable = (
+    Entity,
+    &'static Transform,
+    &'static LinearVelocity,
+    Has<Traffic>,
+    Option<&'static VehicleHealth>,
+);
+
 /// E à pied sur le quai, près d'un bateau : on monte à la barre. Tant qu'un bateau est à portée,
 /// la manette téléphone montre le bouton « Monter · … ».
-#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
 fn board(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     hands: Occupied,
     player: Single<&Transform, With<Player>>,
-    boats: Query<(Entity, &Transform, &Boat, &VehicleHealth), Without<Player>>,
-    cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
+    mut boats: Query<(Entity, &Transform, &mut Boat, &VehicleHealth), Without<Player>>,
+    cars: Query<Enterable, (With<Vehicle>, Without<Player>)>,
     device: Res<LastDevice>,
-    mut offers: ResMut<Offers>,
+    (mut offers, mut prompt): (ResMut<Offers>, ResMut<Prompt>),
     mut enter: MessageWriter<EnterVehicleRequest>,
     mut crimes: MessageWriter<CrimeCommitted>,
     mut notices: MessageWriter<Notice>,
@@ -256,8 +269,8 @@ fn board(
         return;
     }
     let me = player.translation.xz();
-    // Une voiture à portée de main garde la touche E.
-    if cars.iter().any(|c| c.translation.xz().distance(me) < 3.0) {
+    // Une voiture où monter garde la touche E.
+    if nearest_enterable(player.translation, cars.iter()).is_some() {
         return;
     }
     let Some((vehicle, _)) = boats
@@ -275,16 +288,21 @@ fn board(
             PRIORITY_CRAFT,
             format!("Monter · {}", boat_name(b.kind)),
         );
+        prompt.invite(&format!("E : monter · {}", boat_name(b.kind)));
     }
     if !keys.just_pressed(Action::Interact) {
         return;
     }
     enter.write(EnterVehicleRequest { vehicle });
-    crimes.write(CrimeCommitted {
-        kind: CrimeKind::CarTheft,
-        pos: player.translation,
-        alarm: false,
-    });
+    if let Ok((_, _, mut b, _)) = boats.get_mut(vehicle)
+        && !std::mem::replace(&mut b.stolen, true)
+    {
+        crimes.write(CrimeCommitted {
+            kind: CrimeKind::CarTheft,
+            pos: player.translation,
+            alarm: false,
+        });
+    }
     notices.write(Notice(
         match *device {
             LastDevice::Keyboard => {
@@ -336,9 +354,13 @@ fn leave(
         return;
     }
     let capsule = Collider::capsule(0.35, HEIGHT - 0.7);
-    let filter =
-        SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle, GameLayer::Police])
-            .with_excluded_entities([e]);
+    let filter = SpatialQueryFilter::from_mask([
+        GameLayer::Building,
+        GameLayer::Vehicle,
+        GameLayer::Police,
+        GameLayer::Prop,
+    ])
+    .with_excluded_entities([e]);
     let spatial = physics.p0();
     let seat = tf.translation + tf.rotation * b.hull.seat;
     let spot = quay_spots(tf, &b.hull)
@@ -386,14 +408,14 @@ fn steer(
     axes: Res<Axes>,
     river: Option<Res<River>>,
     mut boats: Query<(
+        Entity,
         &mut Boat,
         &Position,
         &mut Rotation,
         &mut LinearVelocity,
         &mut VehicleHealth,
-        Option<&DrivenBy>,
+        Has<DrivenBy>,
     )>,
-    mut damage: MessageWriter<Damage>,
 ) {
     let Some(river) = river else { return };
     let dt = time.delta_secs();
@@ -401,28 +423,44 @@ fn steer(
         return;
     }
     let water_y = river.0.water_y();
-    for (mut b, pos, mut rot, mut vel, mut hp, driver) in &mut boats {
+    let berths: Vec<(Entity, Berth)> = boats
+        .iter()
+        .map(|(e, b, pos, ..)| {
+            let berth = Berth {
+                pos: pos.0.xz(),
+                yaw: b.motion.yaw,
+                half: b.hull.half,
+            };
+            (e, berth)
+        })
+        .collect();
+    for (e, mut b, pos, mut rot, mut vel, mut hp, driven) in &mut boats {
         if hp.hp <= 0.0 || b.wreck.is_some() {
             vel.0 = Vec3::ZERO;
-            if b.wreck.is_none()
-                && let Some(d) = driver
-            {
-                damage.write(lethal(d.0));
-            }
             continue;
         }
         let m = b.motion;
-        let helm = driver.map_or_else(Helm::default, |_| Helm {
-            throttle: axes.throttle - axes.brake,
-            steer: axes.steer,
-        });
+        let helm = if driven {
+            Helm {
+                throttle: axes.throttle - axes.brake,
+                steer: axes.steer,
+            }
+        } else {
+            Helm::default()
+        };
         let still = m.speed.abs() < 0.01 && m.drift.abs() < 0.01 && m.yaw_rate.abs() < 1e-3;
-        if driver.is_none() && still {
+        if !driven && still {
             vel.0 = Vec3::ZERO;
             continue; // amarré : rien à calculer
         }
         let p = pos.0.xz();
-        let s = advance(&river.0, &b.hull, p, m, helm, dt);
+        let near = b.hull.half.length() + 40.0;
+        let others: Vec<Berth> = berths
+            .iter()
+            .filter(|(o, berth)| *o != e && berth.pos.distance(p) < near)
+            .map(|(_, berth)| *berth)
+            .collect();
+        let s = advance(&river.0, &others, &b.hull, p, m, helm, dt);
         b.motion = s.motion;
         rot.0 = Quat::from_rotation_y(s.motion.yaw);
         let v = (s.pos - p) / dt;
@@ -467,16 +505,24 @@ fn afloat(
     }
 }
 
-/// Bateau détruit : coque brûlée, il coule, puis disparaît (jamais avec le joueur à bord).
+/// Bateau détruit : coque brûlée, son pilote meurt, il coule, puis disparaît (jamais avec le
+/// joueur à bord).
 fn wrecks(
     mut commands: Commands,
     time: Res<Time>,
     assets: Option<Res<BoatAssets>>,
-    mut boats: Query<(Entity, &mut Boat, &VehicleHealth, Has<DrivenBy>, &Children)>,
+    mut boats: Query<(
+        Entity,
+        &mut Boat,
+        &VehicleHealth,
+        Option<&DrivenBy>,
+        &Children,
+    )>,
+    mut damage: MessageWriter<Damage>,
     mut parts: Query<&mut MeshMaterial3d<StandardMaterial>, (With<Afloat>, Without<Humanoid>)>,
 ) {
     let Some(assets) = assets else { return };
-    for (e, mut b, hp, driven, children) in &mut boats {
+    for (e, mut b, hp, driver, children) in &mut boats {
         if hp.hp > 0.0 {
             continue;
         }
@@ -488,10 +534,13 @@ fn wrecks(
             }
             b.motion.speed = 0.0;
             b.motion.yaw_rate = 0.0;
+            if let Some(d) = driver {
+                damage.write(lethal(d.0));
+            }
         }
         let t = b.wreck.unwrap_or(0.0) + time.delta_secs();
         b.wreck = Some(t);
-        if t > WRECK_SECS && !driven {
+        if t > WRECK_SECS && driver.is_none() {
             commands.entity(e).despawn();
         }
     }
@@ -504,16 +553,17 @@ fn restock(
     time: Res<Time>,
     assets: Option<Res<BoatAssets>>,
     mut moorings: ResMut<Moorings>,
-    player: Single<&Transform, With<Player>>,
+    town: InTown,
     boats: Query<(Entity, &Transform, &Boat, Has<DrivenBy>), Without<Player>>,
 ) {
-    let Some(assets) = assets else { return };
+    let (Some(assets), Some(me)) = (assets, town.pos()) else {
+        return;
+    };
     moorings.timer += time.delta_secs();
     if moorings.timer < RESTOCK_EVERY {
         return;
     }
     moorings.timer = 0.0;
-    let me = player.translation.xz();
     let profile = crate::city::profile();
     for (e, tf, b, driven) in &boats {
         let home = b.mooring.and_then(|i| profile.boats.get(i));
@@ -561,6 +611,7 @@ fn engine_sound(
     assets: Res<AssetServer>,
     settings: Res<AudioSettings>,
     axes: Res<Axes>,
+    cinematic: Res<LifeCinematic>,
     pause: Option<Res<State<Pause>>>,
     boats: Query<(&Boat, &VehicleHealth), With<DrivenBy>>,
     mut sound: Query<(Entity, Option<&mut AudioSink>), With<EngineSound>>,
@@ -595,7 +646,7 @@ fn engine_sound(
         let Some(mut sink) = sink else { continue };
         sink.set_speed(base + 0.5 * share + 0.15 * gas);
         let level = if running {
-            ENGINE_VOLUME * (0.45 + 0.55 * gas.max(share))
+            ENGINE_VOLUME * (0.45 + 0.55 * gas.max(share)) * cinematic.0.audio_gain()
         } else {
             0.0
         };

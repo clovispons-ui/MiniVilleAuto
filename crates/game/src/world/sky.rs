@@ -24,6 +24,8 @@ pub struct Sky {
     pub night: f32,
     /// Multiplicateur de la distance du brouillard (la pluie raccourcit la vue).
     pub fog_scale: f32,
+    /// Éclat du disque (soleil ou lune) : 0 au moment où l'un remplace l'autre.
+    pub disc: f32,
 }
 
 struct Stop {
@@ -41,6 +43,8 @@ struct Stop {
 const MOON: [f32; 3] = [0.55, 0.65, 1.0];
 /// Sous cette hauteur du soleil, c'est la lune (côté opposé du ciel) qui éclaire.
 const MOON_BELOW: f32 = -0.10;
+/// La lumière s'éteint et revient sur cette hauteur, de part et d'autre du relais.
+const RELAY: f32 = 0.06;
 /// Hauteur minimale de la lumière : évite des ombres rasantes infinies et un éclairage par-dessous.
 const MIN_LIGHT_Y: f32 = 0.05;
 
@@ -135,6 +139,12 @@ pub fn sun_dir(hours: f32) -> [f32; 3] {
     [t.cos(), t.sin() * 0.8, t.sin() * 0.6]
 }
 
+/// Courbe douce de 0 à 1, bornée.
+fn smoothstep(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
 }
@@ -163,6 +173,9 @@ pub fn sky_at(hours: f32, rain: f32) -> Sky {
     lux *= 1.0 - (0.9 - 0.3 * night) * rain;
     ambient *= 1.0 + (0.35 + 0.75 * night) * rain;
 
+    // Soleil et lune se relaient d'un horizon à l'autre : la lumière s'éteint au passage.
+    let relay = smoothstep((y - MOON_BELOW).abs() / RELAY);
+    lux *= relay;
     let dir = if y > MOON_BELOW { sun } else { sun.map(|c| -c) };
     let mut d = [dir[0], dir[1].max(MIN_LIGHT_Y), dir[2]];
     let len = d.iter().map(|c| c * c).sum::<f32>().sqrt();
@@ -177,6 +190,7 @@ pub fn sky_at(hours: f32, rain: f32) -> Sky {
         zenith,
         night,
         fog_scale: 1.0 - 0.4 * rain,
+        disc: relay,
     }
 }
 

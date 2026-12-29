@@ -42,6 +42,8 @@ pub(crate) use terminal::strips;
 /// Éclat des feux et enseignes : discrets le jour, vifs la nuit (HDR : le bloom fait le halo).
 const GLOW_DAY: f32 = 0.55;
 const GLOW_NIGHT: f32 = 3.2;
+/// Bas et haut (m) des passerelles d'embarquement.
+const BRIDGE_Y: [f32; 2] = [3.05, 6.5];
 /// Tour d'antenne du radar (rad/s).
 const RADAR_SPEED: f32 = 0.9;
 
@@ -85,6 +87,11 @@ pub(crate) fn under_roof(at: Vec2) -> bool {
     let hangars = plan::CIVIL_HANGARS.iter().chain(&plan::BASE_HANGARS);
     let sheds = plan::JET_SHELTERS.iter().chain(&plan::BUNKERS);
     terminal::covers(p, at) || hangars.chain(sheds).any(|b| p.rect(*b).contains(at.into()))
+}
+
+/// Et en hauteur ? Un avion qui passe au-dessus de l'aérogare est sous la pluie.
+pub(crate) fn sheltered(at: Vec3) -> bool {
+    at.y < plan::HANGAR_H && under_roof(at.xz())
 }
 
 /// Matériaux communs au décor et aux appareils.
@@ -245,7 +252,17 @@ fn spawn_site(
         site.solids.len(),
         start.elapsed().as_millis()
     );
-    commands.insert_resource(aircraft::Airspace::new(&map, profile, &site.solids));
+    // Les passerelles d'embarquement sont bâties avec l'aérogare, pas avec le terrain.
+    let bridges = (0..plan::GATES.len()).flat_map(|i| [levels::corridor(i), levels::cab(i)]);
+    let mut solids = site.solids;
+    solids.extend(bridges.map(|[u0, v0, u1, v1]| {
+        let ([x0, z0], [x1, z1]) = (profile.at([u0, v0]), profile.at([u1, v1]));
+        site::Solid {
+            min: Vec3::new(x0, BRIDGE_Y[0], z0),
+            max: Vec3::new(x1, BRIDGE_Y[1], z1),
+        }
+    }));
+    commands.insert_resource(aircraft::Airspace::new(&map, profile, &solids));
     let burnt = materials.add(StandardMaterial {
         base_color: Color::srgb(0.12, 0.11, 0.10),
         perceptual_roughness: 0.95,

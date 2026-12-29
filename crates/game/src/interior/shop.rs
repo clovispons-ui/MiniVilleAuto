@@ -13,10 +13,9 @@ use super::venues::VENUES;
 use super::{Doors, Flash, Inside, Prompt, Transition};
 use crate::combat::rules::{MAX_AMMO, WEAPONS};
 use crate::core::{
-    DrivenBy, Model, Money, Player, PlayerMode, Police, VEHICLE_MAX_HP, Vehicle, VehicleHealth,
-    WantedLevel,
+    DrivenBy, Model, Money, Player, PlayerMode, VEHICLE_MAX_HP, Vehicle, VehicleHealth, WantedLevel,
 };
-use crate::input::Action;
+use crate::input::{Action, LastDevice};
 use crate::session::SaveNow;
 use crate::session::estate::{Estate, Gear, MAX_ITEMS};
 use crate::session::logic::format_money;
@@ -154,7 +153,6 @@ pub fn offers(stock: Stock) -> Vec<Offer> {
         Stock::Clothes => OUTFITS
             .iter()
             .enumerate()
-            .skip(1)
             .map(|(i, o)| offer(o.name, o.price, Effect::Outfit(i)))
             .collect(),
         Stock::Dealer => SPECS
@@ -167,7 +165,7 @@ pub fn offers(stock: Stock) -> Vec<Offer> {
             .enumerate()
             .map(|(i, w)| {
                 let name = if w.uses_ammo {
-                    format!("{} ({} balles)", w.name, w.start_ammo)
+                    format!("{} ({} munitions)", w.name, w.start_ammo)
                 } else {
                     w.name.to_owned()
                 };
@@ -180,7 +178,7 @@ pub fn offers(stock: Stock) -> Vec<Offer> {
                     .filter(|(_, w)| w.uses_ammo)
                     .map(|(i, w)| {
                         offer(
-                            &format!("{} : {} balles", w.name, w.box_size),
+                            &format!("{} : {} munitions", w.name, w.box_size),
                             w.box_price,
                             Effect::Ammo(i),
                         )
@@ -235,7 +233,7 @@ pub fn purchase(
             }
             *stock += n;
             *money -= offer.price;
-            Ok(Outcome::Done(format!("{} acheté", offer.name)))
+            Ok(Outcome::Done(format!("Acheté : {}", offer.name)))
         }
         Effect::Weapon(i) if gear.owns_weapon(i) => {
             Err(format!("Tu as déjà : {}", WEAPONS[i].name))
@@ -246,7 +244,7 @@ pub fn purchase(
             gear.loaded[i] = weapon.start_ammo.min(weapon.magazine_size);
             gear.ammo[i] = (gear.ammo[i] + weapon.start_ammo).min(MAX_AMMO);
             *money -= offer.price;
-            Ok(Outcome::Done(format!("{} acheté", WEAPONS[i].name)))
+            Ok(Outcome::Done(format!("Acheté : {}", WEAPONS[i].name)))
         }
         Effect::Ammo(i) if !WEAPONS[i].uses_ammo => {
             Err("Cette arme n'utilise pas de munitions".to_owned())
@@ -272,7 +270,7 @@ pub fn purchase(
             let Some(prop) = estate.owned.iter().find(|id| estate.has_room(id)).cloned() else {
                 return Err("Aucune place : achète une planque avec un garage libre".to_owned());
             };
-            estate.store(&prop, spec, SPECS[spec].brand);
+            estate.store(&prop, spec, SPECS[spec].brand, VEHICLE_MAX_HP);
             *money -= offer.price;
             let place = crate::interior::props::index_of(&prop)
                 .map_or("ton garage", |p| crate::interior::props::PROPERTIES[p].name);
@@ -336,7 +334,14 @@ pub(super) fn spawn_menu_ui(commands: &mut Commands) {
 }
 
 /// Texte du menu : titre, lignes (la choisie marquée), aide.
-pub fn menu_text(title: &str, stock: Stock, selected: usize, money: u32, gear: &Gear) -> String {
+pub fn menu_text(
+    title: &str,
+    stock: Stock,
+    selected: usize,
+    money: u32,
+    gear: &Gear,
+    device: LastDevice,
+) -> String {
     let rows = offers(stock);
     let first = selected.saturating_sub(MAX_ROWS - 1);
     let mut out = format!("{title}   ·   {} €\n\n", format_money(money));
@@ -346,9 +351,13 @@ pub fn menu_text(title: &str, stock: Stock, selected: usize, money: u32, gear: &
             _ => format!("{} €", format_money(o.price)),
         };
         let mark = if i == selected { ">" } else { " " };
-        out.push_str(&format!("{mark} {:<30}{price}\n", o.name));
+        out.push_str(&format!("{mark} {} · {price}\n", o.name));
     }
-    out.push_str("\n↑ ↓ choisir · Entrée acheter · E fermer");
+    // La police du jeu n'a pas de flèches : on écrit les touches en toutes lettres.
+    out.push_str(match device {
+        LastDevice::Keyboard => "\nHaut / Bas choisir · Entrée acheter · E fermer",
+        LastDevice::Gamepad => "\nCroix choisir · A acheter · B fermer",
+    });
     out
 }
 
@@ -435,6 +444,7 @@ pub(super) fn render_menu(
     money: Res<Money>,
     gear: Res<Gear>,
     inside: Res<Inside>,
+    device: Option<Res<LastDevice>>,
     mut panel: Single<&mut Visibility, With<MenuPanel>>,
     mut text: Single<&mut Text, With<MenuText>>,
 ) {
@@ -447,7 +457,8 @@ pub(super) fn render_menu(
         Some(p) => title_of(m.stock, p.label),
         None => title_of(m.stock, ""),
     };
-    let s = menu_text(&title, m.stock, m.selected, money.0, &gear);
+    let device = device.map_or(LastDevice::Keyboard, |d| *d);
+    let s = menu_text(&title, m.stock, m.selected, money.0, &gear, device);
     if text.0 != s {
         text.0 = s;
     }
@@ -519,8 +530,7 @@ pub(super) fn bodyshop_apply(
     mut save: MessageWriter<SaveNow>,
     player: Single<Entity, With<Player>>,
     cars: Query<(Entity, &DrivenBy, &Transform, &Model, &VehicleHealth)>,
-    police: Query<&Transform, With<Police>>,
-    spatial: SpatialQuery,
+    watchers: crate::police::Watchers,
 ) {
     let Some((paint, price)) = menu.pending_paint.take() else {
         return;
@@ -540,9 +550,7 @@ pub(super) fn bodyshop_apply(
     }
     money.0 -= price;
     commands.entity(car).insert(Repaint(paint));
-    let seen = police
-        .iter()
-        .any(|p| crate::police::sees(&spatial, p.translation, tf.translation));
+    let seen = watchers.see(tf.translation);
     if wanted.stars > 0 && !seen {
         *wanted = WantedLevel::default();
         flash.say("Nouvelle peinture : la police a perdu ta trace");
@@ -584,10 +592,16 @@ mod tests {
         ] {
             let rows = offers(s);
             assert!(!rows.is_empty(), "{s:?}");
-            assert!(rows.iter().all(|o| o.price > 0), "{s:?}");
+            // Seule la tenue d'origine est gratuite : on peut toujours la remettre.
+            assert!(
+                rows.iter()
+                    .all(|o| o.price > 0 || matches!(o.effect, Effect::Outfit(0))),
+                "{s:?}"
+            );
         }
         assert_eq!(offers(Stock::Dealer).len(), SPECS.len());
         assert_eq!(offers(Stock::Paint).len(), palette().len());
+        assert_eq!(offers(Stock::Clothes).len(), OUTFITS.len());
         assert!(OUTFITS.len() <= 32, "masque de bits u32");
     }
 
@@ -729,12 +743,14 @@ mod tests {
     fn menu_text_marks_the_selection_and_owned_outfits() {
         let mut gear = Gear::default();
         gear.wardrobe |= 1 << 2;
-        let t = menu_text("BOUTIQUE", Stock::Clothes, 1, 500, &gear);
+        let text = |device| menu_text("BOUTIQUE", Stock::Clothes, 2, 500, &gear, device);
+        let t = text(LastDevice::Keyboard);
         let lines: Vec<&str> = t.lines().collect();
         assert!(lines[0].contains("500 €"));
         assert!(lines[2].starts_with("  "), "{}", lines[2]);
-        assert!(lines[3].starts_with("> "), "{}", lines[3]);
-        assert!(lines[3].contains("acheté"), "{}", lines[3]);
+        assert!(lines[4].starts_with("> "), "{}", lines[4]);
+        assert!(lines[4].contains("acheté"), "{}", lines[4]);
         assert!(t.contains("Entrée acheter"));
+        assert!(text(LastDevice::Gamepad).contains("A acheter"));
     }
 }

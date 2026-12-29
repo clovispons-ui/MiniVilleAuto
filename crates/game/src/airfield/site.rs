@@ -323,8 +323,12 @@ impl Site {
                 WINDOW,
             );
         }
-        // Le toit, pour ce qui vole.
-        self.block([u0, v0, u1, v1], eave, height);
+        // Le toit, pour ce qui vole : par bandes, pour suivre l'arc.
+        for k in 0..seg / 2 {
+            let ((a, _), (_, top), (b, _)) =
+                (arc(2 * k, 0.0), arc(2 * k + 1, 0.0), arc(2 * k + 2, 0.0));
+            self.block([a, v0, b, v1], eave, top);
+        }
         self.floor(Floor::Slabs, b, PAVED_Y + 0.004);
     }
 
@@ -946,7 +950,9 @@ fn base(s: &mut Site, profile: &AirfieldProfile) {
         }
         s.pole([u, v], 10.4, 11.6, (3.3, 0.2), 4, OLIVE);
         s.glow_box([u - 0.4, v - 0.4, u + 0.4, v + 0.4], 10.0, 10.3, LAMP_WHITE);
-        s.block([u - 1.7, v - 1.7, u + 1.7, v + 1.7], 0.0, 11.0);
+        // Les pieds et la plate-forme, puis le toit : entre les deux, le garde se voit et se vise.
+        s.block([u - 1.7, v - 1.7, u + 1.7, v + 1.7], 0.0, 8.0);
+        s.block([u - 1.7, v - 1.7, u + 1.7, v + 1.7], 10.4, 11.6);
         let [x, z] = s.world(u, v);
         s.lamps.push(Vec3::new(x, 9.9, z));
     }
@@ -1006,6 +1012,11 @@ fn base(s: &mut Site, profile: &AirfieldProfile) {
         [mast[0] - 1.5, mast[1] - 1.5, mast[0] + 1.5, mast[1] + 1.5],
         0.0,
         BLOCK_H,
+    );
+    s.block(
+        [mast[0] - 0.3, mast[1] - 0.3, mast[0] + 0.3, mast[1] + 0.3],
+        BLOCK_H,
+        14.0,
     );
     for (i, c) in [OLIVE, WHITE, OLIVE].into_iter().enumerate() {
         let flag = Mat4::from_translation(Vec3::new(0.65 + i as f32 * 1.1, 12.8, 0.0))
@@ -1114,6 +1125,7 @@ fn base(s: &mut Site, profile: &AirfieldProfile) {
     let [u, v] = plan::RADAR;
     s.wall([u - 5.0, v - 5.0, u + 5.0, v + 5.0], 0.0, 5.0, SAND);
     s.pole([u, v], 5.0, 11.0, (1.6, 1.2), 12, STEEL);
+    s.block([u - 1.4, v - 1.4, u + 1.4, v + 1.4], 5.0, 11.0);
     let dome = [u - 22.0, v + 8.0];
     s.pole(dome, 0.0, 4.0, (5.0, 5.0), 20, PALE);
     for k in 0..6 {
@@ -1141,7 +1153,7 @@ fn base(s: &mut Site, profile: &AirfieldProfile) {
     s.pole([u, v], 18.0, 24.0, (6.0, 6.0), 20, PALE);
     s.pole([u, v], 24.0, 26.0, (6.0, 0.4), 20, OLIVE);
     s.pole([u, v], 20.2, 21.6, (6.05, 6.05), 20, RED);
-    s.block([u - 4.4, v - 4.4, u + 4.4, v + 4.4], 0.0, BLOCK_H);
+    s.block([u - 4.4, v - 4.4, u + 4.4, v + 4.4], 0.0, 18.0);
     s.block([u - 6.0, v - 6.0, u + 6.0, v + 6.0], 18.0, 25.0);
 
     // --- Éclairage et protections.

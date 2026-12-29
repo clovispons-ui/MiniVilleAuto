@@ -6,6 +6,7 @@
 //! Les dégâts qui touchent le joueur viennent des chocs de voiture (conducteur) et des voitures
 //! lancées sur lui à pied.
 
+pub(crate) mod ground;
 pub(crate) mod guns;
 mod holes;
 pub mod model;
@@ -19,15 +20,17 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use crate::airfield::Aircraft;
+use crate::boat::Boat;
 use crate::core::{
-    AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameSet, Health, MapData, Money, Pause,
-    Player, PlayerAction, PlayerBusted, PlayerMode, Police, Pose, Vehicle, VehicleCrash,
-    WantedLevel,
+    AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameSet, Health, MapData,
+    Money, Pause, Player, PlayerAction, PlayerBusted, PlayerMode, Police, Pose, Vehicle,
+    VehicleCrash, VehicleInput, WantedLevel,
 };
 use crate::input::Action;
 use crate::interior::Inside;
+use crate::interior::shop::ShopMenu;
 use crate::npc::rules::struck;
-use crate::player::OrbitCamera;
+use crate::player::{Cutscene, HEIGHT, OrbitCamera};
 use crate::session::estate::Gear;
 use rules::{Blow, KICK, MEDKIT_HEAL, PLAYER_HP, PUNCH, SNACK_HEAL};
 
@@ -184,16 +187,37 @@ fn give_health(mut commands: Commands, player: Query<Entity, (With<Player>, With
     }
 }
 
+/// Le joueur achète, ou regarde une scène : ses touches ne frappent pas et ne tirent pas.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct HandsBusy<'w> {
+    shop: Option<Res<'w, ShopMenu>>,
+    scene: Option<Res<'w, Cutscene>>,
+}
+
+impl HandsBusy<'_> {
+    pub fn yes(&self) -> bool {
+        self.shop
+            .as_ref()
+            .is_some_and(|s| s.open.is_some() || s.just_closed)
+            || self.scene.as_ref().is_some_and(|s| s.freezes())
+    }
+}
+
 /// Avant de frapper : à pied, vivant, curseur capturé pour le clic.
 fn start_swing(
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     cursor: Single<&CursorOptions>,
     equipped: Res<guns::Equipped>,
+    busy: HandsBusy,
     mut swing: ResMut<Swing>,
     mut action: ResMut<PlayerAction>,
 ) {
-    if *mode.get() != PlayerMode::OnFoot || swing.blow.is_some() || action.pose.incapacitated() {
+    if *mode.get() != PlayerMode::OnFoot
+        || swing.blow.is_some()
+        || action.pose.incapacitated()
+        || busy.yes()
+    {
         return;
     }
     // Avec une arme en main, le clic gauche tire (voir `guns`) : on frappe à la touche F.
@@ -242,6 +266,23 @@ fn use_items(
     }
 }
 
+/// Un coup ne traverse ni un plancher ni un mur. `me` : le milieu du joueur ; `feet` : les pieds
+/// de sa cible.
+fn within_arms(spatial: &SpatialQuery, me: Vec3, feet: Vec3) -> bool {
+    if (feet.y - (me.y - HEIGHT / 2.0)).abs() > SAME_FLOOR {
+        return false;
+    }
+    let (from, to) = (me + Vec3::Y * 0.4, feet + Vec3::Y * 1.3);
+    let Ok((dir, far)) = Dir3::new_and_length(to - from) else {
+        return true;
+    };
+    let walls = SpatialQueryFilter::from_mask(GameLayer::Building);
+    spatial.cast_ray(from, dir, far, true, &walls).is_none()
+}
+
+/// Écart de hauteur (m) des pieds au-delà duquel on n'est plus au même étage.
+const SAME_FLOOR: f32 = 1.2;
+
 /// Avance le coup ; à l'instant d'impact, touche tout ce qui est dans le cône devant le joueur.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn run_swing(
@@ -251,6 +292,7 @@ fn run_swing(
     mut action: ResMut<PlayerAction>,
     player: Single<&Transform, With<Player>>,
     targets: Query<(Entity, &Transform, &Health), Without<Player>>,
+    spatial: SpatialQuery,
     mut damage: MessageWriter<Damage>,
     mut crimes: MessageWriter<CrimeCommitted>,
     inside: Res<Inside>,
@@ -263,7 +305,10 @@ fn run_swing(
         let from = [player.translation.x, player.translation.z];
         for (target, tf, health) in &targets {
             let at = [tf.translation.x, tf.translation.z];
-            if health.hp > 0.0 && rules::in_reach(from, forward, at, &blow) {
+            if health.hp > 0.0
+                && rules::in_reach(from, forward, at, &blow)
+                && within_arms(&spatial, player.translation, tf.translation)
+            {
                 damage.write(Damage {
                     target,
                     amount: blow.damage,
@@ -285,14 +330,14 @@ fn run_swing(
     }
 }
 
-/// Dégâts reçus par le joueur (messages `Damage`, sauf pendant la mort).
+/// Dégâts reçus par le joueur (messages `Damage`), sauf une fois mort ou menotté.
 fn player_damage(
     mut hits: MessageReader<Damage>,
-    death: Res<Death>,
+    cinematic: Res<LifeCinematic>,
     mut health: Single<(Entity, &mut Health), With<Player>>,
 ) {
     for hit in hits.read() {
-        if hit.target == health.0 && death.0.is_none() {
+        if hit.target == health.0 && cinematic.0.outcome().is_none() {
             health.1.hp = rules::after_hit(health.1.hp, hit.amount);
         }
     }
@@ -368,8 +413,11 @@ fn check_death(
     mut mode: ResMut<NextState<PlayerMode>>,
     mut player: Single<(Entity, &Health, &mut Transform, &mut Position), With<Player>>,
     cars: Query<
-        (Entity, &DrivenBy, &Transform),
-        (Or<(With<Vehicle>, With<Aircraft>)>, Without<Player>),
+        (Entity, &DrivenBy, &Transform, Has<VehicleInput>),
+        (
+            Or<(With<Vehicle>, With<Aircraft>, With<Boat>)>,
+            Without<Player>,
+        ),
     >,
 ) {
     if death.0.is_some() || player.1.hp > 0.0 {
@@ -379,9 +427,13 @@ fn check_death(
     cinematic.0.start(rules::LifeOutcome::Death);
     swing.blow = None;
     action.pose = Pose::Down;
-    if let Some((car, _, tf)) = cars.iter().find(|(_, d, _)| d.0 == player.0) {
+    if let Some((car, _, tf, on_wheels)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) {
         let pos = tf.translation.with_y(player.2.translation.y);
         commands.entity(car).remove::<DrivenBy>();
+        if on_wheels {
+            // Sans conducteur, la voiture garderait sinon le pied au plancher.
+            commands.entity(car).insert(VehicleInput::default());
+        }
         player.2.translation = pos;
         player.3.0 = pos;
         commands
@@ -527,18 +579,19 @@ mod tests {
 
         use bevy::time::TimeUpdateStrategy;
 
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                100,
-            )))
-            .init_resource::<OrbitCamera>() // lacet 0 : regarde vers -Z
-            .init_resource::<Inside>()
-            .init_resource::<Swing>()
-            .init_resource::<PlayerAction>()
-            .add_message::<Damage>()
-            .add_message::<CrimeCommitted>()
-            .add_systems(Update, run_swing);
+        // Avec la physique : un mur arrêterait le coup.
+        let mut app = crate::vehicle::headless_app();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )))
+        .init_resource::<OrbitCamera>() // lacet 0 : regarde vers -Z
+        .init_resource::<Inside>()
+        .init_resource::<Swing>()
+        .init_resource::<PlayerAction>()
+        .add_message::<Damage>()
+        .add_message::<CrimeCommitted>()
+        .add_systems(Update, run_swing);
+        app.finish();
         app.world_mut()
             .spawn((Player, Transform::from_xyz(0.0, 0.9, 0.0)));
         let front = app

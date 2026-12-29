@@ -328,6 +328,7 @@ struct Situation<'w, 's> {
     wanted: Res<'w, WantedLevel>,
     inside: Res<'w, Inside>,
     cinematic: Res<'w, LifeCinematic>,
+    arrest: Res<'w, Arrest>,
     zone: Res<'w, SearchZone>,
     player: Single<'w, 's, (Entity, &'static Transform, &'static LinearVelocity), With<Player>>,
     driven: Query<'w, 's, DrivenCar>,
@@ -384,9 +385,10 @@ impl Situation<'_, '_> {
         self.zone.believed(xz(self.target().pos))
     }
 
-    /// Le joueur est mort ou menotté : la scène se termine.
+    /// Le joueur est mort ou menotté : la scène se termine. L'arrestation peut durer une image de
+    /// plus que sa séquence : sans elle, la police frapperait encore un joueur menotté.
     fn over(&self) -> bool {
-        self.cinematic.0.outcome().is_some()
+        self.cinematic.0.outcome().is_some() || self.arrest.0.is_some()
     }
 }
 
@@ -513,6 +515,50 @@ fn ram_police(
     before.extend(driven_vel.iter().map(|(e, v)| (e, xz(v.0))));
 }
 
+/// Une police, et de quoi savoir si quelqu'un y regarde encore (voir `awake`).
+type Lookout = (
+    Entity,
+    &'static Transform,
+    Option<&'static officers::Officer>,
+    Option<&'static VehicleHealth>,
+    Option<&'static PoliceAi>,
+    Has<roadblock::Roadblock>,
+);
+
+/// Y a-t-il quelqu'un pour voir ? Ni une épave, ni une voiture vide (ses agents ont leurs propres
+/// yeux), ni une voiture de barrage, ni un agent à terre.
+fn awake(
+    officer: Option<&officers::Officer>,
+    hp: Option<&VehicleHealth>,
+    crew: Option<&PoliceAi>,
+    roadblock: bool,
+) -> bool {
+    match officer {
+        Some(o) => o.active(),
+        None => !roadblock && hp.is_none_or(|h| h.hp > 0.0) && crew.is_none_or(|c| c.aboard > 0),
+    }
+}
+
+/// Tous ceux qui peuvent voir le joueur : voitures, agents à pied et hélicoptère. La carrosserie
+/// s'en sert : on ne se fait pas oublier sous les yeux de la police.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Watchers<'w, 's> {
+    cops: Query<'w, 's, Lookout, Or<(With<Police>, With<officers::Officer>)>>,
+    helis: Query<'w, 's, &'static Transform, With<air::Helicopter>>,
+    spatial: SpatialQuery<'w, 's>,
+}
+
+impl Watchers<'_, '_> {
+    pub fn see(&self, to: Vec3) -> bool {
+        self.cops.iter().any(|(_, t, officer, hp, crew, block)| {
+            awake(officer, hp, crew, block) && sees(&self.spatial, t.translation, to)
+        }) || self
+            .helis
+            .iter()
+            .any(|t| xz(t.translation).distance(xz(to)) <= air::SIGHT)
+    }
+}
+
 /// Une police voit-elle `to` : dans son champ de vue (`rules::in_view`) et sans mur entre les
 /// deux ? Une voiture regarde devant elle ; un agent (`on_foot`), là où il est tourné.
 fn spots(spatial: &SpatialQuery, eye: &Transform, on_foot: bool, to: Vec3) -> bool {
@@ -537,7 +583,7 @@ fn spots(spatial: &SpatialQuery, eye: &Transform, on_foot: bool, to: Vec3) -> bo
 fn on_crimes(
     time: Res<Time>,
     mut crimes: MessageReader<CrimeCommitted>,
-    cops: Query<&Transform, Or<(With<Police>, With<officers::Officer>)>>,
+    cops: Query<Lookout, Or<(With<Police>, With<officers::Officer>)>>,
     spatial: SpatialQuery,
     mut wanted: ResMut<WantedLevel>,
     mut zone: ResMut<SearchZone>,
@@ -553,7 +599,9 @@ fn on_crimes(
         let police_saw = matches!(
             c.kind,
             CrimeKind::PoliceCollision | CrimeKind::OfficerHit | CrimeKind::OfficerDown
-        ) || cops.iter().any(|t| sees(&spatial, t.translation, c.pos));
+        ) || cops.iter().any(|(_, t, officer, hp, crew, block)| {
+            awake(officer, hp, crew, block) && sees(&spatial, t.translation, c.pos)
+        });
         let before = *wanted;
         *wanted = rules::apply_crime(*wanted, c.kind, c.alarm, police_saw);
         let reported = rules::reported(c.kind, c.alarm, police_saw);
@@ -581,10 +629,7 @@ fn update_wanted(
     cars: Query<DrivenCar>,
     rides: Query<(Entity, &DrivenBy)>,
     inside: Res<Inside>,
-    cops: Query<
-        (Entity, &Transform, Has<officers::Officer>),
-        Or<(With<Police>, With<officers::Officer>)>,
-    >,
+    cops: Query<Lookout, Or<(With<Police>, With<officers::Officer>)>>,
     action: Res<PlayerAction>,
     helis: Query<&Transform, With<air::Helicopter>>,
     spatial: SpatialQuery,
@@ -621,10 +666,11 @@ fn update_wanted(
     let spotted = inside.0.is_none()
         && (cops
             .iter()
-            .filter(|(_, t, _)| xz(t.translation).distance(at) <= sight)
-            .any(|(e, t, on_foot)| {
+            .filter(|(_, t, ..)| xz(t.translation).distance(at) <= sight)
+            .any(|(e, t, officer, hp, crew, block)| {
                 let eye = t.translation.with_y(1.5);
-                spots(&spatial, t, on_foot, target)
+                awake(officer, hp, crew, block)
+                    && spots(&spatial, t, officer.is_some(), target)
                     && (!low || exposed(&spatial, e, eye, target.with_y(LOW_BODY)))
             })
             || (*hidden_for <= 0.0
@@ -655,7 +701,7 @@ fn update_wanted(
     let before = wanted.stars;
     let there = cops
         .iter()
-        .any(|(_, t, _)| xz(t.translation).distance(center) < radius);
+        .any(|(_, t, ..)| xz(t.translation).distance(center) < radius);
     *wanted = if dispatch.step(dt, there || known) && !known {
         rules::await_police(*wanted, dt)
     } else {
@@ -722,11 +768,12 @@ fn spawn_police(
     cops: Query<(&Transform, &VehicleHealth, &PoliceAi)>,
     zone: Res<SearchZone>,
     dispatch: Res<Dispatch>,
+    spatial: SpatialQuery,
     mut wait: Local<f32>,
 ) {
     *wait -= time.delta_secs();
-    if dispatch.far() && wanted.stars > 0 {
-        return; // alertée, encore loin
+    if dispatch.far() && wanted.stars > 0 && !zone.known {
+        return; // alertée, encore loin (mais un appel ne retarde pas une police déjà en chasse)
     }
     // Une voiture détruite ou sans équipage ne compte plus : la police en envoie une autre.
     let active = cops
@@ -801,7 +848,9 @@ fn spawn_police(
             dir: dir.normalize_or(Vec2::NEG_Y).into(),
         };
         let half = [POLICE_SIZE.x / 2.0, POLICE_SIZE.z / 2.0];
-        if !overlaps_building(&spot, half, &map.buildings) {
+        if !overlaps_building(&spot, half, &map.buildings)
+            && lane_empty(&spatial, pos, Vec2::from(spot.dir))
+        {
             starts.push((trip.cost, node, pos, dir));
         }
     }
@@ -833,6 +882,18 @@ fn spawn_police(
             }
         );
     }
+}
+
+/// Aucun véhicule ni personne là où l'on veut poser une voiture de police orientée vers `dir` ?
+fn lane_empty(spatial: &SpatialQuery, pos: Vec2, dir: Vec2) -> bool {
+    let body = Collider::cuboid(POLICE_SIZE.x, POLICE_SIZE.y, POLICE_SIZE.z);
+    let at = Vec3::new(pos.x, POLICE_SIZE.y / 2.0, pos.y);
+    let look = Transform::from_translation(at).looking_to(Vec3::new(dir.x, 0.0, dir.y), Vec3::Y);
+    let filter =
+        SpatialQueryFilter::from_mask([GameLayer::Vehicle, GameLayer::Police, GameLayer::Player]);
+    spatial
+        .shape_intersections(&body, at, look.rotation, &filter)
+        .is_empty()
 }
 
 /// Niveau 0 : les polices IA s'arrêtent, puis disparaissent loin (> 150 m) et hors de vue
@@ -901,7 +962,7 @@ fn chase(
         &mut VehicleInput,
         &mut PoliceAi,
     )>,
-    cinematic: Res<LifeCinematic>,
+    (cinematic, arrest): (Res<LifeCinematic>, Res<Arrest>),
     zone: Res<SearchZone>,
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
@@ -918,7 +979,7 @@ fn chase(
     let driving = cars.iter().any(|(d, ..)| d.0 == player.0);
     // À pied ou arrêté au volant : on vient à lui sans l'écraser. Arrêté ou mort : on se fige.
     let stopped = known && (!driving || xz(vel).length() < rules::CAR_STOPPED);
-    let over = cinematic.0.outcome().is_some();
+    let over = cinematic.0.outcome().is_some() || arrest.0.is_some();
     let heading = xz(vel).normalize_or_zero();
     let radius = rules::search_radius(wanted.stars);
     // Là où on l'a vu, ramené à la rue : la voiture s'arrête devant, elle n'entre pas dans le mur.

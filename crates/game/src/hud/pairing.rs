@@ -19,7 +19,8 @@ pub(super) fn spawn_pairing(commands: &mut Commands) {
     commands.spawn((
         Name::new("Pairing panel"),
         PairingPanel,
-        GlobalZIndex(5),
+        GlobalZIndex(60), // lisible aussi par-dessus un menu
+        Pickable::IGNORE,
         Visibility::Hidden,
         Node {
             position_type: PositionType::Absolute,

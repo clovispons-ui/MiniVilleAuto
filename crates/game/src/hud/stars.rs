@@ -102,6 +102,7 @@ pub(super) fn spawn_stars(commands: &mut Commands, images: &mut Assets<Image>, m
     commands
         .spawn((
             Name::new("Wanted stars"),
+            super::HudRoot::Panel,
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Vh(margin_vh),
@@ -173,29 +174,33 @@ pub(super) fn update_stars(
     wanted: Res<WantedLevel>,
     zone: Res<crate::police::SearchZone>,
     images: Res<StarImages>,
-    mut state: Local<(u8, f32)>,
+    // Étoiles de l'image d'avant, temps restant du clignotement, phase du clignotement.
+    mut state: Local<(u8, f32, f32)>,
     mut stars: Query<(&Star, &mut ImageNode)>,
 ) {
-    let (prev, blink) = &mut *state;
+    let (prev, blink, phase) = &mut *state;
     if wanted.stars > *prev {
         *blink = BLINK_SECS;
     }
     *prev = wanted.stars;
     *blink = (*blink - time.delta_secs()).max(0.0);
-    let flash = |hz: f32| (time.elapsed_secs() * hz * 2.0) as u32 % 2 == 1;
+    // La cadence change : la phase s'accumule, sinon un petit changement la ferait sauter.
     let speed_up = OUT_BLINK_HZ + OUT_BLINK_GAIN * zone.progress;
+    *phase = if zone.zone.is_none() {
+        0.0
+    } else {
+        (*phase + speed_up * 2.0 * time.delta_secs()) % 2.0
+    };
+    let flash = *phase >= 1.0;
     let (lit, off) = if zone.zone.is_none() {
         (
             STAR_COLOR,
             *blink > 0.0 && (*blink * BLINK_HZ * 2.0) as u32 % 2 == 1,
         )
     } else if zone.outside {
-        (STAR_COLOR, flash(speed_up))
+        (STAR_COLOR, flash)
     } else {
-        (
-            SEARCH_COLOR,
-            zone.progress > SEARCH_BLINK_FROM && flash(speed_up),
-        )
+        (SEARCH_COLOR, zone.progress > SEARCH_BLINK_FROM && flash)
     };
     for (star, mut node) in &mut stars {
         let (shape, color) = if wanted.stars == 0 {

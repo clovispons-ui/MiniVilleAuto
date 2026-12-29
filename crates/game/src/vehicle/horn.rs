@@ -4,6 +4,7 @@
 use bevy::audio::{AudioPlayer, Pitch, PlaybackSettings, Volume};
 use bevy::prelude::*;
 
+use crate::combat::LifeCinematic;
 use crate::core::DrivenBy;
 use crate::input::Action;
 
@@ -27,11 +28,15 @@ pub(super) fn hush(mut commands: Commands, horns: Query<Entity, With<Horn>>) {
 pub(super) fn honk(
     mut commands: Commands,
     keys: Res<ButtonInput<Action>>,
-    driving: Query<(), With<DrivenBy>>,
+    // Un avion n'a pas de klaxon ; le bateau et le char, si.
+    driving: Query<(), (With<DrivenBy>, Without<crate::airfield::Aircraft>)>,
     horns: Query<Entity, With<Horn>>,
     mut pitches: ResMut<Assets<Pitch>>,
+    cinematic: Res<LifeCinematic>,
 ) {
-    let want = !driving.is_empty() && keys.pressed(Action::Horn);
+    // Mort ou arrêté, on ne klaxonne plus.
+    let free = cinematic.0.outcome().is_none();
+    let want = free && !driving.is_empty() && keys.pressed(Action::Horn);
     if want && horns.is_empty() {
         for hz in NOTES {
             commands.spawn((

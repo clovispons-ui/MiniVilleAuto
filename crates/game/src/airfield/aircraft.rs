@@ -18,23 +18,26 @@ use super::models::{self, Airframe, Rgb};
 use super::site::Solid;
 use super::{Paints, profile};
 use crate::audio::AudioSettings;
+use crate::combat::LifeCinematic;
 use crate::combat::guns::Rockets;
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, EnterVehicleRequest, GameLayer, GameSet,
-    MapData, Pause, Player, PlayerMode, PulledOut, Vehicle, VehicleHealth,
+    MapData, Pause, Player, PlayerMode, PulledOut, Traffic, Vehicle, VehicleHealth,
 };
 use crate::input::offers::PRIORITY_CRAFT;
 use crate::input::{Action, Axes, LastDevice, Offers, feedback::Notice};
-use crate::interior::{InteractSet, Prompt};
+use crate::interior::{InTown, InteractSet, Prompt};
 use crate::map::to_mesh;
 use crate::player::rig::Humanoid;
-use crate::player::{HEIGHT, Occupied, StepOut};
+use crate::player::{HEIGHT, Occupied, StepOut, nearest_enterable};
 use crate::vehicle::fleet::DriverSeat;
 
 /// Sous cette vitesse (m/s), au sol, on peut descendre.
 const EXIT_SPEED: f32 = 2.0;
 /// Un choc au sol sous cette vitesse arrête l'appareil au lieu de le détruire.
 const BUMP_SPEED: f32 = 7.0;
+/// Vitesse (m/s) à laquelle il s'écarte alors du mur.
+const RECOIL_SPEED: f32 = 1.2;
 /// Au-dessus de cette hauteur (m), la police ne peut ni l'arrêter ni le toucher facilement.
 pub(crate) const OUT_OF_REACH: f32 = 3.0;
 /// Une épave disparaît après ce temps (s) ; une place vide se regarnit loin du joueur (m).
@@ -222,6 +225,10 @@ pub(crate) struct Aircraft {
     side: f32,
     /// Temps depuis sa destruction.
     wreck: Option<f32>,
+    /// Le joueur l'a déjà volé : y remonter n'est pas un nouveau vol.
+    stolen: bool,
+    /// Contre un mur, à petite vitesse : le sens du recul, gardé tant que le contact dure.
+    recoil: Option<f32>,
 }
 
 /// Pièce qui tourne avec le moteur.
@@ -406,31 +413,37 @@ fn restock(
     mut stands: ResMut<Stands>,
     paints: Option<Res<Paints>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    parked: Query<(&Transform, &Aircraft)>,
-    player: Single<&Transform, With<Player>>,
+    parked: Query<(&Transform, &Aircraft, Has<DrivenBy>)>,
+    town: InTown,
     mut cache: Local<Vec<(Craft, FrameMeshes)>>,
 ) {
-    let Some(paints) = paints else { return };
+    let (Some(paints), Some(me)) = (paints, town.pos()) else {
+        return;
+    };
     let first = stands.1 == 0.0;
     stands.1 -= time.delta_secs();
     if !first && stands.1 > 0.0 {
         return;
     }
     stands.1 = RESTOCK_EVERY;
-    let me = player.translation.xz();
     for stand in &mut stands.0 {
         // Occupée tant que son appareil est là, entier.
-        let here = stand
-            .holds
-            .and_then(|e| parked.get(e).ok())
-            .is_some_and(|(tf, a)| {
-                a.wreck.is_none() && tf.translation.xz().distance(stand.at) < STAND_RADIUS
-            });
+        let old = stand.holds.and_then(|e| Some((e, parked.get(e).ok()?)));
+        let here = old.is_some_and(|(_, (tf, a, _))| {
+            a.wreck.is_none() && tf.translation.xz().distance(stand.at) < STAND_RADIUS
+        });
         let busy = parked
             .iter()
-            .any(|(tf, _)| tf.translation.xz().distance(stand.at) < 12.0);
+            .any(|(tf, ..)| tf.translation.xz().distance(stand.at) < 12.0);
         if here || busy || (!first && me.distance(stand.at) < RESTOCK_DIST) {
             continue;
+        }
+        // L'appareil parti d'ici existe encore : il s'en va d'abord, si personne ne le voit.
+        if let Some((e, (tf, _, driven))) = old {
+            if driven || tf.translation.xz().distance(me) < RESTOCK_DIST {
+                continue;
+            }
+            commands.entity(e).despawn();
         }
         if !cache.iter().any(|(c, _)| *c == stand.craft) {
             cache.push((stand.craft, FrameMeshes::new(stand.craft, &mut meshes)));
@@ -492,6 +505,8 @@ fn spawn(
                 reload: 0.0,
                 side: 1.0,
                 wreck: None,
+                stolen: false,
+                recoil: None,
             },
             VehicleHealth::default(),
             craft.seat(),
@@ -543,7 +558,7 @@ fn within_reach<'a>(
             }
             // Distance au fuselage, pas au centre : on monte aussi par l'arrière d'un jet.
             let (half, _) = a.craft.size();
-            let local = tf.rotation.inverse() * (me.with_y(0.0) - tf.translation);
+            let local = tf.rotation.inverse() * (me - tf.translation);
             let gap = (Vec2::new(local.x, local.z).abs() - Vec2::new(half.x, half.z))
                 .max(Vec2::ZERO)
                 .length();
@@ -565,6 +580,15 @@ pub(super) fn docked(tf: &Transform) -> Option<usize> {
     (0..plan::GATES.len()).find(|&i| Vec2::from(p.at(levels::door(i))).distance(door) < 1.0)
 }
 
+/// Ce que `nearest_enterable` regarde d'une voiture.
+type Enterable = (
+    Entity,
+    &'static Transform,
+    &'static LinearVelocity,
+    Has<Traffic>,
+    Option<&'static VehicleHealth>,
+);
+
 /// E à pied, près d'un appareil : on monte directement au poste de pilotage. Tant qu'un appareil
 /// est à portée, la manette téléphone montre le bouton « Monter · … ».
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
@@ -573,8 +597,8 @@ fn board(
     mode: Res<State<PlayerMode>>,
     hands: Occupied,
     player: Single<&Transform, With<Player>>,
-    aircraft: Query<(Entity, &Transform, &Aircraft, &VehicleHealth), Without<Player>>,
-    cars: Query<&Transform, (With<Vehicle>, Without<Player>)>,
+    mut aircraft: Query<(Entity, &Transform, &mut Aircraft, &VehicleHealth), Without<Player>>,
+    cars: Query<Enterable, (With<Vehicle>, Without<Player>)>,
     device: Res<LastDevice>,
     (mut offers, mut prompt): (ResMut<Offers>, ResMut<Prompt>),
     mut enter: MessageWriter<EnterVehicleRequest>,
@@ -584,12 +608,11 @@ fn board(
     if *mode.get() != PlayerMode::OnFoot || hands.busy() {
         return;
     }
-    let me = player.translation.xz();
-    // Une voiture à portée de main garde la touche E.
-    if cars.iter().any(|c| c.translation.xz().distance(me) < 3.0) {
+    let feet = player.translation - Vec3::Y * (HEIGHT / 2.0);
+    // Une voiture où monter garde la touche E (pas depuis l'étage ou la cabine, au-dessus d'elle).
+    if feet.y < levels::UPPER && nearest_enterable(player.translation, cars.iter()).is_some() {
         return;
     }
-    let feet = player.translation - Vec3::Y * (HEIGHT / 2.0);
     let Some(vehicle) = within_reach(feet, aircraft.iter()) else {
         return;
     };
@@ -608,32 +631,40 @@ fn board(
         return;
     }
     enter.write(EnterVehicleRequest { vehicle });
-    crimes.write(CrimeCommitted {
-        kind: CrimeKind::CarTheft,
-        pos: player.translation,
-        alarm: true,
-    });
-    let craft = aircraft.get(vehicle).map(|(_, _, a, _)| a.craft);
-    if let Ok(craft) = craft {
-        notices.write(Notice(controls(craft, *device).to_owned()));
+    let Ok((_, _, mut a, _)) = aircraft.get_mut(vehicle) else {
+        return;
+    };
+    if !std::mem::replace(&mut a.stolen, true) {
+        crimes.write(CrimeCommitted {
+            kind: CrimeKind::CarTheft,
+            pos: player.translation,
+            alarm: true,
+        });
     }
+    notices.write(Notice(controls(a.craft, *device).to_owned()));
 }
 
 /// Avion de ligne posé loin d'une passerelle : E à la porte pour monter du sol, ou en descendre.
-#[allow(clippy::type_complexity)] // requête filtrée de Bevy
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
 fn use_door(
     mut keys: ResMut<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
     hands: Occupied,
-    mut player: Single<(&mut Transform, &mut Position), With<Player>>,
+    map: Res<MapData>,
     aircraft: Query<(&Transform, &Aircraft, &VehicleHealth, Has<DrivenBy>), Without<Player>>,
+    // Lire les collisions et déplacer le joueur touchent les mêmes composants : à tour de rôle.
+    mut physics: ParamSet<(
+        SpatialQuery,
+        Single<(&mut Transform, &mut Position), With<Player>>,
+    )>,
     mut offers: ResMut<Offers>,
     mut prompt: ResMut<Prompt>,
+    mut notices: MessageWriter<Notice>,
 ) {
     if *mode.get() != PlayerMode::OnFoot || hands.busy() {
         return;
     }
-    let feet = player.0.translation - Vec3::Y * (HEIGHT / 2.0);
+    let feet = physics.p1().0.translation - Vec3::Y * (HEIGHT / 2.0);
     let step = aircraft
         .iter()
         .filter(|(tf, a, hp, driven)| cabin::boardable(tf, a, hp, *driven))
@@ -649,11 +680,34 @@ fn use_door(
     } else {
         "E : descendre de l'avion"
     });
-    if keys.just_pressed(Action::Interact) {
-        keys.clear_just_pressed(Action::Interact);
-        player.0.translation = to;
-        player.1.0 = to;
+    if !keys.just_pressed(Action::Interact) {
+        return;
     }
+    keys.clear_just_pressed(Action::Interact);
+    // Posé dans un champ ou contre un mur : on reste à bord, l'avion peut redécoller.
+    if matches!(step, Some(Step::ClimbOut(_))) && !free_ground(&physics.p0(), &map, to, None) {
+        notices.write(Notice("PAS DE PLACE POUR DESCENDRE ICI".into()));
+        return;
+    }
+    let mut player = physics.p1();
+    player.0.translation = to;
+    player.1.0 = to;
+}
+
+/// Le joueur (centre en `at`) tient là : dans la zone jouable, hors des murs et des véhicules.
+fn free_ground(spatial: &SpatialQuery, map: &MapData, at: Vec3, except: Option<Entity>) -> bool {
+    let filter = SpatialQueryFilter::from_mask([
+        GameLayer::Building,
+        GameLayer::Vehicle,
+        GameLayer::Police,
+        GameLayer::Prop,
+    ])
+    .with_excluded_entities(except);
+    let capsule = Collider::capsule(0.35, HEIGHT - 0.7);
+    crate::map::is_playable(map, [at.x, at.z], 0.8)
+        && spatial
+            .shape_intersections(&capsule, at, Quat::IDENTITY, &filter)
+            .is_empty()
 }
 
 /// Rappel des commandes, affiché en montant.
@@ -684,7 +738,16 @@ fn leave(
     keys: Res<ButtonInput<Action>>,
     map: Res<MapData>,
     mut pulled: MessageReader<PulledOut>,
-    aircraft: Query<(Entity, &Transform, &Aircraft, &LinearVelocity, &DrivenBy), Without<Player>>,
+    mut aircraft: Query<
+        (
+            Entity,
+            &Transform,
+            &mut Aircraft,
+            &LinearVelocity,
+            &DrivenBy,
+        ),
+        Without<Player>,
+    >,
     player: Single<Entity, With<Player>>,
     // Lire les collisions et déplacer le joueur touchent les mêmes composants : à tour de rôle.
     mut physics: ParamSet<(SpatialQuery, StepOut)>,
@@ -693,7 +756,7 @@ fn leave(
 ) {
     let forced = pulled.read().count() > 0;
     let me = *player;
-    let Some((e, tf, a, vel, _)) = aircraft.iter().find(|(.., d)| d.0 == me) else {
+    let Some((e, tf, mut a, vel, _)) = aircraft.iter_mut().find(|(.., d)| d.0 == me) else {
         *boarded = None;
         return;
     };
@@ -705,21 +768,28 @@ fn leave(
         return;
     }
     let grounded = !a.flight.airborne && tf.translation.y < 0.6;
-    if !forced && (!grounded || vel.length() > EXIT_SPEED) {
-        notices.write(Notice("POSE-TOI AU SOL POUR DESCENDRE".into()));
+    // La cabine d'un avion de ligne n'a de plancher qu'à l'arrêt complet.
+    let stopped = match a.craft {
+        Craft::Airliner(_) => a.wreck.is_some() || a.at_rest(tf),
+        _ => vel.length() <= EXIT_SPEED,
+    };
+    if !forced && !(grounded && stopped) {
+        let what = if grounded {
+            "ARRÊTE-TOI POUR DESCENDRE"
+        } else {
+            "POSE-TOI AU SOL POUR DESCENDRE"
+        };
+        notices.write(Notice(what.into()));
         return;
     }
     // Avion de ligne : on se lève du siège, et on se retrouve dans l'entrée de la cabine.
     if matches!(a.craft, Craft::Airliner(_)) && a.wreck.is_none() {
         commands.entity(e).remove::<DrivenBy>();
+        a.flight.speed = 0.0;
         physics.p1().to(&mut commands, cabin::vestibule(tf));
         return;
     }
     let (half, _) = a.craft.size();
-    let capsule = Collider::capsule(0.35, HEIGHT - 0.7);
-    let filter =
-        SpatialQueryFilter::from_mask([GameLayer::Building, GameLayer::Vehicle, GameLayer::Police])
-            .with_excluded_entities([e]);
     let flat = Quat::from_rotation_y(a.flight.yaw);
     let spatial = physics.p0();
     let spot = [
@@ -730,12 +800,7 @@ fn leave(
     ]
     .map(|p| (tf.translation + flat * p).with_y(HEIGHT / 2.0))
     .into_iter()
-    .find(|p| {
-        crate::map::is_playable(&map, [p.x, p.z], 0.8)
-            && spatial
-                .shape_intersections(&capsule, *p, Quat::IDENTITY, &filter)
-                .is_empty()
-    });
+    .find(|p| free_ground(&spatial, &map, *p, Some(e)));
     let Some(spot) = spot.or(forced.then_some(tf.translation.with_y(HEIGHT / 2.0))) else {
         notices.write(Notice("PAS DE PLACE POUR DESCENDRE ICI".into()));
         return;
@@ -792,7 +857,11 @@ fn pilot(
     let Some(airspace) = airspace else { return };
     let dt = time.delta_secs();
     for (mut a, pos, mut rot, mut vel, mut hp, driver) in &mut aircraft {
-        let idle = driver.is_none() && !a.flight.airborne && a.flight.speed.abs() < 0.01;
+        // Tant que l'hélice tourne encore, elle ralentit : c'est un pas de vol qui le fait.
+        let idle = driver.is_none()
+            && !a.flight.airborne
+            && a.flight.speed.abs() < 0.01
+            && a.flight.spool <= 0.0;
         if idle && vel.0 == Vec3::ZERO {
             continue; // garé : rien à calculer
         }
@@ -855,9 +924,15 @@ fn pilot(
             if v.length() > BUMP_SPEED {
                 crashed = true;
             } else {
-                a.flight.speed = -a.flight.speed.signum() * 1.2;
-                v = v.with_y(0.0) * -0.5;
+                // Il recule, et du même côté tant que ça touche : sinon il oscillerait dans le mur.
+                let speed = a.flight.speed;
+                let back = *a.recoil.get_or_insert(-speed.signum());
+                a.flight.speed = back * RECOIL_SPEED;
+                let along = Quat::from_rotation_y(a.flight.yaw) * Vec3::NEG_Z;
+                v = (along * a.flight.speed).with_y(v.y);
             }
+        } else {
+            a.recoil = None;
         }
         if !a.flight.airborne {
             // Posé : la vitesse verticale le ramène exactement sur le sol au pas suivant.
@@ -892,14 +967,16 @@ fn shoot(
         &Transform,
         &LinearVelocity,
         &mut Aircraft,
+        &VehicleHealth,
         &DrivenBy,
     )>,
     mut rockets: Rockets,
 ) {
     let dt = time.delta_secs();
-    for (e, tf, vel, mut a, driver) in &mut aircraft {
+    for (e, tf, vel, mut a, hp, driver) in &mut aircraft {
         a.reload = (a.reload - dt).max(0.0);
-        if !a.craft.military() || a.reload > 0.0 || !keys.pressed(Action::Fire) {
+        let ready = a.craft.military() && a.reload <= 0.0 && hp.hp > 0.0;
+        if !ready || !keys.pressed(Action::Fire) {
             continue;
         }
         a.reload = ROCKET_EVERY;
@@ -1032,6 +1109,7 @@ fn engine_sound(
     mut commands: Commands,
     assets: Res<AssetServer>,
     settings: Res<AudioSettings>,
+    cinematic: Res<LifeCinematic>,
     pause: Option<Res<State<Pause>>>,
     aircraft: Query<(&Aircraft, &VehicleHealth), With<DrivenBy>>,
     mut sound: Query<(Entity, Option<&mut AudioSink>), With<EngineSound>>,
@@ -1059,7 +1137,7 @@ fn engine_sound(
         let Some(mut sink) = sink else { continue };
         sink.set_speed(a.craft.pitch() * (0.5 + 0.5 * a.flight.spool) + 0.5 * share);
         let level = if running {
-            ENGINE_VOLUME * a.flight.spool
+            ENGINE_VOLUME * a.flight.spool * cinematic.0.audio_gain()
         } else {
             0.0
         };

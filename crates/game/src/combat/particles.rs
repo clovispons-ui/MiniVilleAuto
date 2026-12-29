@@ -1,10 +1,13 @@
 //! Réserve bornée de particules partagées (maillage commun, matériau commun par famille).
 
+use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 
 use crate::core::{AppState, GameRng, GameSet};
+use crate::interior::Inside;
 
 const PARTICLES_PER_KIND: usize = 48;
 
@@ -153,13 +156,60 @@ impl ParticleEmitter<'_, '_> {
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup).add_systems(
-        Update,
-        (update_particles, update_lights)
-            .chain()
-            .in_set(GameSet::Ui)
-            .run_if(in_state(AppState::Playing)),
-    );
+    app.add_systems(Startup, setup)
+        .add_systems(OnExit(AppState::Playing), clear_particles)
+        .add_systems(
+            Update,
+            clear_particles
+                .in_set(GameSet::Ui)
+                .before(update_particles)
+                .run_if(
+                    in_state(AppState::Playing).and_then(resource_exists_and_changed::<Inside>),
+                ),
+        )
+        .add_systems(
+            Update,
+            (update_particles, update_lights)
+                .chain()
+                .in_set(GameSet::Ui)
+                .run_if(in_state(AppState::Playing)),
+        );
+}
+
+/// Trace de brûlure à plat, de 1 m de large : un disque au bord irrégulier, qui s'efface vers
+/// l'extérieur (opacité par sommet).
+fn burn_mesh() -> Mesh {
+    const SPOKES: usize = 28;
+    // Rayon et opacité de chaque couronne.
+    const RINGS: [(f32, f32); 4] = [(0.0, 1.0), (0.24, 0.95), (0.38, 0.6), (0.5, 0.0)];
+    let point = |ring: usize, spoke: usize| {
+        let a = (spoke % SPOKES) as f32 / SPOKES as f32 * std::f32::consts::TAU;
+        let wobble = 1.0 - 0.12 * (0.5 + 0.5 * (a * 5.0).sin() * (a * 3.0 + 1.0).cos());
+        let (r, alpha) = RINGS[ring];
+        let r = r * wobble;
+        ([r * a.cos(), 0.0, r * a.sin()], [1.0, 1.0, 1.0, alpha])
+    };
+    let corners = (1..RINGS.len()).flat_map(|ring| {
+        (0..SPOKES).flat_map(move |s| {
+            [
+                (ring - 1, s),
+                (ring, s + 1),
+                (ring, s),
+                (ring - 1, s),
+                (ring - 1, s + 1),
+                (ring, s + 1),
+            ]
+        })
+    });
+    let (positions, colors): (Vec<_>, Vec<_>) = corners.map(|(r, s)| point(r, s)).unzip();
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
 }
 
 fn setup(
@@ -167,7 +217,14 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let chip = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let puff = meshes.add(
+        Sphere::new(0.5)
+            .mesh()
+            .ico(2)
+            .expect("sphère à 2 subdivisions"),
+    );
+    let burn = meshes.add(burn_mesh());
     let colors = [
         Color::srgb(1.0, 0.72, 0.2),
         Color::srgba(0.55, 0.88, 1.0, 0.7),
@@ -202,6 +259,11 @@ fn setup(
             alpha_mode: AlphaMode::Blend,
             ..default()
         });
+        let mesh = match ParticleKind::ALL[index] {
+            ParticleKind::Smoke | ParticleKind::Fire => &puff,
+            ParticleKind::Burn => &burn,
+            _ => &chip,
+        };
         for _ in 0..PARTICLES_PER_KIND {
             let entity = commands
                 .spawn((
@@ -219,6 +281,17 @@ fn setup(
         }
     }
     commands.insert_resource(pool);
+}
+
+/// La réserve survit à la partie, et toutes les pièces sont bâties au même endroit : fumée et
+/// brûlures ne suivent le joueur ni au menu ni d'une boutique à l'autre.
+fn clear_particles(mut particles: Query<(&mut Particle, &mut Visibility), With<ParticleSlot>>) {
+    for (mut particle, mut seen) in &mut particles {
+        if particle.life > 0.0 {
+            particle.life = 0.0;
+            *seen = Visibility::Hidden;
+        }
+    }
 }
 
 fn update_particles(
@@ -239,6 +312,7 @@ fn update_particles(
         particle.velocity.y -= particle.gravity * dt;
         let drag_factor = (-particle.drag * dt).exp();
         particle.velocity *= drag_factor;
+        let above = transform.translation.y >= 0.02;
         transform.translation += particle.velocity * dt;
         let progress = 1.0 - particle.life / particle.total.max(1e-4);
         let fade = if particle.linger {
@@ -247,7 +321,8 @@ fn update_particles(
             ((1.0 - progress) * 3.0).clamp(0.05, 1.0)
         };
         transform.scale = particle.from.lerp(particle.to, progress) * fade;
-        if particle.gravity > 0.0 && transform.translation.y < 0.02 {
+        // Partie sous le niveau des rues (sur l'eau), elle n'y rebondit pas.
+        if particle.gravity > 0.0 && above && transform.translation.y < 0.02 {
             transform.translation.y = 0.02;
             particle.velocity.y = particle.velocity.y.abs() * 0.25;
             let horizontal = particle.velocity.xz() * 0.82;
@@ -300,11 +375,16 @@ pub(crate) fn light(
     ));
 }
 
+/// Au-dessus de cette hauteur (m), une explosion ne noircit plus le sol.
+const BURN_REACH: f32 = 1.5;
+
+/// `ground` : le sol sous l'explosion (voir `Ground::at`).
 pub(crate) fn explosion(
     particles: &mut ParticleEmitter,
     commands: &mut Commands,
     rng: &mut GameRng,
     at: Vec3,
+    (floor, water): (f32, bool),
 ) {
     for _ in 0..34 {
         let direction = random_direction(rng);
@@ -364,16 +444,18 @@ pub(crate) fn explosion(
             0.12,
         );
     }
-    particles.emit(
-        ParticleKind::Burn,
-        at.with_y(0.02),
-        Vec3::ZERO,
-        90.0,
-        Vec3::new(4.5, 0.025, 4.5),
-        Vec3::new(5.5, 0.025, 5.5),
-        0.0,
-        0.0,
-    );
+    if !water && at.y - floor < BURN_REACH {
+        particles.emit(
+            ParticleKind::Burn,
+            at.with_y(floor + 0.03),
+            Vec3::ZERO,
+            90.0,
+            Vec3::new(6.0, 1.0, 6.0),
+            Vec3::new(7.0, 1.0, 7.0),
+            0.0,
+            0.0,
+        );
+    }
     light(
         commands,
         at + Vec3::Y * 1.0,
@@ -409,6 +491,24 @@ pub(crate) fn impact_kind(name: Option<&Name>, vehicle: bool, ground: bool) -> P
         ParticleKind::Metal
     } else {
         ParticleKind::Concrete
+    }
+}
+
+/// Gerbe d'une balle dans l'eau.
+pub(crate) fn splash(particles: &mut ParticleEmitter, at: Vec3, rng: &mut GameRng) {
+    for _ in 0..10 {
+        let side = random_direction(rng) * (0.4 + rng.0.next_f32() * 0.9);
+        let size = 0.03 + rng.0.next_f32() * 0.05;
+        particles.emit(
+            ParticleKind::Glass,
+            at,
+            Vec3::new(side.x, 2.5 + rng.0.next_f32() * 2.5, side.z),
+            0.4 + rng.0.next_f32() * 0.4,
+            Vec3::new(size, size, size * 3.0),
+            Vec3::splat(0.01),
+            9.81,
+            0.3,
+        );
     }
 }
 
@@ -464,6 +564,25 @@ pub(crate) fn impact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La brûlure se voit d'en haut et s'efface au bord.
+    #[test]
+    fn a_burn_faces_up_and_fades_out() {
+        let mesh = burn_mesh();
+        let pos = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3())
+            .expect("positions");
+        let mut area = 0.0;
+        for t in pos.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(Vec3::from);
+            let up = (b - a).cross(c - a).y;
+            assert!(up >= -1e-7, "triangle retourné : {t:?}");
+            area += up / 2.0;
+        }
+        assert!((0.55..0.78).contains(&area), "{area} m² pour 1 m de large");
+        assert!(pos.iter().all(|p| p[0].hypot(p[2]) <= 0.5));
+    }
 
     #[test]
     fn impacts_are_classified_by_target_surface() {

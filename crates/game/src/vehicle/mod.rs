@@ -24,7 +24,7 @@ pub use parked::Alarm;
 
 use crate::core::{
     AppState, DrivenBy, EnterVehicleRequest, ExitVehicleRequest, GameLayer, GameSet, MapData,
-    Pause, Player, Vehicle, VehicleCrash, VehicleHealth, VehicleInput,
+    Pause, Player, PlayerAction, Vehicle, VehicleCrash, VehicleHealth, VehicleInput,
 };
 use crate::hud::LoadingProgress;
 use crate::input::{Action, Axes};
@@ -163,11 +163,14 @@ pub(crate) fn car_physics(size: Vec3) -> impl Bundle {
 fn driver_input(
     axes: Res<Axes>,
     keys: Res<ButtonInput<Action>>,
+    action: Option<Res<PlayerAction>>,
     shop: Option<Res<ShopMenu>>,
     mut cars: Query<(&mut VehicleInput, Option<&doors::DoorIntent>), With<DrivenBy>>,
 ) {
-    // Dans le menu des peintures, les flèches choisissent : la voiture reste freinée.
-    let choosing = shop.is_some_and(|s| s.open.is_some());
+    // Dans le menu des peintures, les flèches choisissent : la voiture reste freinée. De même si
+    // le conducteur est menotté sans avoir pu être sorti (portières bloquées).
+    let choosing =
+        shop.is_some_and(|s| s.open.is_some()) || action.is_some_and(|a| a.pose.incapacitated());
     for (mut input, door) in &mut cars {
         if choosing || door.is_some_and(|door| door.busy) {
             *input = VehicleInput {
@@ -191,6 +194,7 @@ type RescueBody = (
     &'static mut Rotation,
     &'static mut LinearVelocity,
     &'static mut AngularVelocity,
+    Option<&'static mut Intended>,
 );
 
 /// Pose ce qui bouge (joueur ou voiture conduite) sur le point de route jouable le plus proche,
@@ -203,7 +207,7 @@ fn rescue(
     inside: Res<Inside>,
     hands: Occupied,
     player: Single<Entity, With<Player>>,
-    aircraft: Query<(), With<crate::airfield::Aircraft>>,
+    off_road: Query<(), Or<(With<crate::airfield::Aircraft>, With<crate::boat::Boat>)>>,
     mut bodies: Query<RescueBody>,
 ) {
     // Dans une pièce, elle bloquerait la partie : dehors, mais toujours « à l'intérieur ».
@@ -215,10 +219,12 @@ fn rescue(
         .iter()
         .find(|b| b.1.is_some_and(|d| d.0 == *player))
         .map_or(*player, |b| b.0);
-    if aircraft.contains(target) {
-        return; // on ne pose pas un avion sur une rue
+    if off_road.contains(target) {
+        return; // on ne pose ni un avion ni un bateau sur une rue
     }
-    let Ok((_, driven, mut tf, mut pos, mut rot, mut lin, mut ang)) = bodies.get_mut(target) else {
+    let Ok((_, driven, mut tf, mut pos, mut rot, mut lin, mut ang, intended)) =
+        bodies.get_mut(target)
+    else {
         return;
     };
     let here = [tf.translation.x, tf.translation.z];
@@ -235,7 +241,14 @@ fn rescue(
     *rot = Rotation(tf.rotation);
     lin.0 = Vec3::ZERO;
     ang.0 = Vec3::ZERO;
-    info!("R : replacé sur la route en ({x:.1}, {z:.1})");
+    if let Some(mut intended) = intended {
+        // Arrêtée net, mais pas contre un mur : sans cela, `drive` compterait un choc.
+        *intended = Intended {
+            velocity: Vec3::ZERO,
+            position: tf.translation,
+        };
+    }
+    info!("U : replacé sur la route en ({x:.1}, {z:.1})");
 }
 
 /// Ce que `drive` lit et écrit sur une voiture.
@@ -260,7 +273,14 @@ pub(crate) struct Intended {
     position: Vec3,
 }
 
-/// Un déplacement plus grand que ça en un pas est une téléportation (touche R, police) : pas un choc.
+impl Intended {
+    /// La voiture vient d'être poussée par autre chose qu'un contact (souffle d'une explosion).
+    pub(crate) fn shove(&mut self, push: Vec3) {
+        self.velocity += push;
+    }
+}
+
+/// Un déplacement plus grand que ça en un pas est une téléportation (touche U, police) : pas un choc.
 const TELEPORT_DIST: f32 = 2.0;
 
 /// Peinture mouillée et ciel reflété (P86) : met à jour les matériaux de carrosserie quand

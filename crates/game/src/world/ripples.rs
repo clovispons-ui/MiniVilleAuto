@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::Weather;
-use crate::core::XorShift64;
+use crate::core::{MapData, XorShift64};
 
 /// Nombre d'anneaux, rayon de la zone autour de la caméra (m), hauteur au-dessus de la chaussée (m).
 const RIPPLES: usize = 48;
@@ -122,8 +122,18 @@ fn spawn_ripples(
     commands.insert_resource(RippleShades(shades));
 }
 
+/// Hauteur du sol, ou de l'eau (la rivière coule plus bas que les quais).
+fn water_level(map: Option<&MapData>, x: f32, z: f32) -> f32 {
+    if map.is_some_and(|m| crate::map::over_water(m, [x, z])) {
+        crate::map::water_y()
+    } else {
+        0.0
+    }
+}
+
 fn update_ripples(
     time: Res<Time>,
+    map: Option<Res<MapData>>,
     weather: Res<Weather>,
     inside: Option<Res<crate::interior::Inside>>,
     cam: Single<&GlobalTransform, crate::core::MainCamera>,
@@ -138,8 +148,8 @@ fn update_ripples(
     let (Some(mut rng), Some(shades)) = (rng, shades) else {
         return;
     };
-    let sheltered = inside.is_some_and(|i| i.0.is_some())
-        || crate::airfield::under_roof(cam.translation().xz());
+    let sheltered =
+        inside.is_some_and(|i| i.0.is_some()) || crate::airfield::sheltered(cam.translation());
     let active = !sheltered && weather.rain > MIN_RAIN && weather.wet > MIN_WET;
     let eye = cam.translation();
     let dt = time.delta_secs();
@@ -153,7 +163,8 @@ fn update_ripples(
                 std::f32::consts::TAU * rng.0.next_f32(),
                 RADIUS * rng.0.next_f32().sqrt(),
             );
-            tf.translation = Vec3::new(eye.x + a.cos() * d, HEIGHT, eye.z + a.sin() * d);
+            let (x, z) = (eye.x + a.cos() * d, eye.z + a.sin() * d);
+            tf.translation = Vec3::new(x, water_level(map.as_deref(), x, z) + HEIGHT, z);
         }
         if !active {
             vis.set_if_neq(Visibility::Hidden);

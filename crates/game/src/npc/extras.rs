@@ -17,14 +17,15 @@ use crate::combat::GunShot;
 use crate::combat::model::WeaponKind;
 use crate::combat::rules::{PED_HP, after_hit};
 use crate::core::{
-    AppState, CrimeCommitted, CrimeKind, Damage, GameLayer, GameRng, GameSet, Health, Player,
-    PlayerAction, PlayerMode,
+    AppState, CrimeCommitted, CrimeKind, Damage, DrivenBy, GameLayer, GameRng, GameSet, Health,
+    Player, PlayerAction, PlayerMode,
 };
 use crate::player::OrbitCamera;
 use crate::player::logic::ease_angle;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::police::fire::{Gunfire, Shot, Target};
 use crate::police::officers::{NeedsWeapon, facing, yaw_to};
+use crate::traffic::rules::closest;
 
 /// Un rôle est joué à moins de cette distance (m) du joueur, et s'arrête un peu plus loin.
 const SHOW: f32 = 62.0;
@@ -93,6 +94,9 @@ impl Role {
     }
 }
 
+/// À plus de ça (m) de l'aller-retour qu'il fait, un figurant l'a quitté.
+const ASTRAY: f32 = 0.5;
+
 /// Un lieu et ses rôles.
 #[derive(Component)]
 pub(crate) struct Stage {
@@ -155,7 +159,16 @@ pub(crate) struct Extra {
     down: bool,
 }
 
+/// Nouvelle partie : les figurants sont partis avec la précédente, leurs rôles sont libres.
+fn recast(mut stages: Query<&mut Stage>) {
+    for mut stage in &mut stages {
+        stage.cast.fill(Slot::Free);
+        stage.anger = 0.0;
+    }
+}
+
 pub(super) fn plugin(app: &mut App) {
+    app.add_systems(OnEnter(AppState::Playing), recast);
     app.add_systems(
         Update,
         (cast_roles, get_hurt, get_scared, play)
@@ -191,12 +204,18 @@ fn mood(armed: bool, angry: bool, fear: bool, freezes: bool, surrender: bool) ->
 fn cast_roles(
     mut commands: Commands,
     mut stages: Query<(Entity, &mut Stage)>,
-    player: Single<&Transform, With<Player>>,
+    player: Single<(Entity, &Transform), With<Player>>,
+    rides: Query<(&DrivenBy, &Transform), Without<Player>>,
     extras: Query<&Extra>,
     mut people: RigFactory,
     mut rng: ResMut<GameRng>,
 ) {
-    let me = player.translation;
+    // Au volant, son corps reste là où il est monté : ce qui compte est ce qu'il conduit.
+    let me = rides
+        .iter()
+        .find(|(d, _)| d.0 == player.0)
+        .map_or(player.1, |(_, t)| t)
+        .translation;
     let mut left = PER_FRAME;
     for (id, mut stage) in &mut stages {
         let stage = &mut *stage;
@@ -370,7 +389,7 @@ fn play(
     mut extras: Query<(&mut Extra, &mut Transform, &mut Humanoid), Without<Player>>,
     levels: Option<Res<TerminalLevels>>,
     spatial: SpatialQuery,
-    action: Res<PlayerAction>,
+    (action, mode): (Res<PlayerAction>, Res<State<PlayerMode>>),
     velocity: Query<&avian3d::prelude::LinearVelocity, With<Player>>,
     mut gun: Gunfire,
 ) {
@@ -397,7 +416,9 @@ fn play(
         }
         let here = tf.translation;
         let to_me = body.translation - Vec3::Y * (crate::player::HEIGHT / 2.0) - here;
-        let near = to_me.length() < GUARD_RANGE && health.hp > 0.0;
+        // Parti en voiture ou en avion, il n'est plus là où il est monté.
+        let near =
+            *mode.get() == PlayerMode::OnFoot && to_me.length() < GUARD_RANGE && health.hp > 0.0;
         let mood = mood(
             role.armed.is_some(),
             stage.anger > 0.0 && near,
@@ -424,6 +445,7 @@ fn play(
                     let goal = if extra.outward { end } else { role.at };
                     let way = (goal - here).xz();
                     if way.length() < 0.25 {
+                        tf.translation.y = goal.y; // il a pu fuir à un autre étage
                         extra.pause -= dt;
                         if extra.pause <= 0.0 {
                             extra.outward = !extra.outward;
@@ -431,8 +453,14 @@ fn play(
                         }
                         role.act
                     } else {
-                        step = way.normalize() * WALK_SPEED.min(way.length() / dt.max(1e-3));
-                        look = way;
+                        // Loin de sa ronde (il a eu peur), il contourne les murs pour y revenir.
+                        let beat = closest(role.at.xz(), end.xz(), here.xz());
+                        let mut dir = way.normalize();
+                        if beat.distance(here.xz()) > ASTRAY {
+                            dir = open(dir).unwrap_or(dir);
+                        }
+                        step = dir * WALK_SPEED.min(way.length() / dt.max(1e-3));
+                        look = dir;
                         if role.armed.is_some() {
                             Act::Carry
                         } else {

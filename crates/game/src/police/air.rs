@@ -12,7 +12,7 @@ use super::fire::{Gunfire, Shot};
 use super::rules::response;
 use super::{DrivenCar, SearchZone, Situation, target_state, xz};
 use crate::core::{AppState, DrivenBy, GameRng, GameSet, Player, WantedLevel};
-use avian3d::prelude::LinearVelocity;
+use avian3d::prelude::{LinearVelocity, SpatialQuery};
 
 /// Altitude de vol (m), vitesse (m/s), rayon et vitesse angulaire (rad/s) de l'orbite.
 const ALTITUDE: f32 = 26.0;
@@ -241,6 +241,7 @@ fn snipe(
     here: Situation,
     custody: Res<Custody>,
     helis: Query<&Transform, With<Helicopter>>,
+    spatial: SpatialQuery,
     mut wait: Local<f32>,
     mut gun: Gunfire,
 ) {
@@ -260,11 +261,16 @@ fn snipe(
         if xz(tf.translation).distance(xz(target.pos)) > SNIPER_RANGE {
             continue;
         }
+        // Voir à travers les toits (caméra thermique), oui ; tirer à travers, non.
+        let muzzle = tf.translation + *tf.forward() * 1.5 - Vec3::Y * 0.8;
+        if !super::line_open(&spatial, muzzle, target.pos) {
+            continue;
+        }
         *wait = SNIPER_EVERY * (0.8 + 0.4 * gun.rng.next_f32());
         let moving = xz(target.velocity).length() > 3.0;
         gun.shoot(
             Shot {
-                muzzle: tf.translation + *tf.forward() * 1.5 - Vec3::Y * 0.8,
+                muzzle,
                 chance: SNIPER_CHANCE * if moving { 0.5 } else { 1.0 },
                 damage: SNIPER_DAMAGE,
                 pitch: 0.6,

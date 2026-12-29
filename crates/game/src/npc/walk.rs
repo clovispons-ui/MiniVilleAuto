@@ -47,6 +47,8 @@ pub struct WalkMap {
     walls: WallGrid,
     /// Passages piétons équipés de feux.
     pub signals: Vec<Crossing>,
+    /// Chaussées : axe et demi-largeur (m).
+    roads: Vec<(Vec<Vec2>, f32)>,
 }
 
 impl WalkMap {
@@ -59,7 +61,22 @@ impl WalkMap {
             ends,
             walls,
             signals,
+            roads: Vec::new(),
         }
+    }
+
+    pub fn with_roads(mut self, roads: Vec<(Vec<Vec2>, f32)>) -> Self {
+        self.roads = roads;
+        self
+    }
+
+    /// Sur la chaussée ? On y passe, on ne s'y arrête pas pour téléphoner ou discuter. Parcourt
+    /// toutes les rues : à n'appeler qu'une fois le tirage au sort gagné.
+    pub fn on_road(&self, p: Vec2) -> bool {
+        self.roads.iter().any(|(line, half)| {
+            line.windows(2)
+                .any(|w| closest(w[0], w[1], p).distance(p) < *half)
+        })
     }
 
     /// Les tronçons, numérotés, pour un tirage au mètre (`density::Pieces`).

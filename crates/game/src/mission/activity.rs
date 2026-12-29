@@ -25,7 +25,7 @@ use crate::map::{Kerb, streets::Streets};
 use crate::npc::walk::WalkMap;
 use crate::player::Cutscene;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
-use crate::session::SaveNow;
+use crate::session::{SaveNow, save::MAX_MONEY};
 use avian3d::prelude::LinearVelocity;
 
 const NOTICE_SECS: f32 = 7.0;
@@ -50,6 +50,14 @@ impl Kind {
             Self::Race => "COURSE",
             Self::Delivery => "LIVRAISON",
             Self::Taxi => "TAXI",
+        }
+    }
+
+    /// Le nom dans une phrase au féminin (« … annulée », « … abandonnée »).
+    fn phrase(self) -> &'static str {
+        match self {
+            Self::Taxi => "COURSE DE TAXI",
+            other => other.name(),
         }
     }
 }
@@ -285,7 +293,7 @@ fn handle_requests(
                         commands.entity(p).try_despawn();
                     }
                     waypoint.0 = None;
-                    notice.0 = Some((format!("{} annulée.", job.kind.name()), NOTICE_SECS));
+                    notice.0 = Some((format!("{} annulée.", job.kind.phrase()), NOTICE_SECS));
                 }
             }
             ActivityRequest::Start(kind) => {
@@ -306,8 +314,9 @@ fn handle_requests(
                         .unwrap_or(corner);
                     let y = height(at);
                     let look = (corner - at).normalize_or(Vec2::NEG_Y);
+                    // Un personnage regarde vers son +Z.
                     Transform::from_xyz(at.x, y, at.y)
-                        .looking_to(Vec3::new(look.x, 0.0, look.y), Vec3::Y)
+                        .looking_to(Vec3::new(-look.x, 0.0, -look.y), Vec3::Y)
                 };
                 let Some(job) = prepare(
                     kind,
@@ -433,7 +442,7 @@ enum Outcome {
 
 /// Un pas de l'activité : transitions, chrono, abandon, gain. Pure (sans Bevy), testée.
 fn step(job: &mut Job, me: &Me, dt: f32, alive: bool, records: &mut Records) -> Outcome {
-    let name = job.kind.name();
+    let name = job.kind.phrase();
     if !alive {
         return Outcome::Abandoned(format!("{name} abandonnée : tu es à terre."));
     }
@@ -586,7 +595,7 @@ fn run_job(
         }
         Outcome::Abandoned(msg) => msg,
         Outcome::Done { pay, msg } => {
-            money.0 = money.0.saturating_add(pay);
+            money.0 = money.0.saturating_add(pay).min(MAX_MONEY);
             if let Some(path) = &file.0
                 && let Err(e) = records::write(path, &records)
             {

@@ -407,6 +407,18 @@ fn faces_point_outward() {
     }
 }
 
+/// Cercle du volant et lèvre de jante : vus de l'extérieur, pas de l'intérieur.
+#[test]
+fn a_torus_faces_outward() {
+    let m = super::mesh::torus(0.175, 0.015, 14, 5);
+    for t in m.indices.as_chunks::<3>().0.iter() {
+        let p = |i: u32| Vec3::from(m.positions[i as usize]);
+        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+        let vn: Vec3 = t.iter().map(|&i| Vec3::from(m.normals[i as usize])).sum();
+        assert!(n.dot(vn) > 0.0, "face retournée");
+    }
+}
+
 #[test]
 fn triangle_counts_are_bounded_per_level() {
     const BODY_MAX: [usize; 3] = [4_500, 14_000, 44_000];

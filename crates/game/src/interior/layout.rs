@@ -1769,8 +1769,8 @@ fn home(size: Size, day: f32) -> Room {
     }
 }
 
-/// Garage de planque (`accent` absent) ou carrosserie : deux places peintes au sol, établi,
-/// outils, pneus. La carrosserie a en plus son comptoir et ses pots de peinture.
+/// Garage de planque (`accent` absent, quatre places) ou carrosserie (deux) : places peintes au
+/// sol, établi, outils, pneus. La carrosserie a en plus son comptoir et ses pots de peinture.
 fn workshop(size: Size, accent: Option<Rgb>, day: f32) -> Room {
     let mut set = Set::new(0x6a4a ^ u32::from(accent.is_some()));
     let s = &mut set;
@@ -1811,7 +1811,7 @@ fn workshop(size: Size, accent: Option<Rgb>, day: f32) -> Room {
             f::panel_stand(s, [0.62, 0.63, 0.64])
         });
         north(s, z, 0.0, |s| f::color_chart(s, 1.8, 0.9, 2.55));
-        [[-5.2, 1.4], [5.2, 1.4]]
+        vec![[-5.2, 1.4], [5.2, 1.4]]
     } else {
         for x in [-4.4_f32, 4.4] {
             north(s, z, x, |s| f::workbench(s, 3.2));
@@ -1826,7 +1826,8 @@ fn workshop(size: Size, accent: Option<Rgb>, day: f32) -> Room {
                 &[Goods::Boxes, Goods::Paint],
             )
         });
-        [[-4.4, 0.6], [4.4, 0.6]]
+        // Autant de places que la plus grande planque ; on voit toutes les voitures rangées.
+        vec![[-2.0, 0.6], [2.0, 0.6], [-5.8, 0.6], [5.8, 0.6]]
     };
     let mut cars = Vec::new();
     for at in bays {

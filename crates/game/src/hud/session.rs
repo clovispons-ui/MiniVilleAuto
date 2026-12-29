@@ -69,6 +69,7 @@ fn font(vh: f32) -> TextFont {
 pub(super) fn spawn_session_hud(commands: &mut Commands, margin_vh: f32) {
     commands.spawn((
         Name::new("Money"),
+        super::HudRoot::Panel,
         Node {
             position_type: PositionType::Absolute,
             right: Val::Vh(margin_vh),
@@ -95,6 +96,7 @@ pub(super) fn spawn_session_hud(commands: &mut Commands, margin_vh: f32) {
     ));
     commands.spawn((
         Name::new("Fence order"),
+        super::HudRoot::Panel,
         Node {
             position_type: PositionType::Absolute,
             right: Val::Vh(margin_vh),

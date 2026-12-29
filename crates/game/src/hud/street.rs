@@ -24,6 +24,7 @@ pub(super) struct StreetState {
 pub(super) fn spawn_street(commands: &mut Commands) {
     commands.spawn((
         Name::new("Rue et quartier"),
+        super::HudRoot::Panel,
         Node {
             position_type: PositionType::Absolute,
             right: Val::Vh(1.8),
@@ -136,6 +137,16 @@ pub fn fix_glyphs(s: &str) -> String {
     s.replace('œ', "oe").replace('Œ', "OE")
 }
 
+/// Rue, puis quartier. Un quartier ajouté porte parfois le nom de son avenue : dit une seule fois.
+fn place_label(street: Option<&str>, neighborhood: &str) -> String {
+    match street {
+        Some(street) if street != neighborhood => {
+            format!("{}\n{}", fix_glyphs(street), fix_glyphs(neighborhood))
+        }
+        _ => fix_glyphs(neighborhood),
+    }
+}
+
 /// Suit le joueur à pied ou en voiture et relance l'affichage à chaque changement de lieu.
 pub(super) fn update_street(
     time: Res<Time>,
@@ -164,22 +175,10 @@ pub(super) fn update_street(
     let neighborhood_changed = state.neighborhood.as_deref() != Some(neighborhood.as_str());
     if street != state.street || neighborhood_changed {
         state.street = street;
+        let label = place_label(state.street.as_deref(), &neighborhood);
         state.neighborhood = Some(neighborhood);
-        let label = match (&state.street, &state.neighborhood) {
-            (Some(street), Some(neighborhood)) => Some(format!(
-                "{}\n{}",
-                fix_glyphs(street),
-                fix_glyphs(neighborhood)
-            )),
-            (None, Some(neighborhood)) => Some(fix_glyphs(neighborhood)),
-            _ => None,
-        };
-        state.label = label;
-        state.remaining = if state.label.is_some() {
-            DISPLAY_SECS
-        } else {
-            0.0
-        };
+        state.label = Some(label);
+        state.remaining = DISPLAY_SECS;
     } else {
         state.remaining = (state.remaining - time.delta_secs()).max(0.0);
     }
@@ -206,6 +205,13 @@ mod tests {
             oneway: false,
             width: 6.0,
         }
+    }
+
+    #[test]
+    fn a_place_is_named_once() {
+        assert_eq!(place_label(Some("Rue A"), "Centre"), "Rue A\nCentre");
+        assert_eq!(place_label(Some("Avenue B"), "Avenue B"), "Avenue B");
+        assert_eq!(place_label(None, "Centre"), "Centre");
     }
 
     #[test]

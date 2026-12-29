@@ -546,12 +546,13 @@ fn add_dormers(
         for (x, sign) in [(s0, -1.0), (s1, 1.0)] {
             roofs.push_quad(
                 [
-                    e.at(x, back(lo), lo),
+                    // Le pied du brisis peut être devant la face : la joue s'arrête alors à elle.
                     e.at(x, f, lo),
                     e.at(x, f, hi),
                     e.at(x, back(hi) - 0.05, hi),
+                    e.at(x, back(lo).min(f), lo),
                 ],
-                [[0.1, 0.0], [0.3, 0.0], [0.3, 1.0], [0.1, 1.0]],
+                [[0.3, 0.0], [0.3, 1.0], [0.1, 1.0], [0.1, 0.0]],
                 e.along(sign),
                 c.zinc,
             );

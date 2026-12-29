@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use crate::combat::LifeCinematic;
 use crate::core::{
     AppState, CrimeCommitted, DrivenBy, GameSet, Player, Police, Traffic, Vehicle, VehicleHealth,
-    VehicleInput,
+    VehicleInput, WantedLevel,
 };
 use crate::vehicle::{Handling, VehicleTuning};
 
@@ -43,7 +43,7 @@ const ENGINE_SMOOTHING: f32 = 6.0;
 const SIRENS_TOTAL_VOLUME: f32 = 0.35;
 /// Échelle spatiale : plein volume à moins de 80 m, puis 1/d² en amplitude (-6 dB à 113 m,
 /// -12 dB à 160 m, -18 dB à 226 m). La police apparaît entre 120 et 220 m.
-const SPATIAL_SCALE: f32 = 1.0 / 80.0;
+pub(crate) const SPATIAL_SCALE: f32 = 1.0 / 80.0;
 /// Écart entre les deux oreilles du `SpatialListener` (m).
 const EAR_GAP: f32 = 2.0;
 /// Choc : variation de vitesse minimale (m/s) dans une image (impulsion / masse).
@@ -191,14 +191,26 @@ fn add_sirens(
 fn siren_volume(
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
+    wanted: Res<WantedLevel>,
     camera: Single<&Transform, crate::core::MainCamera>,
-    police: Query<(&Transform, &LinearVelocity), With<Police>>,
+    police: Query<(&Transform, &LinearVelocity, Option<&VehicleHealth>), With<Police>>,
     mut sirens: Query<(&ChildOf, &mut SpatialAudioSink), With<Siren>>,
 ) {
-    let n = sirens.iter().count().max(1) as f32;
+    // Une épave, ou une voiture laissée là une fois la police semée, se tait.
+    let on = |cop: Entity| {
+        wanted.stars > 0
+            && police
+                .get(cop)
+                .is_ok_and(|(.., hp)| hp.is_none_or(|h| h.hp > 0.0))
+    };
+    let n = sirens.iter().filter(|(c, _)| on(c.parent())).count().max(1) as f32;
     for (parent, mut sink) in &mut sirens {
+        if !on(parent.parent()) {
+            sink.set_volume(Volume::SILENT);
+            continue;
+        }
         sink.set_volume(settings.volume(SIRENS_TOTAL_VOLUME / n * cinematic.0.audio_gain()));
-        if let Ok((transform, velocity)) = police.get(parent.parent()) {
+        if let Ok((transform, velocity, _)) = police.get(parent.parent()) {
             let toward_listener = camera.translation - transform.translation;
             sink.set_speed(doppler_ratio(
                 velocity.0,
@@ -391,6 +403,7 @@ fn alarms(
     for crime in crimes.read().filter(|c| c.alarm) {
         commands.spawn((
             Name::new("Alarme"),
+            DespawnOnExit(AppState::Playing),
             Alarm(Timer::from_seconds(ALARM_SECONDS, TimerMode::Once)),
             AudioPlayer::new(sounds.alarm.clone()),
             spatial().with_volume(settings.volume(ALARM_VOLUME * cinematic.0.audio_gain())),

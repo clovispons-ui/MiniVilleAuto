@@ -275,6 +275,7 @@ pub(super) fn furnish(map: &MapFile, blocked: &Blocked) -> Extra {
             && !paths.near(p, PATH_CLEAR)
             && !spots.near(p, SPOT_CLEAR)
             && !blocked.in_building(p)
+            && !blocked.on_water(p)
     };
     let mut out = Extra::default();
     // Les zones en double (même contour) ne sont garnies qu'une fois.
@@ -325,7 +326,8 @@ pub(super) fn furnish(map: &MapFile, blocked: &Blocked) -> Extra {
                     && point_in_ring(b, &play)
                     && !roads.near(b, ROAD_CLEAR)
                     && !spots.near(b, SPOT_CLEAR)
-                    && !blocked.in_building(b);
+                    && !blocked.in_building(b)
+                    && !blocked.on_water(b);
                 if ok {
                     benches.add(b);
                     out.benches.push(facing(b, [-side[0], -side[1]]));

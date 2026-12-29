@@ -7,7 +7,7 @@
 //! nette. À l'échelle 1,0 la caméra 3D dessine directement dans la fenêtre : aucun coût.
 //!
 //! Le réglage : on baisse à 0,75 sous 36 fps, à 0,5 sous 28,5 fps, et on remonte de 0,25 au-dessus
-//! de 50 fps. Une remontée qui échoue double l'attente avant la suivante : chaque changement refait
+//! de 47 fps. Une remontée qui échoue double l'attente avant la suivante : chaque changement refait
 //! les images de rendu, donc un petit à-coup.
 
 use bevy::camera::visibility::RenderLayers;
@@ -31,7 +31,8 @@ const MIN_SCALE: f32 = 0.5;
 /// saccade. Le second se voit : on le garde pour les vrais ralentissements.
 const LOW_FPS: f32 = 36.0;
 const VERY_LOW_FPS: f32 = 28.5;
-const HIGH_FPS: f32 = 50.0;
+/// Sous 50, pour qu'un écran à 50 Hz puisse remonter.
+const HIGH_FPS: f32 = 47.0;
 /// Sous ce seuil, une seule seconde suffit pour baisser.
 const EMERGENCY_FPS: f32 = 20.0;
 /// Secondes consécutives sous le seuil bas / au-dessus du seuil haut avant de changer.

@@ -9,7 +9,7 @@
       60.0
     ]
   },
-  "intro": "Odile : « Le dépôt de Valmont, à l'est : une grille, quatre hommes armés. »\n« Il y a un camion Cargo garé près du cours Tourny. Défonce la grille avec, puis nettoie le dépôt. »\n« Prends de quoi te défendre. Ça va chauffer. »",
+  "intro": "Odile : « Le dépôt de Valmont, à l'est : quatre hommes armés. »\n« Il y a un camion Cargo garé près du cours Tourny. Fonce dessus avec, puis nettoie le dépôt. »\n« Prends de quoi te défendre. Ça va chauffer. »",
   "outro": "Odile (au téléphone) : « Le dépôt est vide. On y a trouvé un plan : Valmont embarque cette nuit, depuis les quais. »\n« C'est ta dernière chance de l'arrêter. »",
   "reward": 3500,
   "requires": "carnet_valmont",

@@ -310,17 +310,12 @@ pub fn triumphal_arch(a: &ArchSpec, stone: [f32; 3]) -> MeshData {
     let half = ((hw - big) / 2.0 - 1.2).max(1.0);
     let spring = a.big[1] - big;
     paint(&mut d, shade(stone, 0.93), |d| {
-        // Soubassement saillant tout autour.
-        cuboid(
-            d,
-            Vec3::new(-hw - 0.5, 0.0, -hd - 0.5),
-            Vec3::new(-big, 1.2, hd + 0.5),
-        );
-        cuboid(
-            d,
-            Vec3::new(big, 0.0, -hd - 0.5),
-            Vec3::new(hw + 0.5, 1.2, hd + 0.5),
-        );
+        // Soubassement saillant autour de chaque pile : les petites voûtes restent ouvertes.
+        for (x0, x1) in [(-hw - 0.5, -big), (big, hw + 0.5)] {
+            for (z0, z1) in [(-hd - 0.5, -small), (small, hd + 0.5)] {
+                cuboid(d, Vec3::new(x0, 0.0, z0), Vec3::new(x1, 1.2, z1));
+            }
+        }
         for s in [1.0f32, -1.0] {
             let out = |k: f32| (s * hd, s * (hd + k));
             for side in [1.0f32, -1.0] {
@@ -443,14 +438,14 @@ pub fn triumphal_arch(a: &ArchSpec, stone: [f32; 3]) -> MeshData {
         for s in [1.0f32, -1.0] {
             shields(
                 d,
-                Vec3::new(0.0, y, s * (hd + 0.05)),
+                Vec3::new(0.0, y, s * (hd - 0.25)), // l'attique est en retrait de 30 cm
                 Vec3::X,
                 Vec3::Z * s,
                 a.width - 2.0,
             );
             shields(
                 d,
-                Vec3::new(s * (hw + 0.05), y, 0.0),
+                Vec3::new(s * (hw - 0.25), y, 0.0),
                 Vec3::Z,
                 Vec3::X * s,
                 a.depth - 2.0,
@@ -1161,8 +1156,21 @@ pub fn bridge(plan: &BridgePlan, stone: [f32; 3]) -> MeshData {
                 ],
                 n * side,
             );
-            // Tympans au-dessus des voûtes, et flancs des piles et des culées.
+            // Son dessus et son dessous, jusqu'au flanc.
             let flank = side * half;
+            for (y, normal) in [(0.05, Vec3::Y), (deck, Vec3::NEG_Y)] {
+                quad(
+                    d,
+                    [
+                        p.at(0.0, flank, y),
+                        p.at(len, flank, y),
+                        p.at(len, face, y),
+                        p.at(0.0, face, y),
+                    ],
+                    normal,
+                );
+            }
+            // Tympans au-dessus des voûtes, et flancs des piles et des culées.
             for k in 0..p.arches {
                 let (s0, s1) = p.arch(k);
                 for i in 0..VAULT_SEGMENTS {

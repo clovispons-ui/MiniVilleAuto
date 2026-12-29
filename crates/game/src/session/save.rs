@@ -30,6 +30,8 @@ pub struct SaveData {
     pub garage: Vec<String>,
     /// Objets et tenue (P40).
     pub gear: Gear,
+    /// Missions terminées : identifiants. Absentes d'une sauvegarde plus ancienne : aucune.
+    pub missions: Vec<String>,
 }
 
 /// Lit le JSON. `None` si le texte n'est pas une sauvegarde de cette version.
@@ -98,10 +100,14 @@ pub fn parse(text: &str) -> Option<SaveData> {
     Some(SaveData {
         money: num("money")?.clamp(0.0, f64::from(MAX_MONEY)) as u32,
         pos: [coord(0)? as f32, coord(1)? as f32],
-        hours: (num("hours")? as f32).rem_euclid(24.0),
+        // Trop grand pour un `f32`, le nombre devient infini puis NaN : heure du matin par défaut.
+        hours: Some((num("hours")? as f32).rem_euclid(24.0))
+            .filter(|h| h.is_finite())
+            .unwrap_or(crate::core::TimeOfDay::default().hours),
         properties: list("properties"),
         garage: list("garage"),
         gear,
+        missions: list("missions"),
     })
 }
 
@@ -120,6 +126,7 @@ pub fn to_json(s: &SaveData) -> String {
         "arms": s.gear.arms,
         "ammo": s.gear.ammo,
         "loaded": s.gear.loaded,
+        "missions": s.missions,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
@@ -183,6 +190,7 @@ mod tests {
                 ammo: [12, 0, 7, 0, 0, 0, 0, 0],
                 loaded: [6, 0, 4, 0, 0, 0, 0, 0],
             },
+            missions: vec!["colis_du_quai".into()],
         }
     }
 

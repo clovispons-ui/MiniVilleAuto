@@ -777,7 +777,7 @@ fn drive(sk: &Skeleton, i: &PoseInput) -> Pose {
     let chest = pitch(recline) * roll(i.steer * 0.05);
     pose.rot[j::CHEST] = chest;
     pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(chest, 0.5);
-    let head = yaw(-i.steer * 0.3) * pitch(0.05);
+    let head = yaw(i.steer * 0.3) * pitch(0.05);
     pose.rot[j::HEAD] = head;
     pose.rot[j::NECK] = chest.slerp(head, 0.5);
     let floor = 0.14 * k;
@@ -804,7 +804,8 @@ fn drive(sk: &Skeleton, i: &PoseInput) -> Pose {
     let wheel = shoulders + Vec3::new(0.0, -0.26, 0.42) * k;
     let turn = -i.steer * 1.4;
     for (joints, side) in [(ARM_L, 1.0_f32), (ARM_R, -1.0)] {
-        let around = Quat::from_axis_angle(Vec3::new(0.0, 0.5, 0.87).normalize(), turn);
+        // Axe de la colonne : du conducteur vers l'avant, en descendant.
+        let around = Quat::from_axis_angle(Vec3::new(0.0, -0.5, 0.87).normalize(), turn);
         let hand = wheel + around * (Vec3::new(side * 0.17, 0.03, -0.01) * k);
         reach_arm(
             &mut pose,

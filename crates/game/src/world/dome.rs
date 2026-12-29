@@ -105,6 +105,7 @@ fn update_dome(
     let light = linear(s.light_color);
     let cover = CLOUDS.0 + (CLOUDS.1 - CLOUDS.0) * weather.rain;
     let disc = SUN_DISC + (MOON_DISC - SUN_DISC) * s.night.powf(0.25);
+    let disc = disc * s.disc;
     // Même halo que `DistanceFog` : lumière × exposition × couleur × alpha.
     let glow = if hdr_on(*quality) {
         let g = SUN_GLOW.to_linear();

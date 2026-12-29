@@ -86,6 +86,8 @@ const AD_GLOW_NIGHT: f32 = 2.0;
 pub struct AdSpot {
     pub center: [f32; 2],
     pub normal: [f32; 2],
+    /// Hauteur du sol sous l'abribus (m).
+    pub base: f32,
 }
 
 /// Meshes de néons (par chunk, un par case), d'affiches (par chunk, un par matériau) et taches de lumière.
@@ -352,7 +354,7 @@ pub fn build(placed: &[Placed], ads: &[AdSpot]) -> Neon {
         // Droite d'un spectateur qui regarde le panneau : `[nz, -nx]` (voir `shops::place`).
         let r = [nz, 0.0, -nx];
         let n = [nx, 0.0, nz];
-        let c = [a.center[0], AD_BOTTOM, a.center[1]];
+        let c = [a.center[0], a.base + AD_BOTTOM, a.center[1]];
         let p = |s: f32, y: f32| {
             [
                 c[0] + r[0] * s * AD_SIZE.0 / 2.0,
@@ -563,12 +565,14 @@ fn animate_neon(
     };
     // D'avion, on ne voit pas une enseigne clignoter, et chaque changement a un coût.
     let aloft = cam.iter().any(|c| c.translation().y > BLINK_CEILING);
-    if aloft && last.is_some() {
+    // Le jour et la nuit, eux, se voient de là-haut.
+    let on = lights_on(ambience.night);
+    if aloft && last.is_some_and(|l| (l.on - on).abs() < 0.02) {
         return;
     }
     // Tout change au même rythme : trois mises à jour par seconde au lieu d'une vingtaine.
     let t = (time.elapsed_secs() / NEON_STEP).floor() * NEON_STEP;
-    let now = levels(t + 0.01, lights_on(ambience.night));
+    let now = levels(t + 0.01, on);
     if *last == Some(now) {
         return;
     }
@@ -817,6 +821,7 @@ mod tests {
         let spot = AdSpot {
             center: [10.0, 5.0],
             normal: [1.0, 0.0],
+            base: 0.0,
         };
         let n = build(&[], &[spot]);
         let d = n

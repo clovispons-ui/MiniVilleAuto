@@ -153,7 +153,11 @@ fn toward_zero(v: f32, amount: f32) -> f32 {
 pub fn step_speed(vf: f32, throttle: f32, handbrake: bool, dt: f32, t: &VehicleTuning) -> f32 {
     let throttle = throttle.clamp(-1.0, 1.0);
     let mut v = if throttle * vf < 0.0 && vf.abs() > STOP_EPS {
-        toward_zero(vf, t.brake_decel * dt) // on pousse à contresens : freinage d'abord
+        // On pousse à contresens : freinage d'abord, aussi fort que la gâchette est enfoncée.
+        toward_zero(
+            vf,
+            (t.brake_decel * throttle.abs()).max(t.rolling_decel) * dt,
+        )
     } else if throttle > 0.0 {
         let fade = 1.0 - THRUST_FADE * (vf / t.max_speed).clamp(0.0, 1.0).powi(2);
         vf + t.engine_accel * fade * throttle * dt
@@ -257,7 +261,10 @@ pub fn bicycle_lateral_accel(
 ) -> f32 {
     let speed = forward_speed.abs().max(1.0);
     let half_wheelbase = t.wheelbase * 0.5;
-    let front_slip = steering_angle - ((lateral_speed - yaw_rate * half_wheelbase) / speed).atan();
+    // En marche arrière, une roue braquée à droite emmène le nez à gauche.
+    let way = if forward_speed < 0.0 { -1.0 } else { 1.0 };
+    let front_slip =
+        steering_angle * way - ((lateral_speed - yaw_rate * half_wheelbase) / speed).atan();
     let rear_slip = -((lateral_speed + yaw_rate * half_wheelbase) / speed).atan();
     let grip = t.grip * t.cornering;
     let front_force = tire_force(front_load * grip, front_slip);
@@ -274,7 +281,8 @@ pub fn assisted_yaw_rate(
 ) -> f32 {
     let slip = lateral_speed.atan2(forward_speed.abs().max(1.0));
     let excess = (slip.abs() - YAW_ASSIST_START).max(0.0);
-    (target_rate - slip.signum() * excess * 2.5).clamp(-t.max_yaw_rate, t.max_yaw_rate)
+    let way = if forward_speed < 0.0 { -1.0 } else { 1.0 };
+    (target_rate - way * slip.signum() * excess * 2.5).clamp(-t.max_yaw_rate, t.max_yaw_rate)
 }
 
 /// Ce qui définit le mouvement d'une voiture dans son propre repère.
@@ -574,6 +582,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// En marche arrière, les pneus suivent aussi les roues braquées : la voiture ne dérape pas.
+    #[test]
+    fn a_reverse_turn_never_slides() {
+        for grip in [0.75, 1.0, 1.3] {
+            let t = t().with(&Handling { grip, ..default() });
+            for speed in [3.0_f32, 5.0, 7.0] {
+                let mut m = Motion {
+                    forward: -speed,
+                    ..default()
+                };
+                let mut worst = 0.0_f32;
+                for _ in 0..128 {
+                    m = step_car(m, -0.2, 0.5, false, DT, &t);
+                    let slide = m.lateral + m.yaw_rate * t.wheelbase * 0.5;
+                    worst = worst.max(slide.atan2(m.forward.abs().max(1.0)).abs());
+                }
+                assert!(
+                    m.yaw_rate > 0.0,
+                    "reculer roues à droite tourne le nez à gauche"
+                );
+                let deg = worst.to_degrees();
+                assert!(deg < 6.0, "{speed} m/s, adhérence {grip} : {deg:.1}°");
+            }
+        }
+    }
+
+    #[test]
+    fn a_light_brake_pedal_brakes_lightly() {
+        let t = t();
+        let lost = |pedal: f32| 20.0 - step_speed(20.0, -pedal, false, DT, &t);
+        assert!(lost(0.3) < lost(0.6) && lost(0.6) < lost(1.0));
+        assert!(lost(0.02) >= 20.0 - step_speed(20.0, 0.0, false, DT, &t) - 1e-4);
     }
 
     #[test]

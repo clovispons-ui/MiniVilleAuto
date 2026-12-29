@@ -331,7 +331,8 @@ impl Kit<'_> {
         }
         // volant (côté gauche, x > 0) : jante, moyeu, trois branches, colonne
         let (zw, yw) = (cowl - 0.62, belt + 0.01);
-        let wheel = to(DRIVER_X, yw, zw) * Mat4::from_rotation_x(-0.55);
+        // Le haut du volant part vers l'avant (+Z) : sa face regarde le conducteur.
+        let wheel = to(DRIVER_X, yw, zw) * Mat4::from_rotation_x(0.55);
         let ring = torus(
             0.175,
             0.015,
@@ -357,7 +358,8 @@ impl Kit<'_> {
         // sièges avant : coussin, dossier, bourrelets, appuie-tête
         let zs = front_seat_z(s) as f32;
         let y = seat_y(s);
-        let lean = Mat4::from_rotation_x(0.18);
+        // Dossiers penchés vers l'arrière (-Z).
+        let lean = Mat4::from_rotation_x(-0.18);
         let cushion = pod([0.245, 0.075, 0.26], 0.45, seg);
         let back = pod([0.235, 0.31, 0.065], 0.45, seg);
         let rest = pod([0.125, 0.085, 0.05], 0.55, seg);

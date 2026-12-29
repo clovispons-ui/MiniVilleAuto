@@ -4,7 +4,7 @@
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::{view, lights},
+    mesh_view_bindings::{view, lights, fog},
 };
 
 // x = humidité du sol (0 à 1).
@@ -82,7 +82,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let to_eye = in.world_position.xyz - view.world_position.xyz;
     let dist = length(to_eye);
-    let shown = 1.0 - smoothstep(FADE_FROM, FADE_TO, dist);
+    // La chaussée se fond dans le brouillard (linéaire : `be` = début et fin) : son usure aussi.
+    let clear = clamp((fog.be.y - dist) / max(fog.be.y - fog.be.x, 1.0), 0.0, 1.0);
+    let shown = (1.0 - smoothstep(FADE_FROM, FADE_TO, dist)) * clear;
     if shown <= 0.0 {
         return vec4<f32>(1.0);
     }

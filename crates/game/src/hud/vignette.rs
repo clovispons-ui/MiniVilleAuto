@@ -14,6 +14,8 @@ pub(super) fn spawn(commands: &mut Commands) {
         for top in [true, false] {
             commands.spawn((
                 Name::new("Vignette dégâts"),
+                super::HudRoot::Panel,
+                Pickable::IGNORE,
                 DamageEdge(strength),
                 GlobalZIndex(0),
                 Node {
@@ -30,6 +32,8 @@ pub(super) fn spawn(commands: &mut Commands) {
         for left in [true, false] {
             commands.spawn((
                 Name::new("Vignette dégâts"),
+                super::HudRoot::Panel,
+                Pickable::IGNORE,
                 DamageEdge(strength),
                 GlobalZIndex(0),
                 Node {

@@ -60,6 +60,17 @@ pub fn shake_offset(trauma: f32, t: f32) -> (f32, f32, f32) {
     )
 }
 
+/// Retour au menu : l'écran titre ne garde pas le zoom d'une lunette.
+pub(super) fn reset_fov(
+    mut shake: ResMut<CameraShake>,
+    mut cam: Single<&mut Projection, crate::core::MainCamera>,
+) {
+    *shake = CameraShake::default();
+    if let Projection::Perspective(p) = &mut **cam {
+        p.fov = FOOT_FOV;
+    }
+}
+
 pub(super) fn camera_feel(
     time: Res<Time>,
     axes: Res<Axes>,

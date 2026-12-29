@@ -10,6 +10,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::PipelineCache;
 use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::minimap::MapOpen;
@@ -35,11 +36,20 @@ const TITLE_VH: f32 = 3.8;
 const ITEM_VH: f32 = 2.5;
 const SMALL_VH: f32 = 1.4;
 const SELECTED_BG: Color = Color::srgb(1.0, 0.8, 0.15);
-const OSM_LINE: &str = "Donnees cartographiques (c) contributeurs OpenStreetMap, licence ODbL : \
+const OSM_LINE: &str = "Données cartographiques © contributeurs OpenStreetMap, licence ODbL : \
                         https://www.openstreetmap.org/copyright";
-const IGN_LINE: &str = "Batiments et cours d'eau : BD TOPO(R) IGN, Licence Ouverte 2.0";
+const IGN_LINE: &str = "Bâtiments et cours d'eau : BD TOPO® IGN, Licence Ouverte 2.0";
 const AUTHORS_LINE: &str = "Auteurs : Clovis Pons (conception, tests) avec Claude (code)";
 const HINT: &str = "Flèches : choisir · Entrée : valider · Gauche/Droite : régler · Échap : retour";
+const HINT_PAD: &str = "Croix : choisir et régler · A : valider · B : retour";
+/// Au-dessus de tout ce que le jeu affiche (fondus de la mort et des intérieurs compris, qui
+/// arrêteraient la souris), sous l'écran de chargement.
+const MENU_Z: i32 = 50;
+/// Longues listes (commandes, crédits) : hauteur avant de passer à la colonne suivante, largeur
+/// d'une colonne et taille du texte.
+const LIST_VH: f32 = 62.0;
+const LIST_COLUMN_VW: f32 = 46.0;
+const LIST_FONT_VH: f32 = 1.35;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
@@ -162,14 +172,23 @@ fn key_label(key: KeyCode) -> String {
         KeyCode::Enter => "Entrée".into(),
         KeyCode::NumpadEnter => "Entrée pavé".into(),
         KeyCode::Backspace => "Retour arrière".into(),
-        KeyCode::ArrowUp => "↑".into(),
-        KeyCode::ArrowDown => "↓".into(),
-        KeyCode::ArrowLeft => "←".into(),
-        KeyCode::ArrowRight => "→".into(),
+        // La police n'a pas de flèches.
+        KeyCode::ArrowUp => "Haut".into(),
+        KeyCode::ArrowDown => "Bas".into(),
+        KeyCode::ArrowLeft => "Gauche".into(),
+        KeyCode::ArrowRight => "Droite".into(),
+        // Touches lues par leur place : la lettre dépend du clavier (AZERTY / QWERTY).
+        KeyCode::KeyW => "Z/W".into(),
+        KeyCode::KeyA => "Q/A".into(),
+        KeyCode::KeyQ => "A/Q".into(),
         KeyCode::ShiftLeft | KeyCode::ShiftRight => "Maj".into(),
         _ => {
             let debug = format!("{key:?}");
-            debug.strip_prefix("Key").unwrap_or(&debug).to_owned()
+            debug
+                .strip_prefix("Key")
+                .or_else(|| debug.strip_prefix("Digit"))
+                .unwrap_or(&debug)
+                .to_owned()
         }
     }
 }
@@ -186,16 +205,18 @@ fn pad_label(button: GamepadButton) -> String {
         GamepadButton::RightThumb => "R3".into(),
         GamepadButton::RightTrigger2 => "RT".into(),
         GamepadButton::LeftTrigger2 => "LT".into(),
-        GamepadButton::DPadUp => "↑".into(),
-        GamepadButton::DPadDown => "↓".into(),
-        GamepadButton::DPadLeft => "←".into(),
-        GamepadButton::DPadRight => "→".into(),
+        GamepadButton::RightTrigger => "RB".into(),
+        GamepadButton::LeftTrigger => "LB".into(),
+        GamepadButton::DPadUp => "Croix haut".into(),
+        GamepadButton::DPadDown => "Croix bas".into(),
+        GamepadButton::DPadLeft => "Croix gauche".into(),
+        GamepadButton::DPadRight => "Croix droite".into(),
         _ => format!("{button:?}"),
     }
 }
 
 fn binding_line(binding: &Binding, device: LastDevice) -> String {
-    let buttons: Vec<String> = match device {
+    let mut buttons: Vec<String> = match device {
         LastDevice::Keyboard => binding
             .keys
             .iter()
@@ -210,6 +231,7 @@ fn binding_line(binding: &Binding, device: LastDevice) -> String {
             .collect(),
         LastDevice::Gamepad => binding.pad.iter().copied().map(pad_label).collect(),
     };
+    buttons.dedup(); // « Maj » : la gauche et la droite
     let binding_text = if buttons.is_empty() {
         "Non attribué".to_owned()
     } else {
@@ -260,7 +282,7 @@ pub fn credit_lines(md: &str) -> Vec<String> {
 struct MenuRoot;
 
 #[derive(Component)]
-struct MenuItem(usize);
+pub(super) struct MenuItem(usize);
 
 #[derive(Component)]
 struct ControlsLine;
@@ -281,6 +303,7 @@ struct LoadingFill;
 #[derive(SystemParam)]
 struct Options<'w> {
     quality: ResMut<'w, Quality>,
+    saved: ResMut<'w, settings::SavedQuality>,
     audio: ResMut<'w, AudioSettings>,
     sensitivity: ResMut<'w, MouseSensitivity>,
 }
@@ -294,7 +317,8 @@ impl Options<'_> {
     fn adjust(&mut self, a: Action, dir: i32, wrap: bool) {
         match a {
             Action::Quality => {
-                *self.quality = self.quality.step(dir, crate::map::city_has_cinema())
+                *self.quality = self.quality.step(dir, crate::map::city_has_cinema());
+                self.saved.0 = *self.quality;
             }
             Action::Volume => {
                 self.audio.master =
@@ -449,7 +473,8 @@ fn navigate(
         menu.selected = i;
     }
     menu.selected = menu.selected.min(items.len() - 1);
-    let action = if pressed(&[Key::Pause, Key::Back]) {
+    let leave_map = screen == Screen::Map && pressed(&[Key::Map]);
+    let action = if leave_map || pressed(&[Key::Pause, Key::Back]) {
         Action::Back
     } else if clicked.is_some() || pressed(&[Key::Confirm]) {
         items[menu.selected]
@@ -504,7 +529,10 @@ fn navigate(
                     map_open.0 = false;
                 }
                 if screen == Screen::Options {
-                    settings::save(&opts.current());
+                    settings::save(&settings::Settings {
+                        quality: opts.saved.0,
+                        ..opts.current()
+                    });
                 }
                 menu.stack.pop();
                 let back_to = if screen == Screen::Options {
@@ -557,13 +585,18 @@ fn rebuild(
     let mut root = commands.spawn((
         Name::new("Menu"),
         MenuRoot,
-        GlobalZIndex(10),
+        GlobalZIndex(MENU_Z),
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.0),
             height: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            justify_content: JustifyContent::Center,
+            // Sur la carte, titre et « Retour » restent au bord : la carte se clique au milieu.
+            justify_content: if screen == Screen::Map {
+                JustifyContent::SpaceBetween
+            } else {
+                JustifyContent::Center
+            },
             align_items: AlignItems::Center,
             row_gap: Val::Vh(0.9),
             ..default()
@@ -600,29 +633,26 @@ fn rebuild(
             ));
         }
         if screen == Screen::Controls {
-            for line in controls_lines(device) {
-                r.spawn((
-                    ControlsLine,
-                    Text::new(line),
-                    font(SMALL_VH),
-                    TextColor(Color::WHITE),
-                ));
-            }
+            r.spawn(columns()).with_children(|list| {
+                for line in controls_lines(device) {
+                    list.spawn((ControlsLine, list_line(line)));
+                }
+            });
         }
         if screen == Screen::Credits {
-            let assets = credit_lines(include_str!("../../../../assets/CREDITS.md"));
-            let lines = [OSM_LINE, IGN_LINE, "Assets :"]
-                .into_iter()
-                .map(String::from)
-                .chain(assets)
-                .chain([AUTHORS_LINE.to_string()]);
-            for line in lines {
+            for line in [OSM_LINE, IGN_LINE, AUTHORS_LINE, "Assets :"] {
                 r.spawn((Text::new(line), font(SMALL_VH), TextColor(Color::WHITE)));
             }
+            r.spawn(columns()).with_children(|list| {
+                for line in credit_lines(include_str!("../../../../assets/CREDITS.md")) {
+                    list.spawn(list_line(line));
+                }
+            });
         }
         for i in 0..actions(screen).len() {
             r.spawn((
                 MenuItem(i),
+                RelativeCursorPosition::default(),
                 Text::default(),
                 font(ITEM_VH),
                 TextColor(Color::WHITE),
@@ -632,19 +662,57 @@ fn rebuild(
                 },
                 BackgroundColor(Color::NONE),
             ))
-            .observe(move |_: On<PointerOver>, mut menu: ResMut<Menu>| {
-                if menu.selected != i {
-                    menu.selected = i;
-                }
-            })
+            .observe(
+                move |_: On<PointerOver>,
+                      device: Option<Res<LastDevice>>,
+                      mut menu: ResMut<Menu>| {
+                    // L'écran refait pour la manette passe des lignes neuves sous une souris
+                    // immobile : elle n'a rien choisi.
+                    let pad = device.is_some_and(|d| *d == LastDevice::Gamepad);
+                    if !pad && menu.selected != i {
+                        menu.selected = i;
+                    }
+                },
+            )
             .observe(move |click: On<PointerClick>, mut menu: ResMut<Menu>| {
                 if click.button == PointerButton::Primary {
                     menu.clicked = Some(i);
                 }
             });
         }
-        r.spawn((Text::new(HINT), font(SMALL_VH), TextColor(Color::WHITE)));
+        let hint = match device {
+            LastDevice::Keyboard => HINT,
+            LastDevice::Gamepad => HINT_PAD,
+        };
+        r.spawn((Text::new(hint), font(SMALL_VH), TextColor(Color::WHITE)));
     });
+}
+
+/// Longue liste sur plusieurs colonnes : tout tient dans la fenêtre, titre et « Retour » compris.
+fn columns() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        flex_wrap: FlexWrap::Wrap,
+        height: Val::Vh(LIST_VH),
+        column_gap: Val::Vw(2.0),
+        row_gap: Val::Vh(0.45),
+        ..default()
+    }
+}
+
+fn list_line(line: String) -> impl Bundle {
+    (
+        Text::new(line),
+        TextFont {
+            font_size: FontSize::Vh(LIST_FONT_VH),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        Node {
+            width: Val::Vw(LIST_COLUMN_VW),
+            ..default()
+        },
+    )
 }
 
 /// Textes (valeurs des options) et surlignage de la ligne choisie.
@@ -844,8 +912,14 @@ mod tests {
     fn commands_follow_the_last_used_device() {
         let keyboard = controls_lines(LastDevice::Keyboard);
         let gamepad = controls_lines(LastDevice::Gamepad);
-        assert!(keyboard.iter().any(|line| line == "Avancer · W / ↑"));
-        assert!(gamepad.iter().any(|line| line == "Avancer · ↑"));
+        assert!(keyboard.iter().any(|line| line == "Avancer · Z/W / Haut"));
+        assert!(gamepad.iter().any(|line| line == "Avancer · Croix haut"));
+        assert!(gamepad.iter().any(|line| line.contains("· LB")));
+        for line in keyboard.iter().chain(&gamepad) {
+            for raw in ["Digit", "Trigger", "Maj / Maj", "↑", "↓", "←", "→"] {
+                assert!(!line.contains(raw), "{line}");
+            }
+        }
     }
 
     /// App minimale (sans fenêtre ni rendu) avec le menu branché, ouverte sur le menu principal.
@@ -854,6 +928,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
             .init_resource::<ButtonInput<Key>>()
             .init_resource::<Quality>()
+            .init_resource::<settings::SavedQuality>()
             .init_resource::<AudioSettings>()
             .init_resource::<MouseSensitivity>()
             .init_resource::<crate::session::StartMode>()

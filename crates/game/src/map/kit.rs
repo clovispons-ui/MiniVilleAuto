@@ -169,8 +169,10 @@ fn stream(
         material,
         ..
     } = &mut *kit;
+    // Les ombres des fers dépendent de la qualité : on repose tout quand elle change.
+    let refit = quality.is_changed();
     live.retain(|&cell, pieces| {
-        let keep = shown(cell, eye, reach.0);
+        let keep = !refit && shown(cell, eye, reach.0);
         if !keep {
             for &e in pieces.iter() {
                 commands.entity(e).despawn();

@@ -206,11 +206,19 @@ pub fn launch(
     )
 }
 
-/// Distance (m) du pivot au point le plus bas de l'objet, d'emprise `r` et de demi-hauteur
-/// `half_h`, quand il est tourné de `rot` : debout, `half_h` ; couché, `r`.
-pub fn reach_down(rot: Quat, r: f32, half_h: f32) -> f32 {
-    let up = (rot * Vec3::Y).y.abs().min(1.0);
-    up * half_h + (1.0 - up * up).sqrt() * r
+/// Distance (m) du pivot au point le plus bas de l'objet, de demi-boîte `half`, quand il est tourné
+/// de `rot` : debout, sa demi-hauteur ; couché, sa demi-largeur.
+pub fn reach_down(rot: Quat, half: Vec3) -> f32 {
+    (rot * Vec3::X).y.abs() * half.x
+        + (rot * Vec3::Y).y.abs() * half.y
+        + (rot * Vec3::Z).y.abs() * half.z
+}
+
+/// Demi-boîte d'un maillage centré sur son pivot.
+fn half_box(mesh: &MeshData) -> Vec3 {
+    mesh.positions
+        .iter()
+        .fold(Vec3::ZERO, |m, p| m.max(Vec3::from(*p).abs()))
 }
 
 /// Orientation stable la plus proche : debout (ou à l'envers) si l'objet est presque droit,
@@ -226,7 +234,7 @@ pub fn settle(rot: Quat) -> Quat {
 }
 
 /// Un pas de vol : pesanteur, rebonds sur le sol à `ground` (m), glissade puis repos.
-pub fn step(f: &mut Flight, dt: f32, ground: f32, r: f32, half_h: f32) {
+pub fn step(f: &mut Flight, dt: f32, ground: f32, half: Vec3) {
     f.age += dt;
     if f.resting {
         return;
@@ -237,7 +245,7 @@ pub fn step(f: &mut Flight, dt: f32, ground: f32, r: f32, half_h: f32) {
     if turn.length_squared() > 0.0 {
         f.rot = (Quat::from_scaled_axis(turn) * f.rot).normalize();
     }
-    let floor = ground + reach_down(f.rot, r, half_h);
+    let floor = ground + reach_down(f.rot, half);
     if f.pos.y > floor {
         return;
     }
@@ -258,7 +266,7 @@ pub fn step(f: &mut Flight, dt: f32, ground: f32, r: f32, half_h: f32) {
     let slow = f.vel.length() < REST_SPEED && f.spin.length() < REST_SPIN;
     if slow || f.age > MAX_FLIGHT {
         f.rot = settle(f.rot);
-        f.pos.y = ground + reach_down(f.rot, r, half_h);
+        f.pos.y = ground + reach_down(f.rot, half);
         f.vel = Vec3::ZERO;
         f.spin = Vec3::ZERO;
         f.resting = true;
@@ -275,6 +283,15 @@ pub fn after_knock(vel: Vec2, kind: PieceKind) -> Vec2 {
     vel * (1.0 - kind.drag())
 }
 
+/// Ce qu'une rangée entière peut prendre d'un coup (m/s) : au-delà, la voiture croirait avoir
+/// heurté un mur (`vehicle::health::MIN_DV`).
+const MAX_LOSS: f32 = 3.4;
+
+/// Vitesse `now` après une rangée d'objets, partie de `before` : la perte est bornée.
+pub fn after_row(before: Vec2, now: Vec2) -> Vec2 {
+    before - (before - now).clamp_length_max(MAX_LOSS)
+}
+
 // --- ECS ------------------------------------------------------------------------------------
 
 /// Un objet arrachable posé dans la ville.
@@ -284,6 +301,8 @@ pub struct Loose {
     home: Vec3,
     r: f32,
     h: f32,
+    /// Demi-boîte de son maillage : un parasol dépasse beaucoup de l'emprise de son pied.
+    half: Vec3,
     flight: Option<Flight>,
 }
 
@@ -355,7 +374,9 @@ pub(super) fn spawn_pieces(
             continue;
         }
         let pivot = Vec3::from(p.pivot());
-        let mesh = meshes.add(super::to_mesh(p.local_mesh()));
+        let local = p.local_mesh();
+        let half = half_box(&local);
+        let mesh = meshes.add(super::to_mesh(local));
         let mut e = commands.spawn((
             Name::new(format!("{:?}", p.kind)),
             Mesh3d(mesh),
@@ -372,6 +393,7 @@ pub(super) fn spawn_pieces(
                 home: pivot,
                 r: p.r,
                 h: p.h,
+                half,
                 flight: None,
             },
             standing_body(p.r, p.h),
@@ -443,6 +465,11 @@ pub(super) fn knock_pieces(
                 .entity(e)
                 .remove::<(RigidBody, Collider, CollisionLayers)>();
         }
+        let now = after_row(vel, lin.0.xz());
+        if now != lin.0.xz() {
+            lin.0.x = now.x;
+            lin.0.z = now.y;
+        }
     }
 }
 
@@ -457,13 +484,13 @@ pub(super) fn fly_pieces(
     let dt = time.delta_secs().min(0.05);
     let cam = camera.single().map(|c| c.translation.xz()).ok();
     for (e, mut loose, mut tf) in &mut pieces {
-        let (r, half_h, home) = (loose.r, loose.h / 2.0, loose.home);
+        let (r, h, half, home) = (loose.r, loose.h, loose.half, loose.home);
         let Some(f) = &mut loose.flight else {
             continue;
         };
         if !f.resting {
             let ground = kerb.as_ref().map_or(0.0, |k| k.height([f.pos.x, f.pos.z]));
-            step(f, dt, ground, r, half_h);
+            step(f, dt, ground, half);
             tf.translation = f.pos;
             tf.rotation = f.rot;
             continue;
@@ -474,7 +501,20 @@ pub(super) fn fly_pieces(
         if far {
             loose.flight = None;
             *tf = Transform::from_translation(home);
-            commands.entity(e).insert(standing_body(r, 2.0 * half_h));
+            commands.entity(e).insert(standing_body(r, h));
+        }
+    }
+}
+
+/// Fin de partie : ce qui a été renversé retrouve sa place.
+pub(super) fn tidy_up(
+    mut commands: Commands,
+    mut pieces: Query<(Entity, &mut Loose, &mut Transform)>,
+) {
+    for (e, mut loose, mut tf) in &mut pieces {
+        if loose.flight.take().is_some() {
+            *tf = Transform::from_translation(loose.home);
+            commands.entity(e).insert(standing_body(loose.r, loose.h));
         }
     }
 }
@@ -501,9 +541,16 @@ mod tests {
         let meter = after_knock(v, PieceKind::Meter).length();
         let scooter = after_knock(v, PieceKind::Scooter).length();
         assert!(chair > meter && meter > scooter);
-        // Jamais assez pour compter comme un choc (`vehicle::health::MIN_DV`, 4 m/s) à 80 km/h.
+        // Jamais assez pour compter comme un choc (`vehicle::health::MIN_DV`, 4 m/s) à 80 km/h,
+        // même trois scooters au même pas.
         assert!(20.0 - scooter < 4.0);
+        let row = (0..3).fold(v, |v, _| after_knock(v, PieceKind::Scooter));
+        assert!(20.0 - after_row(v, row).length() < 4.0);
+        assert_eq!(after_row(v, v), v);
     }
+
+    /// Demi-boîte d'une chaise de terrasse.
+    const CHAIR: Vec3 = Vec3::new(0.3, 0.45, 0.3);
 
     #[test]
     fn a_knocked_chair_flies_ahead_and_up_then_lies_down() {
@@ -519,7 +566,7 @@ mod tests {
         let mut f = flight(v, spin);
         let mut top: f32 = 0.0;
         for _ in 0..600 {
-            step(&mut f, 1.0 / 60.0, 0.15, 0.3, 0.45);
+            step(&mut f, 1.0 / 60.0, 0.15, CHAIR);
             top = top.max(f.pos.y);
             if f.resting {
                 break;
@@ -533,7 +580,7 @@ mod tests {
             f.pos
         );
         // Posée sur le trottoir, sans s'y enfoncer.
-        let down = reach_down(f.rot, 0.3, 0.45);
+        let down = reach_down(f.rot, CHAIR);
         assert!((f.pos.y - down - 0.15).abs() < 1e-4);
     }
 
@@ -548,7 +595,7 @@ mod tests {
         );
         let mut f = flight(v, spin);
         for _ in 0..600 {
-            step(&mut f, 1.0 / 60.0, 0.0, 0.25, 0.6);
+            step(&mut f, 1.0 / 60.0, 0.0, Vec3::new(0.25, 0.6, 0.25));
         }
         assert!(f.resting);
         assert!(f.pos.xz().length() < 3.0, "{:?}", f.pos);
@@ -562,17 +609,13 @@ mod tests {
         let tipped = Quat::from_rotation_z(1.1);
         let up = settle(tipped) * Vec3::Y;
         assert!(up.y.abs() < 1e-4);
-        // Couchée, une chaise de 0,9 m tombe à son rayon au-dessus du sol.
-        assert!(
-            (reach_down(
-                Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
-                0.3,
-                0.45
-            ) - 0.3)
-                .abs()
-                < 1e-4
-        );
-        assert!((reach_down(Quat::IDENTITY, 0.3, 0.45) - 0.45).abs() < 1e-4);
+        // Couchée, une chaise de 0,9 m tombe à sa demi-largeur au-dessus du sol.
+        let lying = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        assert!((reach_down(lying, CHAIR) - 0.3).abs() < 1e-4);
+        assert!((reach_down(Quat::IDENTITY, CHAIR) - 0.45).abs() < 1e-4);
+        // Le parasol d'une table la porte bien plus haut que son pied.
+        let parasol = Vec3::new(1.3, 1.17, 1.3);
+        assert!((reach_down(lying, parasol) - 1.3).abs() < 1e-4);
     }
 
     #[test]

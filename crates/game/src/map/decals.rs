@@ -148,12 +148,15 @@ pub fn place(map: &MapFile) -> Vec<Decal> {
                 };
                 let (sn, cs) = wobble.sin_cos();
                 let u = [t[0] * cs - t[1] * sn, t[0] * sn + t[1] * cs];
-                out.push(Decal {
-                    kind,
-                    center,
-                    u,
-                    size: size_of(kind, r_var),
-                });
+                // Le caniveau de cette rue peut traverser une autre chaussée, au carrefour.
+                if kind != Kind::Grate || !in_another_road(map, ri, center) {
+                    out.push(Decal {
+                        kind,
+                        center,
+                        u,
+                        size: size_of(kind, r_var),
+                    });
+                }
                 next += STEP + STEP_JITTER * (unit(mix(h ^ 4)) - 0.5) * 2.0;
             }
             walked += len;
@@ -162,17 +165,30 @@ pub fn place(map: &MapFile) -> Vec<Decal> {
     out
 }
 
-/// UV `[u0, v0, u1, v1]` d'une cellule de l'atlas, avec 1 px de marge.
+/// `p` est nettement dans la chaussée d'une autre route que la `ri`-ème.
+fn in_another_road(map: &MapFile, ri: usize, p: [f32; 2]) -> bool {
+    map.roads.iter().enumerate().any(|(i, r)| {
+        i != ri
+            && r.points
+                .windows(2)
+                .any(|w| super::roads::project(p, w[0], w[1]).1 < r.width / 2.0 - 0.6)
+    })
+}
+
+/// UV `[u0, v0, u1, v1]` du motif dans sa cellule de l'atlas. Les motifs allongés n'en remplissent
+/// que le milieu : `size_of` donne la taille du motif, pas celle de la cellule.
 fn cell_uv(kind: Kind) -> [f32; 4] {
     let i = kind as usize;
     let (cx, cy) = ((i % COLS) * CELL, (i / COLS) * CELL);
     let s = ATLAS_SIZE as f32;
-    [
-        (cx as f32 + 1.0) / s,
-        (cy as f32 + 1.0) / s,
-        ((cx + CELL) as f32 - 1.0) / s,
-        ((cy + CELL) as f32 - 1.0) / s,
-    ]
+    let [x0, y0, x1, y1] = match kind {
+        Kind::Patch => [14.0, 26.0, 114.0, 102.0],
+        Kind::Trench => [2.0, 51.0, 126.0, 77.0],
+        Kind::Grate => [8.0, 32.0, 120.0, 96.0],
+        _ => [1.0, 1.0, CELL as f32 - 1.0, CELL as f32 - 1.0],
+    };
+    let (cx, cy) = (cx as f32, cy as f32);
+    [(cx + x0) / s, (cy + y0) / s, (cx + x1) / s, (cy + y1) / s]
 }
 
 /// Quads à plat des décalques, un mesh par chunk de route.

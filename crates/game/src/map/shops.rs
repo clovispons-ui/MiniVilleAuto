@@ -588,6 +588,12 @@ pub fn on_street(map: &MapFile, near: &[usize], p: [f32; 2]) -> bool {
     })
 }
 
+/// Milieu de la devanture sur un mur de `len` m, au plus près du commerce sans dépasser du mur.
+fn front_at(along: f32, len: f32) -> f32 {
+    let margin = (FRONT_WITH_GLASS / 2.0).min(len / 2.0);
+    along.clamp(margin, (len - margin).max(margin))
+}
+
 /// Cherche pour chaque commerce le mur sur rue le plus proche et y pose enseigne et vitrine.
 pub fn place(map: &MapFile) -> Vec<Placed> {
     let mut out: Vec<Placed> = Vec::new();
@@ -620,16 +626,19 @@ pub fn place(map: &MapFile) -> Vec<Placed> {
             }
         }
         walls.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let street = |&&(_, bi, ei, _): &&(f32, usize, usize, f32)| {
+        // La rue passe devant la devanture elle-même, pas seulement devant le milieu du mur, et
+        // aucun bâtiment accolé ne la couvre.
+        let street = |&&(_, bi, ei, along): &&(f32, usize, usize, f32)| {
             let ring = &map.buildings[bi].outer;
             let (a, e) = (ring[ei], ring[(ei + 1) % ring.len()]);
             let len = (e[0] - a[0]).hypot(e[1] - a[1]);
             let out = [-(e[1] - a[1]) / len, (e[0] - a[0]) / len];
-            on_street(
-                map,
-                &near,
-                [0, 1].map(|k| (a[k] + e[k]) / 2.0 + out[k] * 1.5),
-            )
+            let s = front_at(along, len);
+            let at = |off: f32| [0, 1].map(|k| a[k] + (e[k] - a[k]) / len * s + out[k] * off);
+            on_street(map, &near, at(1.5))
+                && !near
+                    .iter()
+                    .any(|&i| super::props::point_in_ring(at(0.5), &map.buildings[i].outer))
         };
         let Some(&(_, bi, ei, along)) = walls.iter().find(street) else {
             continue;
@@ -640,8 +649,7 @@ pub fn place(map: &MapFile) -> Vec<Placed> {
         let dir = [(e[0] - a[0]) / len, (e[1] - a[1]) / len];
         // Face extérieure d'un anneau anti-horaire : à droite du sens de parcours (cf. `add_walls`).
         let n = [-dir[1], dir[0]];
-        let margin = (FRONT_WITH_GLASS / 2.0).min(len / 2.0);
-        let s = along.clamp(margin, (len - margin).max(margin));
+        let s = front_at(along, len);
         let too_close = |p: &Placed| p.edge == (bi, ei) && (p.along - s).abs() < FRONT_SPACING;
         if out.iter().any(too_close) {
             continue;

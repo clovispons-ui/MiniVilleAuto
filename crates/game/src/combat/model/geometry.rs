@@ -253,10 +253,10 @@ fn extrude(points: &[[f32; 2]], depth: f32, bevel: f32, axis: ExtrusionAxis) -> 
         quad(
             &mut mesh,
             [
-                map_point(axis, half, point),
-                map_point(axis, half, &next),
-                map_point(axis, -half, &next),
-                map_point(axis, -half, point),
+                map_point(axis, inner_depth, point),
+                map_point(axis, inner_depth, &next),
+                map_point(axis, -inner_depth, &next),
+                map_point(axis, -inner_depth, point),
             ],
             normal,
             FACE,
@@ -273,10 +273,10 @@ fn extrude(points: &[[f32; 2]], depth: f32, bevel: f32, axis: ExtrusionAxis) -> 
                 quad(
                     &mut mesh,
                     [
-                        map_point(axis, sign * half, point),
-                        map_point(axis, sign * half, &next),
-                        map_point(axis, sign * inner_depth, &inner_next),
-                        map_point(axis, sign * inner_depth, &inner[index]),
+                        map_point(axis, sign * inner_depth, point),
+                        map_point(axis, sign * inner_depth, &next),
+                        map_point(axis, sign * half, &inner_next),
+                        map_point(axis, sign * half, &inner[index]),
                     ],
                     normalize3(chamfer_normal),
                     WORN,
@@ -298,9 +298,9 @@ fn extrude(points: &[[f32; 2]], depth: f32, bevel: f32, axis: ExtrusionAxis) -> 
             triangle(
                 &mut mesh,
                 [
-                    map_point(axis, sign * inner_depth, &center),
-                    map_point(axis, sign * inner_depth, point),
-                    map_point(axis, sign * inner_depth, &next),
+                    map_point(axis, sign * half, &center),
+                    map_point(axis, sign * half, point),
+                    map_point(axis, sign * half, &next),
                 ],
                 normal,
                 FACE,
@@ -480,6 +480,29 @@ mod tests {
                     cross3(sub3(b, a), sub3(c, a))
                 ) > 1e-14
             );
+        }
+    }
+
+    /// Un profil convexe donne un solide convexe : tout est derrière chaque facette. Un biseau à
+    /// l'envers creuserait les bouts, et ses facettes regarderaient dedans.
+    #[test]
+    fn bevels_are_chamfers_not_hollows() {
+        let clockwise = [[-0.04, 0.1], [0.05, 0.1], [0.04, -0.1], [-0.05, -0.1]];
+        let mut other_way = clockwise;
+        other_way.reverse();
+        for profile in [clockwise, other_way] {
+            for mesh in [
+                profile_extruded(&profile, 0.03, 0.003),
+                extrude(&profile, 0.03, 0.003, ExtrusionAxis::Z),
+            ] {
+                for triangle in mesh.indices.as_chunks::<3>().0 {
+                    let a = mesh.positions[triangle[0] as usize];
+                    let n = mesh.normals[triangle[0] as usize];
+                    for p in &mesh.positions {
+                        assert!(dot3(sub3(*p, a), n) < 1e-5, "{p:?} dépasse de {a:?}");
+                    }
+                }
+            }
         }
     }
 }

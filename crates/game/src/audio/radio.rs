@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use super::AudioSettings;
 use crate::combat::LifeCinematic;
-use crate::core::{AppState, GameRng, GameSet, PlayerMode, WantedLevel};
+use crate::core::{AppState, GameRng, GameSet, Pause, PlayerMode, WantedLevel};
 use crate::input::Action;
 
 const RADIO_VOLUME: f32 = 0.4;
@@ -131,11 +131,20 @@ pub struct RadioPlugin;
 
 impl Plugin for RadioPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Radio>().add_systems(
-            Update,
-            (tune, play, banner_fade).chain().in_set(GameSet::Ui),
-        );
+        app.init_resource::<Radio>()
+            .add_systems(OnEnter(AppState::Playing), switch_off)
+            .add_systems(
+                Update,
+                (tune.run_if(in_state(Pause::Running)), play, banner_fade)
+                    .chain()
+                    .in_set(GameSet::Ui),
+            );
     }
+}
+
+/// Nouvelle partie : radio coupée, comme dans une voiture qu'on vient d'ouvrir.
+fn switch_off(mut radio: ResMut<Radio>) {
+    *radio = Radio::default();
 }
 
 fn show_banner(commands: &mut Commands, banners: &Query<Entity, With<Banner>>, text: String) {
@@ -145,6 +154,7 @@ fn show_banner(commands: &mut Commands, banners: &Query<Entity, With<Banner>>, t
     commands
         .spawn((
             Name::new("Bandeau radio"),
+            DespawnOnExit(AppState::Playing),
             Banner(Timer::from_seconds(BANNER_SECONDS, TimerMode::Once)),
             Node {
                 position_type: PositionType::Absolute,

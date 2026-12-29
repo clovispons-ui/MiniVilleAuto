@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use super::{DeliveryRefused, logic::escaped};
 use crate::core::{
-    AppState, CarDelivered, CrimeCommitted, CrimeKind, DrivenBy, GameSet, Money, Player,
+    AppState, CarDelivered, CrimeCommitted, CrimeKind, DrivenBy, GameSet, Money, Pause, Player,
     PlayerBusted, SessionScore, Vehicle, WantedLevel,
 };
 use crate::input::Action;
@@ -89,12 +89,14 @@ fn stamp(unix_secs: u64) -> (String, String) {
 }
 
 /// Poursuite d'une image à l'autre : renvoie (en poursuite ?, changement). Changement :
-/// `"start"` (0 → 1+ étoile), `"busted"` (arrestation), `"escaped"` (retour à 0 sans arrestation).
+/// `"start"` (0 → 1+ étoile), `"busted"` (arrestation), `"died"` (abattu : l'hôpital efface les
+/// étoiles), `"escaped"` (retour à 0 par ses propres moyens).
 fn pursuit_step(
     in_pursuit: bool,
     prev: u8,
     stars: u8,
     arresting: bool,
+    died: bool,
     busted: bool,
 ) -> (bool, Option<&'static str>) {
     if !in_pursuit {
@@ -106,6 +108,8 @@ fn pursuit_step(
     }
     if busted {
         (false, Some("busted"))
+    } else if died && stars == 0 {
+        (false, Some("died"))
     } else if escaped(prev, stars, arresting, busted) {
         (false, Some("escaped"))
     } else {
@@ -142,6 +146,8 @@ fn begin(mut tel: ResMut<Telemetry>) {
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par source d'évènement
 fn record(
     time: Res<Time>,
+    // Les images par seconde se comptent en temps réel : le temps du jeu ralentit ou s'arrête.
+    (real, pause): (Res<Time<Real>>, Res<State<Pause>>),
     keys: Res<ButtonInput<Action>>,
     money: Res<Money>,
     score: Res<SessionScore>,
@@ -159,7 +165,8 @@ fn record(
     let dt = time.delta_secs();
     tel.elapsed += dt;
     let t = tel.elapsed;
-    let fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
+    let frame = real.delta_secs();
+    let fps = if frame > 0.0 { 1.0 / frame } else { 0.0 };
     // Position : la voiture conduite par le joueur, sinon le joueur.
     let pos = cars
         .iter()
@@ -180,8 +187,14 @@ fn record(
     if stars != prev {
         push(&mut tel, "stars_changed", &format!("{prev}->{stars}"));
     }
-    let caught = arrest.0.is_some() || tracker.died;
-    let (in_pursuit, change) = pursuit_step(tel.in_pursuit, prev, stars, caught, was_busted);
+    let (in_pursuit, change) = pursuit_step(
+        tel.in_pursuit,
+        prev,
+        stars,
+        arrest.0.is_some(),
+        tracker.died,
+        was_busted,
+    );
     tel.in_pursuit = in_pursuit;
     match change {
         Some("start") => push(&mut tel, "pursuit_start", ""),
@@ -199,9 +212,11 @@ fn record(
         push(&mut tel, "unstuck", "");
     }
 
-    tel.win_time += dt;
-    tel.win_frames += 1;
-    tel.win_worst = tel.win_worst.max(dt);
+    if *pause.get() == Pause::Running {
+        tel.win_time += frame;
+        tel.win_frames += 1;
+        tel.win_worst = tel.win_worst.max(frame);
+    }
     if tel.win_time >= FPS_PERIOD {
         let avg = tel.win_frames as f32 / tel.win_time;
         let min = 1.0 / tel.win_worst;
@@ -305,21 +320,30 @@ mod tests {
     #[test]
     fn pursuit_edges() {
         assert_eq!(
-            pursuit_step(false, 0, 1, false, false),
+            pursuit_step(false, 0, 1, false, false, false),
             (true, Some("start"))
         );
-        assert_eq!(pursuit_step(true, 1, 2, false, false), (true, None));
+        assert_eq!(pursuit_step(true, 1, 2, false, false, false), (true, None));
         assert_eq!(
-            pursuit_step(true, 1, 0, false, false),
+            pursuit_step(true, 1, 0, false, false, false),
             (false, Some("escaped"))
         );
         // Arrestation : fondu (étoiles encore là), message, puis étoiles à 0 l'image suivante.
-        assert_eq!(pursuit_step(true, 2, 2, true, false), (true, None));
+        assert_eq!(pursuit_step(true, 2, 2, true, false, false), (true, None));
         assert_eq!(
-            pursuit_step(true, 2, 2, true, true),
+            pursuit_step(true, 2, 2, true, false, true),
             (false, Some("busted"))
         );
-        assert_eq!(pursuit_step(false, 2, 0, false, false), (false, None));
+        assert_eq!(
+            pursuit_step(false, 2, 0, false, false, false),
+            (false, None)
+        );
+        // Abattu : encore recherché à terre, puis l'hôpital efface les étoiles. Fin de poursuite.
+        assert_eq!(pursuit_step(true, 3, 3, false, true, false), (true, None));
+        assert_eq!(
+            pursuit_step(true, 3, 0, false, true, false),
+            (false, Some("died"))
+        );
     }
 
     #[test]

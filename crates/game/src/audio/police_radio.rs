@@ -3,7 +3,7 @@ use bevy::audio::{SpatialScale, Volume};
 use bevy::prelude::*;
 
 use super::SPATIAL_SCALE;
-use crate::core::{AppState, GameRng, GameSet, Police};
+use crate::core::{AppState, GameRng, GameSet, Police, VehicleHealth};
 
 const RADIO_RANGE: f32 = 55.0;
 const STOPPED_SPEED: f32 = 0.25;
@@ -37,7 +37,16 @@ fn police_radio(
     camera: Query<&Transform, crate::core::MainCamera>,
     signal: Res<RadioSignal>,
     mut rng: ResMut<GameRng>,
-    mut police: Query<(Entity, &Transform, &LinearVelocity, Option<&mut RadioTimer>), With<Police>>,
+    mut police: Query<
+        (
+            Entity,
+            &Transform,
+            &LinearVelocity,
+            Option<&VehicleHealth>,
+            Option<&mut RadioTimer>,
+        ),
+        With<Police>,
+    >,
 ) {
     if *state.get() != AppState::Playing {
         return;
@@ -45,7 +54,10 @@ fn police_radio(
     let Some(listener) = camera.iter().next().map(|camera| camera.translation) else {
         return;
     };
-    for (entity, transform, velocity, timer) in &mut police {
+    for (entity, transform, velocity, hp, timer) in &mut police {
+        if hp.is_some_and(|h| h.hp <= 0.0) {
+            continue; // une épave n'a plus de radio
+        }
         if velocity.length() > STOPPED_SPEED
             || transform.translation.distance(listener) > RADIO_RANGE
         {

@@ -8,9 +8,11 @@ use super::models::{self, MUZZLE, TURRET_PIVOT};
 use super::{Paints, profile};
 use crate::combat::guns::Rockets;
 use crate::core::{
-    AppState, DrivenBy, GameSet, Player, Vehicle, VehicleHealth, VehicleInput, VehicleKind,
+    AppState, CrimeCommitted, CrimeKind, DrivenBy, EnterVehicleRequest, GameSet, Stolen, Vehicle,
+    VehicleHealth, VehicleInput, VehicleKind,
 };
 use crate::input::Action;
+use crate::interior::InTown;
 use crate::map::to_mesh;
 use crate::player::OrbitCamera;
 use crate::vehicle::fleet::DriverSeat;
@@ -48,10 +50,30 @@ pub(super) fn plugin(app: &mut App) {
         })
         .add_systems(
             Update,
-            (restock, (aim, fire).chain(), crush)
+            (restock, steal, (aim, fire).chain(), crush)
                 .in_set(GameSet::Simulation)
                 .run_if(in_state(AppState::Playing)),
         );
+}
+
+/// Monter dans le char le vole, une fois : l'alarme sonne, et le receleur peut l'acheter.
+fn steal(
+    mut commands: Commands,
+    mut requests: MessageReader<EnterVehicleRequest>,
+    tanks: Query<&Transform, (With<Tank>, Without<Stolen>)>,
+    mut crimes: MessageWriter<CrimeCommitted>,
+) {
+    for req in requests.read() {
+        let Ok(tf) = tanks.get(req.vehicle) else {
+            continue;
+        };
+        commands.entity(req.vehicle).insert(Stolen);
+        crimes.write(CrimeCommitted {
+            kind: CrimeKind::CarTheft,
+            pos: tf.translation,
+            alarm: true,
+        });
+    }
 }
 
 fn restock(
@@ -59,22 +81,23 @@ fn restock(
     mut pool: ResMut<Pool>,
     paints: Option<Res<Paints>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    tanks: Query<(&VehicleHealth, &Transform), With<Tank>>,
-    player: Single<&Transform, (With<Player>, Without<Tank>)>,
+    tanks: Query<(&VehicleHealth, &Transform, Has<DrivenBy>), With<Tank>>,
+    town: InTown,
     mut cache: Local<Option<[Handle<Mesh>; 2]>>,
 ) {
-    let (Some(paints), Some(p)) = (paints, profile()) else {
+    let (Some(paints), Some(p), Some(me)) = (paints, profile(), town.pos()) else {
         return;
     };
     for (slot, stand) in pool.0.iter_mut().zip(STANDS) {
         let [x, z] = p.at(stand);
-        let far = player.translation.xz().distance(Vec2::new(x, z)) > RESTOCK_DIST;
+        let far = me.distance(Vec2::new(x, z)) > RESTOCK_DIST;
         let ready = match slot.map(|e| tanks.get(e)) {
             None => true,
-            Some(Ok((hp, tf))) => {
+            Some(Ok((hp, tf, driven))) => {
                 // Détruit ou abandonné loin : il est remplacé quand personne ne regarde.
-                let lost = hp.hp <= 0.0;
-                if lost && far && tf.translation.distance(player.translation) > RESTOCK_DIST {
+                let at = tf.translation.xz();
+                let lost = hp.hp <= 0.0 || (!driven && at.distance(Vec2::new(x, z)) > RESTOCK_DIST);
+                if lost && far && at.distance(me) > RESTOCK_DIST {
                     commands
                         .entity(slot.take().unwrap_or(Entity::PLACEHOLDER))
                         .despawn();

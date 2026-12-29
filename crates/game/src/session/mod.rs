@@ -20,6 +20,7 @@ use crate::core::{
     PlayerMode, SessionScore, Stolen, TimeOfDay, Vehicle, WantedLevel,
 };
 use crate::interior::Inside;
+use crate::mission::{Done, MissionCar};
 use crate::player::StepOut;
 use crate::police::Arrest;
 use estate::{Estate, Gear};
@@ -177,8 +178,10 @@ fn resume_position(
         return;
     };
     tracker.resume = None;
-    // Sauvegarde d'une carte plus grande : ramené dans la ville.
+    // Sauvegarde d'une carte plus grande, ou faite au-dessus de l'eau : ramené dans la ville.
     let (x, z) = if crate::map::is_playable(&map, [x, z], 0.0) {
+        (x, z)
+    } else if let Some([x, z]) = street_near(&map, [x, z]) {
         (x, z)
     } else {
         let bbox = map.play_bbox;
@@ -212,7 +215,8 @@ fn deliver(
     mut rng: ResMut<GameRng>,
     cars: Query<
         (Entity, &Vehicle, &DrivenBy, &Transform, &LinearVelocity),
-        (With<Stolen>, Without<Player>),
+        // La voiture d'une mission n'est pas à vendre : elle serait payée deux fois.
+        (With<Stolen>, Without<Player>, Without<MissionCar>),
     >,
     mut step_out: StepOut,
     mut delivered: MessageWriter<CarDelivered>,
@@ -273,25 +277,58 @@ fn track_score(
     tracker.prev_stars = wanted.stars;
 }
 
-/// Position du joueur, ou de sa voiture quand il conduit.
-fn current_pos(
-    player: &Query<(Entity, &Transform), With<Player>>,
-    cars: &Query<(&DrivenBy, &Transform), With<Vehicle>>,
-    inside: &Inside,
-) -> Option<[f32; 2]> {
-    // Dans un intérieur (bâti hors de la carte), on enregistre la porte, dehors.
-    if let Some(p) = inside.0 {
-        return Some(p.return_pos.into());
-    }
-    let (me, tf) = player.single().ok()?;
-    let at = cars
-        .iter()
-        .find(|(d, _)| d.0 == me)
-        .map_or(tf.translation, |(_, t)| t.translation);
-    Some([at.x, at.z])
+/// Au-dessus de cette hauteur (m), le joueur est à l'étage de l'aérogare ou en vol.
+const OFF_THE_GROUND: f32 = 3.0;
+
+/// Où est le joueur, pour la sauvegarde.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Whereabouts<'w, 's> {
+    map: Res<'w, MapData>,
+    player: Query<'w, 's, (Entity, &'static Transform), With<Player>>,
+    /// Voiture, avion ou bateau : tout ce qui se conduit.
+    rides: Query<'w, 's, (&'static DrivenBy, &'static Transform), Without<Player>>,
+    inside: Res<'w, Inside>,
 }
 
-fn write_save(money: u32, hours: f32, pos: [f32; 2], estate: &Estate, gear: Gear) {
+impl Whereabouts<'_, '_> {
+    /// Position du joueur, ou de ce qu'il conduit. La sauvegarde ne garde qu'un point au sol :
+    /// en vol, sur l'eau ou à l'étage, c'est le point de rue le plus proche.
+    fn pos(&self) -> Option<[f32; 2]> {
+        // Dans un intérieur (bâti hors de la carte), on enregistre la porte, dehors.
+        if let Some(p) = self.inside.0 {
+            return Some(p.return_pos.into());
+        }
+        let (me, tf) = self.player.single().ok()?;
+        let at = self
+            .rides
+            .iter()
+            .find(|(d, _)| d.0 == me)
+            .map_or(tf.translation, |(_, t)| t.translation);
+        let here = [at.x, at.z];
+        if at.y < OFF_THE_GROUND && crate::map::is_playable(&self.map, here, 0.0) {
+            return Some(here);
+        }
+        Some(street_near(&self.map, here).unwrap_or(here))
+    }
+}
+
+/// Le point de rue jouable le plus proche de `p`.
+fn street_near(map: &MapData, p: [f32; 2]) -> Option<[f32; 2]> {
+    let accept = |q| crate::map::is_playable(map, q, STREET_MARGIN);
+    crate::vehicle::nearest_road_point(&map.roads, p, &accept).map(|(q, _)| q)
+}
+
+/// Distance (m) aux bords de la ville d'un point de reprise.
+const STREET_MARGIN: f32 = 2.0;
+
+fn write_save(
+    money: u32,
+    hours: f32,
+    pos: [f32; 2],
+    estate: &Estate,
+    gear: Gear,
+    done: Option<&Done>,
+) {
     let Some(path) = save::path() else {
         warn!("HOME absent : partie non enregistrée");
         return;
@@ -303,6 +340,7 @@ fn write_save(money: u32, hours: f32, pos: [f32; 2], estate: &Estate, gear: Gear
         properties: Vec::new(),
         garage: Vec::new(),
         gear,
+        missions: done.map(|d| d.0.clone()).unwrap_or_default(),
     };
     estate.write_into(&mut data);
     if let Err(e) = save::write(&path, &data) {
@@ -321,9 +359,8 @@ fn autosave(
     gear: Res<Gear>,
     mut now: MessageReader<SaveNow>,
     mut tracker: ResMut<Tracker>,
-    player: Query<(Entity, &Transform), With<Player>>,
-    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
-    inside: Res<Inside>,
+    whereabouts: Whereabouts,
+    done: Option<Res<Done>>,
     mut left: Local<f32>,
 ) {
     let asked = now.read().count() > 0;
@@ -335,8 +372,8 @@ fn autosave(
         return;
     }
     *left = AUTOSAVE_SECS;
-    if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos, &estate, *gear);
+    if let Some(pos) = whereabouts.pos() {
+        write_save(money.0, tod.hours, pos, &estate, *gear, done.as_deref());
         tracker.saved_money = money.0;
     }
 }
@@ -349,15 +386,14 @@ pub(crate) fn save_on_leave(
     estate: Res<Estate>,
     gear: Res<Gear>,
     tracker: Res<Tracker>,
-    player: Query<(Entity, &Transform), With<Player>>,
-    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
-    inside: Res<Inside>,
+    whereabouts: Whereabouts,
+    done: Option<Res<Done>>,
 ) {
     if tracker.resume.is_some() || crate::hud::staged() {
         return;
     }
-    if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos, &estate, *gear);
+    if let Some(pos) = whereabouts.pos() {
+        write_save(money.0, tod.hours, pos, &estate, *gear, done.as_deref());
     }
 }
 
@@ -371,9 +407,8 @@ fn save_on_exit(
     estate: Res<Estate>,
     gear: Res<Gear>,
     tracker: Res<Tracker>,
-    player: Query<(Entity, &Transform), With<Player>>,
-    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
-    inside: Res<Inside>,
+    whereabouts: Whereabouts,
+    done: Option<Res<Done>>,
 ) {
     if exit.read().count() == 0
         || *state.get() != AppState::Playing
@@ -382,8 +417,8 @@ fn save_on_exit(
     {
         return;
     }
-    if let Some(pos) = current_pos(&player, &cars, &inside) {
-        write_save(money.0, tod.hours, pos, &estate, *gear);
+    if let Some(pos) = whereabouts.pos() {
+        write_save(money.0, tod.hours, pos, &estate, *gear, done.as_deref());
     }
 }
 
@@ -415,6 +450,7 @@ mod tests {
                 medkits: 3,
                 ..Gear::default()
             },
+            missions: Vec::new(),
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)

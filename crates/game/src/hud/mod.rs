@@ -29,8 +29,7 @@ use bevy::prelude::*;
 use crate::input::Action;
 
 /// Attribution obligatoire (ODbL, Licence Ouverte 2.0), affichée en permanence en jeu (cachée
-/// dans les menus, dont l'écran de crédits la détaille). Elle vient du profil de ville. ASCII :
-/// la police n'a pas « © ».
+/// dans les menus, dont l'écran de crédits la détaille). Elle vient du profil de ville.
 fn attribution() -> &'static str {
     &crate::city::profile().attribution
 }
@@ -46,6 +45,39 @@ struct FpsText;
 
 #[derive(Component)]
 struct Attribution;
+
+/// Racine d'un élément du HUD de la partie : caché au menu principal, et pendant une scène filmée
+/// (sauf le voile noir et les bandeaux).
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum HudRoot {
+    Panel,
+    Overlay,
+}
+
+/// Montre ou retire un panneau qui a ses propres raisons d'être caché : `Visibility` est à
+/// `show_hud`.
+fn set_shown(node: &mut Mut<Node>, shown: bool) {
+    let display = if shown { Display::Flex } else { Display::None };
+    if node.display != display {
+        node.display = display;
+    }
+}
+
+fn show_hud(
+    playing: Res<State<crate::core::AppState>>,
+    scene: Res<crate::player::Cutscene>,
+    mut roots: Query<(&HudRoot, &mut Visibility)>,
+) {
+    let playing = *playing.get() == crate::core::AppState::Playing;
+    for (root, mut vis) in &mut roots {
+        let shown = playing && (*root == HudRoot::Overlay || !scene.freezes());
+        vis.set_if_neq(if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
 
 /// Fenêtre de mesure des fps (moyenne et 1 % bas).
 #[derive(Resource, Default)]
@@ -137,6 +169,7 @@ impl Plugin for HudPlugin {
                 OnEnter(crate::core::AppState::Playing),
                 session::forget_money,
             )
+            .add_systems(Update, show_hud.before(crate::core::GameSet::Ui))
             .add_systems(
                 Startup,
                 (set_ui_font, spawn_hud, menu::spawn_loading).chain(),

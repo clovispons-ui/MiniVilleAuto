@@ -459,7 +459,7 @@ fn gather(
             // Braquage négatif = à gauche, et la gauche de la fiche est +X.
             (steer < -SIGNAL_STEER, steer > SIGNAL_STEER)
         };
-        if (left || right) && blink(t + owner as f32 * 0.137, BLINK_HZ) {
+        if (left || right) && blink(t + (car.index_u32() % 64) as f32 * 0.137, BLINK_HZ) {
             for (side, on_side) in [(0, left), (1, right)] {
                 if !on_side {
                     continue;
@@ -915,7 +915,7 @@ fn apply_streaks(
         let Some(g) = s
             .data
             .as_ref()
-            .filter(|g| s.level > 0.004 && !g.veil && g.pos.y > 0.2 && wet > 0.02)
+            .filter(|g| s.level > 0.004 && g.pos.y > 0.2 && wet > 0.02)
         else {
             vis.set_if_neq(Visibility::Hidden);
             continue;

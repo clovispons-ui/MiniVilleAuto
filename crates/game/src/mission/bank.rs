@@ -19,8 +19,8 @@ use crate::interior::layout::{Kind, VAULT_RANGE};
 use crate::interior::{ForceExit, Hostage, Inside, vault_world};
 use crate::player::rig::{Humanoid, pose::Act};
 use crate::police::Dispatch;
-use crate::session::SaveNow;
 use crate::session::estate::Gear;
+use crate::session::{SaveNow, save::MAX_MONEY};
 
 const RESULT_SECS: f32 = 6.0;
 const ALARM_VOLUME: f32 = 0.7;
@@ -232,7 +232,7 @@ fn run_bank(
     // sont entrées. La banque est « faite » pour aujourd'hui dans tous les cas.
     let payout = run.heist.payout();
     let failed = run.heist.phase == Phase::Failed;
-    money.0 = money.0.saturating_add(payout);
+    money.0 = money.0.saturating_add(payout).min(MAX_MONEY);
     let fine = if failed { SWAT_FINE.min(money.0) } else { 0 };
     money.0 -= fine;
     let text = if payout > 0 {

@@ -46,8 +46,12 @@ const DESPAWN_DIST: f32 = 150.0;
 /// Un agent à terre disparaît au bout de ce temps (s), une fois hors de vue.
 const CORPSE_SECS: f32 = 15.0;
 const CORPSE_MAX_SECS: f32 = 60.0;
-/// Un agent de barrage tient sa position tant que le joueur est plus loin (m).
+/// Un agent de barrage tient sa position tant que le joueur est plus loin (m), jusqu'à la distance
+/// où le barrage lui-même est retiré (m).
 const GUARD_DIST: f32 = 45.0;
+const GUARD_KEEP: f32 = 300.0;
+/// Un agent qui cherche sa voiture depuis ce temps de plus (s), hors de vue, y est remonté.
+const HOME_LATE: f32 = 20.0;
 /// Distance (m) minimale entre un agent et le joueur : ils ne se superposent jamais.
 const BODY_GAP: f32 = 0.62;
 /// Temps (s) pendant lequel un coup reçu l'arrête, et temps au sol quand une voiture le renverse.
@@ -514,7 +518,17 @@ pub(super) fn officer_ai(
         if officer.slide != Vec2::ZERO {
             // Projeté par une voiture : il glisse, arrêté par les murs.
             let next = pos + officer.slide * dt;
-            if walks.is_none_or(|w| w.clear_step(pos, next)) {
+            let free = match walks {
+                Some(w) => w.clear_step(pos, next),
+                // À l'étage, ou carte sans murs : un rayon, comme `steer_at`.
+                None => {
+                    let from = Vec3::new(pos.x, officer.floor + 0.7, pos.y);
+                    let push = Vec3::new(officer.slide.x, 0.0, officer.slide.y);
+                    let reach = push.normalize_or_zero() * 0.4;
+                    super::line_open(&spatial, from, from + push * dt + reach)
+                }
+            };
+            if free {
                 tf.translation.x = next.x;
                 tf.translation.z = next.y;
             }
@@ -588,7 +602,13 @@ pub(super) fn officer_ai(
         // Retour à la voiture : recherche finie, ou joueur reparti au volant sous ses yeux. Caché,
         // les agents fouillent à pied jusqu'à `LOST_SECS`.
         let away = known && target.in_car && !car_stopped && dist > LEFT_BEHIND;
-        if stars == 0 || away || dist > DESPAWN_DIST || officer.lost > LOST_SECS {
+        // Un agent de barrage attend le joueur : il n'a pas encore pu le perdre.
+        let post = officer.home.is_none() && (GUARD_DIST..GUARD_KEEP).contains(&dist);
+        if post {
+            officer.lost = 0.0;
+        }
+        let gone = away || dist > DESPAWN_DIST || officer.lost > LOST_SECS;
+        if stars == 0 || (gone && !post) {
             let home = officer.home.and_then(|h| {
                 let (home_tf, hp, brain) = homes.get_mut(h).ok()?;
                 let p = xz(home_tf.translation);
@@ -598,7 +618,9 @@ pub(super) fn officer_ai(
                 })
             });
             if let Some((car, fwd, mut brain)) = home {
-                if rules::gap_to_car(pos.into(), car.into(), fwd.into(), CAR_HALF) < 1.2 {
+                let late =
+                    officer.lost > LOST_SECS + HOME_LATE && unseen(&cam, &spatial, tf.translation);
+                if late || rules::gap_to_car(pos.into(), car.into(), fwd.into(), CAR_HALF) < 1.2 {
                     brain.out = brain.out.saturating_sub(1);
                     brain.aboard += 1;
                     commands.entity(e).despawn();
@@ -607,7 +629,10 @@ pub(super) fn officer_ai(
                 let pace = if stars == 0 { STROLL_SPEED } else { RUN_SPEED };
                 let way = here.climb(pos, officer.floor, car, 0.0).unwrap_or(car);
                 let dir = (way - pos).normalize_or(Vec2::NEG_Y);
-                advance(&mut tf, officer, walks, &spatial, dir, pace * dt, pace);
+                let side = officer.side;
+                if !advance(&mut tf, officer, walks, &spatial, dir, pace * dt, pace) {
+                    officer.side = -side; // coincé : on essaiera l'autre côté
+                }
             } else if unseen(&cam, &spatial, tf.translation) {
                 if let Some((_, _, mut brain)) = officer.home.and_then(|h| homes.get_mut(h).ok()) {
                     brain.out = brain.out.saturating_sub(1);

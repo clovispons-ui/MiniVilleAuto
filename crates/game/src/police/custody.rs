@@ -259,6 +259,12 @@ pub(super) fn arrest(
     mut pulled: MessageWriter<PulledOut>,
     mut busted: MessageWriter<PlayerBusted>,
 ) {
+    if cinematic.0.outcome() == Some(LifeOutcome::Death) {
+        // Tué pendant qu'on le menottait : l'hôpital, pas le commissariat ensuite.
+        state.0 = None;
+        custody.grab = 0.0;
+        return;
+    }
     if let Some(left) = state.0 {
         state.0 = Some(left - real.delta_secs()).filter(|l| *l > 0.0);
         if state.0.is_none() {

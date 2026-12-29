@@ -94,11 +94,17 @@ fn write(path: &Path, s: &Settings) -> std::io::Result<()> {
     std::fs::write(path, to_json(s))
 }
 
+/// Qualité à enregistrer : celle du fichier, puis celle choisie dans les réglages. La qualité en
+/// cours peut venir d'une option de lancement ou d'une ville sans Cinéma : elle ne s'enregistre pas.
+#[derive(Resource, Default)]
+pub struct SavedQuality(pub Quality);
+
 /// Au lancement : options lues et posées dans les ressources des autres plugins
 /// (`--low` passe après et garde la priorité).
 pub fn insert(app: &mut App) {
     let s = path().as_deref().map_or_else(Settings::default, read);
     app.insert_resource(s.quality)
+        .insert_resource(SavedQuality(s.quality))
         .insert_resource(AudioSettings { master: s.volume })
         .insert_resource(MouseSensitivity(s.sensitivity));
 }

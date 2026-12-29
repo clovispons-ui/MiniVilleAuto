@@ -5,6 +5,8 @@
 //! sont gardées sur la voiture (`Dents`) dans le repère de sa fiche : quand le niveau détaillé
 //! disparaît puis revient, elles y sont remises. Le niveau simple, vu de loin, reste intact.
 
+use std::collections::HashMap;
+
 use avian3d::prelude::Collisions;
 use bevy::mesh::{VertexAttributeValues, octahedral_decode_signed, octahedral_encode_signed};
 use bevy::prelude::*;
@@ -267,6 +269,8 @@ pub(super) fn record(
             hits.push((car, at, push, 9.0, 1.0));
         }
     }
+    // Premières bosses : gardées ici, puis posées en une fois (chaque pose remplace la précédente).
+    let mut fresh: HashMap<Entity, Dents> = HashMap::new();
     for (car, at, push, dv, width) in hits {
         let exploded = wrecks.contains(car);
         if let Ok(mut old) = dents.get_mut(car) {
@@ -277,13 +281,16 @@ pub(super) fn record(
                 }
             }
         } else if dv >= MIN_DV {
-            let mut first = Dents {
-                last: now,
-                ..default()
-            };
-            if first.hit(at, push, dv, width) {
-                commands.entity(car).insert(first);
+            let first = fresh.entry(car).or_default();
+            if exploded || first.list.is_empty() {
+                first.hit(at, push, dv, width);
+                first.last = now;
             }
+        }
+    }
+    for (car, first) in fresh {
+        if !first.list.is_empty() {
+            commands.entity(car).try_insert(first);
         }
     }
 }
@@ -383,6 +390,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Une voiture encore intacte qui explose prend les cinq bosses, pas seulement la dernière.
+    #[test]
+    fn an_explosion_crumples_every_side() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<Impact>()
+            .add_systems(Update, record);
+        let car = app.world_mut().spawn((Transform::default(), Exploded)).id();
+        app.update();
+        let dents = app.world().get::<Dents>(car).expect("bosses posées");
+        assert!(dents.list.len() >= 5, "{} bosses", dents.list.len());
     }
 
     #[test]

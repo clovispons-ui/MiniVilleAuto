@@ -240,6 +240,39 @@ mod tests {
     }
 
     /// Les autres villes ne sont pas chargées par les tests : on lit au moins leurs missions.
+    /// Tout ce qu'une mission demande d'atteindre est près d'une rue où l'on peut aller : le graphe
+    /// ne garde que les rues reliées au départ (100 m : une cour de dépôt, par ses allées).
+    #[test]
+    fn every_mission_place_is_near_a_playable_street() {
+        let root = mapgen::city::repo_root();
+        for file in std::fs::read_dir(root.join("assets/cities")).expect("assets/cities") {
+            let path = file.expect("fichier").path();
+            let id = path.file_stem().and_then(|s| s.to_str()).expect("nom");
+            let city = mapgen::city::load_from_repo(id).expect("profil");
+            let text = std::fs::read_to_string(root.join(city.map_path())).expect("carte");
+            let map: mapgen::types::MapFile = serde_json::from_str(&text).expect("carte lisible");
+            for def in load_dir(&root.join(&city.missions_dir)) {
+                let places = def.steps.iter().filter_map(|s| match &s.goal {
+                    Goal::Goto { at, .. } | Goal::Deliver { at, .. } => Some(at),
+                    Goal::Eliminate { at, .. } => Some(at),
+                    Goal::Steal { near, .. } => Some(near),
+                    Goal::LoseCops { .. } => None,
+                });
+                for place in places.chain([&def.giver.at]) {
+                    let Place::Xz([x, z]) = place else { continue };
+                    let near = map
+                        .graph
+                        .edges
+                        .iter()
+                        .flat_map(|e| &e.points)
+                        .map(|n| (n[0] - x).hypot(n[1] - z))
+                        .fold(f32::MAX, f32::min);
+                    assert!(near < 100.0, "{id}, {} : [{x}, {z}] à {near:.0} m", def.id);
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_city_has_readable_missions() {
         let root = mapgen::city::repo_root();

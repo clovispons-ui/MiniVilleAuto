@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 use super::save::SaveData;
 use crate::combat::rules::{MAX_AMMO, WEAPONS};
+use crate::core::VEHICLE_MAX_HP;
 use crate::interior::props::{PROPERTIES, index_of};
 use crate::interior::shop::OUTFITS;
 use crate::vehicle::catalog::{SPECS, palette};
@@ -16,16 +17,22 @@ pub struct Stored {
     pub prop: String,
     pub spec: usize,
     pub paint: usize,
+    /// Points de vie quand on l'a rangée (absents des vieilles sauvegardes : voiture neuve).
+    pub hp: u32,
 }
 
 impl Stored {
     pub fn encode(&self) -> String {
-        format!("{}:{}:{}", self.prop, self.spec, self.paint)
+        format!("{}:{}:{}:{}", self.prop, self.spec, self.paint, self.hp)
     }
 
     pub fn decode(text: &str) -> Option<Stored> {
         let mut parts = text.split(':');
         let (prop, spec, paint) = (parts.next()?, parts.next()?, parts.next()?);
+        let hp = match parts.next() {
+            Some(hp) => hp.parse::<u32>().ok()?.clamp(1, FULL_HP),
+            None => FULL_HP,
+        };
         if parts.next().is_some() {
             return None;
         }
@@ -35,10 +42,14 @@ impl Stored {
                 prop: prop.to_owned(),
                 spec,
                 paint,
+                hp,
             }
         })
     }
 }
+
+/// Points de vie d'une voiture neuve.
+const FULL_HP: u32 = VEHICLE_MAX_HP as u32;
 
 /// Plafond d'un stock d'objets consommables.
 pub const MAX_ITEMS: u32 = 99;
@@ -167,7 +178,7 @@ impl Estate {
         })
     }
 
-    pub fn store(&mut self, prop: &str, spec: usize, paint: usize) -> bool {
+    pub fn store(&mut self, prop: &str, spec: usize, paint: usize, hp: f32) -> bool {
         if !self.has_room(prop) {
             return false;
         }
@@ -175,6 +186,7 @@ impl Estate {
             prop: prop.to_owned(),
             spec,
             paint,
+            hp: (hp.ceil() as u32).clamp(1, FULL_HP),
         });
         true
     }
@@ -197,6 +209,7 @@ mod tests {
 
     fn save(properties: &[&str], garage: &[&str]) -> SaveData {
         SaveData {
+            missions: Vec::new(),
             money: 0,
             pos: [0.0, 0.0],
             hours: 8.0,
@@ -263,13 +276,18 @@ mod tests {
             prop: id.into(),
             spec: SPECS.len() - 1,
             paint: palette().len() - 1,
+            hp: 37,
         };
         assert_eq!(Stored::decode(&s.encode()), Some(s));
+        // Sauvegarde d'avant l'état des voitures rangées.
+        let old = Stored::decode(&format!("{id}:1:2")).expect("ancien format");
+        assert_eq!(old.hp, FULL_HP);
         for bad in [
             String::new(),
             id.to_string(),
             format!("{id}:1"),
-            format!("{id}:1:2:3"),
+            format!("{id}:1:2:3:4"),
+            format!("{id}:1:2:neuf"),
             "inconnu:1:2".to_string(),
             format!("{id}:99:0"),
             format!("{id}:0:99"),
@@ -285,7 +303,7 @@ mod tests {
         let (id, price) = prop(1);
         let mut e = Estate::default();
         assert_eq!(e.buy(id, price + 1000), Some(1000));
-        assert!(e.store(id, 3, 1));
+        assert!(e.store(id, 3, 1, 100.0));
         let mut out = save(&[], &[]);
         e.write_into(&mut out);
         assert_eq!(Estate::from_save(&out), e);
@@ -321,12 +339,12 @@ mod tests {
         let (a, b) = (prop(0).0, prop(1).0);
         let cap = PROPERTIES[0].capacity;
         let mut e = Estate::default();
-        assert!(!e.store(a, 0, 0), "pas achetée");
+        assert!(!e.store(a, 0, 0, 100.0), "pas achetée");
         e.buy(a, 99_999);
         for i in 0..cap {
-            assert!(e.store(a, i, 0));
+            assert!(e.store(a, i, 0, 100.0));
         }
-        assert!(!e.store(a, cap, 0), "capacité atteinte");
+        assert!(!e.store(a, cap, 0, 100.0), "capacité atteinte");
         assert_eq!(
             e.take(a).map(|s| s.spec),
             Some(cap - 1),

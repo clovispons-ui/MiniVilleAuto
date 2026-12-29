@@ -6,9 +6,10 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use crate::airfield::OUT_OF_REACH;
+use crate::combat::LifeCinematic;
 use crate::combat::model::WeaponKind;
 use crate::combat::rules::after_hit;
-use crate::core::{AppState, Damage, DrivenBy, GameSet, Health, Player};
+use crate::core::{AppState, Damage, DrivenBy, GameSet, Health, Player, PlayerAction};
 use crate::interior::Inside;
 use crate::npc::rules::{impact_damage, struck};
 use crate::npc::walk::WalkMap;
@@ -160,6 +161,7 @@ fn thug_ai(
         (Without<Player>, Without<DrivenBy>),
     >,
     player: Single<(Entity, &Transform, &LinearVelocity, Option<&Health>), With<Player>>,
+    (action, cinematic): (Res<PlayerAction>, Res<LifeCinematic>),
     cars: Query<(&DrivenBy, &Transform, &LinearVelocity), Without<Thug>>,
     spatial: SpatialQuery,
     mut gun: Gunfire,
@@ -174,11 +176,12 @@ fn thug_ai(
         pos,
         velocity,
         in_car: car.is_some(),
-        low: false,
+        low: action.crouched && car.is_none(),
     };
     let at = target.pos.xz();
     let speed = velocity.xz().length();
-    let beaten = player.3.is_some_and(|h| h.hp <= 0.0);
+    // À terre ou déjà menotté : l'affaire est réglée, on ne tire plus.
+    let beaten = player.3.is_some_and(|h| h.hp <= 0.0) || cinematic.0.outcome().is_some();
     for (e, mut tf, mut thug, mut person) in &mut thugs {
         let here = tf.translation.xz();
         let dist = here.distance(at);

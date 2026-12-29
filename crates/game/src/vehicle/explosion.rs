@@ -4,12 +4,13 @@
 //! place et brûle (`visual`).
 
 use avian3d::prelude::*;
-use bevy::audio::Volume;
+use bevy::audio::{SpatialScale, Volume};
 use bevy::prelude::*;
 
 use super::health::{
     BLAST_DAMAGE_CAR, BLAST_DAMAGE_DRIVER, BLAST_DAMAGE_PEOPLE, BLAST_PUSH, blast_falloff,
 };
+use crate::combat::ground::Ground;
 use crate::combat::{
     GunShot,
     particles::{self, ParticleEmitter, ParticleSlot},
@@ -37,6 +38,7 @@ type Cars = (
     &'static Transform,
     &'static mut VehicleHealth,
     Option<&'static mut LinearVelocity>,
+    Option<&'static mut super::Intended>,
     Option<&'static DrivenBy>,
     Has<Exploded>,
 );
@@ -54,12 +56,12 @@ pub(super) fn explode_wrecks(
     mut damage: MessageWriter<Damage>,
     mut shots: MessageWriter<GunShot>,
     mut particle_fx: ParticleEmitter,
-    mut rng: ResMut<GameRng>,
+    (mut rng, ground): (ResMut<GameRng>, Ground),
 ) {
     let wrecks: Vec<(Entity, Vec3, Option<Entity>)> = cars
         .iter()
-        .filter(|(_, _, hp, _, _, done)| hp.hp <= 0.0 && !done)
-        .map(|(e, tf, _, _, driver, _)| (e, tf.translation, driver.map(|d| d.0)))
+        .filter(|(_, _, hp, .., done)| hp.hp <= 0.0 && !done)
+        .map(|(e, tf, _, _, _, driver, _)| (e, tf.translation, driver.map(|d| d.0)))
         .collect();
     if wrecks.is_empty() {
         return;
@@ -107,7 +109,7 @@ pub(super) fn explode_wrecks(
                 dir: Vec2::ZERO,
             });
         }
-        for (other, tf, mut hp, vel, _, _) in &mut cars {
+        for (other, tf, mut hp, vel, intended, _, _) in &mut cars {
             if other == car {
                 continue;
             }
@@ -119,10 +121,19 @@ pub(super) fn explode_wrecks(
             if let Some(mut v) = vel {
                 let away = (tf.translation - at).with_y(0.0).normalize_or(Vec3::X);
                 v.0 += away * BLAST_PUSH * force;
+                if let Some(mut intended) = intended {
+                    intended.shove(away * BLAST_PUSH * force); // le souffle n'est pas un choc
+                }
             }
         }
         shots.write(GunShot { pos: at });
-        particles::explosion(&mut particle_fx, &mut commands, &mut rng, at);
+        particles::explosion(
+            &mut particle_fx,
+            &mut commands,
+            &mut rng,
+            at,
+            ground.below(at),
+        );
         commands.spawn((
             Name::new("Boule de feu"),
             Fireball {
@@ -137,8 +148,11 @@ pub(super) fn explode_wrecks(
         commands.spawn((
             AudioPlayer::new(assets.load("sounds/crash.ogg")),
             PlaybackSettings::DESPAWN
+                .with_spatial(true)
+                .with_spatial_scale(SpatialScale::new(crate::audio::SPATIAL_SCALE))
                 .with_volume(Volume::Linear(BANG_VOLUME))
                 .with_speed(BANG_PITCH),
+            Transform::from_translation(at),
         ));
     }
 }

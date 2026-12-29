@@ -69,6 +69,9 @@ const CAM_DIST_CAR: f32 = 7.0;
 /// Char : plus gros, et sa tourelle ne doit pas cacher ce qu'il vise.
 const CAM_DIST_TANK: f32 = 11.0;
 const CAM_FOCUS_UP_TANK: f32 = 2.4;
+/// Au-delà de cet écart (m) avec ce qu'elle suit, la caméra saute au lieu de glisser : à pleine
+/// vitesse, le ressort ne traîne que d'une douzaine de mètres.
+const CAM_JUMP: f32 = 25.0;
 /// Écart de distance sous accélération ou freinage (m).
 const CAM_DIST_ACCEL: f32 = 0.3;
 const CAM_DIST_BRAKE: f32 = 0.5;
@@ -416,9 +419,9 @@ impl Plugin for PlayerPlugin {
             .add_systems(
                 FixedUpdate,
                 walk.run_if(in_state(AppState::Playing))
-                    .run_if(in_state(PlayerMode::OnFoot))
-                    .run_if(|scene: Res<Cutscene>| !scene.freezes()),
+                    .run_if(in_state(PlayerMode::OnFoot)),
             );
+        app.add_systems(OnExit(AppState::Playing), feel::reset_fov);
         cutscene::plugin(app);
         rig::plugin(app);
     }
@@ -480,18 +483,13 @@ fn spawn_player(
     let [dx, dz] = crate::vehicle::road_dir_near(&map, [x, z]);
     let pos = Vec3::new(x, HEIGHT / 2.0, z);
     // La caméra regarde dans le sens de la route (lacet de -Z vers (dx, dz)).
-    cam.yaw = (-dx).atan2(-dz);
-    cam.dist = CAM_DIST_FOOT;
-    cam.boom = CAM_DIST_FOOT;
-    cam.focus = pos;
-    cam.focus_velocity = Vec3::ZERO;
-    cam.dist_velocity = 0.0;
-    cam.boom_velocity = 0.0;
-    cam.yaw_velocity = 0.0;
-    cam.wall_offset = 0.0;
-    cam.wall_offset_velocity = 0.0;
-    cam.look_idle = 0.0;
-    cam.view = CameraView::ThirdPerson;
+    *cam = OrbitCamera {
+        yaw: (-dx).atan2(-dz),
+        dist: CAM_DIST_FOOT,
+        boom: CAM_DIST_FOOT,
+        focus: pos,
+        ..default()
+    };
     let yaw = cam.yaw;
     let model = people.spawn(&mut commands, Look::player(0), 0.3, model_transform(yaw));
     commands
@@ -550,6 +548,7 @@ fn animate_player(
     cam: Res<OrbitCamera>,
     equipped: Res<Equipped>,
     fire: Res<Fire>,
+    (shop, scene): (Res<ShopMenu>, Res<Cutscene>),
     mut hits: MessageReader<Damage>,
     kerb: Option<Res<crate::map::Kerb>>,
     body: Single<(Entity, &LinearVelocity, &Transform), With<Player>>,
@@ -595,6 +594,10 @@ fn animate_player(
     if action.pose == Pose::Free
         && action.held <= 0.0 // tenu par un agent, Espace sert à se débattre
         && keys.just_pressed(Action::Jump)
+        // Espace et A valident aussi un achat et passent une scène.
+        && shop.open.is_none()
+        && !shop.just_closed
+        && !scene.freezes()
         && model.jump_height <= 0.0
     {
         model.jump_velocity = (2.0 * JUMP_GRAVITY * JUMP_HEIGHT).sqrt();
@@ -770,13 +773,15 @@ fn walk(
     action: Res<PlayerAction>,
     transition: Res<VehicleTransition>,
     shop: Res<ShopMenu>,
+    scene: Res<Cutscene>,
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
     if transition.active.is_some() {
         return; // `advance_vehicle_transition` le mène à la portière
     }
-    // À terre ou menotté : on ne bouge plus. Dans un menu de boutique, les flèches choisissent.
-    if action.pose.incapacitated() || shop.open.is_some() {
+    // À terre, menotté ou dans une scène : on ne bouge plus (sans frottement, il faut annuler la
+    // vitesse, pas seulement cesser de l'écrire). Dans un menu de boutique, les flèches choisissent.
+    if action.pose.incapacitated() || shop.open.is_some() || scene.freezes() {
         player.0 = Vec3::ZERO;
         return;
     }
@@ -1139,6 +1144,11 @@ fn advance_vehicle_transition(
                 enter.write(EnterVehicleRequest { vehicle });
             }
             TransitionKind::Exit => {
+                // Descente raccourcie : l'étape qui le tourne comme la voiture a pu être sautée.
+                if let (Ok((_, mut state, ..)), Some((car, _))) = (models.single_mut(), car) {
+                    let forward = car.forward();
+                    state.yaw = (-forward.x).atan2(-forward.z);
+                }
                 player.1.translation = exit_position;
                 exit.write(ExitVehicleRequest);
             }
@@ -1270,11 +1280,13 @@ fn orbit_camera(
     time: Res<Time>,
     axes: Res<Axes>,
     sensitivity: Res<MouseSensitivity>,
-    equipped: Res<crate::combat::guns::Equipped>,
-    recoil: Res<crate::combat::guns::Fire>,
+    (equipped, recoil): (
+        Res<crate::combat::guns::Equipped>,
+        Res<crate::combat::guns::Fire>,
+    ),
     cursor: Single<&CursorOptions>,
     keys: Res<ButtonInput<Action>>,
-    mode: Res<State<PlayerMode>>,
+    (mode, scene): (Res<State<PlayerMode>>, Res<Cutscene>),
     mut orbit: ResMut<OrbitCamera>,
     action: Res<PlayerAction>,
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
@@ -1366,7 +1378,8 @@ fn orbit_camera(
         };
     }
     orbit.scoping = scoping;
-    avatar.set_if_neq(if orbit.is_first_person() {
+    // Dans une scène, la caméra est ailleurs : on le voit, même en vue à la première personne.
+    avatar.set_if_neq(if orbit.is_first_person() && !scene.freezes() {
         Visibility::Hidden
     } else {
         Visibility::Inherited
@@ -1483,6 +1496,12 @@ fn orbit_camera(
         }
         Err(_) => shoulder,
     };
+    if orbit.focus.distance(target_focus + shoulder) > CAM_JUMP {
+        // Téléporté (porte, hôpital, partie reprise) : la caméra ne traverse pas la carte.
+        orbit.focus = target_focus + shoulder;
+        orbit.focus_velocity = Vec3::ZERO;
+        orbit.boom = orbit.dist;
+    }
     (orbit.focus, orbit.focus_velocity) = critically_damped_vec3(
         orbit.focus,
         orbit.focus_velocity,

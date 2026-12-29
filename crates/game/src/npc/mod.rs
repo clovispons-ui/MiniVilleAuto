@@ -270,7 +270,7 @@ impl Ped {
         if score(&back, 1) > score(&self.path, self.idx) + 1.0 {
             self.path = back;
             self.idx = 1;
-            self.side = -self.side;
+            // `side` rejoint `lane` en marchant : l'inverser d'un coup le ferait sauter de côté.
             self.lane = -self.lane;
         }
     }
@@ -344,6 +344,8 @@ impl Plugin for NpcPlugin {
             TimerMode::Repeating,
         )))
         .init_resource::<Alerts>()
+        .init_resource::<PostHolders>()
+        .init_resource::<haunts::Hosts>()
         .add_systems(OnEnter(AppState::MainMenu), clear_peds)
         .add_systems(OnEnter(AppState::Playing), build_sidewalks)
         .add_systems(
@@ -379,8 +381,16 @@ fn v2(p: [f32; 2]) -> Vec2 {
 }
 
 /// Retour au menu : la foule de la partie précédente s'en va.
-fn clear_peds(mut commands: Commands, peds: Query<Entity, With<Ped>>, mut alerts: ResMut<Alerts>) {
+fn clear_peds(
+    mut commands: Commands,
+    peds: Query<Entity, With<Ped>>,
+    mut alerts: ResMut<Alerts>,
+    mut posts: ResMut<PostHolders>,
+    mut hosts: ResMut<haunts::Hosts>,
+) {
     alerts.clear();
+    posts.0.clear();
+    hosts.forget();
     for ped in &peds {
         commands.entity(ped).despawn();
     }
@@ -438,7 +448,12 @@ pub(crate) fn sidewalk_map(graph: &Graph, map: &MapFile) -> WalkMap {
         .filter(|c| map.traffic_signals.iter().any(|s| s.node == c.node))
         .filter_map(|c| crossing(graph, v2(c.pos), c.node))
         .collect();
-    WalkMap::new(strips, walls, signals)
+    let roads = graph
+        .edges
+        .iter()
+        .map(|e| (e.points.iter().copied().map(v2).collect(), e.width / 2.0))
+        .collect();
+    WalkMap::new(strips, walls, signals).with_roads(roads)
 }
 
 /// Trottoirs le long des routes (des deux côtés) et chemins piétons de la map, puis les
@@ -847,6 +862,10 @@ fn manage_peds(
     }
 }
 
+/// Qui tient chaque poste. Vidé avec la foule : la partie suivante les regarnit tous.
+#[derive(Resource, Default)]
+struct PostHolders(Vec<Option<Entity>>);
+
 /// Remplit les postes proches du joueur. Une place quittée n'est reprise que hors de sa vue.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn fill_posts(
@@ -859,7 +878,7 @@ fn fill_posts(
     walks: Option<Res<WalkMap>>,
     cam: Query<&Transform, crate::core::MainCamera>,
     peds: Query<(), With<Ped>>,
-    mut taken: Local<Vec<Option<Entity>>>,
+    mut taken: ResMut<PostHolders>,
 ) {
     let (Some(posts), Some(crowd), Some(me), Some(walks)) = (posts, crowd, town.pos(), walks)
     else {
@@ -869,8 +888,8 @@ fn fill_posts(
         return;
     }
     let view = crate::traffic::camera_view(&cam, me, false);
-    taken.resize(posts.0.len(), None);
-    for (i, (post, holder)) in posts.0.iter().zip(taken.iter_mut()).enumerate() {
+    taken.0.resize(posts.0.len(), None);
+    for (i, (post, holder)) in posts.0.iter().zip(taken.0.iter_mut()).enumerate() {
         if post.at.distance(me) > POST_DIST || holder.is_some_and(|e| peds.contains(e)) {
             continue;
         }
@@ -936,7 +955,7 @@ fn spawn_group(
         let look = (Look::civilian(look), look);
         spawn_ped(commands, people, crowd, look, "Pedestrian", ped);
     };
-    if kind < CHAT_SHARE {
+    if kind < CHAT_SHARE && !walks.on_road(start) {
         // Face à face, un pas d'écart, dans l'axe du trottoir.
         let left = range(rng, CHAT_RANGE);
         for s in [-1.0_f32, 1.0] {
@@ -1218,7 +1237,11 @@ fn feel_alerts(
             ped.noticed = alert.id;
             let at = alert.danger.at;
             let sees = walks.as_ref().is_none_or(|w| w.clear(pos, at));
-            if walking && sees && rng.0.chance(ONLOOK_SHARE) {
+            if walking
+                && sees
+                && rng.0.chance(ONLOOK_SHARE)
+                && walks.as_ref().is_none_or(|w| !w.on_road(pos))
+            {
                 ped.state = State::Idle {
                     left: range(&mut rng, ONLOOK_RANGE),
                     act: if rng.0.chance(0.5) {
@@ -1235,6 +1258,12 @@ fn feel_alerts(
             ped.head_away(pos, alert.danger);
         }
     }
+}
+
+/// Un piéton (`feet`, ses pieds) est-il au même étage que le joueur (`me`, son milieu) ? À
+/// l'aérogare, on ne tient pas en joue les gens du rez-de-chaussée à travers le plancher.
+fn same_floor(feet: Vec3, me: Vec3) -> bool {
+    (feet.y - (me.y - crate::player::HEIGHT / 2.0)).abs() < 1.2
 }
 
 /// Le joueur pointe une arme sur un passant proche : mains en l'air.
@@ -1256,6 +1285,7 @@ fn fear_the_gun(
         let pos = tf.translation.xz();
         if !(ped.calm() || matches!(ped.state, State::Surrender { .. }))
             || !aimed_at(from, aim, pos, GUN_RANGE, GUN_ANGLE)
+            || !same_floor(tf.translation, player.translation)
             || !walks.clear(from, pos)
         {
             continue;
@@ -1291,7 +1321,10 @@ fn rob_ped(
         .iter_mut()
         .filter(|(_, ped)| matches!(ped.state, State::Surrender { .. }) && !ped.robbed)
         .map(|(tf, ped)| (tf.translation, ped))
-        .filter(|(at, _)| aimed_at(from, aim, at.xz(), ROB_RANGE, ROB_ANGLE))
+        .filter(|(at, _)| {
+            aimed_at(from, aim, at.xz(), ROB_RANGE, ROB_ANGLE)
+                && same_floor(*at, player.translation)
+        })
         .min_by(|a, b| {
             let d = |p: &Vec3| p.xz().distance(from);
             d(&a.0).total_cmp(&d(&b.0))
@@ -1453,6 +1486,7 @@ fn move_peds(
                     if ped.lane.abs() < 0.3
                         && rng.0.chance(PAUSE_RATE * dt)
                         && quiet_spot(pos, &passers)
+                        && !walks.on_road(pos)
                     {
                         ped.state = State::Idle {
                             left: range(&mut rng, PAUSE_RANGE),

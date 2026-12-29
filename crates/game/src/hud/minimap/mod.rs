@@ -9,13 +9,16 @@ pub mod raster;
 pub mod route;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::ecs::system::SystemParam;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
-use crate::core::{AppState, DrivenBy, GameSet, MapData, Pause, Player, Police, Stolen};
+use crate::core::{
+    AppState, DrivenBy, GameSet, MapData, Pause, Player, Police, Stolen, VehicleHealth, WantedLevel,
+};
 use crate::input::{Action, Axes};
 use crate::interior::{Inside, Mark, PropertyMarks};
 use crate::map::streets::Streets;
@@ -44,6 +47,8 @@ const MARGIN_VH: f32 = 1.8;
 const BLINK_HZ: f32 = 3.0;
 /// Le GPS recalcule l'itinéraire chaque fois que le joueur a avancé de cette distance (m).
 const REROUTE_DIST: f32 = 6.0;
+/// À cette distance (m) de la destination posée, on y est : elle s'efface.
+const ARRIVED_DIST: f32 = 12.0;
 const WAYPOINT_COLOR: Rgba = [255, 205, 0, 255];
 const GARAGE_COLOR: Rgba = raster::GARAGE;
 const HOME_OWNED: Rgba = [70, 220, 120, 255];
@@ -171,6 +176,7 @@ fn spawn_minimap(
     *nav = Nav::default();
     commands.spawn((
         Name::new("Minimap"),
+        super::HudRoot::Panel,
         DespawnOnExit(AppState::Playing),
         Node {
             position_type: PositionType::Absolute,
@@ -215,6 +221,10 @@ fn pick_target(
     waypoint
         .map(|p| (p, WAYPOINT_COLOR))
         .or_else(|| stolen_car.then_some((garage, GARAGE_COLOR)))
+}
+
+fn arrived(me: [f32; 2], to: [f32; 2]) -> bool {
+    Vec2::from(me).distance(Vec2::from(to)) < ARRIVED_DIST
 }
 
 /// Point du monde sous un clic sur la carte entière : `normalized` va de (-0.5, -0.5) en haut à
@@ -291,6 +301,32 @@ fn locate(
     })
 }
 
+/// Les poursuivants à montrer : ni les épaves, ni les voitures laissées là une fois la police semée.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)] // requête filtrée de Bevy
+struct Patrols<'w, 's> {
+    wanted: Res<'w, WantedLevel>,
+    police: Query<
+        'w,
+        's,
+        (&'static Transform, Option<&'static VehicleHealth>),
+        (With<Police>, Without<Camera3d>),
+    >,
+}
+
+impl Patrols<'_, '_> {
+    fn chasing(&self) -> Vec<[f32; 2]> {
+        if self.wanted.stars == 0 {
+            return Vec::new();
+        }
+        self.police
+            .iter()
+            .filter(|(_, hp)| hp.is_none_or(|h| h.hp > 0.0))
+            .map(|(t, _)| [t.translation.x, t.translation.z])
+            .collect()
+    }
+}
+
 /// M ouvre et ferme la carte entière (Échap la ferme). Ouverte, le curseur reste libre.
 pub(super) fn toggle_map(
     mut commands: Commands,
@@ -301,9 +337,11 @@ pub(super) fn toggle_map(
     mut cursor: Single<&mut CursorOptions>,
     pause: Res<State<Pause>>,
 ) {
-    let want = if keys.just_pressed(Action::Map) {
+    // En pause, c'est le menu qui ouvre et ferme la carte.
+    let running = *pause.get() == Pause::Running;
+    let want = if running && keys.just_pressed(Action::Map) {
         !open.0
-    } else if open.0 && *pause.get() == Pause::Running && keys.just_pressed(Action::Pause) {
+    } else if open.0 && running && keys.just_pressed(Action::Pause) {
         // Échap ferme la carte, et seulement la carte : pas de menu pause en plus.
         keys.clear_just_pressed(Action::Pause);
         false
@@ -401,13 +439,19 @@ pub(super) fn toggle_map(
 fn navigate(
     map: Res<MapData>,
     streets: Res<Streets>,
-    waypoint: Res<Waypoint>,
+    mut waypoint: ResMut<Waypoint>,
+    job: Option<Res<crate::mission::PhoneInfo>>,
     mut nav: ResMut<Nav>,
     locator: Locator,
 ) {
     let Some(me) = locator.me() else {
         return;
     };
+    // Arrivé : le repère s'efface. Celui d'une mission ou d'une activité est à elle.
+    let busy = job.is_some_and(|j| j.mission_busy || j.job_running);
+    if !busy && waypoint.0.is_some_and(|to| arrived(me.pos, to)) {
+        waypoint.0 = None;
+    }
     let target = pick_target(waypoint.0, map.garage, me.stolen_car);
     let at = Vec2::from(me.pos);
     let target_pos = target.map(|(p, _)| p);
@@ -429,6 +473,7 @@ fn click_map(
     grid: Option<Res<CityGrid>>,
     open: Res<MapOpen>,
     image: Query<&RelativeCursorPosition, With<FullMapImage>>,
+    buttons: Query<&RelativeCursorPosition, With<super::menu::MenuItem>>,
     mut waypoint: ResMut<Waypoint>,
 ) {
     if !open.0 {
@@ -446,6 +491,7 @@ fn click_map(
     if let Some(p) = axes.point {
         waypoint.0 = Some(click_to_world(&full_view(&grid.0), p - Vec2::splat(0.5)));
     } else if rel.cursor_over
+        && !buttons.iter().any(|b| b.cursor_over) // « Retour » est posé sur la carte
         && let Some(n) = rel.normalized
     {
         waypoint.0 = Some(click_to_world(&full_view(&grid.0), n));
@@ -480,7 +526,7 @@ fn draw_minimap(
     images: Res<MapImages>,
     mut assets: ResMut<Assets<Image>>,
     locator: Locator,
-    police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
+    police: Patrols,
     marks: Res<PropertyMarks>,
     zone: Res<crate::police::SearchZone>,
     givers: Res<MissionMarks>,
@@ -501,10 +547,7 @@ fn draw_minimap(
         width: MINI_WIDTH_PX,
         height: MINI_HEIGHT_PX,
     };
-    let cops: Vec<[f32; 2]> = police
-        .iter()
-        .map(|t| [t.translation.x, t.translation.z])
-        .collect();
+    let cops = police.chasing();
     let homes = home_icons(&marks);
     let overlay = overlay_for(
         map.garage,
@@ -538,7 +581,7 @@ fn draw_full_map(
     images: Res<MapImages>,
     mut assets: ResMut<Assets<Image>>,
     locator: Locator,
-    police: Query<&Transform, (With<Police>, Without<Camera3d>)>,
+    police: Patrols,
     marks: Res<PropertyMarks>,
     zone: Res<crate::police::SearchZone>,
     givers: Res<MissionMarks>,
@@ -556,10 +599,7 @@ fn draw_full_map(
     let (Some(grid), Some(me)) = (grid, locator.me()) else {
         return;
     };
-    let cops: Vec<[f32; 2]> = police
-        .iter()
-        .map(|t| [t.translation.x, t.translation.z])
-        .collect();
+    let cops = police.chasing();
     let homes = home_icons(&marks);
     let overlay = overlay_for(
         map.garage,

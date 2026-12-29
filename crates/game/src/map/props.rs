@@ -604,10 +604,15 @@ pub fn point_in_ring(p: [f32; 2], ring: &[[f32; 2]]) -> bool {
 }
 
 /// Bâtiments rangés par chunk (centroïde), pour savoir vite si un point est dans l'un d'eux.
+/// Et l'eau et les chaussées (segments et demi-largeur, dans chaque chunk qu'ils touchent).
 pub(super) struct Blocked<'a> {
     buildings: HashMap<(i32, i32), Vec<&'a [[f32; 2]]>>,
-    roads: &'a [Road],
+    lanes: HashMap<(i32, i32), Vec<Lane>>,
+    water: &'a [mapgen::types::Area],
 }
+
+/// Un segment de chaussée et sa demi-largeur.
+type Lane = ([f32; 2], [f32; 2], f32);
 
 impl<'a> Blocked<'a> {
     pub(super) fn new(map: &'a MapFile) -> Self {
@@ -618,10 +623,50 @@ impl<'a> Blocked<'a> {
                 .or_default()
                 .push(&b.outer);
         }
+        let mut lanes: HashMap<(i32, i32), Vec<Lane>> = HashMap::new();
+        for r in &map.roads {
+            let half = r.width / 2.0;
+            for w in r.points.windows(2) {
+                let side = |k: usize| {
+                    let (lo, hi) = (w[0][k].min(w[1][k]), w[0][k].max(w[1][k]));
+                    (lo - half, hi + half)
+                };
+                let ((x0, x1), (z0, z1)) = (side(0), side(1));
+                let (lo, hi) = (chunk_of([x0, z0]), chunk_of([x1, z1]));
+                for cx in lo.0..=hi.0 {
+                    for cz in lo.1..=hi.1 {
+                        lanes.entry((cx, cz)).or_default().push((w[0], w[1], half));
+                    }
+                }
+            }
+        }
         Self {
             buildings,
-            roads: &map.roads,
+            lanes,
+            water: &map.water,
         }
+    }
+
+    /// Un terrain vide, pour les tests.
+    #[cfg(test)]
+    fn nothing() -> Self {
+        Self {
+            buildings: HashMap::new(),
+            lanes: HashMap::new(),
+            water: &[],
+        }
+    }
+
+    /// Au-dessus de l'eau (rivière, bassin), à côté d'un pont compris.
+    pub(super) fn on_water(&self, p: [f32; 2]) -> bool {
+        self.water
+            .iter()
+            .any(|w| point_in_ring(p, &w.outer) && !w.holes.iter().any(|h| point_in_ring(p, h)))
+    }
+
+    /// Rien ne s'y dresse : ni bâtiment, ni chaussée, ni eau.
+    pub(super) fn free(&self, p: [f32; 2]) -> bool {
+        !self.in_building(p) && !self.on_road(p) && !self.on_water(p)
     }
 
     /// Dans un bâtiment (chunk voisin compris : un grand bâtiment déborde de son chunk).
@@ -638,11 +683,9 @@ impl<'a> Blocked<'a> {
 
     /// Sur la chaussée d'une route.
     pub(super) fn on_road(&self, p: [f32; 2]) -> bool {
-        self.roads.iter().any(|r| {
-            r.points
-                .windows(2)
-                .any(|w| project(p, w[0], w[1]).1 < r.width / 2.0)
-        })
+        self.lanes
+            .get(&chunk_of(p))
+            .is_some_and(|l| l.iter().any(|&(a, b, half)| project(p, a, b).1 < half))
     }
 }
 
@@ -681,6 +724,22 @@ pub fn lamp_spots(roads: &[Road], junctions: &[([f32; 2], f32)]) -> Vec<([f32; 2
         }
     }
     out
+}
+
+/// Pousse `p` à au moins `gap` m du bord de la chaussée la plus proche, sans changer de côté : les
+/// données placent parfois un arrêt sur la rue elle-même.
+fn off_the_road(roads: &[Road], p: [f32; 2], gap: f32) -> [f32; 2] {
+    let nearest = roads
+        .iter()
+        .flat_map(|r| r.points.windows(2).map(move |w| (r, w)))
+        .map(|(r, w)| (project(p, w[0], w[1]), r.width / 2.0 + gap))
+        .min_by(|a, b| (a.0.1 - a.1).total_cmp(&(b.0.1 - b.1)));
+    match nearest {
+        Some(((c, d), clear)) if d > 1e-3 && d < clear => {
+            [0, 1].map(|k| c[k] + (p[k] - c[k]) / d * clear)
+        }
+        _ => p,
+    }
 }
 
 /// Repère d'un banc ou d'un abribus en `p` : `x` le long de la rue la plus proche, `z` vers
@@ -792,9 +851,23 @@ fn add_chair(d: &mut MeshData, f: Frame, x: f32, z: f32, facing: f32) {
 }
 
 /// Le long du mur, milieu de chaque table de la terrasse (repère de `shop_frame`) ; aucune
-/// devant les autres commerces.
-fn tables(p: &Placed) -> impl Iterator<Item = f32> {
-    let served = p.slot == CAFE || p.slot == RESTAURANT;
+/// devant les autres commerces, ni là où une chaise serait sur la chaussée ou dans un mur.
+fn tables(p: &Placed, blocked: &Blocked) -> Vec<f32> {
+    let f = shop_frame(p);
+    let edge = TERRACE_OUT + CHAIR_GAP + 0.3;
+    table_spots(p)
+        .filter(|&x| {
+            [-0.35, 0.35]
+                .iter()
+                .all(|side| blocked.free(f.at(x + side, edge)))
+        })
+        .collect()
+}
+
+/// Les places de table que la largeur de la devanture permet.
+fn table_spots(p: &Placed) -> impl Iterator<Item = f32> {
+    // Devanture étroite, porte au milieu : la table serait devant la porte.
+    let served = (p.slot == CAFE || p.slot == RESTAURANT) && p.door_at != 0.0;
     let count = if served {
         tables_for((p.sign[1][0] - p.sign[0][0]).hypot(p.sign[1][2] - p.sign[0][2]))
     } else {
@@ -812,12 +885,12 @@ const CHAIRS: [(f32, f32); 2] = [
 
 /// Les deux chaises de chaque table des terrasses : milieu de l'assise et direction du regard
 /// (vers la table).
-pub fn terrace_seats(placed: &[Placed]) -> Vec<[[[f32; 2]; 2]; 2]> {
+pub(super) fn terrace_seats(placed: &[Placed], blocked: &Blocked) -> Vec<[[[f32; 2]; 2]; 2]> {
     placed
         .iter()
         .flat_map(|p| {
             let f = shop_frame(p);
-            tables(p).map(move |x| {
+            tables(p, blocked).into_iter().map(move |x| {
                 CHAIRS.map(|(z, back)| [f.at(x, z), [-back * f.z[0], -back * f.z[1]]])
             })
         })
@@ -826,47 +899,37 @@ pub fn terrace_seats(placed: &[Placed]) -> Vec<[[[f32; 2]; 2]; 2]> {
 
 /// Terrasses des cafés et restaurants, et sacs-poubelles à côté des commerces : un objet
 /// arrachable par table (avec son parasol), par chaise et par sac.
-pub fn street_furniture(placed: &[Placed]) -> Vec<Piece> {
+pub(super) fn street_furniture(placed: &[Placed], blocked: &Blocked, kerb: &Kerb) -> Vec<Piece> {
     let mut out = Vec::new();
+    // Dessiné sur un trottoir, puis descendu là où il n'y en a pas.
+    let mut add = |kind, at: [f32; 2], size, draw: &dyn Fn(&mut MeshData)| {
+        let base = kerb.height(at);
+        out.push(Piece::new(kind, at, base, size, true, |d| {
+            lifted(d, base - CURB_H, draw)
+        }));
+    };
     for p in placed {
         let f = shop_frame(p);
         let h = spot_hash(f.origin);
-        for (i, x) in tables(p).enumerate() {
+        for (i, x) in tables(p, blocked).into_iter().enumerate() {
             let at = f.at(x, TERRACE_OUT);
             let parasol = i == 0 && !has_awning(p.slot);
             let height = if parasol { 2.35 } else { TABLE_H + 0.035 };
-            out.push(Piece::new(
-                PieceKind::Table,
-                at,
-                CURB_H,
-                (TABLE_R, height),
-                true,
-                |d| {
-                    add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
-                    add_frustum(
-                        d,
-                        at,
-                        CURB_H + TABLE_H,
-                        (TABLE_R, TABLE_R, 0.035),
-                        10,
-                        TABLE_TOP,
-                    );
-                    if parasol {
-                        let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
-                        add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
-                        add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
-                    }
-                },
-            ));
+            add(PieceKind::Table, at, (TABLE_R, height), &|d| {
+                add_frustum(d, at, CURB_H, (0.04, 0.04, TABLE_H), 6, METAL);
+                let top = (TABLE_R, TABLE_R, 0.035);
+                add_frustum(d, at, CURB_H + TABLE_H, top, 10, TABLE_TOP);
+                if parasol {
+                    let color = PARASOLS[(h >> 3) as usize % PARASOLS.len()];
+                    add_frustum(d, at, CURB_H, (0.03, 0.03, 2.3), 5, METAL);
+                    add_frustum(d, at, CURB_H + 1.95, (PARASOL_R, 0.04, 0.4), 8, color);
+                }
+            });
             for (z, facing) in CHAIRS {
-                out.push(Piece::new(
-                    PieceKind::Chair,
-                    f.at(x, z),
-                    CURB_H,
-                    (0.28, CHAIR_SEAT + 0.42),
-                    true,
-                    |d| add_chair(d, f, x, z, facing),
-                ));
+                let size = (0.28, CHAIR_SEAT + 0.42);
+                add(PieceKind::Chair, f.at(x, z), size, &|d| {
+                    add_chair(d, f, x, z, facing)
+                });
             }
         }
         if h.is_multiple_of(BAG_ONE_IN) {
@@ -877,9 +940,9 @@ pub fn street_furniture(placed: &[Placed]) -> Vec<Piece> {
                 let at = f.at(base + (k as f32 - 1.0) * 0.32, 0.3 + 0.12 * jitter);
                 let color = BAG_COLORS[((h >> (20 + 3 * k)) % 3) as usize];
                 let size = (0.2 + 0.05 * jitter, 0.42 + 0.12 * jitter);
-                out.push(Piece::new(PieceKind::Bag, at, CURB_H, size, true, |d| {
+                add(PieceKind::Bag, at, size, &|d| {
                     add_frustum(d, at, CURB_H, (size.0, 0.09, size.1), 7, color)
-                }));
+                });
             }
         }
     }
@@ -950,7 +1013,9 @@ pub fn build(map: &MapFile, kerb: &Kerb, trees: bool) -> Props {
         solids.push(super::squares::planter_solid(p));
     }
     for (p, toward) in lamp_spots(&map.roads, &junctions(&map.graph)) {
-        if !blocked.in_building(p) {
+        // Sur deux chaussées qui se longent, ou sur un pont, le pied tomberait dans l'autre rue ou
+        // dans l'eau.
+        if blocked.free(p) {
             put(p, &|d| add_lamp_pole(d, p, toward, iron));
             solids.push(Solid::round(p, 0.08, LAMP_H));
             add_lamp_head(props.heads.entry(road_chunk_of(p)).or_default(), p, toward);
@@ -961,7 +1026,8 @@ pub fn build(map: &MapFile, kerb: &Kerb, trees: bool) -> Props {
         }
     }
     for &p in &map.benches {
-        if !blocked.in_building(p) {
+        let p = off_the_road(&map.roads, p, 0.5);
+        if !blocked.in_building(p) && !blocked.on_road(p) {
             let f = frame_facing_road(&map.roads, p);
             put(p, &|d| lifted(d, ground(p), |d| add_bench(d, f, iron)));
             solids.push(bench_solid(f));
@@ -969,15 +1035,17 @@ pub fn build(map: &MapFile, kerb: &Kerb, trees: bool) -> Props {
         }
     }
     for &p in &map.bus_stops {
-        if !blocked.in_building(p) {
+        let p = off_the_road(&map.roads, p, 1.0);
+        if !blocked.in_building(p) && !blocked.on_road(p) {
             let f = frame_facing_road(&map.roads, p);
-            put(p, &|d| add_shelter(d, f));
+            put(p, &|d| lifted(d, ground(p), |d| add_shelter(d, f)));
             solids.extend(shelter_solids(f));
             // Le panneau est collé sur la face avant (côté rue) du fond de l'abribus.
             let c = f.at(0.0, SHELTER_BACK + 0.04);
             props.ads.push(super::neon::AdSpot {
                 center: c,
                 normal: f.z,
+                base: ground(p),
             });
         }
     }
@@ -1011,26 +1079,36 @@ pub fn build(map: &MapFile, kerb: &Kerb, trees: bool) -> Props {
             };
             let right = [t[1], -t[0]];
             let off = e.width / 2.0 + SIGNAL_SIDE;
-            let p = [q[0] + right[0] * off, q[1] + right[1] * off];
-            let f = Frame {
-                origin: p,
-                x: right,
-                z: t,
-            };
-            // En face, de l'autre côté de la rue : un mât piéton seul, tourné vers la chaussée.
-            let p2 = [q[0] - right[0] * off, q[1] - right[1] * off];
-            let f2 = Frame {
-                origin: p2,
-                x: [-right[0], -right[1]],
-                z: [-t[0], -t[1]],
+            // Là où une autre chaussée passe au ras de celle-ci, le mât recule ; sans place, il n'y
+            // en a pas.
+            let foot = |side: f32| {
+                (0..=6)
+                    .map(|k| side * (off + 0.5 * k as f32))
+                    .map(|o| [q[0] + right[0] * o, q[1] + right[1] * o])
+                    .find(|&p| blocked.free(p))
             };
             let mut spots = Vec::new();
-            let chunk = props.chunks.entry(road_chunk_of(p)).or_default();
-            spots.extend(add_signal(chunk, f));
-            let chunk = props.chunks.entry(road_chunk_of(p2)).or_default();
-            spots.extend(add_walk_pole(chunk, f2));
-            solids.push(Solid::round(p, 0.075, SIGNAL_POLE_H));
-            solids.push(Solid::round(p2, 0.06, WALK_POLE_H));
+            if let Some(p) = foot(1.0) {
+                let f = Frame {
+                    origin: p,
+                    x: right,
+                    z: t,
+                };
+                let chunk = props.chunks.entry(road_chunk_of(p)).or_default();
+                spots.extend(add_signal(chunk, f));
+                solids.push(Solid::round(p, 0.075, SIGNAL_POLE_H));
+            }
+            // En face, de l'autre côté de la rue : un mât piéton seul, tourné vers la chaussée.
+            if let Some(p) = foot(-1.0) {
+                let f = Frame {
+                    origin: p,
+                    x: [-right[0], -right[1]],
+                    z: [-t[0], -t[1]],
+                };
+                let chunk = props.chunks.entry(road_chunk_of(p)).or_default();
+                spots.extend(add_walk_pole(chunk, f));
+                solids.push(Solid::round(p, 0.06, WALK_POLE_H));
+            }
             let group = crate::traffic::rules::signal_group(&angles, angle(pts));
             props.lenses.extend(spots.into_iter().map(|l| Lens {
                 pos: l.pos,
@@ -1054,6 +1132,40 @@ mod street_tests {
         Placed::sample(slot, 6.2, 2.2)
     }
 
+    /// Un trottoir de 40 m de côté autour de l'origine.
+    fn pavement() -> Kerb {
+        use geo::{MultiPolygon, polygon};
+        let mut kerb = Kerb::default();
+        for (key, x, z) in [((0, 0), 0.0, 0.0), ((-1, 0), -20.0, 0.0)] {
+            let side: MultiPolygon<f64> = polygon![
+                (x: x, y: z), (x: x + 20.0, y: z), (x: x + 20.0, y: z + 20.0), (x: x, y: z + 20.0)
+            ]
+            .into();
+            kerb.add_chunk(key, &side);
+        }
+        kerb
+    }
+
+    /// Une chaise sur la chaussée ou dans un mur : la table n'est pas posée.
+    #[test]
+    fn a_terrace_stays_off_the_street() {
+        let mut blocked = Blocked::nothing();
+        let all = tables(&shop(CAFE), &blocked);
+        assert!(!all.is_empty());
+        // Une rue de 6 m passe à 3 m du mur.
+        let lane = ([-20.0, 5.0], [20.0, 5.0], 3.0);
+        for key in [(0, 0), (-1, 0)] {
+            blocked.lanes.entry(key).or_default().push(lane);
+        }
+        assert!(tables(&shop(CAFE), &blocked).is_empty());
+    }
+
+    #[test]
+    fn a_narrow_cafe_keeps_its_door_clear() {
+        assert_eq!(table_spots(&Placed::sample(CAFE, 3.0, 0.0)).count(), 0);
+        assert!(table_spots(&shop(CAFE)).count() > 0);
+    }
+
     #[test]
     fn terrace_tables_depend_on_width() {
         assert_eq!(tables_for(0.5), 1);
@@ -1064,7 +1176,8 @@ mod street_tests {
 
     #[test]
     fn only_cafes_and_restaurants_get_a_terrace_in_front_of_the_wall() {
-        let cafe = street_furniture(&[shop(CAFE)]);
+        let (nothing, kerb) = (Blocked::nothing(), pavement());
+        let cafe = street_furniture(&[shop(CAFE)], &nothing, &kerb);
         assert!(cafe.iter().any(|p| p.kind == PieceKind::Table));
         assert!(cafe.iter().any(|p| p.kind == PieceKind::Chair));
         for piece in &cafe {
@@ -1100,7 +1213,7 @@ mod street_tests {
                 .any(|p| p[1] > CURB_H + 2.2)
         );
         // Une pharmacie n'a pas de terrasse (au plus des sacs-poubelles bas).
-        let pharmacy = street_furniture(&[shop(0)]);
+        let pharmacy = street_furniture(&[shop(0)], &nothing, &kerb);
         assert!(pharmacy.iter().all(|p| p.kind == PieceKind::Bag));
         assert!(
             pharmacy

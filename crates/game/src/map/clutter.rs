@@ -18,6 +18,7 @@ use mapgen::types::{MapFile, Road};
 
 use super::facade::mip_chain;
 use super::geometry::MeshData;
+use super::kerb::Kerb;
 use super::pieces::{Piece, PieceKind};
 use super::props::{
     Blocked, Frame, NO_LAMPS, add_box, add_frustum, along, lamp_spots, spot_hash, tree_spots,
@@ -242,7 +243,15 @@ pub enum Trees {
 /// Platane : tronc, charpentières et rameaux, puis le houppier en cartes de feuilles. Les normales
 /// des feuilles partent du centre du houppier : il s'éclaire comme un volume, pas carte par carte.
 /// `full` : rameaux et 72 cartes ; sinon la version allégée.
-fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u64, full: bool) {
+/// `grate` : sur un trottoir, une grille de fonte entoure le pied ; pas dans l'herbe.
+fn add_plane_tree(
+    wood: &mut MeshData,
+    leaves: &mut MeshData,
+    p: [f32; 2],
+    h: u64,
+    full: bool,
+    grate: bool,
+) {
     let height = TREE_H + TREE_H_SPREAD * rnd(h, 1);
     let base = [p[0], 0.0, p[1]];
     let lean = [(rnd(h, 2) - 0.5) * 0.5, 0.0, (rnd(h, 3) - 0.5) * 0.5];
@@ -361,14 +370,16 @@ fn add_plane_tree(wood: &mut MeshData, leaves: &mut MeshData, p: [f32; 2], h: u6
         leaves.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
     }
     // Grille d'arbre au ras du trottoir.
-    add_frustum(
-        wood,
-        p,
-        CURB_H,
-        (GRATE_R, GRATE_R, 0.012),
-        grate_sides,
-        IRON,
-    );
+    if grate {
+        add_frustum(
+            wood,
+            p,
+            CURB_H,
+            (GRATE_R, GRATE_R, 0.012),
+            grate_sides,
+            IRON,
+        );
+    }
 }
 
 /// Potelet : fût, bague et tête arrondie.
@@ -709,7 +720,7 @@ fn length(points: &[[f32; 2]]) -> f32 {
 }
 
 /// Toute la rue dense de la map. `trees` : détail des platanes (`Off` : `props.rs` garde ses arbres).
-pub fn build(map: &MapFile, trees: Trees) -> Clutter {
+pub fn build(map: &MapFile, kerb: &Kerb, trees: Trees) -> Clutter {
     let blocked = Blocked::new(map);
     let junctions = junctions(&map.graph);
     let mut out = Clutter::default();
@@ -747,7 +758,8 @@ pub fn build(map: &MapFile, trees: Trees) -> Clutter {
             let c = road_chunk_of(p);
             let mut wood = std::mem::take(out.solid.entry(c).or_default());
             let leaves = out.leaves.entry(c).or_default();
-            add_plane_tree(&mut wood, leaves, p, spot_hash(p), trees == Trees::Full);
+            let full = trees == Trees::Full;
+            add_plane_tree(&mut wood, leaves, p, spot_hash(p), full, kerb.raised(p));
             out.solid.insert(c, wood);
             out.solids.push(Solid::round(p, 0.24, 4.0));
             out.counts.trees += 1;
@@ -1130,11 +1142,11 @@ mod tests {
     #[test]
     fn plane_tree_has_a_trunk_a_crown_and_a_grate() {
         let (mut wood, mut leaves) = (MeshData::default(), MeshData::default());
-        add_plane_tree(&mut wood, &mut leaves, [10.0, 20.0], 12345, true);
+        add_plane_tree(&mut wood, &mut leaves, [10.0, 20.0], 12345, true, true);
         assert_eq!(leaves.positions.len(), 4 * LEAF_CARDS);
         // La version allégée garde le même houppier avec moins de triangles.
         let (mut wood_l, mut leaves_l) = (MeshData::default(), MeshData::default());
-        add_plane_tree(&mut wood_l, &mut leaves_l, [10.0, 20.0], 12345, false);
+        add_plane_tree(&mut wood_l, &mut leaves_l, [10.0, 20.0], 12345, false, true);
         assert_eq!(leaves_l.positions.len(), 4 * LIGHT_LEAF_CARDS);
         let tris = |w: &MeshData, l: &MeshData| (w.indices.len() + l.indices.len()) / 3;
         let (full, light) = (tris(&wood, &leaves), tris(&wood_l, &leaves_l));
@@ -1208,7 +1220,8 @@ mod tests {
     fn real_map_gets_a_dense_street() {
         let text = std::fs::read_to_string(crate::city::map_file()).expect("map générée");
         let map: MapFile = serde_json::from_str(&text).expect("map lisible");
-        let c = build(&map, Trees::Full);
+        let kerb = Kerb::default();
+        let c = build(&map, &kerb, Trees::Full);
         let n = c.counts;
         assert!(n.trees > 50 && n.bollards > 100 && n.bins > 50, "{n:?}");
         assert!(
@@ -1228,7 +1241,7 @@ mod tests {
             "{solid} pleins, {leaves} feuilles"
         );
         // Sans platanes, aucune feuille.
-        let bare = build(&map, Trees::Off);
+        let bare = build(&map, &kerb, Trees::Off);
         assert!(bare.leaves.values().all(MeshData::is_empty));
         println!(
             "rue dense : {solid} pleins, {leaves} feuilles ; sans platanes {} pleins, {:?}",

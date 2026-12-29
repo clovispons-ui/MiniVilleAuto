@@ -19,6 +19,7 @@ pub(super) fn spawn_health(commands: &mut Commands, margin_vh: f32) {
     commands
         .spawn((
             Name::new("Barre de vie"),
+            super::HudRoot::Panel,
             HealthBar,
             Node {
                 position_type: PositionType::Absolute,
@@ -72,15 +73,16 @@ pub fn bar_color(fraction: f32) -> Color {
 
 pub(super) fn update_health(
     player: Query<&Health, With<Player>>,
-    mut bar: Single<&mut Visibility, With<HealthBar>>,
+    // `Visibility` est réglée par `show_hud`, pour tout le HUD.
+    mut bar: Single<&mut Node, (With<HealthBar>, Without<HealthFill>)>,
     mut fill: Single<(&mut Node, &mut BackgroundColor), With<HealthFill>>,
     mut text: Single<&mut Text, With<HealthText>>,
 ) {
     let Ok(health) = player.single() else {
-        bar.set_if_neq(Visibility::Hidden);
+        super::set_shown(&mut bar, false);
         return;
     };
-    bar.set_if_neq(Visibility::Inherited);
+    super::set_shown(&mut bar, true);
     let f = health.fraction();
     fill.0.width = percent(f * 100.0);
     fill.1.set_if_neq(BackgroundColor(bar_color(f)));

@@ -23,7 +23,7 @@ use mapgen::types::{MapFile, RoadGraph as Graph};
 
 use crate::core::{
     AppState, CrimeCommitted, CrimeKind, GameRng, GameSet, Health, MapData, Model, Parked, Police,
-    RoadGraph, Stolen, Traffic, TrafficLights, Vehicle, VehicleInput, WantedLevel,
+    RoadGraph, Stolen, Traffic, TrafficLights, Vehicle, VehicleHealth, VehicleInput, WantedLevel,
 };
 use crate::interior::InTown;
 use crate::police::ai::{Stuck, aim_point, steer_throttle, unstick};
@@ -57,8 +57,11 @@ const DESPAWN_DIST: f32 = 260.0;
 const ABOVE_ROOFS: f32 = 15.0;
 /// Distance de rangement à l'approche d'une voiture de police avec sirène.
 const SIREN_RANGE: f32 = 55.0;
-const PULL_OVER_OFFSET: f32 = 2.0;
+/// Rangée, la voiture est décalée vers le trottoir (m) d'autant que les murs le permettent, et
+/// attend. Une police plus lente que ça (m/s) n'arrive pas : on passe à côté d'elle.
+const PULL_OVER_OFFSET: f32 = 1.2;
 const PULL_OVER_SPEED: f32 = 2.0;
+const SIREN_MOVING: f32 = 3.0;
 const WARNING_DURATION: f32 = 12.0;
 /// Délai entre deux décisions d'apparition (s) et essais de lieu par décision.
 const SPAWN_TICK: f32 = 0.35;
@@ -181,7 +184,8 @@ struct TrafficAi {
     stuck: Stuck,
     /// Secondes avant de pouvoir klaxonner de nouveau.
     honk: f32,
-    pull_over: Option<Vec2>,
+    /// Rangée devant une sirène : décalage vers le trottoir (m).
+    pull_over: Option<f32>,
 }
 
 impl TrafficAi {
@@ -238,9 +242,17 @@ impl TrafficAi {
         self.side = next.offsets[next.lane];
         self.cur = next;
         self.detour = None;
+        self.pull_over = None;
         self.settled = false;
         self.lane_in = self.lane_in.max(1.0);
         true
+    }
+
+    /// Où la voiture veut rouler (m à droite de l'axe) : milieu de sa voie, plus l'écart d'un
+    /// contournement ou d'un rangement.
+    fn goal(&self) -> f32 {
+        let shift = self.pull_over.or(self.detour.map(|d| d.0)).unwrap_or(0.0);
+        self.cur.offsets[self.cur.lane] + shift
     }
 
     /// Glisse vers le milieu de la voie visée (ou vers l'écart d'un contournement).
@@ -251,8 +263,8 @@ impl TrafficAi {
                 self.detour = None;
             }
         }
-        let goal = self.cur.offsets[self.cur.lane] + self.detour.map_or(0.0, |d| d.0);
-        let share = if self.detour.is_some() {
+        let goal = self.goal();
+        let share = if self.detour.is_some() || self.pull_over.is_some() {
             DETOUR_SHARE
         } else {
             LANE_SIDE_SHARE
@@ -320,7 +332,10 @@ impl Plugin for TrafficPlugin {
             )
             .add_systems(
                 Update,
+                // Après : une voiture retirée à cette image n'est plus là pour recevoir ses feux.
                 update_warning_lights
+                    .after(manage_traffic)
+                    .after(carjack)
                     .in_set(GameSet::Simulation)
                     .run_if(in_state(AppState::Playing)),
             );
@@ -662,7 +677,7 @@ fn manage_traffic(
     town: InTown,
     cam: Query<&Transform, crate::core::MainCamera>,
     traffic: Query<(Entity, &Transform, &TrafficAi), With<Traffic>>,
-    vehicles: Query<&Transform, With<Vehicle>>,
+    vehicles: Query<&Transform, Or<(With<Vehicle>, With<Police>)>>,
     mut chic: Local<Option<crate::vehicle::civilian::Chic>>,
     mut motion: Local<Motion>,
 ) {
@@ -697,7 +712,10 @@ fn manage_traffic(
         slow += usize::from(ai.stuck.blocked > 25.0);
         let pos = tf.translation.xz();
         let dir = tf.forward().xz().normalize_or(Vec2::NEG_Y);
-        if net.retire(&view, center, pos, dir, ai.stuck.blocked) {
+        // `blocked` ne compte que celles qui accélèrent sans avancer ; dans un bouchon, elles
+        // freinent toutes derrière la première.
+        let halted = ai.stuck.blocked.max(ai.stopped);
+        if net.retire(&view, center, pos, dir, halted) {
             commands.entity(e).despawn();
         } else {
             count += 1;
@@ -758,42 +776,39 @@ fn update_warning_lights(
 ) {
     let mut initialized = HashSet::new();
     for hit in hits.read() {
-        let car = [
-            hit.body1,
-            Some(hit.collider1),
-            hit.body2,
-            Some(hit.collider2),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|candidate| cars.get_mut(*candidate).is_ok());
-        let Some(car) = car else { continue };
-        let Ok((_, model, warning)) = cars.get_mut(car) else {
-            continue;
-        };
-        if let Some(mut warning) = warning {
-            warning.remaining = WARNING_DURATION;
-            continue;
-        }
-        if !initialized.insert(car) {
-            continue;
-        }
-        commands.entity(car).insert(WarningState {
-            remaining: WARNING_DURATION,
-        });
-        // Aux quatre coins, à hauteur des phares, au ras de la carrosserie.
-        let size = fleet.size(SPECS[model.spec].body());
-        let (x, z) = (size.x * 0.36, size.z / 2.0 + 0.02);
-        for x in [-x, x] {
-            for z in [-z, z] {
-                commands.spawn((
-                    WarningLamp(car),
-                    Mesh3d(assets.mesh.clone()),
-                    MeshMaterial3d(assets.material.clone()),
-                    Transform::from_xyz(x, -0.05 * size.y, z),
-                    Visibility::Hidden,
-                    ChildOf(car),
-                ));
+        // Les deux voitures du choc, si ce sont deux civiles.
+        let sides = [
+            hit.body1.unwrap_or(hit.collider1),
+            hit.body2.unwrap_or(hit.collider2),
+        ];
+        for car in sides {
+            let Ok((_, model, warning)) = cars.get_mut(car) else {
+                continue;
+            };
+            if let Some(mut warning) = warning {
+                warning.remaining = WARNING_DURATION;
+                continue;
+            }
+            if !initialized.insert(car) {
+                continue;
+            }
+            commands.entity(car).try_insert(WarningState {
+                remaining: WARNING_DURATION,
+            });
+            // Aux quatre coins, à hauteur des phares, au ras de la carrosserie.
+            let size = fleet.size(SPECS[model.spec].body());
+            let (x, z) = (size.x * 0.36, size.z / 2.0 + 0.02);
+            for x in [-x, x] {
+                for z in [-z, z] {
+                    commands.spawn((
+                        WarningLamp(car),
+                        Mesh3d(assets.mesh.clone()),
+                        MeshMaterial3d(assets.material.clone()),
+                        Transform::from_xyz(x, -0.05 * size.y, z),
+                        Visibility::Hidden,
+                        ChildOf(car),
+                    ));
+                }
             }
         }
     }
@@ -848,8 +863,17 @@ fn drive_traffic(
     wanted: Res<WantedLevel>,
     mut rng: ResMut<GameRng>,
     mut honks: MessageWriter<Honk>,
-    police: Query<&Transform, With<Police>>,
-    others: Query<(Entity, &Transform, &LinearVelocity, Has<Traffic>), RollingBody>,
+    police: Query<(&Transform, &LinearVelocity, &VehicleHealth), With<Police>>,
+    others: Query<
+        (
+            Entity,
+            &Transform,
+            &LinearVelocity,
+            Has<Traffic>,
+            Option<&VehicleHealth>,
+        ),
+        RollingBody,
+    >,
     walkers: Query<(&Transform, &Health), Walking>,
     mut cars: Query<
         (
@@ -858,6 +882,7 @@ fn drive_traffic(
             &LinearVelocity,
             &mut VehicleInput,
             &mut TrafficAi,
+            Option<&VehicleHealth>,
         ),
         With<Traffic>,
     >,
@@ -870,20 +895,30 @@ fn drive_traffic(
         .collect();
     let rolling: Vec<Rolling> = others
         .iter()
-        .map(|(car, t, v, traffic)| Rolling {
+        .map(|(car, t, v, traffic, hp)| Rolling {
             car,
             seen: Neighbour {
                 pos: t.translation.xz(),
                 vel: v.0.xz(),
             },
             fwd: t.forward().xz().normalize_or(Vec2::NEG_Y),
-            traffic,
+            // Une épave ne repartira pas : on la contourne comme une voiture abandonnée.
+            traffic: traffic && !wrecked(hp),
         })
+        .collect();
+    // Les sirènes qui approchent : ni épave, ni barrage, ni voiture arrêtée.
+    let sirens: Vec<Vec2> = police
+        .iter()
+        .filter(|(_, v, hp)| hp.hp > 0.0 && v.0.xz().length() > SIREN_MOVING)
+        .map(|(t, ..)| t.translation.xz())
         .collect();
     // Où va chacun : les voitures du trafic annoncent leur trajectoire, les autres (joueur,
     // police) sont prolongées tout droit.
     let mut plans: Vec<Plan> = Vec::with_capacity(rolling.len());
-    for (car, tf, lin, _, mut ai) in &mut cars {
+    for (car, tf, lin, _, mut ai, hp) in &mut cars {
+        if wrecked(hp) {
+            continue;
+        }
         ai.track = rules::track(&ai.route.path, tf.translation.xz());
         plans.push(Plan {
             car,
@@ -913,7 +948,7 @@ fn drive_traffic(
         }
     }
     let mut near: Vec<Neighbour> = Vec::new();
-    for (car, tf, lin, mut input, mut ai) in &mut cars {
+    for (car, tf, lin, mut input, mut ai, hp) in &mut cars {
         let ai = &mut *ai;
         let pos = Vec2::new(tf.translation.x, tf.translation.z);
         let fwd3 = *tf.forward();
@@ -924,29 +959,23 @@ fn drive_traffic(
         } else {
             0.0
         };
-        let siren_near = wanted.stars > 0
-            && police.iter().any(|cop| {
-                Vec2::new(cop.translation.x, cop.translation.z).distance(pos) <= SIREN_RANGE
-            });
-        // On ne se range que depuis la file de droite ; les autres files ralentissent.
-        let curb_lane = ai.cur.lane + 1 == ai.cur.offsets.len();
-        if siren_near && curb_lane && ai.pull_over.is_none() {
-            if let Some(lane_pos) = aim_point(&ai.cur.path, pos, 0.0) {
-                let right = Vec2::new(-fwd.y, fwd.x);
-                ai.pull_over = Some(lane_pos + right * PULL_OVER_OFFSET);
-            }
-        } else if !siren_near {
-            ai.pull_over = None;
-        }
-        if let Some(target) = ai.pull_over
-            && pos.distance(target) <= 0.6
-        {
-            *input = VehicleInput {
-                throttle: if speed.abs() > 0.3 { -1.0 } else { 0.0 },
-                steer: 0.0,
-                handbrake: false,
-            };
+        if wrecked(hp) {
+            *input = VehicleInput::default();
             continue;
+        }
+        let siren_near =
+            wanted.stars > 0 && sirens.iter().any(|cop| cop.distance(pos) <= SIREN_RANGE);
+        // On ne se range que depuis la file de droite, et pas dans un carrefour ; les autres
+        // files ralentissent.
+        let curb_lane = ai.cur.lane + 1 == ai.cur.offsets.len();
+        if !siren_near {
+            ai.pull_over = None;
+        } else if curb_lane
+            && ai.pull_over.is_none()
+            && remaining(&ai.cur.path, pos) > LANE_LOCK_DIST
+        {
+            ai.pull_over = Some(curb_room(&net.walls, pos, fwd));
+            ai.detour = None;
         }
 
         // Virage terminé : on passe au tronçon suivant et on tire celui d'après.
@@ -998,10 +1027,9 @@ fn drive_traffic(
             }
         }
         if siren_near {
-            let pull_over_cap = ai.pull_over.map_or(PULL_OVER_SPEED, |target| {
-                PULL_OVER_SPEED * (pos.distance(target) / PULL_OVER_OFFSET).clamp(0.0, 1.0)
-            });
-            cap = cap.min(pull_over_cap);
+            // Rangée, elle attend que la sirène soit passée.
+            let there = ai.pull_over.is_some() && (ai.goal() - ai.side).abs() < 0.1;
+            cap = cap.min(if there { 0.0 } else { PULL_OVER_SPEED });
             why = "sirène";
         }
         // Le véhicule devant nous, le long de la trajectoire (et pas tout droit : dans un virage,
@@ -1081,13 +1109,7 @@ fn drive_traffic(
         }
 
         // Volant : la fonction de la police. L'accélérateur, lui, tient notre vitesse permise.
-        let rest;
-        let path: &[Vec2] = if let Some(target) = ai.pull_over {
-            rest = [pos, target];
-            &rest
-        } else {
-            &ai.route.path
-        };
+        let path: &[Vec2] = &ai.route.path;
         let ahead = (2.5 + 0.38 * speed.max(0.0)).clamp(3.5, 8.0);
         let (Some(aim), Some(far)) = (
             aim_point(path, pos, ahead),
@@ -1108,6 +1130,24 @@ fn drive_traffic(
             handbrake: false,
         };
     }
+}
+
+/// Une voiture à 0 PV ne roule plus.
+fn wrecked(hp: Option<&VehicleHealth>) -> bool {
+    hp.is_some_and(|h| h.hp <= 0.0)
+}
+
+/// De combien (m) une voiture en `pos` peut se serrer à droite sans toucher un mur.
+fn curb_room(walls: &WallGrid, pos: Vec2, fwd: Vec2) -> f32 {
+    let right = Vec2::new(-fwd.y, fwd.x);
+    let steps = [PULL_OVER_OFFSET, PULL_OVER_OFFSET * 0.5];
+    steps
+        .into_iter()
+        .find(|d| {
+            let ahead = [pos + right * *d, pos + right * *d + fwd * 8.0];
+            path_clearance(walls, &ahead, 1.0, 2.0 * rules::MIN_CLEAR) >= rules::MIN_CLEAR
+        })
+        .unwrap_or(0.0)
 }
 
 /// Accélérateur (1), roue libre (0) ou frein (-1) pour tenir la vitesse permise `cap`.

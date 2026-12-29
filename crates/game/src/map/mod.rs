@@ -169,6 +169,41 @@ pub fn is_playable(map: &MapData, p: [f32; 2], margin: f32) -> bool {
     bounds::is_playable(&map.play_ring(), &map.water, WATER_SETBACK, margin, p)
 }
 
+/// Vrai si `p` est au-dessus de l'eau : le sol y est `water_y` plus bas. Un tablier de pont est
+/// découpé dans l'eau, on y est au sec.
+pub(crate) fn over_water(map: &MapData, p: [f32; 2]) -> bool {
+    map.water
+        .iter()
+        .any(|w| bounds::in_ring(&w.outer, p) && !w.holes.iter().any(|h| bounds::in_ring(h, p)))
+}
+
+/// Les vitrines des commerces, pour qu'une balle y laisse des éclats de verre.
+#[derive(Resource, Default)]
+pub(crate) struct Panes(Vec<[Vec3; 4]>);
+
+impl Panes {
+    /// La vitrine touchée en `at`, sur un mur de normale `n` : le point sur le verre, qui est au
+    /// fond d'une niche derrière le nu du mur.
+    pub fn struck(&self, at: Vec3, n: Vec3) -> Option<Vec3> {
+        self.0.iter().find_map(|pane| on_pane(pane, at, n))
+    }
+}
+
+/// Écart toléré (m) entre le mur touché et le verre au fond de sa niche.
+const PANE_DEPTH: f32 = 0.8;
+
+fn on_pane(pane: &[Vec3; 4], at: Vec3, n: Vec3) -> Option<Vec3> {
+    let along = pane[1] - pane[0];
+    let gap = (at - pane[0]).dot(n);
+    let s = (at - pane[0]).dot(along) / along.length_squared().max(1e-6);
+    let level = (pane[0].y..=pane[3].y).contains(&at.y);
+    (level
+        && gap.abs() < PANE_DEPTH
+        && (0.0..=1.0).contains(&s)
+        && along.normalize_or_zero().dot(n).abs() < 0.1)
+        .then(|| at - n * gap)
+}
+
 pub struct MapPlugin;
 
 /// Ce qui pose la caméra en `PostUpdate` (banc, vues fixes) : la caméra miroir passe après.
@@ -187,7 +222,7 @@ impl Plugin for MapPlugin {
                     apply_quality,
                     follow_camera,
                     quality::thicken_haze,
-                    quality::follow_height,
+                    quality::follow_height.after(apply_quality),
                     sync_life_grading,
                     update_lenses,
                 ),
@@ -202,6 +237,7 @@ impl Plugin for MapPlugin {
                 Update,
                 pieces::fly_pieces.run_if(in_state(AppState::Playing)),
             )
+            .add_systems(OnExit(AppState::Playing), pieces::tidy_up)
             .add_systems(
                 PostUpdate,
                 (horizon::update_lod_cells, horizon::update_relief_visibility)
@@ -297,7 +333,7 @@ impl Haunts {
                 .collect()
         };
         Self {
-            tables: props::terrace_seats(placed)
+            tables: props::terrace_seats(placed, &props::Blocked::new(map))
                 .into_iter()
                 .filter(|table| table.iter().all(|seat| within(seat[0])))
                 .map(|table| table.map(|seat| seat.map(Vec2::from)))
@@ -648,7 +684,7 @@ fn repeat_mask_image((data, levels): (Vec<u8>, u32), size: u32) -> Image {
 /// feuillage des platanes (`trees`) avec des cartes de feuilles à transparence, qui laissent un
 /// peu passer le soleil.
 fn spawn_clutter(
-    map: &MapData,
+    (map, kerb): (&MapData, &Kerb),
     trees: clutter::Trees,
     decor: &Handle<StandardMaterial>,
     (materials, fine): (&mut Assets<StandardMaterial>, &mut FineLooks),
@@ -662,7 +698,7 @@ fn spawn_clutter(
     ),
 ) -> (Vec<solids::Solid>, Vec<pieces::Piece>) {
     let started = std::time::Instant::now();
-    let clutter = clutter::build(map, trees);
+    let clutter = clutter::build(map, kerb, trees);
     let count = |m: &HashMap<(i32, i32), MeshData>| -> usize {
         m.values().map(|d| d.indices.len() / 3).sum()
     };
@@ -1048,6 +1084,10 @@ fn spawn_map(
             c[2] -= p.normal[2] * depth;
         }
     }
+    let panes: Vec<[Vec3; 4]> = placed
+        .iter()
+        .filter_map(|p| p.glass.map(|g| g.map(Vec3::from)))
+        .collect();
     let banks: Vec<&str> = placed
         .iter()
         .filter(|p| p.bank)
@@ -1118,6 +1158,7 @@ fn spawn_map(
                 wall_tint,
                 cornice,
                 &holes,
+                &shared,
             );
             if let Some(flags) = relief_party {
                 let trim = std::array::from_fn(|i| tint[i] + (light[i] - tint[i]) * TRIM_LIGHTEN);
@@ -1411,7 +1452,7 @@ fn spawn_map(
     }
     if clutter_on {
         let (solids, pieces) = spawn_clutter(
-            &map,
+            (&map, &kerb),
             plane_trees,
             &decor,
             (&mut materials, &mut fine),
@@ -1455,7 +1496,11 @@ fn spawn_map(
         );
     }
     // Terrasses des cafés et restaurants, sacs-poubelles (P64) et devantures des commerces.
-    loose.extend(props::street_furniture(&placed));
+    loose.extend(props::street_furniture(
+        &placed,
+        &props::Blocked::new(&map),
+        &kerb,
+    ));
     let mut street = HashMap::new();
     shopfront::build(&placed, &mut street);
     for ((cx, cz), d) in street {
@@ -1647,6 +1692,7 @@ fn spawn_map(
     commands.insert_resource(index);
     commands.insert_resource(StreetSolids(solids::SolidGrid::new(street_solids)));
     commands.insert_resource(kerb);
+    commands.insert_resource(Panes(panes));
     info!("décor en dur : {solid_count} solides, {loose_count} objets arrachables");
 
     // Un collider statique par chunk, murs seulement (les toits ne bloquent personne).

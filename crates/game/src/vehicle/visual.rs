@@ -209,6 +209,8 @@ pub(super) struct Wheel {
     spin: f32,
     angle: f32,
     rest: Quat,
+    /// Étrier de frein : il braque avec la roue, mais ne tourne pas avec elle.
+    still: bool,
 }
 
 impl Wheel {
@@ -220,6 +222,14 @@ impl Wheel {
             spin: 0.0,
             angle: 0.0,
             rest,
+            still: false,
+        }
+    }
+
+    pub(super) fn still(self) -> Self {
+        Self {
+            still: true,
+            ..self
         }
     }
 }
@@ -280,7 +290,8 @@ type CarData<'a> = (
     &'a Transform,
     &'a LinearVelocity,
     &'a AngularVelocity,
-    &'a VehicleInput,
+    // Une voiture garée n'en a pas : elle roule, fume et brûle quand même.
+    Option<&'a VehicleInput>,
     Option<&'a SteeringAngle>,
 );
 
@@ -296,7 +307,8 @@ pub(super) fn animate_wheels(
         let Ok((car_tf, lin, _, input, steering)) = cars.get(wheel.car) else {
             continue;
         };
-        if !(input.handbrake && !wheel.front) {
+        let input = input.copied().unwrap_or_default();
+        if !wheel.still && !(input.handbrake && !wheel.front) {
             wheel.spin += lin.dot(*car_tf.forward()) / wheel.radius * dt;
             wheel.spin = wheel.spin.rem_euclid(std::f32::consts::TAU);
         }
@@ -436,7 +448,7 @@ pub(super) fn emit_fx(
             continue;
         };
         let (vf, vl) = (lin.dot(*car_tf.forward()), lin.dot(*car_tf.right()));
-        let skidding = is_skidding(vf, vl, input.handbrake);
+        let skidding = is_skidding(vf, vl, input.is_some_and(|i| i.handbrake));
         let yaw = Quat::from_rotation_y(car_tf.rotation.to_euler(EulerRot::YXZ).0);
         // Traces et fumée des pneus.
         rig.smoke -= dt;

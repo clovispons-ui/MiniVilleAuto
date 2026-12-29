@@ -236,7 +236,8 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (hold_weapons.after(crate::combat::guns::ShootingSet), watch)
+            // L'arme est rangée avant de pouvoir tirer.
+            (hold_weapons.before(crate::combat::guns::ShootingSet), watch)
                 .chain()
                 .in_set(GameSet::Simulation)
                 .run_if(in_state(AppState::Playing)),
@@ -328,6 +329,7 @@ fn watch(
     mut lights: ResMut<Lights>,
     mut wanted: ResMut<WantedLevel>,
     mut stages: Query<&mut Stage, With<terminal::Staffed>>,
+    mut busted: MessageReader<PlayerBusted>,
     mut pitches: ResMut<Assets<Pitch>>,
     mut notices: MessageWriter<Notice>,
 ) {
@@ -335,10 +337,22 @@ fn watch(
     for light in &mut lights.0 {
         light.0 = (light.0 - dt).max(0.0);
     }
+    // Arrêté : l'affaire est close, avant même qu'il ne soit emmené hors de l'aérogare.
+    if busted.read().count() > 0 {
+        *watch = Watch::default();
+        return;
+    }
     let Some((at, feet)) = local(&player) else {
         return;
     };
     if *mode.get() != crate::core::PlayerMode::OnFoot || feet > 8.0 {
+        // En fuite dans un véhicule, il est dehors : l'alerte retombe comme à pied.
+        if watch.hostile {
+            watch.outside += dt;
+            if watch.outside > CALM_SECS {
+                *watch = Watch::default();
+            }
+        }
         watch.side = None;
         watch.order = None;
         return;

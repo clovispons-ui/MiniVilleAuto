@@ -363,9 +363,9 @@ fn garrison(
     }
     alert.reinforce = REINFORCE_EVERY;
     let n = soldiers.iter().count();
-    let from = Vec2::from(p.at(MUSTER[n % MUSTER.len()]));
-    // Pas de renfort qui apparaît sous les yeux du joueur.
-    if from.distance(pos) > 28.0 {
+    // Pas de renfort qui apparaît sous les yeux du joueur : la première caserne assez loin.
+    let doors = (0..MUSTER.len()).map(|k| Vec2::from(p.at(MUSTER[(n + k) % MUSTER.len()])));
+    if let Some(from) = doors.into_iter().find(|d| d.distance(pos) > 28.0) {
         enlist(
             &mut commands,
             &mut people,
@@ -379,6 +379,7 @@ fn garrison(
 /// Coups, balles et voitures : à 0 PV, un soldat tombe.
 fn soldier_damage(
     mut hits: MessageReader<Damage>,
+    mut alert: ResMut<Alert>,
     mut soldiers: Query<(Entity, &Transform, &mut Soldier, &mut Health, &mut Humanoid)>,
     cars: Query<
         (&Transform, &LinearVelocity),
@@ -404,6 +405,7 @@ fn soldier_damage(
             {
                 let force = impact_damage(v.length()).max(SOLDIER_HP * 0.5);
                 blows.push((e, force, v.normalize()));
+                alert.trespass = WARNING_SECS; // renverser un garde est une attaque
             }
         }
     }
@@ -549,7 +551,7 @@ fn clear_shot(spatial: &SpatialQuery, from: Vec3, to: Vec3) -> bool {
         return true;
     };
     let filter = SpatialQueryFilter::from_mask(crate::core::GameLayer::Building);
-    // Départ un peu devant : le garde d'un mirador est dans la boîte de son mirador.
+    // Départ un peu devant : la plate-forme d'un mirador cacherait à son garde ce qui est en bas.
     let skip = if from.y > 4.0 { 4.0 } else { 0.3 };
     let len = (from.distance(to) - skip).max(0.0);
     spatial
@@ -611,6 +613,9 @@ fn open_crates(
         c.empty = CRATE_SECS;
         vis.set_if_neq(Visibility::Hidden);
         let i = c.weapon;
+        if !gear.owns_weapon(i) {
+            gear.loaded[i] = WEAPONS[i].magazine_size; // une arme neuve est chargée
+        }
         gear.arms |= 1 << i;
         gear.ammo[i] += c.ammo;
         *gear = gear.sanitized();

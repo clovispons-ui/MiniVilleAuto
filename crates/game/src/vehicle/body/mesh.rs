@@ -201,7 +201,7 @@ pub fn torus(big: f32, small: f32, seg: usize, side: usize) -> MeshData {
                     [cv * cu, cv * su, sv],
                 );
             }
-            quad(&mut m, ids[0], ids[3], ids[2], ids[1]);
+            quad(&mut m, ids[0], ids[1], ids[2], ids[3]);
         }
     }
     m

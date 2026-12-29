@@ -324,7 +324,7 @@ fn update_rain(
         RAIN_DROPS
     };
     // Pas de pluie sous un plafond.
-    let roofed = crate::airfield::under_roof(camera.translation.xz());
+    let roofed = crate::airfield::sheltered(camera.translation);
     let active = if inside.0.is_some() || roofed {
         0
     } else {

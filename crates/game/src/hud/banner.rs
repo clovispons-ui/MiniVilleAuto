@@ -40,6 +40,9 @@ pub(super) fn spawn_banner(commands: &mut Commands) {
     commands.spawn((
         Name::new("Fade"),
         Fade,
+        super::HudRoot::Overlay,
+        Pickable::IGNORE,
+        GlobalZIndex(40), // couvre tout le HUD, pas le menu
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.0),
@@ -50,7 +53,8 @@ pub(super) fn spawn_banner(commands: &mut Commands) {
     ));
     commands.spawn((
         Name::new("Banner"),
-        GlobalZIndex(1), // au-dessus du voile noir
+        super::HudRoot::Overlay,
+        GlobalZIndex(41), // au-dessus du voile noir
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.0),
@@ -66,6 +70,7 @@ pub(super) fn spawn_banner(commands: &mut Commands) {
                 ..default()
             },
             TextColor(BUSTED_COLOR),
+            TextLayout::justify(Justify::Center), // un long message tient sur deux lignes
             Visibility::Hidden,
         )],
     ));

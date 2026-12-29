@@ -10,7 +10,7 @@ use mapgen::parking::{ParkingSpot, overlaps_building};
 
 use super::officers::{spawn_officer, unseen, yaw_to};
 use super::rules::response;
-use super::{DrivenCar, POLICE_SIZE, SearchZone, ai, target_state, xz};
+use super::{DrivenCar, POLICE_SIZE, SearchZone, ai, lane_empty, target_state, xz};
 use crate::core::{
     GameLayer, GameRng, GameSet, MapData, Player, Police, RoadGraph, VehicleHealth, WantedLevel,
 };
@@ -19,7 +19,7 @@ use crate::player::rig::RigFactory;
 use crate::vehicle::fleet::{self, Fleet};
 
 /// Distance (m) devant le joueur où l'on cherche un nœud, et demi-angle du cône (degrés).
-const AHEAD_RANGE: (f32, f32) = (90.0, 160.0);
+const AHEAD_RANGE: (f32, f32) = (90.0, 220.0);
 const CONE_DEG: f32 = 40.0;
 /// Au-delà (m), un barrage est retiré.
 const KEEP_DIST: f32 = 300.0;
@@ -117,7 +117,8 @@ fn manage_roadblocks(
         if !free || !crate::map::is_playable(&map, at.into(), EDGE_MARGIN) {
             continue;
         }
-        if !streets.reaches(node) {
+        // Rien ne surgit à la vue du joueur : un carrefour caché, ou derrière lui.
+        if !streets.reaches(node) || !unseen(&cam, &spatial, Vec3::new(at.x, 1.0, at.y)) {
             continue;
         }
         // Direction de la rue, vers le joueur ; les voitures se mettent en travers.
@@ -136,6 +137,9 @@ fn manage_roadblocks(
         if spots
             .iter()
             .any(|s| overlaps_building(s, half, &map.buildings))
+            || spots
+                .iter()
+                .any(|s| !lane_empty(&spatial, Vec2::from(s.pos), across))
         {
             continue;
         }

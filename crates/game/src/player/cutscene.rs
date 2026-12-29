@@ -164,9 +164,9 @@ fn setup(mut commands: Commands, mut scene: ResMut<Cutscene>) {
         Node {
             position_type: PositionType::Absolute,
             bottom: percent(BAR_HEIGHT + 2.0),
-            // À gauche de la minimap, qui occupe le coin bas droit.
-            left: percent(2),
-            width: percent(78),
+            // Au milieu, à droite de la minimap, qui occupe le coin bas gauche.
+            left: percent(19),
+            width: percent(62),
             justify_content: JustifyContent::Center,
             ..default()
         },
@@ -184,7 +184,7 @@ fn setup(mut commands: Commands, mut scene: ResMut<Cutscene>) {
 /// caméra du joueur, après `orbit_camera` et `camera_feel`.
 pub(super) fn drive(
     time: Res<Time>,
-    keys: Res<ButtonInput<Action>>,
+    mut keys: ResMut<ButtonInput<Action>>,
     mut scene: ResMut<Cutscene>,
     mut cam: Single<&mut Transform, crate::core::MainCamera>,
 ) {
@@ -192,11 +192,17 @@ pub(super) fn drive(
         return;
     }
     scene.advance(time.delta_secs());
-    // Simples sous-titres au volant : E sert à descendre, pas à les passer.
-    let interact = scene.freezes() && keys.just_pressed(Action::Interact);
-    let skip = interact || keys.just_pressed(Action::Confirm);
+    // Simples sous-titres, en jouant : E sert à descendre, Espace et A à sauter ou à freiner ; seule
+    // Entrée, qui ne sert à rien d'autre, les passe.
+    let held = scene.freezes();
+    let playing_key = keys.any_just_pressed([Action::Handbrake, Action::Jump]);
+    let skip = (held && keys.just_pressed(Action::Interact))
+        || (keys.just_pressed(Action::Confirm) && (held || !playing_key));
     if skip && scene.t > SKIP_DELAY {
         scene.t = scene.total;
+        // La même touche ne fait pas aussi sauter ou agir le personnage.
+        keys.clear_just_pressed(Action::Jump);
+        keys.clear_just_pressed(Action::Interact);
     }
     if !scene.freezes() {
         return;

@@ -4,8 +4,7 @@
 //! Un donneur est une figure en boîtes avec un « ! » jaune qui tourne au-dessus de la tête et un
 //! disque jaune sur la minimap. À pied, à moins de `TALK_RANGE` mètres, la touche E lance la
 //! mission. Une étape qui échoue (temps écoulé, joueur à terre, voiture détruite) recommence
-//! après `RETRY_SECS` ; la progression n'est pas sauvegardée (les missions refaites ne
-//! reviennent pas dans la même partie, mais reviennent à la partie suivante).
+//! après `RETRY_SECS`. Les missions terminées sont enregistrées avec la partie (`Done`).
 
 use avian3d::prelude::*;
 use bevy::ecs::system::SystemParam;
@@ -23,8 +22,9 @@ use crate::input::{Action, Offers};
 use crate::interior::{Inside, InteractSet};
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
 use crate::player::{Cutscene, Shot, VehicleTransition};
-use crate::session::SaveNow;
+use crate::session::{SaveNow, StartMode, save::MAX_MONEY};
 use crate::vehicle::catalog::{self, SPECS};
+use crate::vehicle::doors::DoorIntent;
 
 /// On parle à un donneur à moins de cette distance (m).
 const TALK_RANGE: f32 = 3.5;
@@ -38,6 +38,8 @@ const CAR_SEARCH: f32 = 60.0;
 const THUG_RING: f32 = 0.7;
 /// Un donneur se tourne vers le joueur à moins de cette distance (m).
 const FACE_RANGE: f32 = 14.0;
+/// Le personnage à retrouver se tient au plus à cette distance du point de l'étape (m).
+const MEET_RANGE: f32 = 25.0;
 const MARK_HEIGHT: f32 = 2.7;
 const MARK_BOB: f32 = 0.12;
 const MARK_SPIN: f32 = 1.6;
@@ -49,9 +51,9 @@ const PARKED_ANGULAR_DAMPING: f32 = 6.0;
 #[derive(Resource, Default)]
 pub(super) struct Defs(pub Vec<MissionDef>);
 
-/// Identifiants des missions terminées dans cette partie.
+/// Identifiants des missions terminées dans cette partie (enregistrés par `session`).
 #[derive(Resource, Default)]
-pub(super) struct Done(pub Vec<String>);
+pub(crate) struct Done(pub Vec<String>);
 
 /// Points nommés des fichiers JSON (`"garage"`, `"hospital"`, `"spawn"`).
 #[derive(Resource, Default)]
@@ -107,11 +109,13 @@ struct Screen {
     prompt: Option<String>,
 }
 
-/// Un donneur de mission : l'indice de sa mission et s'il est disponible.
+/// Un donneur de mission : l'indice de sa mission, s'il est disponible, et si l'étape en cours
+/// demande d'aller le voir (il est là, sans « ! »).
 #[derive(Component)]
 struct Giver {
     def: usize,
     active: bool,
+    present: bool,
 }
 
 /// Le « ! » qui tourne au-dessus d'un donneur.
@@ -120,7 +124,7 @@ struct GiverMark;
 
 /// La voiture que le joueur doit voler puis livrer.
 #[derive(Component)]
-pub(super) struct MissionCar;
+pub(crate) struct MissionCar;
 
 #[derive(Component)]
 struct ObjectiveText;
@@ -142,6 +146,7 @@ pub(super) fn plugin(app: &mut App) {
             (
                 refresh_givers,
                 face_player,
+                crate::map::feet_on_kerb::<Giver>,
                 begin_run,
                 enter_step,
                 run_mission,
@@ -175,9 +180,13 @@ fn setup(
     mut pending: ResMut<Pending>,
     mut screen: ResMut<Screen>,
     mut people: RigFactory,
+    start: Res<StartMode>,
 ) {
     defs.0 = script::load_all();
-    *done = Done::default();
+    done.0 = match &*start {
+        StartMode::New => Vec::new(),
+        StartMode::Continue(save) => save.missions.clone(),
+    };
     *current = Current::default();
     *pending = Pending::default();
     *screen = Screen::default();
@@ -213,6 +222,7 @@ fn setup(
             Giver {
                 def: i,
                 active: false,
+                present: false,
             },
             DespawnOnExit(AppState::Playing),
             Visibility::Hidden,
@@ -267,19 +277,45 @@ fn setup(
     ));
 }
 
-/// Un donneur est visible tant que sa mission est disponible et qu'aucune n'est en cours.
+/// Un donneur est visible tant que sa mission est disponible et que rien n'est en cours (mission
+/// ou activité), ou quand l'étape en cours envoie le joueur le voir (« Retrouve Mireille »).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
 fn refresh_givers(
     defs: Res<Defs>,
     done: Res<Done>,
+    points: Res<Points>,
     current: Res<Current>,
     pending: Res<Pending>,
+    activity: Res<super::activity::Activity>,
+    cutscene: Res<Cutscene>,
     mut marks: ResMut<MissionMarks>,
     mut givers: Query<(&mut Giver, &mut Visibility, &Transform)>,
+    mut exclamations: Query<(&ChildOf, &mut Visibility), (With<GiverMark>, Without<Giver>)>,
 ) {
-    let free = current.0.is_none() && pending.0.is_none();
+    let free = current.0.is_none() && pending.0.is_none() && activity.0.is_none();
     let open = script::available(&defs.0, &done.0);
+    let step = current
+        .0
+        .as_ref()
+        .and_then(|run| defs.0.get(run.def)?.steps.get(run.step));
     marks.0.clear();
+    let mut met: Option<String> = None;
     for (mut giver, mut vis, tf) in &mut givers {
+        let name = defs.0.get(giver.def).map_or("", |d| d.giver.name.as_str());
+        let expected = step.is_some_and(|s| {
+            let at = Vec2::new(tf.translation.x, tf.translation.z);
+            awaits(s, points.as_ref(), name, at)
+        });
+        // Il reste là pendant la scène de fin ; un même personnage donne plusieurs missions, un
+        // seul de ses corps se montre.
+        let lingers = giver.present && current.0.is_none() && cutscene.playing();
+        let present = (expected || lingers) && met.as_deref() != Some(name);
+        if present {
+            met = Some(name.to_owned());
+        }
+        if giver.present != present {
+            giver.present = present;
+        }
         let active = free
             && defs
                 .0
@@ -288,7 +324,7 @@ fn refresh_givers(
         if giver.active != active {
             giver.active = active;
         }
-        vis.set_if_neq(if active {
+        vis.set_if_neq(if active || present {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -297,6 +333,26 @@ fn refresh_givers(
             marks.0.push([tf.translation.x, tf.translation.z]);
         }
     }
+    for (parent, mut vis) in &mut exclamations {
+        let on = givers.get(parent.parent()).is_ok_and(|(g, ..)| g.active);
+        vis.set_if_neq(if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// L'étape envoie-t-elle le joueur voir ce personnage, qui se tient en `at` ? Son prénom est dans
+/// la consigne et le point visé est à côté de lui.
+fn awaits(step: &script::Step, points: &Points, name: &str, at: Vec2) -> bool {
+    let (Goal::Goto { at: place, .. } | Goal::Deliver { at: place, .. }) = &step.goal else {
+        return false;
+    };
+    let first = name.split_whitespace().next().unwrap_or_default();
+    !first.is_empty()
+        && step.text.contains(first)
+        && points.resolve(place).distance(at) <= MEET_RANGE
 }
 
 /// Un donneur proche se tourne vers le joueur (à pied ou en voiture : sa position gelée suffit).
@@ -307,7 +363,7 @@ fn face_player(
     for (giver, mut tf, mut person) in &mut givers {
         let to = player.translation - tf.translation;
         let flat = Vec3::new(to.x, 0.0, to.z);
-        let near = giver.active && flat.length() < FACE_RANGE;
+        let near = (giver.active || giver.present) && flat.length() < FACE_RANGE;
         if near && flat.length() > 0.1 {
             tf.look_to(-flat, Vec3::Y); // le modèle regarde vers +Z
         }
@@ -407,7 +463,16 @@ fn enter_step(
     defs: Res<Defs>,
     points: Res<Points>,
     mut current: ResMut<Current>,
-    parked: Query<(Entity, &Transform, &Model), With<Parked>>,
+    parked: Query<
+        (
+            Entity,
+            &Transform,
+            &Model,
+            &VehicleHealth,
+            Option<&DoorIntent>,
+        ),
+        With<Parked>,
+    >,
     old_cars: Query<Entity, With<MissionCar>>,
     fleet: Res<crate::vehicle::fleet::Fleet>,
     mut people: RigFactory,
@@ -431,15 +496,17 @@ fn enter_step(
             }
             let near = points.resolve(near);
             let wanted_name = model.to_lowercase();
+            // Une épave se ferait « détruire » aussitôt : la mission échouerait sans fin.
             let matching = parked
                 .iter()
-                .filter(|(_, _, m)| {
-                    SPECS[m.spec]
-                        .full_name()
-                        .to_lowercase()
-                        .contains(&wanted_name)
+                .filter(|(_, _, m, hp, _)| {
+                    hp.hp > 0.0
+                        && SPECS[m.spec]
+                            .full_name()
+                            .to_lowercase()
+                            .contains(&wanted_name)
                 })
-                .map(|(e, tf, _)| (e, Vec2::new(tf.translation.x, tf.translation.z)))
+                .map(|(e, tf, ..)| (e, Vec2::new(tf.translation.x, tf.translation.z)))
                 .map(|(e, p)| (e, p.distance(near)))
                 .filter(|(_, d)| *d <= CAR_SEARCH)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -447,10 +514,12 @@ fn enter_step(
                 commands.entity(e).insert(MissionCar);
                 run.car = Some(e);
             } else if let Some(spec) = script::spec_index(model) {
-                // Aucune voiture du bon modèle près du point : on remplace la plus proche.
+                // Aucune voiture du bon modèle près du point : on remplace la plus proche, mais
+                // jamais celle où le joueur est en train de monter (il disparaîtrait avec elle).
                 let spot = parked
                     .iter()
-                    .map(|(e, tf, _)| {
+                    .filter(|(.., door)| door.is_none_or(|d| !d.busy))
+                    .map(|(e, tf, ..)| {
                         let p = Vec2::new(tf.translation.x, tf.translation.z);
                         let f = tf.forward();
                         (e, p, Vec2::new(f.x, f.z))
@@ -523,12 +592,22 @@ fn lost_to_cops(goal: &Goal, alive: bool, caught: bool) -> Option<&'static str> 
     }
 }
 
+/// Ce qu'est devenue la voiture de la mission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CarState {
+    Fine,
+    /// Épave.
+    Wrecked,
+    /// Elle n'existe plus : saisie à l'arrestation, par exemple.
+    Gone,
+}
+
 /// Raison d'un échec d'étape, ou `None` si tout va bien.
 fn failure(
     alive: bool,
     clock: Clock,
     goal: &Goal,
-    car_lost: bool,
+    car: CarState,
     waited: f32,
 ) -> Option<&'static str> {
     if !alive {
@@ -539,7 +618,14 @@ fn failure(
     }
     let needs_car = matches!(goal, Goal::Steal { .. } | Goal::Deliver { .. });
     // La voiture posée à l'instant n'est visible des requêtes qu'à l'image suivante.
-    (needs_car && car_lost && waited > 0.5).then_some("la voiture est détruite")
+    if !needs_car || waited <= 0.5 {
+        return None;
+    }
+    match car {
+        CarState::Fine => None,
+        CarState::Wrecked => Some("la voiture est détruite"),
+        CarState::Gone => Some("la voiture est perdue"),
+    }
 }
 
 /// Fait avancer la mission : réussite d'étape, échec (on recommence), fin et récompense.
@@ -549,6 +635,7 @@ struct Presentation<'w> {
     screen: ResMut<'w, Screen>,
     cutscene: ResMut<'w, Cutscene>,
     mode: Res<'w, State<PlayerMode>>,
+    boarding: Res<'w, VehicleTransition>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
@@ -595,6 +682,10 @@ fn run_mission(
             ),
             FAILED_SECS,
         ));
+        // La voiture redevient une voiture volée comme une autre : le receleur la prend.
+        if let Some(car) = run.car {
+            commands.entity(car).try_remove::<MissionCar>();
+        }
         waypoint.0 = None;
         current.0 = None;
         return;
@@ -608,6 +699,7 @@ fn run_mission(
     if !run.entered {
         return;
     }
+    let first_frame = run.t == 0.0;
     run.t += dt;
     let step = &def.steps[run.step];
     let me3 = driven
@@ -616,7 +708,11 @@ fn run_mission(
         .map_or(player.1.translation, |(_, t)| t.translation);
     let me = Vec2::new(me3.x, me3.z);
     let car = run.car.and_then(|c| mission_cars.get(c).ok());
-    let car_lost = run.car.is_none() || car.is_none_or(|(_, hp, _)| hp.hp <= 0.0);
+    let car_state = match car {
+        None => CarState::Gone,
+        Some((_, hp, _)) if hp.hp <= 0.0 => CarState::Wrecked,
+        Some(_) => CarState::Fine,
+    };
     let car_driven = car.is_some_and(|(_, _, d)| d.is_some_and(|d| d.0 == player.0));
     let car_pos = car.map(|(t, ..)| Vec2::new(t.translation.x, t.translation.z));
 
@@ -624,13 +720,13 @@ fn run_mission(
         alive,
         script::clock(step.limit_secs, run.t),
         &step.goal,
-        car_lost,
+        car_state,
         run.t,
     ) {
         for e in run.thugs.drain(..) {
             commands.entity(e).try_despawn();
         }
-        let car_alive = !car_lost;
+        let car_alive = car_state == CarState::Fine;
         run.step = script::restart_index(&def.steps, run.step, car_alive);
         run.t = 0.0;
         run.entered = false;
@@ -665,7 +761,7 @@ fn run_mission(
     };
 
     // Destination affichée sur la minimap et la carte.
-    waypoint.0 = match &step.goal {
+    let aim = match &step.goal {
         Goal::Goto { at, .. } | Goal::Deliver { at, .. } => {
             if matches!(step.goal, Goal::Deliver { .. }) && !car_driven {
                 car_pos
@@ -681,8 +777,11 @@ fn run_mission(
             .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
             .or(Some(points.resolve(at))),
         Goal::LoseCops { .. } => None,
+    };
+    // Semer la police n'a pas de but : la destination que le joueur pose sur la carte reste.
+    if !matches!(step.goal, Goal::LoseCops { .. }) || first_frame {
+        waypoint.0 = aim.map(|v| v.to_array());
     }
-    .map(|v| v.to_array());
 
     if !reached {
         return;
@@ -695,7 +794,7 @@ fn run_mission(
         return;
     }
     // Mission accomplie.
-    money.0 = money.0.saturating_add(def.reward);
+    money.0 = money.0.saturating_add(def.reward).min(MAX_MONEY);
     save.write(SaveNow);
     let mut lines = script::lines(&def.outro);
     lines.push(format!(
@@ -703,7 +802,8 @@ fn run_mission(
         crate::session::logic::format_money(def.reward)
     ));
     // En voiture, on ne fige pas le jeu : sous-titres seuls.
-    let shot = (*ui.mode.get() == PlayerMode::OnFoot)
+    // En train de monter en voiture, il conduirait sans rien voir.
+    let shot = (*ui.mode.get() == PlayerMode::OnFoot && !ui.boarding.running())
         .then(|| Shot::around(player.1.translation.with_y(0.0), -0.5));
     ui.cutscene.play(&lines, shot);
     done.0.push(def.id.clone());
@@ -809,22 +909,52 @@ mod tests {
             at: Place::Xz([0.0, 0.0]),
             radius: 5.0,
         };
-        assert_eq!(failure(true, Clock::Free, &goto, false, 3.0), None);
+        let (fine, wreck) = (CarState::Fine, CarState::Wrecked);
+        assert_eq!(failure(true, Clock::Free, &goto, fine, 3.0), None);
         assert_eq!(
-            failure(false, Clock::Over, &goto, false, 3.0),
+            failure(false, Clock::Over, &goto, fine, 3.0),
             Some("tu es à terre")
         );
         assert_eq!(
-            failure(true, Clock::Over, &goto, false, 3.0),
+            failure(true, Clock::Over, &goto, fine, 3.0),
             Some("le temps est écoulé")
         );
         // La voiture ne compte que pour le vol et la livraison, et pas dans la première demi-seconde.
-        assert_eq!(failure(true, Clock::Free, &goto, true, 3.0), None);
-        assert_eq!(failure(true, Clock::Free, &deliver, true, 0.1), None);
+        assert_eq!(failure(true, Clock::Free, &goto, wreck, 3.0), None);
+        assert_eq!(failure(true, Clock::Free, &deliver, wreck, 0.1), None);
         assert_eq!(
-            failure(true, Clock::Free, &deliver, true, 3.0),
+            failure(true, Clock::Free, &deliver, wreck, 3.0),
             Some("la voiture est détruite")
         );
+        assert_eq!(
+            failure(true, Clock::Free, &deliver, CarState::Gone, 3.0),
+            Some("la voiture est perdue"),
+            "saisie à l'arrestation : elle n'est pas détruite"
+        );
+    }
+
+    /// « Retrouve Mireille » : elle est au point de l'étape. « Rends-toi à… » n'attend personne.
+    #[test]
+    fn the_person_to_meet_is_there() {
+        let step = |text: &str| script::Step {
+            text: text.to_owned(),
+            goal: Goal::Goto {
+                at: Place::Xz([10.0, 0.0]),
+                radius: 5.0,
+            },
+            limit_secs: None,
+        };
+        let points = Points::default();
+        let name = "Mireille Castan";
+        let near = Vec2::new(16.0, 0.0);
+        assert!(awaits(&step("Retrouve Mireille"), &points, name, near));
+        assert!(!awaits(&step("Rends-toi au quai"), &points, name, near));
+        assert!(!awaits(
+            &step("Retrouve Mireille"),
+            &points,
+            name,
+            Vec2::new(300.0, 0.0)
+        ));
     }
 
     #[test]
@@ -852,6 +982,7 @@ mod tests {
             .init_resource::<Money>()
             .init_resource::<WantedLevel>()
             .init_resource::<Waypoint>()
+            .init_resource::<VehicleTransition>()
             .add_systems(Update, run_mission);
         let player = app
             .world_mut()

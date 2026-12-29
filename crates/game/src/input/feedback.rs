@@ -47,6 +47,8 @@ const SHOCK_MAX_MS: u32 = 140;
 pub const DEATH_PATTERN: [u32; 3] = [180, 70, 180];
 /// Un tir.
 pub const SHOT_MS: u32 = 12;
+/// Un coup de feu parti à moins de ça du joueur (m) est le sien : la bouche du canon est à un mètre.
+const OWN_SHOT: f32 = 3.0;
 /// Plus de dégâts que ça fait vibrer (PV).
 pub const HURT_MIN: f32 = 3.0;
 pub const HURT_MS: u32 = 35;
@@ -228,8 +230,8 @@ fn vibrate(remote: &Remote, haptics: &mut Haptics, pattern: &[u32]) {
 
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par évènement du jeu
 pub fn vibration_events(
-    player: Query<(Entity, &LinearVelocity), With<Player>>,
-    cars: Query<(&DrivenBy, &LinearVelocity), With<Vehicle>>,
+    player: Query<(Entity, &Transform), With<Player>>,
+    cars: Query<(&DrivenBy, &LinearVelocity, &Transform), With<Vehicle>>,
     action: Res<PlayerAction>,
     mut crashes: MessageReader<VehicleCrash>,
     mut damage: MessageReader<Damage>,
@@ -238,14 +240,14 @@ pub fn vibration_events(
     mut haptics: ResMut<Haptics>,
     mut was_dead: Local<bool>,
 ) {
-    let Ok((me, _)) = player.single() else {
+    let Ok((me, body)) = player.single() else {
         return;
     };
+    let ride = cars.iter().find(|(d, ..)| d.0 == me);
+    // Au volant, son corps reste là où il est monté.
+    let hand = ride.map_or(body.translation, |(.., t)| t.translation);
     for crash in crashes.read() {
-        let speed = cars
-            .iter()
-            .find(|(d, _)| d.0 == me)
-            .map_or(0.0, |(_, v)| v.length());
+        let speed = ride.map_or(0.0, |(_, v, _)| v.length());
         if let Some(p) = shock_pattern((speed + crash.dv) * 3.6) {
             vibrate(&remote, &mut haptics, &p);
         }
@@ -257,8 +259,11 @@ pub fn vibration_events(
             vibrate(&remote, &mut haptics, &p);
         }
     }
-    for _ in shots.read() {
-        vibrate(&remote, &mut haptics, &[SHOT_MS]);
+    // Les tirs des autres passent par le même message : seule son arme vibre.
+    for shot in shots.read() {
+        if shot.pos.distance(hand) < OWN_SHOT {
+            vibrate(&remote, &mut haptics, &[SHOT_MS]);
+        }
     }
     let dead = action.pose == Pose::Down;
     if dead && !*was_dead {

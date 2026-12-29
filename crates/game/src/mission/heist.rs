@@ -16,8 +16,8 @@ use crate::core::{
 use crate::interior::Inside;
 use crate::interior::layout::COUNTER_RANGE;
 use crate::police::Dispatch;
-use crate::session::SaveNow;
 use crate::session::estate::Gear;
+use crate::session::{SaveNow, save::MAX_MONEY};
 
 /// On peut braquer depuis un peu plus loin que la zone d'achat (m).
 const REACH: f32 = COUNTER_RANGE + 1.0;
@@ -84,7 +84,7 @@ fn setup(
         GlobalZIndex(20),
         Node {
             position_type: PositionType::Absolute,
-            top: percent(16),
+            top: percent(19), // sous un objectif de mission de deux lignes
             width: percent(100),
             justify_content: JustifyContent::Center,
             ..default()
@@ -195,7 +195,9 @@ fn run_heist(
     }
     let Some(run) = &mut active.0 else { return };
     if player.hp <= 0.0 {
-        active.0 = None; // abattu : pas de butin
+        // Abattu : pas de butin, et la boutique ne se braque pas deux fois de suite.
+        robbed.0.push((run.key, COOLDOWN_SECS));
+        active.0 = None;
         return;
     }
     if run.heist.step(dt) {
@@ -219,7 +221,7 @@ fn run_heist(
         dispatch.call(wanted.stars, POLICE_DELAY);
     }
     raise(&mut wanted, run.heist.stars());
-    money.0 = money.0.saturating_add(loot);
+    money.0 = money.0.saturating_add(loot).min(MAX_MONEY);
     robbed.0.push((run.key, COOLDOWN_SECS));
     hud.result = Some((
         format!(

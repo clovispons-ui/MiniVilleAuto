@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 use super::SPATIAL_SCALE;
 use crate::core::{AppState, GameRng, GameSet, Player, PlayerMode};
+use crate::player::rig::Humanoid;
 use crate::traffic::Honk;
 
 const STEP_VOLUME: f32 = 0.3;
@@ -60,11 +61,13 @@ fn footsteps(
     mode: Res<State<PlayerMode>>,
     foley: Res<Foley>,
     mut rng: ResMut<GameRng>,
-    player: Query<&LinearVelocity, With<Player>>,
+    player: Query<(&LinearVelocity, Option<&Humanoid>), With<Player>>,
     mut left: Local<f32>,
 ) {
     let speed = match (player.single(), mode.get(), state.get()) {
-        (Ok(v), PlayerMode::OnFoot, AppState::Playing) => Vec3::new(v.x, 0.0, v.z).length(),
+        // En l'air, pas de pas : le suivant attend l'atterrissage.
+        (Ok((_, Some(h))), _, AppState::Playing) if h.airborne > 0.0 => return,
+        (Ok((v, _)), PlayerMode::OnFoot, AppState::Playing) => Vec3::new(v.x, 0.0, v.z).length(),
         _ => 0.0,
     };
     if speed < STEP_MIN_SPEED {

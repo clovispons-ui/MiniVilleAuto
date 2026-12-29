@@ -6,6 +6,9 @@ use std::collections::HashMap;
 
 use super::facade::{CORNICE_V, facade_bands, facade_u, grand_bands, grand_u};
 
+/// Part de travée où le shader des façades dessine un mur plein (`blank`).
+const BLIND_U: f32 = 0.01;
+
 /// Taille d'un chunk (m) : les bâtiments d'un même carré de 100 m sont fusionnés.
 pub const CHUNK_SIZE: f32 = 100.0;
 
@@ -141,9 +144,10 @@ impl MeshData {
         normal: [f32; 3],
         color: [f32; 4],
     ) {
-        let [a, b, c, _] = p;
-        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        // Produit des diagonales : juste même si deux coins voisins sont confondus (pôle d'une boule).
+        let [a, b, c, d] = p;
+        let u = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let v = [d[0] - b[0], d[1] - b[1], d[2] - b[2]];
         let cross = [
             u[1] * v[2] - u[2] * v[1],
             u[2] * v[0] - u[0] * v[2],
@@ -168,6 +172,8 @@ impl MeshData {
     /// décalé de `layout.offset` travées. Façade haussmannienne : u repart à chaque mur, qui porte
     /// un nombre entier de travées (`grand_u`). Couleur `tint`, ou `cornice` pour le bandeau du haut.
     /// `recesses` : vitrines en retrait (P65), le mur est alors percé et garni d'embrasures.
+    /// `party` : arêtes mitoyennes ; ce qui dépasse du toit voisin est un pignon aveugle.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_facade(
         &mut self,
         ring: &[[f32; 2]],
@@ -176,6 +182,7 @@ impl MeshData {
         tint: [f32; 4],
         cornice: [f32; 4],
         recesses: &[Recess],
+        party: &[bool],
     ) {
         let offset = layout.offset;
         let bands = if layout.grand {
@@ -193,7 +200,11 @@ impl MeshData {
             }
             let (dir, n) = ([dx / len, dz / len], [-dz / len, 0.0, dx / len]);
             for (storey, band) in bands.iter().enumerate() {
-                let (ua, ub) = if layout.grand {
+                let blind = storey > 0 && party.get(i).is_some_and(|p| *p);
+                let (ua, ub) = if layout.grand && blind {
+                    let u = grand_u(len, storey, (layout.seed + i as u32) % 16, offset).0;
+                    (u.floor() + BLIND_U, u.floor() + BLIND_U)
+                } else if layout.grand {
                     grand_u(len, storey, (layout.seed + i as u32) % 16, offset)
                 } else {
                     (facade_u(along, offset), facade_u(along + len, offset))
@@ -378,6 +389,24 @@ mod tests {
     /// Carré de 10 m, anti-horaire vu de dessus (comme dans `libourne.json`).
     const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, -10.0], [0.0, -10.0]];
 
+    /// Un quad dont deux coins se touchent (le premier anneau d'une boule) garde le bon sens.
+    #[test]
+    fn a_collapsed_quad_still_faces_its_normal() {
+        let pole = [0.0, 0.0, 0.0];
+        let (c, d) = ([1.0, 0.2, 0.0], [0.0, 0.2, 1.0]);
+        for (corners, n) in [([pole, pole, c, d], -1.0_f32), ([pole, pole, d, c], -1.0)] {
+            let mut m = MeshData::default();
+            m.push_quad(corners, [[0.0; 2]; 4], [0.0, n, 0.0], [1.0; 4]);
+            for t in m.indices.chunks(3) {
+                let p = |i: u32| m.positions[i as usize];
+                let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+                let (u, v) = ([b[0] - a[0], b[2] - a[2]], [c[0] - a[0], c[2] - a[2]]);
+                let up = u[1] * v[0] - u[0] * v[1];
+                assert!(up * n >= 0.0, "face retournée : {t:?}");
+            }
+        }
+    }
+
     #[test]
     fn simplified_meshes_melt_small_details_and_keep_big_faces() {
         // Un mur de 4 × 3 m et une moulure de 2 cm : seule la moulure disparaît.
@@ -463,7 +492,15 @@ mod tests {
         // Triangle en biais avec un côté court : u / mètre identique sur chaque mur.
         let ring = [[0.0, 0.0], [7.0, -3.0], [1.0, -1.5]];
         let mut m = MeshData::default();
-        m.add_facade(&ring, 7.0, WallLayout::default(), [1.0; 4], [1.0; 4], &[]);
+        m.add_facade(
+            &ring,
+            7.0,
+            WallLayout::default(),
+            [1.0; 4],
+            [1.0; 4],
+            &[],
+            &[],
+        );
         assert_eq!(m.uvs.len(), m.positions.len());
         assert_eq!(m.colors.len(), m.positions.len());
         for q in 0..m.positions.len() / 4 {
@@ -511,8 +548,16 @@ mod tests {
             depth: 0.3,
         };
         let (white, mut plain, mut pierced) = ([1.0; 4], MeshData::default(), MeshData::default());
-        plain.add_facade(&ring, 7.0, WallLayout::default(), white, white, &[]);
-        pierced.add_facade(&ring, 7.0, WallLayout::default(), white, white, &[hole]);
+        plain.add_facade(&ring, 7.0, WallLayout::default(), white, white, &[], &[]);
+        pierced.add_facade(
+            &ring,
+            7.0,
+            WallLayout::default(),
+            white,
+            white,
+            &[hole],
+            &[],
+        );
         // Le bas du mur passe de 1 quad à 4 morceaux, plus 4 embrasures : 7 quads de plus.
         assert_eq!(pierced.positions.len(), plain.positions.len() + 7 * 4);
         // Aucun morceau de mur ne recouvre l'ouverture sur le plan du mur (z = 0, y entre les bords).
@@ -553,7 +598,7 @@ mod tests {
         let white = [1.0; 4];
         let mut m = MeshData::default();
         let holes = [hole(12.0), hole(3.0)];
-        m.add_facade(&ring, 7.0, WallLayout::default(), white, white, &holes);
+        m.add_facade(&ring, 7.0, WallLayout::default(), white, white, &holes, &[]);
         for x in [4.5, 13.5] {
             let walls = m.positions.chunks(4).filter(|q| {
                 let on_wall = q.iter().all(|p| p[2].abs() < 1e-5);

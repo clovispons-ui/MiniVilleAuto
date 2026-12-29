@@ -19,7 +19,9 @@ use super::model::{
 };
 use super::rules::{WEAPONS, Weapon, WeaponMode};
 use super::sight::Sight;
-use crate::core::{AppState, GameSet, MainCamera, Player, PlayerAction, PlayerMode};
+use crate::core::{
+    AppState, DrivenBy, GameSet, MainCamera, Player, PlayerAction, PlayerMode, Vehicle,
+};
 use crate::player::OrbitCamera;
 use crate::session::estate::Gear;
 
@@ -567,6 +569,15 @@ fn crosshair(
     scale: Res<UiScale>,
     projection: Single<&Projection, MainCamera>,
     player: Single<&LinearVelocity, With<Player>>,
+    // On ne tire à la main que d'une voiture : ni d'un bateau, ni d'un avion, ni d'un char.
+    cars: Query<
+        (),
+        (
+            With<DrivenBy>,
+            With<Vehicle>,
+            Without<crate::airfield::Tank>,
+        ),
+    >,
     mut cross: Single<&mut Visibility, With<Crosshair>>,
     mut ticks: Query<(&Tick, &mut Node, &mut BackgroundColor)>,
 ) {
@@ -576,7 +587,12 @@ fn crosshair(
         .filter(|&i| gear.owns_weapon(i))
         .map(|i| &WEAPONS[i])
         .filter(|w| w.mode != WeaponMode::Melee && !action.pose.incapacitated());
-    let Some(weapon) = weapon.filter(|_| !on_foot || orbit.ads() < 0.4) else {
+    let shown = if on_foot {
+        orbit.ads() < 0.4
+    } else {
+        !cars.is_empty()
+    };
+    let Some(weapon) = weapon.filter(|_| shown) else {
         cross.set_if_neq(Visibility::Hidden);
         return;
     };

@@ -189,12 +189,21 @@ fn spots(haunts: &Haunts) -> Vec<Spot> {
 pub(super) struct Settled;
 
 /// Qui tient quelle place, et ce qu'il faut savoir du joueur d'un passage à l'autre.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(super) struct Hosts {
     spots: Vec<Spot>,
     held: HashMap<usize, Entity>,
     motion: Motion,
     last: Option<Vec2>,
+}
+
+impl Hosts {
+    /// Retour au menu : les gens s'en vont, et le quartier se remplit d'un coup à la reprise.
+    pub(super) fn forget(&mut self) {
+        self.held.clear();
+        self.last = None;
+        self.motion = Motion::default();
+    }
 }
 
 /// Remplit et vide les places autour du joueur. Une place quittée n'est reprise que hors de vue.
@@ -211,7 +220,7 @@ pub(super) fn fill_haunts(
     (tod, weather): (Res<TimeOfDay>, Res<Weather>),
     (mut rng, alerts): (ResMut<GameRng>, Res<super::Alerts>),
     mut peds: Query<&mut Ped, With<Settled>>,
-    mut state: Local<Hosts>,
+    mut state: ResMut<Hosts>,
 ) {
     let (Some(haunts), Some(crowd), Some(me), Some(walks)) = (haunts, crowd, town.pos(), walks)
     else {

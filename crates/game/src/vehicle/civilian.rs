@@ -103,7 +103,10 @@ pub(super) fn apply_repaint(
     mut crumpled: Query<(&mut Mesh3d, &super::dents::Crumpled)>,
 ) {
     for (car, model, repaint) in &cars {
-        commands.entity(car).remove::<Repaint>();
+        // Une épave remise à neuf pourra de nouveau exploser.
+        commands
+            .entity(car)
+            .remove::<(Repaint, super::explosion::Exploded)>();
         super::dents::straighten(&mut commands, car, &children, &mut crumpled);
         if let Ok(mut health) = health.get_mut(car) {
             *health = VehicleHealth::default();

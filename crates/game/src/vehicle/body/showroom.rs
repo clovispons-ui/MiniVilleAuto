@@ -1,7 +1,7 @@
 //! Mode `--showroom` (P58) : les dix types de voitures côte à côte sur des plateaux qui tournent,
 //! pour les juger à l'œil. Pas de monde, pas de physique : une application Bevy à part.
 //!
-//! Touches : ← → choisit une voiture ou une arme, W passe du parc auto au râtelier, Échap revient
+//! Touches : ← → choisit une voiture ou une arme, R passe du parc auto au râtelier, Échap revient
 //! à la vue d'ensemble. 1 2 3 changent le niveau de détail. `--shot=<dossier>` capture les voitures
 //! (toutes, ou `--only=berline,suv`).
 
@@ -281,7 +281,7 @@ fn setup(
 }
 
 fn input(keys: Res<ButtonInput<KeyCode>>, mut room: ResMut<Showroom>) {
-    if keys.just_pressed(KeyCode::KeyW) {
+    if keys.just_pressed(KeyCode::KeyR) {
         room.weapons_view = !room.weapons_view;
         room.focus = None;
         room.weapon_focus = None;
@@ -375,7 +375,7 @@ fn rebuild(
     }
     *built_lod = Some(room.lod);
     for e in &old {
-        commands.entity(e).despawn();
+        commands.entity(e).try_despawn(); // une pièce part déjà avec sa voiture
     }
     let [tyre, rim, brake] = wheel_materials().map(|m| mats.add(m));
     let numbers = plate_materials(&mut images);
@@ -550,7 +550,7 @@ fn caption(room: Res<Showroom>, mut text: Single<&mut Text, With<Caption>>) {
             },
         );
         **text = Text::new(format!(
-            "{head}  |  gauche/droite : arme, Échap : râtelier, W : voitures"
+            "{head}  |  gauche/droite : arme, Échap : râtelier, R : voitures"
         ));
         return;
     }
@@ -563,7 +563,7 @@ fn caption(room: Res<Showroom>, mut text: Single<&mut Text, With<Caption>>) {
         None => "vue d'ensemble".to_string(),
     };
     **text = Text::new(format!(
-        "{head}  |  detail {}  |  gauche/droite : voiture, Echap : ensemble, 1 2 3 : détail, O : portes, W : armes",
+        "{head}  |  détail {}  |  gauche/droite : voiture, Échap : ensemble, 1 2 3 : détail, O : portes, R : armes",
         room.lod + 1
     ));
 }

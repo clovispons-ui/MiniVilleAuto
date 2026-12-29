@@ -162,13 +162,14 @@ pub(super) fn steal(
 pub(super) fn blink_alarm(
     mut commands: Commands,
     time: Res<Time>,
-    mut cars: Query<(Entity, &mut Alarm, &Hazard)>,
+    mut cars: Query<(Entity, &mut Alarm, Option<&Hazard>)>,
     mut lights: Query<&mut Visibility>,
 ) {
     for (car, mut alarm, hazard) in &mut cars {
         alarm.left -= time.delta_secs();
         let lit = alarm.left > 0.0 && (alarm.left * ALARM_BLINK_HZ * 2.0) as u32 % 2 == 1;
-        if let Ok(mut vis) = lights.get_mut(hazard.0) {
+        // Une voiture de mission n'a pas ce cube : son alarme s'arrête quand même.
+        if let Some(mut vis) = hazard.and_then(|h| lights.get_mut(h.0).ok()) {
             vis.set_if_neq(if lit {
                 Visibility::Inherited
             } else {

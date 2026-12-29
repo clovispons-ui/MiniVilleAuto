@@ -191,10 +191,19 @@ fn monument_solid(m: &Monument) -> Solid {
             radius: f.basin + 0.6,
             height: 2.0 * f.rim,
         },
-        None => Solid::Round {
-            radius: m.parts.iter().flatten().map(|s| s[3]).fold(0.0, f32::max),
-            height: MONUMENT_COLLIDER_H,
-        },
+        None => {
+            let radius = m.parts.iter().flatten().map(|s| s[3]).fold(0.0, f32::max);
+            if m.sides == 4 {
+                // Socle carré : `radius` est son demi-côté.
+                let half = Vec3::new(radius, MONUMENT_COLLIDER_H / 2.0, radius);
+                Solid::Boxes(vec![(Vec3::ZERO, half)])
+            } else {
+                Solid::Round {
+                    radius,
+                    height: MONUMENT_COLLIDER_H,
+                }
+            }
+        }
     }
 }
 
@@ -204,6 +213,9 @@ fn monument_layers() -> CollisionLayers {
         [GameLayer::Vehicle, GameLayer::Player, GameLayer::Police],
     )
 }
+
+/// Hauteur (m) à partir de laquelle un monument sert de repère au loin et ignore le brouillard.
+const LANDMARK_H: f32 = 40.0;
 
 /// Monuments du profil, et ponts des quartiers ajoutés. Ceux de la zone jouable arrêtent joueur et
 /// voitures.
@@ -217,26 +229,6 @@ fn spawn_monuments(
 ) {
     let profile = crate::city::profile();
     for m in &profile.monuments {
-        let painted = m.style.is_some() || !m.part_colors.is_empty();
-        let [r, g, b] = if painted { [1.0; 3] } else { m.color };
-        let material = materials.add(StandardMaterial {
-            base_color: Color::srgb(r, g, b),
-            metallic: m.metallic,
-            perceptual_roughness: m.roughness,
-            cull_mode: None,
-            fog_enabled: false,
-            ..default()
-        });
-        // En Cinéma : grain de pierre, ou patine pour le bronze et le fer.
-        let iron = m.metallic > 0.2 || matches!(m.style, Some(MonumentStyle::Lattice(_)));
-        fine.register(
-            &material,
-            if iron {
-                FineKind::Metal
-            } else {
-                FineKind::Stone { tile: 1.5 }
-            },
-        );
         let turn = Quat::from_rotation_y(m.yaw_deg.to_radians());
         // Troncs empilés : un seul maillage pour tous les pieds. Formes générées : une entité
         // par pied, tournée de `yaw_deg`.
@@ -259,8 +251,37 @@ fn spawn_monuments(
                 (m.feet().collect(), monuments::column(c, m.color), turn)
             }
         };
+        let top = mesh.positions.iter().map(|p| p[1]).fold(0.0, f32::max);
+        let painted = m.style.is_some() || !m.part_colors.is_empty();
+        let [r, g, b] = if painted { [1.0; 3] } else { m.color };
+        let material = materials.add(StandardMaterial {
+            base_color: Color::srgb(r, g, b),
+            metallic: m.metallic,
+            perceptual_roughness: m.roughness,
+            cull_mode: None,
+            // Ce qui dépasse des toits reste net au loin. Une statue ou une fontaine, elle, flotterait
+            // dans la brume au-dessus d'un sol déjà effacé.
+            fog_enabled: top < LANDMARK_H,
+            ..default()
+        });
+        // En Cinéma : grain de pierre, ou patine pour le bronze et le fer.
+        let iron = m.metallic > 0.2 || matches!(m.style, Some(MonumentStyle::Lattice(_)));
+        fine.register(
+            &material,
+            if iron {
+                FineKind::Metal
+            } else {
+                FineKind::Stone { tile: 1.5 }
+            },
+        );
         let handle = meshes.add(super::to_mesh(mesh));
         let solid = monument_solid(m);
+        // Le maillage d'un monument simple est déjà tourné ; sa boîte, non.
+        let box_turn = if m.style.is_none() {
+            turn
+        } else {
+            Quat::IDENTITY
+        };
         for foot in feet {
             let mut e = commands.spawn((
                 Name::new(m.name.clone()),
@@ -312,7 +333,7 @@ fn spawn_monuments(
                                 RigidBody::Static,
                                 Collider::cuboid(2.0 * h.x, 2.0 * h.y, 2.0 * h.z),
                                 monument_layers(),
-                                Transform::from_translation(at + *c),
+                                Transform::from_translation(at + *c).with_rotation(box_turn),
                             ));
                         }
                     }

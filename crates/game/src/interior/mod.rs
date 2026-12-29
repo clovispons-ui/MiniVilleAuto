@@ -22,11 +22,11 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use crate::core::{
-    AppState, DrivenBy, GameSet, MapData, Money, Player, PlayerMode, TimeOfDay, Vehicle,
+    AppState, DrivenBy, GameSet, Health, MapData, Money, Player, PlayerMode, TimeOfDay, Vehicle,
     WantedLevel,
 };
 use crate::input::offers::{PRIORITY_PLACE, from_prompt};
-use crate::input::{Action, Offers};
+use crate::input::{Action, LastDevice, Offers, actions::binding_hint};
 use crate::map::shops::{self, Icon, SIGNS, SignType};
 use crate::map::{MeshData, atlas_image, shopfront, to_mesh};
 use crate::player::OrbitCamera;
@@ -89,6 +89,12 @@ impl Doors {
 }
 
 impl Site {
+    /// Graine du lieu : les mêmes personnes à chaque visite, d'autres dans la boutique voisine.
+    fn seed(&self) -> u64 {
+        let at = self.pos.abs() * 10.0;
+        seed_of(self.label) + at.x as u64 + at.y as u64
+    }
+
     /// La carrosserie se visite en voiture (voir `shop::bodyshop_open`).
     fn by_car(&self) -> bool {
         self.venue.is_some_and(|v| VENUES[v].stock == Stock::Paint)
@@ -511,10 +517,17 @@ fn leave_all(
     mut commands: Commands,
     mut inside: ResMut<Inside>,
     mut transition: ResMut<Transition>,
+    mut flash: ResMut<Flash>,
+    mut prompt: ResMut<Prompt>,
+    mut menu: ResMut<ShopMenu>,
 ) {
     commands.despawn_all::<With<InteriorPart>>();
     *inside = Inside::default();
     *transition = Transition::default();
+    // La partie suivante ne reprend ni message, ni menu d'achat, ni peinture en attente.
+    *flash = Flash::default();
+    *prompt = Prompt::default();
+    *menu = ShopMenu::default();
 }
 
 /// Pour `--bench` : bâtit une banque comme si on y était entré (mesure et capture).
@@ -553,9 +566,10 @@ fn furnish(
     };
     let plan = room(site.kind, trade, accent, daylight(hours));
     let back = plan.back;
-    decor.build(commands, people, plan, seed_of(site.label), &shows);
+    let seed = site.seed();
+    decor.build(commands, people, plan, seed, &shows);
     match site.kind {
-        Kind::Shop => spawn_cashier(commands, people, site.label, site.stock),
+        Kind::Shop => spawn_cashier(commands, people, seed, site.stock),
         Kind::Bank => spawn_hostages(commands, people),
         _ => {}
     }
@@ -728,6 +742,8 @@ fn interact(
         return;
     };
     if transition.goal.is_some() {
+        // Pendant le fondu, E ne le fait pas aussi monter dans la voiture garée devant la porte.
+        keys.clear_just_pressed(Action::Interact);
         return;
     }
     let me = Vec2::new(tf.translation.x, tf.translation.z);
@@ -877,23 +893,37 @@ fn refresh_marks(doors: Res<Doors>, estate: Res<Estate>, mut marks: ResMut<Prope
         .collect();
 }
 
-/// Affiche l'invite en cours ; sans invite, le dernier message bref tant qu'il dure.
+/// L'invite telle qu'on l'affiche : à la manette, « E : » devient le nom du bouton.
+fn shown_prompt(text: &str, device: LastDevice) -> String {
+    match (
+        text.strip_prefix("E : "),
+        binding_hint(Action::Interact, device),
+    ) {
+        (Some(rest), Some(key)) => format!("{key} : {rest}"),
+        _ => text.to_owned(),
+    }
+}
+
+/// Affiche le dernier message bref tant qu'il dure, puis l'invite en cours : près d'une porte,
+/// l'invite est toujours là, et elle cacherait la réponse à ce qu'on vient de faire.
 fn show_prompt(
     time: Res<Time<Real>>,
+    device: Option<Res<LastDevice>>,
     prompt: Res<Prompt>,
     mut flash: ResMut<Flash>,
     mut text: Single<(&mut Text, &mut Visibility), With<PromptText>>,
 ) {
     flash.left = (flash.left - time.delta_secs()).max(0.0);
-    let shown = match &prompt.0 {
-        Some(s) => Some(s.as_str()),
-        None if flash.left > 0.0 => Some(flash.text.as_str()),
-        None => None,
+    let device = device.map_or(LastDevice::Keyboard, |d| *d);
+    let shown = if flash.left > 0.0 {
+        Some(flash.text.clone())
+    } else {
+        prompt.0.as_deref().map(|s| shown_prompt(s, device))
     };
     match shown {
         Some(s) => {
             if text.0.0 != s {
-                text.0.0 = s.to_owned();
+                text.0.0 = s;
             }
             text.1.set_if_neq(Visibility::Inherited);
         }
@@ -934,7 +964,15 @@ fn run_transition(
     mut save: MessageWriter<SaveNow>,
     mut fade: Single<&mut BackgroundColor, With<FadeOverlay>>,
     hands: Occupied,
-    mut player: Single<(&mut Transform, &mut Position, &mut LinearVelocity), With<Player>>,
+    mut player: Single<
+        (
+            &mut Transform,
+            &mut Position,
+            &mut LinearVelocity,
+            Option<&mut Health>,
+        ),
+        With<Player>,
+    >,
 ) {
     let Some(goal) = transition.goal else {
         fade.set_if_neq(BackgroundColor(Color::NONE));
@@ -989,6 +1027,10 @@ fn run_transition(
             Goal::Sleep => {
                 let slept = hours_slept(tod.hours);
                 tod.hours = WAKE_HOUR;
+                // Une nuit de sommeil soigne.
+                if let Some(health) = player.3.as_deref_mut() {
+                    health.hp = health.max;
+                }
                 // Le jour s'est levé derrière les fenêtres : la chambre est refaite.
                 let site = inside.0.and_then(|p| {
                     let here = |s: &&Site| s.kind == p.kind && s.label == p.label;
@@ -1031,7 +1073,7 @@ fn run_transition(
 #[derive(Component)]
 struct Cashier;
 
-/// Graine d'un commerce : les mêmes personnes à chaque visite.
+/// Part de la graine d'un lieu qui vient de son enseigne (voir `Site::seed`).
 fn seed_of(label: &str) -> u64 {
     label
         .bytes()
@@ -1043,12 +1085,12 @@ fn seed_of(label: &str) -> u64 {
 fn spawn_cashier(
     commands: &mut Commands,
     people: &mut RigFactory,
-    label: &str,
+    seed: u64,
     stock: Option<Stock>,
 ) {
     let person = people.spawn(
         commands,
-        Look::shopkeeper(seed_of(label), [0.85, 0.84, 0.80]),
+        Look::shopkeeper(seed, [0.85, 0.84, 0.80]),
         0.4,
         Transform::from_translation(world_of(CASHIER)).with_rotation(facing(std::f32::consts::PI)),
     );
@@ -1056,7 +1098,7 @@ fn spawn_cashier(
         Name::new("Caisse"),
         InteriorPart,
         Cashier,
-        Temper::keeper(stock == Some(Stock::Arms), seed_of(label)),
+        Temper::keeper(stock == Some(Stock::Arms), seed),
     ));
 }
 
@@ -1075,6 +1117,37 @@ mod tests {
     use super::*;
     use crate::core::Model;
     use crate::player::rig::RigCache;
+
+    /// Deux boutiques de la même enseigne n'ont pas le même commerçant.
+    #[test]
+    fn two_shops_of_a_trade_have_their_own_people() {
+        let site = |x: f32, z: f32| Site {
+            pos: Vec2::new(x, z),
+            normal: Vec2::Y,
+            kind: Kind::Shop,
+            label: "RESTAURANT",
+            prop: None,
+            venue: None,
+            stock: Some(Stock::General),
+        };
+        assert_eq!(site(12.3, -40.0).seed(), site(12.3, -40.0).seed());
+        let seeds: std::collections::HashSet<u64> =
+            (0..40).map(|k| site(17.3 * k as f32, 5.0).seed()).collect();
+        assert!(seeds.len() > 35, "{} graines", seeds.len());
+    }
+
+    #[test]
+    fn the_prompt_names_the_pad_button() {
+        let text = "E : entrer · PHARMACIE";
+        assert_eq!(shown_prompt(text, LastDevice::Keyboard), text);
+        let pad = shown_prompt(text, LastDevice::Gamepad);
+        assert!(
+            pad.ends_with(" : entrer · PHARMACIE") && pad != text,
+            "{pad}"
+        );
+        let garage = "G : ranger · Berline";
+        assert_eq!(shown_prompt(garage, LastDevice::Gamepad), garage);
+    }
 
     #[test]
     fn fade_goes_up_then_down_and_ends_at_zero() {
@@ -1466,7 +1539,10 @@ mod tests {
         assert_eq!(estate.garage.len(), 1);
         assert_eq!((estate.garage[0].spec, estate.garage[0].paint), (3, 2));
 
+        // Sur la place même, la voiture ressortirait sur les pieds du joueur : elle attend.
         *app.world_mut().resource_mut::<State<PlayerMode>>() = State::new(PlayerMode::OnFoot);
+        let mut e = app.world_mut().entity_mut(player);
+        e.get_mut::<Transform>().expect("tf").translation = Vec3::new(44.0, 0.9, -15.0);
         press(&mut app, Action::Garage);
         assert!(app.world().resource::<Estate>().garage.is_empty());
         let world = app.world_mut();

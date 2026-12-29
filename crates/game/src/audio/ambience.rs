@@ -84,15 +84,17 @@ fn set_levels(
     settings: Res<AudioSettings>,
     cinematic: Res<LifeCinematic>,
     cam: Query<&Transform, crate::core::MainCamera>,
+    room: Res<crate::interior::Inside>,
     mut beds: Query<(&Bed, &mut Level, &mut AudioSink)>,
 ) {
     let playing = *state.get() == AppState::Playing;
     let (day, night, rain) = mix(tod.hours, weather.rain);
     let inside = if *mode.get() == PlayerMode::Driving {
         INSIDE_CAR
-    } else if cam
-        .single()
-        .is_ok_and(|c| crate::airfield::under_roof(c.translation.xz()))
+    } else if room.0.is_some()
+        || cam
+            .single()
+            .is_ok_and(|c| crate::airfield::sheltered(c.translation))
     {
         UNDER_ROOF
     } else {

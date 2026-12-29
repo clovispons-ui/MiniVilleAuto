@@ -298,46 +298,131 @@ pub struct Step {
     pub impact: f32,
 }
 
-/// Avance d'un pas en restant sur l'eau : contre un quai, le bateau glisse le long du mur s'il
-/// le peut, sinon il s'arrête avec un petit rebond. Hors de l'eau (mal posé), il peut en sortir.
-pub fn advance(w: &Waterway, h: &Hull, pos: Vec2, m: Motion, helm: Helm, dt: f32) -> Step {
+/// Un autre bateau, que l'on ne traverse pas : place, cap, demi-largeur et demi-longueur.
+#[derive(Debug, Clone, Copy)]
+pub struct Berth {
+    pub pos: Vec2,
+    pub yaw: f32,
+    pub half: Vec2,
+}
+
+impl Berth {
+    fn axes(&self) -> [Vec2; 2] {
+        let (s, c) = self.yaw.sin_cos();
+        [Vec2::new(c, -s), Vec2::new(s, c)]
+    }
+
+    /// Les deux rectangles se recouvrent (axes séparateurs).
+    fn touches(&self, other: &Berth) -> bool {
+        let gap = other.pos - self.pos;
+        let reach = |b: &Berth, axis: Vec2| {
+            let [x, z] = b.axes();
+            b.half.x * x.dot(axis).abs() + b.half.y * z.dot(axis).abs()
+        };
+        gap.length() < self.half.length() + other.half.length()
+            && self
+                .axes()
+                .into_iter()
+                .chain(other.axes())
+                .all(|axis| gap.dot(axis).abs() < reach(self, axis) + reach(other, axis))
+    }
+}
+
+/// Angles (degrés) essayés pour longer un mur : le bateau garde la part de sa vitesse qui va dans
+/// ce sens. Au-delà du dernier, il est de face : il s'arrête.
+const SLIDES: [f32; 7] = [2.0, 5.0, 10.0, 20.0, 35.0, 50.0, 65.0];
+/// Longueur (m) sur laquelle la voie doit être libre, le long du mur.
+const PROBE: f32 = 0.3;
+
+/// Entre `ok` (qui passe) et `no` (qui ne passe pas), la valeur la plus proche de `no` qui passe.
+fn last_passing(mut ok: f32, mut no: f32, passes: impl Fn(f32) -> bool) -> f32 {
+    for _ in 0..6 {
+        let mid = (ok + no) / 2.0;
+        if passes(mid) {
+            ok = mid;
+        } else {
+            no = mid;
+        }
+    }
+    ok
+}
+
+/// Avance d'un pas en restant sur l'eau : contre un quai ou un autre bateau (`others`), il glisse
+/// le long s'il le peut, sinon il s'arrête avec un petit rebond. Hors de l'eau (mal posé), il peut
+/// en sortir.
+pub fn advance(
+    w: &Waterway,
+    others: &[Berth],
+    h: &Hull,
+    pos: Vec2,
+    m: Motion,
+    helm: Helm,
+    dt: f32,
+) -> Step {
+    let fits = |pos: Vec2, yaw: f32| {
+        let me = Berth {
+            pos,
+            yaw,
+            half: h.half,
+        };
+        w.fits(h, pos, yaw) && !others.iter().any(|o| o.touches(&me))
+    };
     let mut next = m;
     next.step(h, helm, dt);
     let v = next.velocity();
     let target = pos + v * dt;
-    if w.fits(h, target, next.yaw) || !w.fits(h, pos, m.yaw) {
+    if fits(target, next.yaw) || !fits(pos, m.yaw) {
         return Step {
             pos: target,
             motion: next,
             impact: 0.0,
         };
     }
-    let tries = [
-        (pos + Vec2::new(v.x, 0.0) * dt, next.yaw),
-        (pos + Vec2::new(0.0, v.y) * dt, next.yaw),
-        (pos + Vec2::new(v.x, 0.0) * dt, m.yaw),
-        (pos + Vec2::new(0.0, v.y) * dt, m.yaw),
-    ];
-    for (p, yaw) in tries {
-        if w.fits(h, p, yaw) {
-            let moved = (p - pos) / dt.max(1e-4);
-            let mut slid = next;
-            slid.yaw = yaw;
-            slid.speed = moved.dot(slid.forward());
-            slid.drift = moved.dot(slid.right());
-            slid.yaw_rate = 0.0;
-            // Il racle le mur : l'étrave pivote pour suivre le quai, et il repart le long.
-            if moved.length() > 0.2 {
-                let along = if slid.speed >= 0.0 { moved } else { -moved };
-                let want = (-along.x).atan2(-along.y);
-                slid.yaw_rate = (wrap(want - yaw) * ALIGN).clamp(-h.turn, h.turn);
-            }
-            return Step {
-                pos: p,
-                motion: slid,
-                impact: (v - moved).length(),
-            };
+    // Avec ce cap : jusqu'au contact, puis le long de l'obstacle. Rend la vitesse gardée et la place.
+    let reach = |yaw: f32| {
+        if fits(target, yaw) {
+            return Some((v, target, yaw));
         }
+        if !fits(pos, yaw) {
+            return None;
+        }
+        let near = last_passing(0.0, 1.0, |t| fits(pos + v * dt * t, yaw));
+        let touch = pos + v * dt * near;
+        let turned = |a: f32| Vec2::from_angle(a).rotate(v) * a.cos();
+        let passes = |a: f32| fits(touch + turned(a).normalize_or_zero() * PROBE, yaw);
+        let mut blocked = 0.0;
+        for a in SLIDES.map(f32::to_radians) {
+            if let Some(side) = [1.0, -1.0].into_iter().find(|side| passes(side * a)) {
+                // Au plus près du mur, sinon l'étrave s'en écarterait à chaque contact.
+                let slid = turned(side * last_passing(a, blocked, |a| passes(side * a)));
+                let to = touch + slid * dt * (1.0 - near);
+                return Some((slid, if fits(to, yaw) { to } else { touch }, yaw));
+            }
+            blocked = a;
+        }
+        None
+    };
+    // C'est peut-être le coup de barre seul qui coince : avec l'ancien cap, il passe.
+    let found = reach(next.yaw).or_else(|| reach(m.yaw)).or_else(|| {
+        (next.yaw != m.yaw && fits(pos, next.yaw)).then_some((Vec2::ZERO, pos, next.yaw))
+    });
+    if let Some((moved, to, yaw)) = found {
+        let mut slid = next;
+        slid.yaw = yaw;
+        slid.speed = moved.dot(slid.forward());
+        slid.drift = moved.dot(slid.right());
+        slid.yaw_rate = 0.0;
+        // Il racle le mur : l'étrave pivote pour suivre le quai, et il repart le long.
+        if moved.length() > 0.2 {
+            let along = if slid.speed >= 0.0 { moved } else { -moved };
+            let want = (-along.x).atan2(-along.y);
+            slid.yaw_rate = (wrap(want - yaw) * ALIGN).clamp(-h.turn, h.turn);
+        }
+        return Step {
+            pos: to,
+            motion: slid,
+            impact: (v - moved).length(),
+        };
     }
     let mut stuck = m;
     stuck.speed = -m.speed * BOUNCE;
@@ -379,7 +464,7 @@ mod tests {
         let dt = 1.0 / 60.0;
         let mut worst = 0.0f32;
         for _ in 0..(secs / dt) as usize {
-            let s = advance(w, h, pos, m, helm, dt);
+            let s = advance(w, &[], h, pos, m, helm, dt);
             (pos, m) = (s.pos, s.motion);
             worst = worst.max(s.impact);
         }
@@ -486,6 +571,62 @@ mod tests {
             10.0,
         );
         assert!(pos.x > 40.0 && pos.y < 30.0, "{pos}");
+    }
+
+    /// Un quai de travers (la Seine n'est pas alignée sur les axes) : il glisse aussi le long.
+    #[test]
+    fn it_slides_along_a_slanted_quay_too() {
+        let turn = Vec2::from_angle(0.6);
+        let river = canal()
+            .into_iter()
+            .map(|mut a| {
+                for p in &mut a.outer {
+                    *p = turn.rotate(Vec2::from(*p)).into();
+                }
+                a
+            })
+            .collect::<Vec<_>>();
+        let w = Waterway::new(&river, vec![], -6.0);
+        let h = hull(BoatKind::Speedboat);
+        // Vers l'aval et vers le quai, à 30° de lui.
+        let toward = turn.rotate(Vec2::from_angle(0.52));
+        let m = Motion {
+            yaw: (-toward.x).atan2(-toward.y),
+            ..Motion::default()
+        };
+        let gas = Helm {
+            throttle: 1.0,
+            steer: 0.0,
+        };
+        let (pos, m, _) = run(&w, &h, Vec2::ZERO, m, gas, 12.0);
+        let local = Vec2::from_angle(-0.6).rotate(pos);
+        assert!(local.x > 90.0 && local.y.abs() < 30.0, "{local} {m:?}");
+        assert!(m.speed > 10.0, "il a repris de l'erre : {m:?}");
+    }
+
+    #[test]
+    fn a_boat_does_not_go_through_another_one() {
+        let w = Waterway::new(&canal(), vec![], -6.0);
+        let h = hull(BoatKind::Speedboat);
+        let moored = Berth {
+            pos: Vec2::new(0.0, -20.0),
+            yaw: std::f32::consts::FRAC_PI_2,
+            half: hull(BoatKind::RiverCruiser).half,
+        };
+        let gas = Helm {
+            throttle: 1.0,
+            steer: 0.0,
+        };
+        let (mut pos, mut m) = (Vec2::new(0.0, 20.0), Motion::default());
+        for _ in 0..360 {
+            let s = advance(&w, &[moored], &h, pos, m, gas, 1.0 / 60.0);
+            (pos, m) = (s.pos, s.motion);
+        }
+        // Le flanc du grand bateau est à z = −16,5, l'étrave de la vedette 3,8 m devant son milieu.
+        assert!(pos.y > -16.5 + 3.7, "{pos}");
+        // Déjà l'un dans l'autre (mal posés) : il peut en sortir.
+        let s = advance(&w, &[moored], &h, moored.pos, m, gas, 0.1);
+        assert!(s.impact == 0.0);
     }
 
     #[test]

@@ -34,8 +34,12 @@ impl Timeline {
             return true;
         }
         if shorten {
-            self.phase = Phase::Close;
-            self.elapsed = CLOSE - SHORT_CLOSE;
+            if self.phase != Phase::Close {
+                self.phase = Phase::Close;
+                self.elapsed = 0.0;
+            }
+            // Jamais en arrière : la portière est peut-être déjà presque fermée.
+            self.elapsed = self.elapsed.max(CLOSE - SHORT_CLOSE);
         }
         self.elapsed += dt.max(0.0);
         let duration = match self.phase {
@@ -100,5 +104,16 @@ mod tests {
         }
         elapsed += 0.01;
         assert!(elapsed < 1.3, "transition raccourcie : {elapsed}");
+    }
+
+    #[test]
+    fn a_press_at_the_very_end_does_not_lengthen_the_animation() {
+        let mut timeline = Timeline::default();
+        while timeline.phase() != Phase::Close {
+            timeline.advance(0.01, false, true);
+        }
+        timeline.advance(CLOSE - 0.05, false, true);
+        assert!(!timeline.advance(0.01, true, true));
+        assert!(timeline.advance(0.05, false, true), "portière déjà fermée");
     }
 }

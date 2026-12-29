@@ -8,9 +8,11 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use super::{Doors, Flash, Inside, Prompt};
-use crate::core::{DrivenBy, Model, Player, PlayerMode, Vehicle, WantedLevel};
+use crate::core::{
+    DrivenBy, Model, Player, PlayerMode, VEHICLE_MAX_HP, Vehicle, VehicleHealth, WantedLevel,
+};
 use crate::input::Action;
-use crate::player::StepOut;
+use crate::player::{Occupied, StepOut};
 use crate::session::SaveNow;
 use crate::session::estate::Estate;
 use crate::vehicle::catalog::SPECS;
@@ -30,6 +32,7 @@ pub(super) fn garage_keys(
     fleet: Res<crate::vehicle::fleet::Fleet>,
     keys: Res<ButtonInput<Action>>,
     mode: Res<State<PlayerMode>>,
+    hands: Occupied,
     doors: Res<Doors>,
     inside: Res<Inside>,
     wanted: Res<WantedLevel>,
@@ -38,16 +41,26 @@ pub(super) fn garage_keys(
     mut save: MessageWriter<SaveNow>,
     mut prompt: ResMut<Prompt>,
     mut step_out: StepOut,
-    driven: Query<(Entity, &DrivenBy, &Model, &Transform, &LinearVelocity), Without<Player>>,
+    driven: Query<
+        (
+            Entity,
+            &DrivenBy,
+            &Model,
+            &Transform,
+            &LinearVelocity,
+            Option<&VehicleHealth>,
+        ),
+        Without<Player>,
+    >,
     vehicles: Query<&Transform, (With<Vehicle>, Without<Player>)>,
 ) {
-    if inside.0.is_some() {
+    if inside.0.is_some() || hands.busy() {
         return;
     }
     let go = keys.just_pressed(Action::Garage);
     let car = driven.iter().find(|(_, d, ..)| d.0 == step_out.player.0);
     let me = match (mode.get(), car) {
-        (PlayerMode::Driving, Some((.., tf, _))) => tf.translation,
+        (PlayerMode::Driving, Some((.., tf, _, _))) => tf.translation,
         (PlayerMode::Driving, None) => return,
         (PlayerMode::OnFoot, _) => step_out.player.1.translation,
     };
@@ -62,10 +75,13 @@ pub(super) fn garage_keys(
     else {
         return;
     };
-    if let (PlayerMode::Driving, Some((entity, _, model, tf, vel))) = (mode.get(), car) {
+    if let (PlayerMode::Driving, Some((entity, _, model, tf, vel, health))) = (mode.get(), car) {
+        let hp = health.map_or(VEHICLE_MAX_HP, |h| h.hp);
         let name = SPECS[model.spec].full_name();
         let refusal = if wanted.stars > 0 {
             Some("Tu es recherché : pas de rangement")
+        } else if hp <= 0.0 {
+            Some("Cette voiture est détruite")
         } else if vel.0.length() > MAX_STORE_SPEED {
             Some("Ralentis pour ranger la voiture")
         } else if !estate.has_room(def.id) {
@@ -80,7 +96,7 @@ pub(super) fn garage_keys(
         prompt
             .0
             .get_or_insert_with(|| format!("G : ranger · {name}"));
-        if go && estate.store(def.id, model.spec, model.paint) {
+        if go && estate.store(def.id, model.spec, model.paint, hp) {
             // Même sortie de voiture que chez le receleur : le joueur reprend la place de la voiture.
             let pos = tf.translation.with_y(step_out.player.1.translation.y);
             step_out.to(&mut commands, pos);
@@ -95,6 +111,12 @@ pub(super) fn garage_keys(
     };
     let name = SPECS[last.spec].full_name();
     let at = door.pos + door.normal * OUT_DISTANCE;
+    if me.distance(at) < OUT_CLEARANCE {
+        prompt
+            .0
+            .get_or_insert_with(|| "Recule pour laisser sortir la voiture".to_owned());
+        return;
+    }
     let blocked = vehicles
         .iter()
         .any(|t| Vec2::new(t.translation.x, t.translation.z).distance(at) < OUT_CLEARANCE);
@@ -111,7 +133,7 @@ pub(super) fn garage_keys(
         )
     });
     if go && let Some(stored) = estate.take(def.id) {
-        civilian::spawn(
+        let out = civilian::spawn(
             &mut commands,
             &fleet,
             stored.spec,
@@ -119,6 +141,10 @@ pub(super) fn garage_keys(
             at,
             door.normal,
         );
+        // Le garage ne répare pas : elle ressort dans l'état où on l'a rangée.
+        commands.entity(out).insert(VehicleHealth {
+            hp: stored.hp as f32,
+        });
         flash.say(format!("{name} sortie du garage"));
         save.write(SaveNow);
     }

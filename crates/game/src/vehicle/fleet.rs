@@ -890,17 +890,34 @@ impl Fleet {
             for (i, mount) in kind.mounts.iter().enumerate() {
                 let rest = imported::wheel_rest(mount);
                 let scale = kind.wheel_scales[i];
+                let hub = || Wheel::new(car, i < 2, kind.frame.wheel_radius * scale, rest);
+                let place = Transform::from_translation(mount.pos)
+                    .with_rotation(rest)
+                    .with_scale(Vec3::splat(scale));
+                // Le frein (disque et étrier) a son propre pivot : l'étrier reste en place.
+                let brake = kind.wheel.iter().find(|(mat, _)| *mat == BRAKE);
+                if let Some((mat, mesh)) = brake.filter(|_| kind.import.is_none()) {
+                    scene
+                        .spawn((
+                            Name::new("Frein"),
+                            hub().still(),
+                            place,
+                            Visibility::default(),
+                        ))
+                        .with_child((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(self.wheel_mats[*mat].clone()),
+                            range(2),
+                            NotShadowCaster,
+                        ));
+                }
                 scene
-                    .spawn((
-                        Name::new("Roue"),
-                        Wheel::new(car, i < 2, kind.frame.wheel_radius * scale, rest),
-                        Transform::from_translation(mount.pos)
-                            .with_rotation(rest)
-                            .with_scale(Vec3::splat(scale)),
-                        Visibility::default(),
-                    ))
+                    .spawn((Name::new("Roue"), hub(), place, Visibility::default()))
                     .with_children(|w| {
                         for (mat, mesh) in &kind.wheel {
+                            if *mat == BRAKE && kind.import.is_none() {
+                                continue; // sur son propre pivot
+                            }
                             let mut e =
                                 w.spawn((Mesh3d(mesh.clone()), Transform::default(), range(2)));
                             if kind.import.is_some() {
@@ -908,7 +925,7 @@ impl Fleet {
                                 continue;
                             }
                             e.insert(MeshMaterial3d(self.wheel_mats[*mat].clone()));
-                            // Le pneu projette son ombre ; la jante et le frein non.
+                            // Le pneu projette son ombre ; la jante non.
                             if *mat != 0 {
                                 e.insert(NotShadowCaster);
                             }
@@ -925,6 +942,9 @@ impl Fleet {
         commands.entity(car).add_child(scene);
     }
 }
+
+/// Rang du frein dans `wheel_materials` (pneu, jante, frein).
+const BRAKE: usize = 2;
 
 /// Faut-il le niveau détaillé ? Il apparaît à `LOD_NEAR + DETAIL_ON` m et disparaît à
 /// `LOD_NEAR + DETAIL_OFF` m (l'écart évite de le créer et le détruire à chaque image).

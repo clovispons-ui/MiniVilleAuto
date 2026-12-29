@@ -24,7 +24,7 @@ pub const STATION: Rgba = [60, 100, 230, 255];
 const BANK: Rgba = [235, 180, 30, 255];
 const SHOP: Rgba = [226, 120, 150, 255];
 /// Aéroport : herbe, bitume et marquage de la piste. Base militaire : terrain rougi, interdit.
-const AIRFIELD_GRASS: Rgba = [205, 218, 178, 255];
+const GRASS: Rgba = [205, 218, 178, 255];
 const AIRFIELD_TARMAC: Rgba = [168, 170, 182, 255];
 const RUNWAY: Rgba = [110, 112, 126, 255];
 const MILITARY: Rgba = [226, 186, 170, 255];
@@ -164,7 +164,7 @@ fn road_style(class: &str) -> (Rgba, f32) {
     }
 }
 
-/// Dessine toute la ville : sol, eau, bâtiments, routes (liseré gris, puis remplissage), puis les
+/// Dessine toute la ville : sol, parcs, eau, bâtiments, routes (liseré gris, puis remplissage), puis les
 /// repères fixes (commerces, banques, commissariat, garage).
 pub fn build(map: &MapFile, airfield: Option<&AirfieldProfile>) -> Grid {
     let area = map.play_extent();
@@ -174,11 +174,13 @@ pub fn build(map: &MapFile, airfield: Option<&AirfieldProfile>) -> Grid {
     if let Some(p) = airfield {
         draw_airfield(&mut g, p);
     }
-    for a in &map.water {
+    // Parcs et jardins, puis l'eau de leurs bassins.
+    let parks = map.green.iter().map(|a| (a, GRASS));
+    for (a, color) in parks.chain(map.water.iter().map(|a| (a, WATER))) {
         let rings: Vec<&[[f32; 2]]> = std::iter::once(a.outer.as_slice())
             .chain(a.holes.iter().map(Vec::as_slice))
             .collect();
-        g.fill_polygon(&rings, WATER);
+        g.fill_polygon(&rings, color);
     }
     for b in &map.buildings {
         let rings: Vec<&[[f32; 2]]> = std::iter::once(b.outer.as_slice())
@@ -222,7 +224,7 @@ fn draw_airfield(g: &mut Grid, p: &AirfieldProfile) {
         let (a, b) = (r.min, r.max);
         g.fill_polygon(&[&[a, [b[0], a[1]], b, [a[0], b[1]]]], c);
     };
-    fill(p.zone(), AIRFIELD_GRASS);
+    fill(p.zone(), GRASS);
     fill(p.rect(plan::BASE), MILITARY);
     for r in p.pavements() {
         fill(r, AIRFIELD_TARMAC);
