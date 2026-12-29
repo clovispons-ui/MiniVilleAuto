@@ -184,11 +184,15 @@ fn main() {
         .map(|hb| buildings::load_horizon_dir(&raw, &data_bbox, &rect(hb.array()), &known_ids))
         .unwrap_or_default();
     // Les avenues ajoutées remplacent les boîtes lointaines qui étaient sur leur tracé.
-    horizon_buildings.retain(|b| !district.covers(b.center));
+    // Une grande boîte dont un coin déborde compte aussi : le joueur la traverserait.
+    horizon_buildings.retain(|b| !buildings::footprint_points(b).any(|p| district.covers(p)));
     horizon_buildings.extend(district.horizon.iter().copied());
     if let Some(a) = &profile.airfield {
         horizon_buildings.retain(|b| !a.covers(b.center, HORIZON_CLEARANCE));
     }
+    // Les passerelles des bateaux à quai : dans l'eau, il n'y a pas de sol sous les passants.
+    let mut footways = osm::lines(&elements, &data_bbox, osm::is_footway);
+    footways.retain(|f| !f.iter().all(|p| wet(*p)));
     let mut trees = osm::tagged_nodes(&elements, &data_bbox, "natural", "tree");
     trees.extend(district.trees.iter().copied());
     // Rien ne pousse sous un monument (piles de la tour, arc, bassins, colonnes).
@@ -227,7 +231,7 @@ fn main() {
         bus_stops: osm::tagged_nodes(&elements, &data_bbox, "highway", "bus_stop"),
         crossings,
         traffic_signals,
-        footways: osm::lines(&elements, &data_bbox, osm::is_footway),
+        footways,
         green,
         horizon_buildings,
         neighborhoods,
@@ -377,6 +381,7 @@ fn main() {
     );
 
     let svg = svg::render(&map);
+    fs::create_dir_all(root.join("target")).expect("dossier target/");
     fs::write(root.join("target/map_debug.svg"), &svg).expect("écriture de target/map_debug.svg");
     println!(
         "Aperçu : target/map_debug.svg, {:.2} Mo",

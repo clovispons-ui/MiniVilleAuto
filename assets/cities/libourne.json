@@ -32,7 +32,7 @@
  "raw_dir": "data/raw",
  "missions_dir": "assets/missions",
  "legacy_save": true,
- "attribution": "(c) OpenStreetMap contributors (ODbL) - BD TOPO(R) IGN (Licence Ouverte 2.0)",
+ "attribution": "© contributeurs OpenStreetMap (ODbL) · BD TOPO® IGN (Licence Ouverte 2.0)",
  "bench_spots": [
   {
    "name": "Place Abel-Surchamp",

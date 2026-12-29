@@ -628,6 +628,14 @@ fn avenue(b: &mut Builder, a: &Avenue, roads: &[Road]) {
             .map_or(0.0, |(_, s)| square_front(s) + 2.0)
     };
     let (start_clear, end_clear) = (clear(a.points[0]), clear(a.points[n - 1]));
+    // Les immeubles, eux, commencent derrière la couronne de la place.
+    let crown = |tip: [f32; 2]| {
+        b.p.square_at(tip).map_or(0.0, |(_, s)| {
+            let back = square_front(s) + s.depth;
+            (back * back - front * front).max(0.0).sqrt() + 1.0
+        })
+    };
+    let (start_crown, end_crown) = (crown(a.points[0]), crown(a.points[n - 1]));
     let total: f32 = a.points.windows(2).map(|w| dist(w[0], w[1])).sum();
     let reach = a
         .sides
@@ -650,7 +658,8 @@ fn avenue(b: &mut Builder, a: &Avenue, roads: &[Road]) {
                     walked,
                     side,
                 };
-                rive(b, a, &seg, s0, s1);
+                let lots = (start_crown - walked, total - end_crown - walked);
+                rive(b, a, &seg, (s0, s1), lots);
                 trees(b, a, &seg, s0, s1);
             }
         }
@@ -716,14 +725,15 @@ fn side_kind(a: &Avenue, seg: &Segment, s: f32) -> (&'static str, f32) {
         })
 }
 
-/// Immeubles, percées, jardins et esplanades d'un côté d'un segment d'avenue.
-fn rive(b: &mut Builder, a: &Avenue, seg: &Segment, s0: f32, s1: f32) {
+/// Immeubles, percées, jardins et esplanades d'un côté d'un segment d'avenue, de `s0` à `s1` ;
+/// immeubles et percées seulement entre `lots.0` et `lots.1` (hors des couronnes des places).
+fn rive(b: &mut Builder, a: &Avenue, seg: &Segment, (s0, s1): (f32, f32), lots: (f32, f32)) {
     let front = a.roadway / 2.0 + a.sidewalk;
     let back = front + a.depth;
     let open = front + a.depth * CROSS_OPEN;
     let mut s = s0;
     let mut next_cross = if a.cross_every > 0.0 {
-        s0 + a.cross_every * (0.5 + 0.5 * b.rng.next_f32())
+        s0.max(lots.0) + a.cross_every * (0.5 + 0.5 * b.rng.next_f32())
     } else {
         f32::MAX
     };
@@ -752,17 +762,26 @@ fn rive(b: &mut Builder, a: &Avenue, seg: &Segment, s0: f32, s1: f32) {
             } else {
                 b.plaza(ring);
             }
-            b.out.shapes.push(seg.band(s, e, 0.0, front + depth));
+            // Avec un recouvrement : deux bandes bord à bord laisseraient dans le contour une fente
+            // sans épaisseur, donc un mur invisible.
+            b.out
+                .shapes
+                .push(seg.band(s - 0.5, e + 0.5, 0.0, front + depth));
             s = e;
             continue;
         }
+        if s < lots.0 || s >= lots.1 - 4.0 {
+            s += 1.0;
+            continue;
+        }
+        let s1 = s1.min(lots.1);
         if s + CROSS_W / 2.0 >= next_cross {
             // Rue transversale : sol pavé, puis un immeuble qui ferme la vue.
             let (c0, c1) = (s, (s + CROSS_W).min(s1));
             b.plaza(seg.band(c0, c1, front, open + 1.0));
             let ring = seg.band(c0 - 1.0, c1 + 1.0, open, back + a.depth * CLOSE_DEPTH);
             b.building(ring, a.height);
-            b.out.shapes.push(seg.band(c0, c1, 0.0, open));
+            b.out.shapes.push(seg.band(c0 - 0.5, c1 + 0.5, 0.0, open));
             s = c1;
             next_cross = s + a.cross_every * (0.8 + 0.4 * b.rng.next_f32());
             continue;
@@ -1173,6 +1192,19 @@ mod tests {
         let left_open = |p: &[f32; 2]| p[0] < -405.0 && p[0] > -455.0 && p[1] > 15.0;
         assert!(!d.trees.iter().any(left_open));
         assert!(!d.buildings.iter().any(|b| left_open(&center(&b.outer))));
+        // Les rives ne reprennent pas la place de la couronne d'une place : aucun immeuble n'a son
+        // milieu dans un autre.
+        for (i, a) in d.buildings.iter().enumerate() {
+            for b in d.buildings.iter().skip(i + 1) {
+                let (ca, cb) = (center(&a.outer), center(&b.outer));
+                assert!(
+                    !inside(&b.outer, ca) && !inside(&a.outer, cb),
+                    "{} et {} : {ca:?} {cb:?}",
+                    a.id,
+                    b.id
+                );
+            }
+        }
         // Mais des immeubles en face.
         assert!(d.buildings.iter().any(|b| {
             let c = center(&b.outer);

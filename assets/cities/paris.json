@@ -30,7 +30,7 @@
  "buildings_source": "bdtopo",
  "raw_dir": "data/raw/paris",
  "missions_dir": "assets/missions/paris",
- "attribution": "(c) OpenStreetMap contributors (ODbL) - BD TOPO(R) IGN (Licence Ouverte 2.0)",
+ "attribution": "© contributeurs OpenStreetMap (ODbL) · BD TOPO® IGN (Licence Ouverte 2.0)",
  "bench_spots": [
   {
    "name": "Place Vendôme",
@@ -185,24 +185,24 @@
   "roof_colors": [[0.52, 0.56, 0.6], [0.46, 0.5, 0.55], [0.58, 0.61, 0.64], [0.36, 0.39, 0.44]]
  },
  "horizon": {
-  "distance": 3400.0,
-  "base_height": 22.0,
+  "distance": 5500.0,
+  "base_height": 35.0,
   "color": [0.34, 0.37, 0.42],
   "ridges": [
    {
     "azimuth_deg": 31.0,
     "span_deg": 16.0,
-    "height": 130.0
+    "height": 210.0
    },
    {
     "azimuth_deg": 80.0,
     "span_deg": 22.0,
-    "height": 62.0
+    "height": 100.0
    },
    {
     "azimuth_deg": 255.0,
     "span_deg": 18.0,
-    "height": 48.0
+    "height": 78.0
    }
   ]
  },

@@ -148,6 +148,21 @@ pub fn oriented_box(ring: &[[f32; 2]]) -> Option<([f32; 2], [f32; 2], f32)> {
     best.map(|(_, c, s, y)| (c, s, y))
 }
 
+/// Points de l'emprise d'une boîte d'horizon, coins compris, à 10 m au plus l'un de l'autre.
+pub fn footprint_points(b: &HorizonBox) -> impl Iterator<Item = [f32; 2]> {
+    let (sin, cos) = b.yaw.sin_cos();
+    let [w, l] = b.size;
+    let [nx, nz] = b.size.map(|s| (s / 10.0).ceil().max(1.0) as usize);
+    let c = b.center;
+    (0..=nx).flat_map(move |i| {
+        (0..=nz).map(move |j| {
+            let x = (i as f32 / nx as f32 - 0.5) * w;
+            let z = (j as f32 / nz as f32 - 0.5) * l;
+            [c[0] + x * cos + z * sin, c[1] - x * sin + z * cos]
+        })
+    })
+}
+
 /// Lit `horizon_batiment_000.json`, `_001`… et renvoie les bâtiments de l'anneau extérieur
 /// (`horizon_bbox` hors `data_bbox` et hors `known_ids`) en boîtes orientées simplifiées.
 pub fn load_horizon_dir(
@@ -162,7 +177,8 @@ pub fn load_horizon_dir(
     for collection in read_optional_pages::<FeatureCollection>(dir, "horizon_batiment") {
         for feature in collection.features {
             let p = feature.properties;
-            if flat(p.hauteur) {
+            // Mêmes objets écartés que dans `load_dir`.
+            if p.nature == "Monument" && p.hauteur.is_none() || flat(p.hauteur) {
                 continue;
             }
             let (wall_h, roof_h) =
@@ -210,12 +226,13 @@ fn flat(hauteur: Option<f64>) -> bool {
 ///
 /// - `wall_h` = `hauteur`, ou `DEFAULT_WALL_H` si absente.
 /// - `roof_h` = toit max − sol min − `hauteur`, borné à [0, `MAX_ROOF_H`],
-///   ou `DEFAULT_ROOF_H` si une des trois valeurs manque.
+///   ou `DEFAULT_ROOF_H` (au plus `wall_h`) si une des trois valeurs manque.
 pub fn heights(hauteur: Option<f64>, sol_min: Option<f64>, toit_max: Option<f64>) -> (f32, f32) {
     let wall_h = hauteur.unwrap_or(DEFAULT_WALL_H);
     let roof_h = match (hauteur, sol_min, toit_max) {
         (Some(h), Some(sol), Some(toit)) => (toit - sol - h).clamp(0.0, MAX_ROOF_H),
-        _ => DEFAULT_ROOF_H,
+        // Un muret d'un mètre ne porte pas un toit de deux.
+        _ => DEFAULT_ROOF_H.min(wall_h),
     };
     (wall_h as f32, roof_h as f32)
 }

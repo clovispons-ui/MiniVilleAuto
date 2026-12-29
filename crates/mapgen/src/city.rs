@@ -1066,7 +1066,34 @@ mod tests {
             let id = path.file_stem().and_then(|s| s.to_str()).expect("nom");
             let p = load_from_repo(id).unwrap_or_else(|e| panic!("{id} : {e}"));
             assert_eq!(p.id, id);
-            assert!(repo_root().join(p.map_path()).is_file(), "carte de {id}");
+            // Le relief est un décor plat : on ne doit jamais pouvoir le rejoindre.
+            if let (Some(h), Some(a)) = (&p.horizon, &p.airfield) {
+                for corner in [a.min, a.max, [a.min[0], a.max[1]], [a.max[0], a.min[1]]] {
+                    let far = corner[0].hypot(corner[1]);
+                    assert!(far < h.distance, "{id} : terrain jusqu'à {far} m");
+                }
+            }
+            let text = std::fs::read_to_string(repo_root().join(p.map_path())).expect("carte");
+            let map: crate::types::MapFile = serde_json::from_str(&text).expect("carte lisible");
+            // Le jeu fait un mur de chaque arête du contour jouable : un pli serait un mur
+            // invisible en pleine rue.
+            let ring = &map.outline;
+            for i in 0..ring.len() {
+                let [a, b, c] = [0, 1, 2].map(|k| ring[(i + k) % ring.len()]);
+                let dir = |p: [f32; 2], q: [f32; 2]| {
+                    let len = (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-6);
+                    [(q[0] - p[0]) / len, (q[1] - p[1]) / len]
+                };
+                let (u, v) = (dir(a, b), dir(b, c));
+                assert!(u[0] * v[0] + u[1] * v[1] > -0.999, "{id} : pli en {b:?}");
+            }
+            // Aucune boîte d'horizon, sans collider, dans la zone jouable.
+            let play = map.play_ring();
+            for b in &map.horizon_buildings {
+                let seen = crate::buildings::footprint_points(b)
+                    .any(|q| crate::district::inside(&play, q));
+                assert!(!seen, "{id} : boîte d'horizon en {:?}", b.center);
+            }
         }
     }
 }
