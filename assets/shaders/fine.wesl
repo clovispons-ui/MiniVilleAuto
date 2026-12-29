@@ -18,6 +18,7 @@ import bevy_pbr::render::{
     shadows::fetch_directional_shadow,
 };
 import super::light::{Baked, baked_light};
+import super::haze::through_haze;
 
 struct Fine {
     // x = côté du grain (m), y = force du relief, z = force des taches, w = variation de rugosité.
@@ -33,6 +34,7 @@ struct Fine {
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> baked: Baked;
 @group(constants::MATERIAL_BIND_GROUP) @binding(111) var sky_volume: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(112) var sky_volume_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(113) var<uniform> haze: vec4<f32>;
 
 const PI: f32 = 3.14159265;
 // Lumière qui a traversé la peau (rougie par le sang), et sa force.
@@ -264,6 +266,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
         out.color = vec4<f32>(out.color.rgb + extra, out.color.a);
     }
+    pbr_input.world_position = through_haze(pbr_input.world_position, haze);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

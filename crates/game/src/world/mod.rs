@@ -19,6 +19,7 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 
 use crate::core::{Pause, TimeOfDay};
+use crate::map::light::LitMaterial;
 use crate::map::{
     DistantLights, FacadeMaterial, HorizonVisuals, NightLit, Quality, Sun, ViewReach, cinema_on,
     fog_start,
@@ -133,7 +134,7 @@ fn apply_sky(
     mut clear: ResMut<ClearColor>,
     mut fogs: Query<&mut DistanceFog>,
     horizon: Option<Res<HorizonVisuals>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
 ) {
     let s = sky_for(tod.hours, weather.rain, cinema_on(*quality));
     let (mut tf, mut light) = sun.into_inner();
@@ -165,10 +166,12 @@ fn apply_sky(
         let mix_c =
             [0, 1, 2].map(|i| ((s.sky[i] * 0.78 + base[i] * day * 0.22) * 300.0).round() / 300.0);
         let color = rgb(mix_c);
-        if materials.get(handle).is_some_and(|m| m.base_color != color)
+        if materials
+            .get(handle)
+            .is_some_and(|m| m.base.base_color != color)
             && let Some(mut m) = materials.get_mut(handle)
         {
-            m.base_color = color;
+            m.base.base_color = color;
         }
     }
     ambience.night = s.night;

@@ -14,6 +14,7 @@ mod facade;
 mod facade_mat;
 mod fine;
 mod geometry;
+mod haze;
 mod horizon;
 pub(crate) mod kerb;
 mod kit;
@@ -807,7 +808,10 @@ fn spawn_map(
     mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut facade_materials: ResMut<Assets<FacadeMaterial>>,
     (mut images, mut fine): (ResMut<Assets<Image>>, ResMut<FineLooks>),
-    mut wear_materials: ResMut<Assets<wear::WearMaterial>>,
+    (mut wear_materials, mut lits): (
+        ResMut<Assets<wear::WearMaterial>>,
+        ResMut<Assets<light::LitMaterial>>,
+    ),
     (assets, mut kit_materials): (Res<AssetServer>, ResMut<Assets<kit::KitMaterial>>),
     quality: Res<Quality>,
 ) {
@@ -1623,6 +1627,7 @@ fn spawn_map(
         &mut commands,
         &mut meshes,
         &mut materials,
+        &mut lits,
         &map.ground,
         &map.water,
         &map.horizon_buildings,

@@ -11,6 +11,8 @@ use mapgen::city::HorizonConfig;
 use mapgen::types::{Area, HorizonBox};
 
 use super::geometry::MeshData;
+use super::haze::Haze;
+use super::light::{LitExt, LitMaterial};
 use super::quality::{Quality, ViewReach, hdr_on};
 
 /// Taille des cellules LOD pour les bâtiments de l'horizon (m).
@@ -96,7 +98,7 @@ pub struct DistantLights;
 /// Matériaux pilotés par l'heure (`world/mod.rs`) pour le relief et les lumières lointaines.
 #[derive(Resource)]
 pub struct HorizonVisuals {
-    pub relief: Option<(Handle<StandardMaterial>, [f32; 3])>,
+    pub relief: Option<(Handle<LitMaterial>, [f32; 3])>,
     pub lights: Option<Handle<StandardMaterial>>,
 }
 
@@ -287,6 +289,7 @@ pub fn spawn_horizon(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    lits: &mut Assets<LitMaterial>,
     ground: &[Area],
     water: &[Area],
     horizon_boxes: &[HorizonBox],
@@ -337,11 +340,18 @@ pub fn spawn_horizon(
     }
 
     let relief = relief_cfg.map(|cfg| {
-        let mat = materials.add(StandardMaterial {
-            base_color: Color::srgb(cfg.color[0], cfg.color[1], cfg.color[2]),
-            unlit: true,
-            fog_enabled: false,
-            ..default()
+        // Le pied des collines se fond dans la brume du sol : vu d'en haut, il dessinerait sinon
+        // une barre sombre en plein ciel.
+        let mat = lits.add(LitMaterial {
+            base: StandardMaterial {
+                base_color: Color::srgb(cfg.color[0], cfg.color[1], cfg.color[2]),
+                unlit: true,
+                ..default()
+            },
+            extension: LitExt {
+                haze: Haze::relief(cfg.base_height).uniform(true),
+                ..default()
+            },
         });
         commands.spawn((
             Name::new("Horizon Relief"),
@@ -431,30 +441,17 @@ pub fn update_lod_cells(
 
 /// Cache le relief lointain en qualité Basse / Moyenne (brouillard plus proche), et le montre
 /// en Haute / Ultra.
-///
-/// Vu d'en haut, son socle dessinerait un trait sombre au-dessus de la brume : il s'enfonce dans le
-/// sol à mesure que la caméra monte, et seules les collines dépassent encore.
 pub fn update_relief_visibility(
     quality: Res<Quality>,
-    camera: Query<&Transform, (crate::core::MainCamera, Without<HorizonReliefTag>)>,
-    mut reliefs: Query<(&mut Visibility, &mut Transform), With<HorizonReliefTag>>,
+    mut reliefs: Query<&mut Visibility, With<HorizonReliefTag>>,
 ) {
-    let height = camera.single().map_or(0.0, |c| c.translation.y);
-    let base = crate::city::profile()
-        .horizon
-        .as_ref()
-        .map_or(0.0, |h| h.base_height);
-    let sunk = ((height - 8.0) / 30.0).clamp(0.0, 1.0) * -base;
     let want = if hdr_on(*quality) {
         Visibility::Visible
     } else {
         Visibility::Hidden
     };
-    for (mut v, mut tf) in &mut reliefs {
+    for mut v in &mut reliefs {
         v.set_if_neq(want);
-        if tf.translation.y != sunk {
-            tf.translation.y = sunk;
-        }
     }
 }
 

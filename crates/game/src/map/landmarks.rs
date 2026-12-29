@@ -11,6 +11,7 @@ use mapgen::types::{Building, MapFile};
 use super::bounds::in_ring;
 use super::fine::{FineLooks, Kind as FineKind};
 use super::geometry::{MeshData, ring_centroid};
+use super::haze::Haze;
 use super::monuments;
 use super::roof::min_area_rect;
 use crate::core::{GameLayer, MapData};
@@ -214,9 +215,6 @@ fn monument_layers() -> CollisionLayers {
     )
 }
 
-/// Hauteur (m) à partir de laquelle un monument sert de repère au loin et ignore le brouillard.
-const LANDMARK_H: f32 = 40.0;
-
 /// Monuments du profil, et ponts des quartiers ajoutés. Ceux de la zone jouable arrêtent joueur et
 /// voitures.
 fn spawn_monuments(
@@ -259,21 +257,20 @@ fn spawn_monuments(
             metallic: m.metallic,
             perceptual_roughness: m.roughness,
             cull_mode: None,
-            // Ce qui dépasse des toits reste net au loin. Une statue ou une fontaine, elle, flotterait
-            // dans la brume au-dessus d'un sol déjà effacé.
-            fog_enabled: top < LANDMARK_H,
             ..default()
         });
         // En Cinéma : grain de pierre, ou patine pour le bronze et le fer.
         let iron = m.metallic > 0.2 || matches!(m.style, Some(MonumentStyle::Lattice(_)));
-        fine.register(
-            &material,
-            if iron {
-                FineKind::Metal
-            } else {
-                FineKind::Stone { tile: 1.5 }
-            },
-        );
+        let kind = if iron {
+            FineKind::Metal
+        } else {
+            FineKind::Stone { tile: 1.5 }
+        };
+        // Ce qui dépasse des toits se voit au-delà du brouillard, le pied dans la brume.
+        match Haze::of(top) {
+            Some(haze) => fine.register_landmark(&material, kind, haze),
+            None => fine.register(&material, kind),
+        }
         let handle = meshes.add(super::to_mesh(mesh));
         let solid = monument_solid(m);
         // Le maillage d'un monument simple est déjà tourné ; sa boîte, non.
@@ -414,16 +411,19 @@ pub(super) fn spawn_landmarks(
     );
     let church = crate::city::profile().church_spire.as_deref();
     if let Some(d) = church.and_then(|name| church_mesh(&map, name)) {
+        let material = materials.add(StandardMaterial {
+            base_color: STONE,
+            perceptual_roughness: 0.95,
+            ..default()
+        });
+        // Repère : se voit au-delà du brouillard, le pied dans la brume comme les toits voisins.
+        if let Some(haze) = Haze::of(SPIRE_TOP) {
+            fine.register_landmark(&material, FineKind::Lit, haze);
+        }
         commands.spawn((
             Name::new("Church spire"),
             Mesh3d(meshes.add(super::to_mesh(d))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: STONE,
-                perceptual_roughness: 0.95,
-                // Repère : reste net au loin, au-delà du début du brouillard.
-                fog_enabled: false,
-                ..default()
-            })),
+            MeshMaterial3d(material),
             // Projection infinie : seul le tri par `far` (230 m) la cacherait depuis la place.
             NoFrustumCulling,
         ));

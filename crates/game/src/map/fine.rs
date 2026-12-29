@@ -13,7 +13,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
-use super::light::{BakedLight, LitMaterial};
+use super::haze::Haze;
+use super::light::{BakedLight, LitExt, LitMaterial};
 use super::quality::{Quality, cinema_on, hdr_on};
 use super::water_y;
 use crate::core::TimeOfDay;
@@ -85,6 +86,9 @@ pub struct SurfaceExt {
     #[texture(111, dimension = "3d")]
     #[sampler(112)]
     pub sky_volume: Option<Handle<Image>>,
+    /// Brume au pied des monuments (`Haze::uniform`), nulle pour le reste du décor.
+    #[uniform(113)]
+    pub haze: Vec4,
 }
 
 impl MaterialExtension for SurfaceExt {
@@ -132,7 +136,7 @@ enum Upgrade {
 /// Version posée sur les matériaux inscrits, selon la qualité.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Level {
-    /// Le matériau standard d'origine.
+    /// Le matériau standard d'origine (sauf les repères, qui gardent leur brume).
     Plain,
     /// La lumière précalculée seulement (l'eau garde son matériau d'origine).
     Lit,
@@ -155,6 +159,8 @@ fn level_of(q: Quality, baked: bool) -> Level {
 #[derive(Resource, Default)]
 pub struct FineLooks {
     kinds: HashMap<AssetId<StandardMaterial>, (Handle<StandardMaterial>, Kind)>,
+    /// Repères vus de loin : leur version éclairée sert à toutes les qualités, pour la brume.
+    hazes: HashMap<AssetId<StandardMaterial>, Haze>,
     upgrades: HashMap<(AssetId<StandardMaterial>, Level), Upgrade>,
     grain: Option<Handle<Image>>,
 }
@@ -162,6 +168,17 @@ pub struct FineLooks {
 impl FineLooks {
     pub fn register(&mut self, material: &Handle<StandardMaterial>, kind: Kind) {
         self.kinds.insert(material.id(), (material.clone(), kind));
+    }
+
+    /// Un repère, qu'on voit au-delà du brouillard : la brume cache son pied (voir `haze.rs`).
+    pub fn register_landmark(
+        &mut self,
+        material: &Handle<StandardMaterial>,
+        kind: Kind,
+        haze: Haze,
+    ) {
+        self.register(material, kind);
+        self.hazes.insert(material.id(), haze);
     }
 
     /// Texture du grain de la pierre.
@@ -255,29 +272,31 @@ fn dress_up(
             }
         }
     }
-    if level == Level::Plain {
-        return;
-    }
     let mut dress = |looks: &mut FineLooks, e: Entity, m: &MeshMaterial3d<StandardMaterial>| {
         let Some((plain, kind)) = looks.kinds.get(&m.0.id()).cloned() else {
             return;
         };
-        if level == Level::Lit && matches!(kind, Kind::River | Kind::Basin) {
+        let haze = looks.hazes.get(&plain.id()).copied();
+        if level == Level::Plain && haze.is_none()
+            || level == Level::Lit && matches!(kind, Kind::River | Kind::Basin)
+        {
             return;
         }
+        let haze = haze.map_or(Vec4::ZERO, |h| h.uniform(level == Level::Plain));
         let upgrade = match looks.upgrades.get(&(plain.id(), level)) {
             Some(u) => u.clone(),
             None => {
                 let Some(base) = standard.get(&plain) else {
                     return;
                 };
-                let u = if level == Level::Lit || kind == Kind::Lit {
+                let u = if level != Level::Fine || kind == Kind::Lit {
                     Upgrade::Lit(lits.add(LitMaterial {
                         base: base.clone(),
-                        extension: default(),
+                        extension: LitExt { haze, ..default() },
                     }))
                 } else {
-                    upgrade(base, kind, looks.grain.clone(), &mut surfaces, &mut waters)
+                    let grain = looks.grain.clone();
+                    upgrade(base, kind, haze, grain, &mut surfaces, &mut waters)
                 };
                 looks.upgrades.insert((plain.id(), level), u.clone());
                 u
@@ -310,6 +329,7 @@ fn dress_up(
 fn upgrade(
     base: &StandardMaterial,
     kind: Kind,
+    haze: Vec4,
     grain: Option<Handle<Image>>,
     surfaces: &mut Assets<SurfaceMaterial>,
     waters: &mut Assets<WaterMaterial>,
@@ -323,6 +343,7 @@ fn upgrade(
                     Kind::Avatar => base.metallic_roughness_texture.clone(),
                     _ => grain,
                 },
+                haze,
                 ..default()
             },
         })),

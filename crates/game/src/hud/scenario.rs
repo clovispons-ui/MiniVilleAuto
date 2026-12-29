@@ -36,6 +36,7 @@
 //! | `aim:10+N` | pareil, en vue par les yeux du joueur (V) |
 //! | `aim:20+N` | pareil, par la vitre d'une voiture qui roule |
 //! | `heist:N` | braquage d'une boutique jusqu'à l'alarme, puis fuite à pied : par la porte (0), par la sortie de service (1), ou en se laissant d'abord attraper (2) |
+//! | `paint:N` | à pied : pose une voiture N devant la carrosserie, entre, la fait repeindre au comptoir et ressort |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 use avian3d::prelude::{
@@ -162,7 +163,8 @@ impl Plugin for ScenarioPlugin {
         .add_systems(
             RunFixedMainLoop,
             (
-                play, tour, airfield, pack_a_gun, boat, cars, crash, cruise, aim, heist, report,
+                play, tour, airfield, pack_a_gun, boat, cars, crash, cruise, aim, heist, paint,
+                report,
             )
                 .chain()
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
@@ -572,7 +574,7 @@ fn solo(name: &str) -> bool {
     AIRFIELD.contains(&name)
         || matches!(
             name,
-            "boat" | "cars" | "ride" | "cruise" | "race" | "aim" | "heist"
+            "boat" | "cars" | "ride" | "cruise" | "race" | "aim" | "heist" | "paint"
         )
 }
 
@@ -628,6 +630,75 @@ fn aim(
     let burst = (8.5..11.0).contains(&t) || (13.0..15.5).contains(&t);
     hold(Action::Fire, burst && (t * 2.5).fract() < 0.7);
     hold(Action::Reload, (16.5..16.8).contains(&t));
+}
+
+/// `paint` : prix d'une peinture et de quoi la payer (€), voiture laissée de côté devant la porte (m).
+const PAINT_MONEY: u32 = 500;
+const PAINT_ASIDE: f32 = 9.0;
+
+/// `paint:N` : la carrosserie, comme un client à pied. Les touches sont pressées à heure fixe.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+fn paint(
+    mut commands: Commands,
+    (script, time): (Res<Script>, Res<Time>),
+    fleet: Option<Res<Fleet>>,
+    inside: Res<crate::interior::Inside>,
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut money: ResMut<crate::core::Money>,
+    mut cam: ResMut<OrbitCamera>,
+    mut visit: MessageWriter<crate::interior::VisitRequest>,
+    mut player: Single<&mut Position, With<Player>>,
+    mut start: Local<Option<f32>>,
+) {
+    if script.name != "paint" || !script.ready {
+        return;
+    }
+    // Les modèles de voitures peuvent arriver après la mise en place : l'heure compte depuis eux.
+    let Some(fleet) = fleet else { return };
+    let t = script.t - *start.get_or_insert(script.t);
+    let now = |at: f32| t >= at && t - time.delta_secs() < at;
+    for k in [Action::Interact, Action::MoveDown, Action::Confirm] {
+        keys.release(k);
+    }
+    if now(0.0) {
+        money.0 = PAINT_MONEY;
+        visit.write(crate::interior::VisitRequest {
+            place: "bodyshop".to_owned(),
+            outside: true,
+        });
+    }
+    // `visit` a posé le joueur en face de la porte, le regard vers elle.
+    if now(1.0) {
+        let look = cam.yaw - crate::interior::FACADE_TURN;
+        let out = Vec2::new(look.sin(), look.cos());
+        let spot = player.0.xz() + out.perp() * PAINT_ASIDE;
+        let n = script.stars as usize % SPECS.len();
+        civilian::spawn(&mut commands, &fleet, n, 0, spot, out.perp());
+    }
+    if now(3.0) {
+        let look = cam.yaw - crate::interior::FACADE_TURN;
+        player.x -= look.sin() * 3.5;
+        player.z -= look.cos() * 3.5;
+    }
+    if let Some(p) = inside.0 {
+        let at = if t < 16.0 {
+            crate::interior::counter_world() + Vec2::new(0.0, 1.0)
+        } else {
+            crate::interior::way_out(&p, false)
+        };
+        (player.x, player.z) = (at.x, at.y);
+        cam.yaw = 0.0;
+    }
+    // Entrer, ouvrir le menu, choisir la troisième teinte, payer, refermer, sortir.
+    if [4.0, 8.0, 14.0, 17.0].into_iter().any(now) {
+        keys.press(Action::Interact);
+    }
+    if now(10.0) || now(10.5) {
+        keys.press(Action::MoveDown);
+    }
+    if now(12.0) {
+        keys.press(Action::Confirm);
+    }
 }
 
 /// `heist` : durée (s), temps pour rejoindre la sortie après l'alarme, appuis par seconde pour se

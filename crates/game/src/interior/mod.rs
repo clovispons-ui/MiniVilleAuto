@@ -84,7 +84,7 @@ impl Doors {
     /// Une porte où l'on entre à pied est-elle à portée de `me`, et plus proche que `other` (m) ?
     /// La touche E est alors pour elle, pas pour une voiture.
     pub fn closer_than(&self, me: Vec2, other: f32) -> bool {
-        nearest_door(&self.0, me).is_some_and(|(i, d)| d <= other && !self.0[i].by_car())
+        nearest_door(&self.0, me).is_some_and(|(_, d)| d <= other)
     }
 }
 
@@ -93,11 +93,6 @@ impl Site {
     fn seed(&self) -> u64 {
         let at = self.pos.abs() * 10.0;
         seed_of(self.label) + at.x as u64 + at.y as u64
-    }
-
-    /// La carrosserie se visite en voiture (voir `shop::bodyshop_open`).
-    fn by_car(&self) -> bool {
-        self.venue.is_some_and(|v| VENUES[v].stock == Stock::Paint)
     }
 }
 
@@ -166,7 +161,7 @@ fn back_way(doors: &[Site], from: usize) -> Option<(Vec2, Vec2)> {
     doors
         .iter()
         .enumerate()
-        .filter(|(i, s)| *i != from && !s.by_car())
+        .filter(|(i, _)| *i != from)
         .map(|(_, s)| (s, s.pos.distance(here.pos)))
         .filter(|(_, d)| (BACK_OUT.0..=BACK_OUT.1).contains(d))
         .min_by(|(a, da), (b, db)| {
@@ -586,6 +581,8 @@ pub struct VisitRequest {
 
 /// Recul devant la porte pour regarder une devanture (m).
 const FACADE_VIEW: f32 = 4.5;
+/// Et la devanture se regarde un peu de biais (rad).
+pub const FACADE_TURN: f32 = 0.35;
 
 fn visit(
     mut requests: MessageReader<VisitRequest>,
@@ -614,7 +611,7 @@ fn visit(
         let site = doors.0[i];
         let at = site.pos + site.normal * FACADE_VIEW;
         (player.x, player.z) = (at.x, at.y);
-        cam.yaw = site.normal.x.atan2(site.normal.y) + 0.35;
+        cam.yaw = site.normal.x.atan2(site.normal.y) + FACADE_TURN;
     } else {
         *transition = Transition {
             goal: Some(Goal::Enter(i)),
@@ -771,7 +768,7 @@ fn interact(
                     ..default()
                 };
             }
-        } else if let Some(stock) = p.stock
+        } else if let Some(stock) = p.stock.filter(|s| *s != Stock::Paint) // voir `bodyshop_open`
             && world_of(COUNTER).xz().distance(me) <= COUNTER_RANGE
             && !unrest.at_gunpoint()
         {
@@ -814,9 +811,6 @@ fn interact(
         return;
     }
     let site = doors.0[i];
-    if site.by_car() {
-        return;
-    }
     let Some(def) = site.prop.map(|p| &PROPERTIES[p]) else {
         prompt.0 = Some(format!("E : entrer · {}", site.label));
         if go {
@@ -1649,5 +1643,121 @@ mod tests {
         e.get_mut::<Transform>().expect("tf").translation.x += 8.0;
         app.update();
         assert!(app.world().resource::<ShopMenu>().open.is_none());
+    }
+
+    /// La carrosserie, à pied : sa porte s'ouvre avec E comme les autres. Au comptoir, on repeint la
+    /// voiture qu'on a laissée dehors ; une voiture garée du décor n'intéresse pas le peintre.
+    #[test]
+    fn the_body_shop_is_open_to_people_on_foot() {
+        let Some(venue) = VENUES.iter().position(|v| v.stock == Stock::Paint) else {
+            return; // une ville sans carrosserie
+        };
+        let door = Vec2::new(40.0, -20.0);
+        let site = Site {
+            pos: door,
+            normal: Vec2::Y,
+            kind: Kind::Shop,
+            label: VENUES[venue].name,
+            prop: None,
+            venue: Some(venue),
+            stock: Some(Stock::Paint),
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(State::new(PlayerMode::OnFoot))
+            .init_resource::<ButtonInput<Action>>()
+            .init_resource::<Inside>()
+            .init_resource::<Transition>()
+            .init_resource::<Prompt>()
+            .init_resource::<Flash>()
+            .init_resource::<Estate>()
+            .init_resource::<crate::session::estate::Gear>()
+            .init_resource::<ShopMenu>()
+            .init_resource::<Unrest>()
+            .init_resource::<WantedLevel>()
+            .insert_resource(Money(500))
+            .add_message::<SaveNow>()
+            .insert_resource(Doors(vec![site]))
+            .add_systems(
+                Update,
+                (shop::menu_keys, interact, shop::bodyshop_open).chain(),
+            );
+        let player = app
+            .world_mut()
+            .spawn((Player, Transform::from_xyz(40.0, 0.9, -19.0)))
+            .id();
+        let press = |app: &mut App, key: Action| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
+            keys.release(key);
+            keys.clear();
+            keys.press(key);
+            app.update();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<Action>>();
+            keys.release(key);
+            keys.clear();
+        };
+        let prompt = |app: &App| app.world().resource::<Prompt>().0.clone();
+        let open = |app: &App| app.world().resource::<ShopMenu>().open.is_some();
+
+        // Devant la porte : on entre.
+        app.update();
+        let want = format!("E : entrer · {}", VENUES[venue].name);
+        assert_eq!(prompt(&app), Some(want));
+        press(&mut app, Action::Interact);
+        let goal = app.world().resource::<Transition>().goal;
+        assert_eq!(goal, Some(Goal::Enter(0)));
+
+        // Au comptoir, sans voiture à soi dehors : rien à peindre.
+        *app.world_mut().resource_mut::<Transition>() = Transition::default();
+        app.world_mut().resource_mut::<Inside>().0 = Some(Presence {
+            kind: Kind::Shop,
+            return_pos: door + Vec2::Y * OUT_OF_DOOR,
+            return_dir: Vec2::Y,
+            label: VENUES[venue].name,
+            stock: Some(Stock::Paint),
+            back: None,
+        });
+        let counter = world_of(COUNTER).with_y(0.9);
+        let mut e = app.world_mut().entity_mut(player);
+        e.get_mut::<Transform>().expect("tf").translation = counter;
+        let car = |x: f32| {
+            (
+                crate::core::Vehicle {
+                    kind: crate::core::VehicleKind::City,
+                    value: 100,
+                },
+                crate::core::Model { spec: 1, paint: 0 },
+                crate::core::VehicleHealth::default(),
+                LinearVelocity::ZERO,
+                Transform::from_xyz(x, 0.5, -16.0),
+            )
+        };
+        app.world_mut().spawn((car(41.0), crate::core::Parked));
+        press(&mut app, Action::Interact);
+        assert!(prompt(&app).is_some_and(|p| p.starts_with("Gare une voiture")));
+        assert!(!open(&app));
+
+        // La voiture qu'il a laissée un peu plus loin : le menu s'ouvre, et la peinture est commandée.
+        let mine = app.world_mut().spawn(car(52.0)).id();
+        app.update();
+        assert_eq!(prompt(&app).as_deref(), Some("E : repeindre la voiture"));
+        press(&mut app, Action::Interact);
+        assert!(open(&app));
+        press(&mut app, Action::MoveDown);
+        assert!(open(&app), "le menu reste ouvert au comptoir");
+        press(&mut app, Action::Confirm);
+        let order = app.world().resource::<ShopMenu>().pending_paint;
+        assert_eq!(order, Some((1, shop::REPAINT_PRICE)));
+
+        // E referme ; une épave ou une voiture trop loin ne se repeint pas.
+        press(&mut app, Action::Interact);
+        assert!(!open(&app));
+        for (x, hp) in [(52.0, 0.0), (90.0, 50.0)] {
+            let mut e = app.world_mut().entity_mut(mine);
+            e.get_mut::<Transform>().expect("tf").translation.x = x;
+            e.get_mut::<crate::core::VehicleHealth>().expect("santé").hp = hp;
+            press(&mut app, Action::Interact);
+            assert!(!open(&app), "x = {x}, hp = {hp}");
+        }
     }
 }

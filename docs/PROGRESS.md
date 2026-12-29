@@ -3369,7 +3369,11 @@ Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non
 | Constante | Valeur | Rôle |
 |---|---|---|
 | `paris.json`, `horizon.distance` | 5 500 m (3 400) | la silhouette des collines passe derrière l'aéroport |
-| `landmarks.rs`, `LANDMARK_H` | 40 m | au-dessous, un monument se fond dans le brouillard |
+| `haze.rs`, `LANDMARK_H` | 40 m | au-dessous, un monument se fond dans le brouillard |
+| `haze.rs`, `LIFT_SHARE`, `LIFT_MIN`, `LIFT_MAX` | 0,5 ; 20 m ; 70 m | hauteur sur laquelle la brume se lève au pied d'un monument |
+| `haze.rs`, `VEIL` | 0,35 | part de brouillard qui reste sur le sommet |
+| `haze.rs`, `RELIEF_LIFT`, `RELIEF_RISE` | 14 m ; 30 m | pareil pour les collines de l'horizon |
+| `shop.rs`, `LEFT_OUTSIDE_RANGE` | 25 m | à pied, distance de la porte où la voiture laissée peut être repeinte |
 | `dynres.rs`, `HIGH_FPS` | 47 | l'image redevient nette sur un écran à 50 Hz |
 | `boat/hull.rs`, `SLIDES` | jusqu'à 65° | angle sous lequel un bateau longe un quai |
 | `traffic/mod.rs`, `PULL_OVER_OFFSET` | 1,2 m | place laissée à une sirène |
@@ -3389,8 +3393,6 @@ Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non
 
 ### Laissé en l'état, à décider par l'humain
 - La caméra peut traverser le boîtier d'un feu ou un store : elle n'évite que les bâtiments, choix documenté dans `player/mod.rs`.
-- L'Arc de Triomphe paraît flotter à l'horizon vu de l'aéroport : sans brouillard, pour rester visible au bout des Champs-Élysées.
-- La salle de la carrosserie ne se visite pas à pied.
 - La vignette rouge des dégâts est faite de bandes nettes.
 
 ### Limites
@@ -3399,3 +3401,13 @@ Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non
 ### Bateau arrêté contre un autre (`boat:0`)
 - Les bateaux ne se traversent plus, donc une étrave plantée droit dans une vedette amarrée s'arrête. Garder les gaz ne suffit pas, même barre à fond : l'arrière touche le quai. Un coup de marche arrière, puis la barre au large, et il passe à côté (test `a_boat_stuck_behind_a_moored_one_gets_away`).
 - Le pilote automatique du scénario ne sait pas reculer, et la route du profil part de l'amarrage 3. Pour voir une vraie navigation, jouer `boat:3`.
+
+### Monuments qui flottaient, carrosserie à pied (demande de l'humain, 29/12/2026)
+- **Brume au pied des monuments** (`map/haze.rs`, `assets/shaders/haze.wesl`) : l'Arc de Triomphe, la Tour Eiffel, la colonne Vendôme et le clocher de Libourne ignoraient le brouillard et restaient nets au-dessus d'un sol effacé. Leur pied prend maintenant le brouillard du sol, et la brume se lève avec la hauteur. Vus de plus haut que les deux tiers de leur hauteur, ou quand le vide sous eux serait plus grand qu'eux à l'écran, ils s'effacent.
+- Les collines de l'horizon (Haute, Ultra, Cinéma) suivent la même règle : vues d'avion, elles dessinaient des barres en plein ciel. L'ancien enfoncement du ruban avec l'altitude est supprimé.
+- `FineLooks::register_landmark` : un repère garde sa brume dans toutes les qualités, avec le matériau `LitMaterial` (Basse à Ultra) ou `SurfaceMaterial` (Cinéma).
+- **Carrosserie à pied** (`interior/shop.rs`, `PaintClient`) : sa porte s'ouvre avec E comme les autres. Au comptoir, on repeint la voiture laissée à moins de 25 m de la porte (ni voiture garée du décor, ni trafic, ni police, ni épave). La repeinture au volant ne change pas.
+- Scénario `paint:N` : pose la voiture N devant la carrosserie, entre, la fait repeindre et ressort.
+- Vérifié en rendu logiciel : vues fixes depuis la piste, l'avenue, le fleuve et les airs en Basse, Haute et Cinéma, de jour et de nuit ; `fly:0`, `boat:3`, `paint`, et Libourne.
+- Contrôles : 826 tests du jeu et 67 de mapgen réussis (1 ignoré), clippy et format sans remarque.
+- Limite : au volant à moins de 7 m de la porte, E ouvre le menu des peintures. Pour descendre et entrer à pied, il faut se garer un peu plus loin.

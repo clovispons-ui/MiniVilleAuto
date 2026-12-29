@@ -78,6 +78,9 @@ pub struct LitExt {
     #[texture(111, dimension = "3d")]
     #[sampler(112)]
     pub sky_volume: Option<Handle<Image>>,
+    /// Brume au pied des monuments (`Haze::uniform`), nulle pour le reste du décor.
+    #[uniform(113)]
+    pub haze: Vec4,
 }
 
 impl MaterialExtension for LitExt {

@@ -6,16 +6,20 @@
 //! des armes à feu (P42).
 
 use avian3d::prelude::*;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::layout::COUNTER;
+use super::layout::{COUNTER, COUNTER_RANGE};
+use super::panic::Unrest;
 use super::venues::VENUES;
 use super::{Doors, Flash, Inside, Prompt, Transition};
 use crate::combat::rules::{MAX_AMMO, WEAPONS};
 use crate::core::{
-    DrivenBy, Model, Money, Player, PlayerMode, VEHICLE_MAX_HP, Vehicle, VehicleHealth, WantedLevel,
+    DrivenBy, Model, Money, Parked, Player, PlayerMode, Police, Traffic, VEHICLE_MAX_HP, Vehicle,
+    VehicleHealth, WantedLevel,
 };
 use crate::input::{Action, LastDevice};
+use crate::player::Occupied;
 use crate::session::SaveNow;
 use crate::session::estate::{Estate, Gear, MAX_ITEMS};
 use crate::session::logic::format_money;
@@ -62,6 +66,9 @@ pub const CAR_PRICE_FACTOR: u32 = 4;
 const MENU_RANGE: f32 = 4.5;
 /// Distance de la porte de la carrosserie à laquelle on peut se garer pour repeindre (m).
 const BODYSHOP_RANGE: f32 = 7.0;
+/// À pied au comptoir : la voiture laissée à moins de cette distance de la porte (m) est celle
+/// qu'on repeint. Plus loin que `BODYSHOP_RANGE`, où E ouvre le menu au lieu de faire descendre.
+const LEFT_OUTSIDE_RANGE: f32 = 25.0;
 /// Vitesse maximale dans la carrosserie (m/s).
 const BODYSHOP_SPEED: f32 = 4.0;
 /// Nombre de lignes affichées en même temps dans le menu.
@@ -381,30 +388,26 @@ pub(super) fn menu_keys(
     mut keys: ResMut<ButtonInput<Action>>,
     inside: Res<Inside>,
     transition: Res<Transition>,
-    doors: Res<Doors>,
+    client: PaintClient,
     mut menu: ResMut<ShopMenu>,
     mut money: ResMut<Money>,
     mut gear: ResMut<Gear>,
     mut estate: ResMut<Estate>,
     mut flash: ResMut<Flash>,
     mut save: MessageWriter<SaveNow>,
-    player: Query<(Entity, &Transform), With<Player>>,
-    mode: Res<State<PlayerMode>>,
-    cars: Query<(&DrivenBy, &Transform), With<Vehicle>>,
+    player: Query<&Transform, With<Player>>,
 ) {
     menu.just_closed = false;
     let Some(mut m) = menu.open else {
         return;
     };
-    let me = player
-        .single()
-        .map(|(e, t)| (e, Vec2::new(t.translation.x, t.translation.z)));
-    let near = match (m.stock, me) {
-        (Stock::Paint, Ok((e, _))) => {
-            *mode.get() == PlayerMode::Driving && body_shop_near(&doors, e, &cars).is_some()
-        }
-        (_, Ok((_, me))) => inside.0.is_some() && counter_world().distance(me) <= MENU_RANGE,
-        _ => false,
+    let near = if m.stock == Stock::Paint {
+        client.served()
+    } else {
+        inside.0.is_some()
+            && player
+                .single()
+                .is_ok_and(|t| counter_world().distance(t.translation.xz()) <= MENU_RANGE)
     };
     if !near || transition.goal.is_some() || keys.just_pressed(Action::Interact) {
         keys.clear_just_pressed(Action::Interact);
@@ -464,47 +467,124 @@ pub(super) fn render_menu(
     }
 }
 
-/// La porte de carrosserie que la voiture conduite touche, si elle est assez lente.
-fn body_shop_near(
-    doors: &Doors,
-    player: Entity,
-    cars: &Query<(&DrivenBy, &Transform), With<Vehicle>>,
-) -> Option<Vec2> {
-    let (_, tf) = cars.iter().find(|(d, _)| d.0 == player)?;
-    let me = Vec2::new(tf.translation.x, tf.translation.z);
-    doors
-        .0
-        .iter()
-        .filter(|s| s.venue.is_some_and(|v| VENUES[v].stock == Stock::Paint))
-        .map(|s| s.pos)
-        .find(|p| p.distance(me) <= BODYSHOP_RANGE)
+/// Une voiture que le peintre peut prendre, avec celui qui la conduit : ni une voiture garée du
+/// décor, ni la circulation, ni la police.
+type Paintable = (
+    Entity,
+    &'static Transform,
+    &'static LinearVelocity,
+    &'static Model,
+    &'static VehicleHealth,
+    Option<&'static DrivenBy>,
+);
+type OfPlayer = (
+    With<Vehicle>,
+    Without<Parked>,
+    Without<Traffic>,
+    Without<Police>,
+);
+
+/// Le client de la carrosserie : au volant devant la porte, ou à pied au comptoir avec sa voiture
+/// laissée dehors.
+#[derive(SystemParam)]
+pub(super) struct PaintClient<'w, 's> {
+    mode: Res<'w, State<PlayerMode>>,
+    doors: Res<'w, Doors>,
+    inside: Res<'w, Inside>,
+    player: Query<'w, 's, (Entity, &'static Transform), With<Player>>,
+    cars: Query<'w, 's, Paintable, OfPlayer>,
 }
 
-/// Au volant près de la carrosserie : invite, puis E ouvre le menu des peintures.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
+/// La voiture à peindre.
+struct Job {
+    car: Entity,
+    at: Vec3,
+    speed: f32,
+    model: Model,
+    hp: f32,
+}
+
+impl PaintClient<'_, '_> {
+    /// Le joueur est-il à pied devant le comptoir de la carrosserie ?
+    fn at_counter(&self, range: f32) -> bool {
+        *self.mode.get() == PlayerMode::OnFoot
+            && self.inside.0.is_some_and(|p| p.stock == Some(Stock::Paint))
+            && self
+                .player
+                .single()
+                .is_ok_and(|(_, t)| counter_world().distance(t.translation.xz()) <= range)
+    }
+
+    /// Le joueur est-il là où l'on peint : au comptoir, ou au volant devant la porte ?
+    fn served(&self) -> bool {
+        self.at_counter(MENU_RANGE)
+            || *self.mode.get() == PlayerMode::Driving && self.job().is_some()
+    }
+
+    /// Au volant : sa voiture, si elle est devant une carrosserie. À l'intérieur : la voiture vide
+    /// la plus proche de la porte par où il est entré.
+    fn job(&self) -> Option<Job> {
+        let (me, _) = self.player.single().ok()?;
+        let cars = self.cars.iter();
+        let (car, tf, vel, model, health, _) = if *self.mode.get() == PlayerMode::Driving {
+            cars.into_iter()
+                .find(|(.., d)| d.is_some_and(|d| d.0 == me))
+                .filter(|(_, t, ..)| self.at_a_door(t.translation.xz()))?
+        } else {
+            let door = self.inside.0?.return_pos;
+            let gap = |t: &Transform| t.translation.xz().distance(door);
+            cars.into_iter()
+                .filter(|(_, t, .., h, d)| {
+                    d.is_none() && h.hp > 0.0 && gap(t) <= LEFT_OUTSIDE_RANGE
+                })
+                .min_by(|a, b| gap(a.1).total_cmp(&gap(b.1)))?
+        };
+        Some(Job {
+            car,
+            at: tf.translation,
+            speed: vel.0.length(),
+            model: *model,
+            hp: health.hp,
+        })
+    }
+
+    /// Ce point est-il devant une carrosserie ?
+    fn at_a_door(&self, at: Vec2) -> bool {
+        self.doors.0.iter().any(|s| {
+            s.venue.is_some_and(|v| VENUES[v].stock == Stock::Paint)
+                && s.pos.distance(at) <= BODYSHOP_RANGE
+        })
+    }
+}
+
+/// Au volant près de la carrosserie, ou à pied à son comptoir : invite, puis E ouvre le menu des
+/// peintures.
 pub(super) fn bodyshop_open(
     mut keys: ResMut<ButtonInput<Action>>,
-    mode: Res<State<PlayerMode>>,
-    doors: Res<Doors>,
+    client: PaintClient,
     transition: Res<Transition>,
+    unrest: Res<Unrest>,
+    hands: Occupied,
     mut menu: ResMut<ShopMenu>,
     mut prompt: ResMut<Prompt>,
-    player: Single<Entity, With<Player>>,
-    cars: Query<(&DrivenBy, &Transform, &LinearVelocity, &Model), With<Vehicle>>,
-    plain: Query<(&DrivenBy, &Transform), With<Vehicle>>,
 ) {
-    if *mode.get() != PlayerMode::Driving || transition.goal.is_some() || menu.open.is_some() {
+    let on_foot = client.at_counter(COUNTER_RANGE);
+    if transition.goal.is_some()
+        || menu.open.is_some()
+        || !on_foot && *client.mode.get() != PlayerMode::Driving
+        || on_foot && (prompt.0.is_some() || unrest.at_gunpoint() || hands.busy())
+    {
         return;
     }
-    let Some((_, _, vel, model)) = cars.iter().find(|(d, ..)| d.0 == *player) else {
+    let Some(job) = client.job() else {
+        if on_foot {
+            prompt.0 = Some("Gare une voiture devant la porte pour la faire repeindre".to_owned());
+        }
         return;
     };
-    if body_shop_near(&doors, *player, &plain).is_none() {
-        return;
-    }
-    if !SPECS[model.spec].paintable {
+    if !SPECS[job.model.spec].paintable {
         prompt.0 = Some("Carrosserie : ce modèle garde sa peinture d'origine".to_owned());
-    } else if vel.0.length() > BODYSHOP_SPEED {
+    } else if !on_foot && job.speed > BODYSHOP_SPEED {
         prompt.0 = Some("Ralentis pour entrer à la carrosserie".to_owned());
     } else if prompt.0.is_none() {
         prompt.0 = Some("E : repeindre la voiture".to_owned());
@@ -518,9 +598,9 @@ pub(super) fn bodyshop_open(
     }
 }
 
-/// Peinture payée : la voiture conduite est repeinte et réparée. Si aucune police ne voit le joueur, les
-/// étoiles retombent (la voiture n'est plus reconnaissable).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy : requêtes filtrées
+/// Peinture payée : la voiture est repeinte et réparée. Si aucune police ne la voit, les étoiles
+/// retombent (elle n'est plus reconnaissable).
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 pub(super) fn bodyshop_apply(
     mut commands: Commands,
     mut menu: ResMut<ShopMenu>,
@@ -528,18 +608,18 @@ pub(super) fn bodyshop_apply(
     mut wanted: ResMut<WantedLevel>,
     mut flash: ResMut<Flash>,
     mut save: MessageWriter<SaveNow>,
-    player: Single<Entity, With<Player>>,
-    cars: Query<(Entity, &DrivenBy, &Transform, &Model, &VehicleHealth)>,
+    client: PaintClient,
     watchers: crate::police::Watchers,
 ) {
     let Some((paint, price)) = menu.pending_paint.take() else {
         return;
     };
-    let Some((car, _, tf, model, health)) = cars.iter().find(|(_, d, ..)| d.0 == *player) else {
+    let Some(job) = client.job() else {
+        flash.say("Il n'y a plus de voiture devant la porte");
         return;
     };
     // Même teinte sur une voiture abîmée : c'est une réparation.
-    let same = model.paint == paint && health.hp >= VEHICLE_MAX_HP;
+    let same = job.model.paint == paint && job.hp >= VEHICLE_MAX_HP;
     if money.0 < price || same {
         flash.say(if same {
             "Elle a déjà cette peinture"
@@ -549,8 +629,8 @@ pub(super) fn bodyshop_apply(
         return;
     }
     money.0 -= price;
-    commands.entity(car).insert(Repaint(paint));
-    let seen = watchers.see(tf.translation);
+    commands.entity(job.car).insert(Repaint(paint));
+    let seen = watchers.see(job.at);
     if wanted.stars > 0 && !seen {
         *wanted = WantedLevel::default();
         flash.say("Nouvelle peinture : la police a perdu ta trace");
