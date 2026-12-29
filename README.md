@@ -58,7 +58,7 @@ Pour refaire l'archive : `tools/package.sh` (résultat dans `dist/`). Le texte `
 Tout ce qui est propre à une ville est dans un profil `assets/cities/<id>.json`. Le jeu et le générateur de carte prennent `--city=<id>` :
 
 ```
-cp assets/cities/paris.json assets/cities/ma_ville.json   # puis remplir la zone, les lieux, l'attribution
+cp assets/cities/paris.json assets/cities/ma_ville.json   # puis retirer ce qui décrit Paris et remplir la zone, les lieux, l'attribution
 tools/fetch_data.sh ma_ville
 cargo run -p mapgen --release -- --city=ma_ville
 cargo run -p game --release -- --city=ma_ville
@@ -73,7 +73,10 @@ Les étapes complètes (zone, banc de mesure, planques, missions à réécrire) 
 | Action | Touche |
 |---|---|
 | Marcher, conduire | ZQSD (AZERTY) ou WASD (QWERTY), ou les flèches |
-| Courir | Maj |
+| Trotter / courir | Maj : appui bref / maintenue |
+| Sauter (à pied) | Espace |
+| S'accroupir (à pied) | C |
+| Changer de vue | V |
 | Monter dans une voiture, en descendre ; parler, entrer, acheter | E |
 | Frein à main | Espace |
 | Se débattre quand la police te tient | Espace, plusieurs fois |
@@ -121,7 +124,7 @@ Branche-la, elle marche tout de suite. Les liaisons sont dans `crates/game/src/i
 | Pause / carte | Start / Select |
 | Menus | stick gauche ou croix pour choisir, A pour valider, B pour revenir |
 
-Pas encore sur la manette physique : téléphone (touche P), choix des armes, radio, garage (clavier seulement). La manette sur téléphone, elle, fait tout (voir plus bas).
+Pas encore sur la manette physique : téléphone (touche P), choix des armes, recharger, s'accroupir, changer de vue, radio, garage (clavier seulement). La manette sur téléphone les a tous (voir plus bas) ; il ne lui manque que le regard, la visée et le tir au volant d'une voiture.
 
 ## Manette sur téléphone
 
@@ -150,9 +153,9 @@ Ensuite, à chaque partie :
 | Carte | un cadre aux proportions de la carte : glisse le doigt, une croix jaune le suit sur la carte du PC ; lève-le pour poser la destination. Effacer la destination, Fermer la carte |
 | Comptoir (boutique, armurerie, carrosserie) | croix pour choisir, Acheter, Fermer |
 | Menu, Titre | croix, Valider, Retour |
-| Mort | Valider |
+| Mort, arrestation | rien à faire : tu réapparais tout seul |
 
-**⋯** ouvre les autres actions : Téléphone du jeu, Changer de vue, Coup de pied, Manger, Radio (en voiture), Garage, Se replacer sur la route. Quand le téléphone du jeu est ouvert, ses choix (mission, course, livraison, taxi, annuler) s'affichent en boutons sur le téléphone.
+**⋯** ouvre les autres actions : Téléphone du jeu, Changer de vue, S'accroupir, Coup de pied, Manger, Radio (en voiture), Garage, Se replacer sur la route. Quand le téléphone du jeu est ouvert, ses choix (mission, course, livraison, taxi, annuler) s'affichent en boutons sur le téléphone.
 
 La roue dentée ouvre les réglages, gardés dans le téléphone : vitesse du regard, braquage, inclinaison ou glissé, braquage inversé, vibration, page à l'envers. Si le téléphone est verrouillé en portrait, la page se tourne toute seule d'un quart de tour (case « Page à l'envers » si c'est le mauvais sens).
 
@@ -173,18 +176,18 @@ Sécurité : le relais est le seul programme exposé au Wi-Fi, en HTTPS et derri
 ## Fichiers écrits sur ta machine
 
 - Options (qualité, volume, sensibilité de la souris) : `~/.local/share/minivilleauto/settings.json`.
-- Partie (argent, position, heure, propriétés, garage, équipement) : `~/.local/share/minivilleauto/save.json`. Records des activités : `records.json` au même endroit.
+- Partie (argent, position, heure, propriétés, garage, équipement) : `~/.local/share/minivilleauto/save_<ville>.json`. Records des activités : `records_<ville>.json` au même endroit. Pour Libourne, la première ville : `save.json` et `records.json`.
 - Télémétrie de test : un fichier CSV par session dans `playtests/<date>/`, dans le dossier d'où tu lances le jeu. Aucune donnée personnelle, rien n'est envoyé sur le réseau. Le jeu n'utilise jamais le réseau.
 
 ## Licences
 
 - **Code** : licence MIT, voir [LICENSE](LICENSE).
 - **Données de la carte** : © les contributeurs OpenStreetMap, sous licence ODbL (https://www.openstreetmap.org/copyright). BD TOPO® de l'IGN (bâtiments, eau), sous Licence Ouverte 2.0. Les fichiers qui en sont tirés (`data/raw/`, `assets/map/`) sont sous ODbL.
-- **Modèles 3D et sons** : CC0 (domaine public). La liste complète est dans [assets/CREDITS.md](assets/CREDITS.md).
+- **Sons, musiques et textures** : CC0 (domaine public). **Personnages** : Microsoft Rocketbox, licence MIT. **Voitures** : Comrade1280, CC BY 4.0, modifiées. La liste complète, avec les auteurs, est dans [assets/CREDITS.md](assets/CREDITS.md).
 
 ## Crédits
 
-- Personnage : Kenney (Blocky Characters), CC0. Les voitures sont générées par le code.
+- Personnages : Microsoft Rocketbox, MIT. Voitures : « Generic passenger car pack » de Comrade1280, CC BY 4.0, modifiées ; les autres véhicules sont générés par le code.
 - Musique de la radio et de la poursuite, sons : seth-m, Mxsmanic, erkanozan et squareal sur freesound.org, CC0.
 - Carte : contributeurs OpenStreetMap, IGN (BD TOPO®).
 - Moteur : Bevy ; physique : avian3d.

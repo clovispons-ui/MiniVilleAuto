@@ -19,7 +19,9 @@ cd "$(dirname "$0")/.."
 
 START="${1:?usage: tools/autopilot.sh <numéro du premier prompt, ex. 5>}"
 START=$((10#$START))
-LAST=25
+# Dernier prompt écrit dans le plan.
+LAST=$(grep -oE '^### P[0-9]+' docs/PROMPTS.md | grep -oE '[0-9]+' | sort -n | tail -1)
+LAST=$((10#${LAST:?aucun prompt dans docs/PROMPTS.md}))
 A=.autopilot
 WEEKLY_RESET="${WEEKLY_RESET:-stop}"
 MAX_FAILS="${MAX_FAILS:-3}"

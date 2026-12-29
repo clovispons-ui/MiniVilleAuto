@@ -96,7 +96,7 @@ function setMode(m) {
   $('#mode').textContent = MODES.find((x) => x[0] === m)[1];
   const dead = m === 'dead';
   $('#banner-t').textContent = dead ? 'MORT' : 'MiniVilleAuto';
-  $('#banner-p').textContent = dead ? 'Valide pour réapparaître' : 'Prêt à jouer';
+  $('#banner-p').textContent = dead ? 'Tu réapparais dans quelques secondes' : 'Prêt à jouer';
   if (m !== 'map') { P.pt = null; $('#mappad').classList.remove('dot', 'live'); }
   openMore(false);
   relabel();
@@ -129,6 +129,7 @@ function releaseAll() {
 // ---- Connexion ---------------------------------------------------------------------------------
 const CODE = new URLSearchParams(location.search).get('c') || '';
 const CID = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+let late = new Set(); // appuis du paquet d'avant : redits une fois, si les paquets se doublent
 let seq = 0, inflight = 0, stopped = false, ping = 0;
 const statusEl = $('#status');
 const r3 = (v) => Math.round(v * 1000) / 1000;
@@ -141,11 +142,11 @@ async function send() {
   const my = mode === 'air' ? airStick(heli, P.up, P.down) : P.my;
   const packet = {
     cid: CID, seq: ++seq, mx: r3(P.mx), my: r3(my), lx: Math.round(P.lx), ly: Math.round(P.ly), scroll: P.scroll,
-    steer: r3(steerNow()), throttle: P.throttle, brake: P.brake, btn: buttonsToSend(held, once),
+    steer: r3(steerNow()), throttle: P.throttle, brake: P.brake, btn: buttonsToSend(held, new Set([...once, ...late])),
   };
   if (mode === 'map' && P.pt) packet.pt = P.pt;
   const body = JSON.stringify(packet);
-  once.clear(); P.lx = P.ly = 0; P.scroll = 0; inflight++;
+  late = new Set(once); once.clear(); P.lx = P.ly = 0; P.scroll = 0; inflight++;
   // Sans délai, trois requêtes perdues (Wi-Fi coupé) bloqueraient la manette pour de bon.
   const t0 = performance.now();
   try {
@@ -183,7 +184,7 @@ function applyFeedback(fb) {
   mapClose = s.close === 'back' ? 'back' : 'map';
   showActs(s.acts || []); showList(s.list || []);
   flag($('#b-enter'), (s.acts || []).some((a) => a[0] === 'interact') || s.enter === true || undefined); flag($('#b-exit'), s.exit);
-  const ammo = s.weapon === 'Mains nues' ? 'mains nues' : s.ammo === undefined ? 'corps à corps' : s.ammo + ' + ' + (s.reserve || 0) + ' balles';
+  const ammo = s.weapon === 'Mains nues' ? 'mains nues' : s.ammo === undefined ? 'corps à corps' : s.ammo + ' + ' + (s.reserve || 0) + (/roquette/i.test(s.weapon) ? ' roquettes' : /grenade/i.test(s.weapon) ? ' grenades' : ' balles');
   $('#b-weapon').innerHTML = s.weapon ? s.weapon + '<br><small>' + ammo + '</small>' : 'Arme<br><small>suivante</small>';
   for (const pattern of fb.vibrate || []) buzz(pattern);
 }
@@ -201,7 +202,10 @@ for (const b of document.querySelectorAll('.btn[data-b]:not([data-once]), .btn[d
   const name = b.dataset.b, axis = b.dataset.axis;
   let last = null;
   const set = (on) => {
-    if (axis) P[axis] = on ? 1 : 0; else if (name) on ? held.add(name) : held.delete(name);
+    if (axis) P[axis] = on ? 1 : 0; else if (name) {
+      // `once` : un appui plus bref que l'intervalle entre deux paquets part quand même.
+      if (on) { held.add(name); once.add(name); } else held.delete(name);
+    }
     b.classList.toggle('on', on); send();
   };
   b.addEventListener('pointerdown', (e) => {
