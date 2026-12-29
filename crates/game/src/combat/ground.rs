@@ -90,7 +90,7 @@ impl Ground<'_> {
 
 /// À combien (m) un rayon qui monte depuis dessous atteint la hauteur `y`.
 fn overhead(from: Vec3, dir: Vec3, y: f32) -> Option<f32> {
-    (dir.y > 1e-4 && from.y < y).then(|| (y - from.y) / dir.y)
+    (dir.y > 1e-4 && from.y < y).then_some((y - from.y) / dir.y)
 }
 
 /// Le rayon descend jusqu'à y = 0 ; ce qu'il trouve là décide de la hauteur où il s'arrête.
