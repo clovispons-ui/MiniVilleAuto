@@ -10,8 +10,8 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
 
 ## Ajouter une ville, pas à pas
 
-1. **Copier le profil** : `cp assets/cities/paris.json assets/cities/<id>.json`. L'`id` : minuscules, chiffres et `_` seulement ; c'est aussi le nom de la carte (`assets/map/<id>.json`).
-2. **Remplir la zone** : `play_bbox` (zone jouable) et `data_bbox` (zone jouable + environ 150 m de marge), en degrés `west/south/east/north` (WGS84). `origin`, `garage` et `hôpital` doivent tomber dans `play_bbox`. Une zone invalide est refusée avec un message clair, par le jeu comme par `mapgen`.
+1. **Copier le profil** : `cp assets/cities/paris.json assets/cities/<id>.json`. L'`id` : minuscules, chiffres et `_` seulement ; c'est aussi le nom de la carte (`assets/map/<id>.json`). Supprime tout de suite les champs qui ne décrivent que Paris : `districts`, `boats`, `boat_route`, `monuments`, `airfield`, `title_shots`, `spawn` et `church_spire`. Ils sont facultatifs ; laissés là, la nouvelle ville recevrait les Champs-Élysées, les ponts et l'aéroport de Paris. Adapte aussi `horizon` (relief au loin), `street_paint` (couleur du mobilier) et `cinema` (matières de la qualité Cinéma).
+2. **Remplir la zone** : `play_bbox` (zone jouable) et `data_bbox` (zone jouable + environ 150 m de marge), en degrés `west/south/east/north` (WGS84). `origin`, `garage` et `hospital` doivent tomber dans `play_bbox`. Une zone invalide est refusée avec un message clair, par le jeu comme par `mapgen`.
 3. **Récupérer les données** : `tools/fetch_data.sh <id>` lit la zone dans le profil (`cargo run -p mapgen -- --city <id> --print-bbox` affiche `ouest sud est nord`) puis écrit dans le `raw_dir` du profil : donne à chaque ville son dossier (`data/raw/<id>`). Si `horizon_bbox` est rempli, `tools/fetch_data.sh --horizon <id>` récupère l'anneau extérieur (`horizon_*.json`, même dossier) sans toucher aux fichiers de jeu. La zone doit contenir un commissariat OSM (`amenity=police`), sinon `mapgen` s'arrête.
 4. **Générer la carte** : `cargo run -p mapgen --release -- --city=<id>` écrit `assets/map/<id>.json`.
 5. **Adapter les tables du profil** (les coordonnées sont en mètres, repère du jeu : X est, Z sud, origine = `origin`) :
@@ -38,4 +38,4 @@ Depuis P55, tout ce qui est propre à une ville est dans un **profil** : `assets
 
 - `cargo run -p mapgen --release -- --city=<id>` puis `cargo run -p game --release -- --city=<id> --bench --no-vsync`.
 - `grep -rniE '"[^"]*(paris|vend[oô]me|tuileries|libourne|abel.surchamp|bastide|dordogne)[^"]*"' crates/game/src crates/mapgen/src` ne doit trouver que `DEFAULT_CITY` (adapte les noms à chercher à ta ville).
-- Relancer `mapgen` deux fois donne le même fichier, octet pour octet. La carte de Libourne commitée est au format 5 : la régénérer la passe au format 6 et retire trois allées de parking souterrain.
+- Relancer `mapgen` deux fois donne le même fichier, octet pour octet.

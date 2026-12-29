@@ -49,14 +49,14 @@ Le prompt R4 transforme ensuite les CSV et les notes en réglages concrets.
 
 ## 2. Consigne lue au testeur (30 s, rien d'autre)
 
-> Tu es à Libourne, en monde libre. Tu peux voler des voitures et les livrer au garage de recel, le cylindre vert (repéré sur la minimap). Le receleur refuse si la police te cherche : sème-la d'abord. Il commande parfois un modèle précis, avec une prime. Une arrestation te coûte 20 % de ton argent. Joue 12 minutes.
-> Contrôles : ZQSD ou les flèches pour marcher et conduire, Maj pour courir, E pour monter ou descendre d'une voiture, Espace pour le frein à main, la souris pour la caméra (clique dans la fenêtre d'abord). Si tu es coincé, R te remet sur la route.
+> Tu es à Paris, en monde libre (à Libourne si le jeu est lancé avec `--city=libourne`). Tu peux voler des voitures et les livrer au garage de recel, le cylindre vert (repéré sur la minimap). Le receleur refuse si la police te cherche : sème-la d'abord. Il commande parfois un modèle précis, avec une prime. Une arrestation te coûte 20 % de ton argent. Joue 12 minutes.
+> Contrôles : ZQSD ou les flèches pour marcher et conduire, Maj pour courir, E pour monter ou descendre d'une voiture, Espace pour le frein à main, la souris pour la caméra (clique dans la fenêtre d'abord). Si tu es coincé, U te remet sur la route.
 > Je ne peux plus t'aider une fois que tu as commencé. Pense à voix haute si tu veux. C'est le jeu qu'on teste, pas toi.
 
 ## 2 bis. Consigne du playtest n°3 (monde libre, 20 min)
 
-> Tu es à Libourne, en monde libre, de jour. Fais ce que tu veux : te balader, voler des voitures, entrer dans les boutiques, acheter une arme, braquer, fuir la police, ou suivre l'histoire (les personnages marqués d'un « ! » jaune sur la minimap te donnent des missions). Le téléphone (touche P) propose des activités : course, livraison, taxi. Ton argent et ta partie sont sauvegardés.
-> Contrôles : ZQSD ou les flèches pour marcher et conduire, Maj pour courir, E pour monter, descendre, parler, entrer, Espace pour le frein à main, clic droit pour viser et clic gauche pour tirer ou frapper, 1 à 3 pour les armes, la souris pour la caméra (clique dans la fenêtre d'abord). R te remet sur la route si tu es coincé, M ouvre la carte.
+> Tu es à Paris, en monde libre, de jour. Fais ce que tu veux : te balader, voler des voitures, entrer dans les boutiques, acheter une arme, braquer, fuir la police, ou suivre l'histoire (les personnages marqués d'un « ! » jaune sur la minimap te donnent des missions). Le téléphone (touche P) propose des activités : course, livraison, taxi. Ton argent et ta partie sont sauvegardés.
+> Contrôles : ZQSD ou les flèches pour marcher et conduire, Maj pour courir, E pour monter, descendre, parler, entrer, Espace pour le frein à main, clic droit pour viser et clic gauche pour tirer ou frapper, 1 à 8 pour les armes, R pour recharger, la souris pour la caméra (clique dans la fenêtre d'abord). U te remet sur la route si tu es coincé, M ouvre la carte.
 > Je ne peux plus t'aider une fois que tu as commencé. Pense à voix haute. C'est le jeu qu'on teste, pas toi.
 
 À noter en plus pour le n°3, avec le chrono de l'observateur :
@@ -76,11 +76,10 @@ Je ne réponds à aucune question pendant la partie (« Je te dirai après »). 
 - le temps avant de comprendre comment voler une voiture, et avant le premier vol ;
 - s'il trouve le garage seul, et comment (distance affichée, cylindre, hasard) ;
 - les moments de confusion : il s'arrête, tourne en rond, relit les contrôles, demande de l'aide ;
-- les blocages (mur, voiture coincée) et s'il pense à R ;
+- les blocages (mur, voiture coincée) et s'il pense à U ;
 - les réactions à voix haute : rire, juron, « c'est où ça ? », « je reconnais » ;
 - les poursuites : est-ce qu'il fuit, se cache, fonce dans la police ? Est-ce qu'il comprend les étoiles ?
-- les saccades visibles et l'endroit où elles arrivent ;
-- ce qu'il fait à l'écran de fin : il relance seul, ou il lâche le clavier.
+- les saccades visibles et l'endroit où elles arrivent.
 
 ## 4. Les 5 questions de fin
 
@@ -137,7 +136,7 @@ CSV : session_<date>_<heure>.csv
 | Poursuites / évasions / arrestations | | | | | |
 | Livraisons | | | | | |
 | fps moyen / min | | | | | |
-| Touche R | | | | | |
+| Touche U | | | | | |
 | Notes conduite / fuite / rejouer | | | | | |
 | Ville vivante / combat (1-5) | | | | | |
 | Missions finies / activités faites | | | | | |

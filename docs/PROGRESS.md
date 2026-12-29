@@ -3338,3 +3338,40 @@ Les lampadaires ne bordent que les rues. Sur les places, dans les jardins et sur
 ### Limites
 - Jugé sur des captures : la luminosité ressentie dépend de l'écran. Pour régler : `amb_b` du premier point de `STOPS` (`sky.rs`).
 - Les places et les jardins n'ont toujours pas de lampadaires à eux.
+
+## Hors plan — audit de bugs (29/12/2026)
+Demande de l'humain : un audit complet du jeu, du plus petit défaut au plus grave, et tout corriger.
+
+### Méthode
+- Lecture de tout le code par zone (police et trafic, joueur et entrées, missions et piétons, intérieurs, véhicules, combat et bateaux, HUD, monde et audio, aéroport, façades, rues, mapgen) : 226 constats, chacun revérifié dans le code avant d'être corrigé.
+- Les 43 scénarios joués en rendu logiciel, avant et après, captures relues.
+- Deux relectures du diff complet, à la recherche de régressions.
+
+### Les plus graves, corrigés
+- **Missions** : une épave pouvait être choisie comme voiture de mission (échec sans fin) ; la voiture supprimée pendant que le joueur y montait emportait la caméra ; à Libourne, la voiture de la mission 4 était sur la rive inaccessible. L'avancement des missions est maintenant enregistré.
+- **Police** : les épaves, voitures vides et agents à terre voyaient encore le joueur ; il prenait des coups une fois menotté ; les barrages surgissaient sous ses yeux ; la sirène ne s'arrêtait jamais après « SEMÉ ».
+- **Trafic** : les bouchons ne se résorbaient jamais, personne ne contournait une épave, les voitures braquaient à fond devant une sirène ; une panique était possible sur un choc à l'image où la voiture est retirée.
+- **Véhicules** : mort au volant, la voiture gardait l'accélérateur ; la touche U comptait comme un choc à pleine vitesse, et posait les bateaux dans une rue.
+- **Bateaux** : pilote coincé sur l'épave, vedette détruite en frôlant un quai oblique, bateaux qui se traversaient.
+- **Combat** : on tirait à travers le mur contre lequel on était collé ; les tirs s'arrêtaient sur un plan invisible au-dessus de la Seine ; coups et otages à travers les étages de l'aérogare.
+- **HUD** : souris inactive dans le menu Pause, écrans Crédits et Commandes plus hauts que la fenêtre (les attributions étaient hors écran).
+- **Ville** : murs invisibles sur le Champ-de-Mars et au Trocadéro, mur de brume dans l'aéroport, 41 devantures enfouies dans l'immeuble voisin, lucarnes transparentes, voûtes de l'Arc bouchées, lampadaires, feux et terrasses sur la chaussée.
+
+### Vus sur les captures, corrigés
+Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non centré, monuments bas qui flottaient à l'horizon, parcs absents de la minimap.
+
+### Cartes régénérées
+- `assets/map/paris.json` : 2 783 → 2 772 bâtiments (immeubles encastrés), 2 476 → 2 472 chemins (dans l'eau), 9 690 → 9 654 boîtes d'horizon, contour jouable 299 → 295 points.
+- `assets/map/libourne.json` : trois champs vides ajoutés, rien d'autre.
+
+### Réglages nouveaux ou changés
+| Constante | Valeur | Rôle |
+|---|---|---|
+| `paris.json`, `horizon.distance` | 5 500 m (3 400) | la silhouette des collines passe derrière l'aéroport |
+| `landmarks.rs`, `LANDMARK_H` | 40 m | au-dessous, un monument se fond dans le brouillard |
+| `dynres.rs`, `HIGH_FPS` | 47 | l'image redevient nette sur un écran à 50 Hz |
+| `boat/hull.rs`, `SLIDES` | jusqu'à 65° | angle sous lequel un bateau longe un quai |
+| `traffic/mod.rs`, `PULL_OVER_OFFSET` | 1,2 m | place laissée à une sirène |
+| `police/roadblock.rs`, `AHEAD_RANGE` | 90 à 220 m | où un barrage peut se poser |
+| `pieces.rs`, `MAX_LOSS` | 3,4 m/s | perte de vitesse au plus dans une rangée de mobilier |
+| `player/mod.rs`, `CAM_JUMP` | 25 m | au-delà, la caméra saute au lieu de glisser |
