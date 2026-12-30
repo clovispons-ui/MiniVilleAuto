@@ -321,10 +321,11 @@ fn take(
     mut commands: Commands,
     mut keys: ResMut<ButtonInput<Action>>,
     action: Res<PlayerAction>,
-    (transition, inside, dive): (
+    (transition, inside, dive, swim): (
         Res<VehicleTransition>,
         Res<crate::interior::Inside>,
         Res<skydive::Skydive>,
+        Res<swim::Swim>,
     ),
     index: Option<Res<LooseIndex>>,
     player: Single<(Entity, &Transform), With<Player>>,
@@ -347,7 +348,8 @@ fn take(
     if riding.0.is_some()
         || transition.active.is_some()
         || inside.0.is_some()
-        || !matches!(*dive, skydive::Skydive::Ground)
+        || dive.aloft()
+        || swim.wet()
         || action.pose != Pose::Free
         || action.aiming
         || action.held > 0.0

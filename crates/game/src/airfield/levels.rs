@@ -420,10 +420,16 @@ const FALL: f32 = 14.0;
 fn stand_on_floor(
     time: Res<Time>,
     levels: Res<TerminalLevels>,
+    dive: Option<Res<crate::player::skydive::Skydive>>,
     mut player: Single<&mut Position, With<Player>>,
     mut falling: Local<f32>,
     mut aloft: Local<bool>,
 ) {
+    // En parachute ou sur le toit de l'aérogare : la hauteur n'est pas l'affaire des étages.
+    if dive.is_some_and(|d| d.aloft()) {
+        (*falling, *aloft) = (0.0, false);
+        return;
+    }
     let dt = time.delta_secs();
     let p = player.0;
     let feet = p.y - HEIGHT / 2.0;

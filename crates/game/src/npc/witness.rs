@@ -83,7 +83,7 @@ pub(super) fn find_witnesses(
     mut cases: ResMut<Cases>,
     walks: Option<Res<WalkMap>>,
     look: report::PlayerLook,
-    peds: Query<(Entity, &Transform, &Ped), Without<Caller>>,
+    peds: Query<(Entity, &Transform, &Ped, Has<haunts::Settled>), Without<Caller>>,
     mut callers: Query<(Entity, &Transform, &mut Caller)>,
     mut rng: ResMut<GameRng>,
     mut notices: MessageWriter<Notice>,
@@ -105,21 +105,25 @@ pub(super) fn find_witnesses(
         }
         // La voiture où il est monté juste après se voit aussi.
         let seen = Appearance {
-            car: look.now().car.or(case.look.car),
+            car: look.car().or(case.look.car),
             ..case.look
         };
+        // La ligne de vue ne se calcule qu'à portée : elle coûte bien plus que la distance.
+        let (sight, hearing) = report::witness_range(case.kind);
         let bystander = |who, at: &Transform| {
             let at = at.translation.xz();
-            Bystander {
+            let dist = at.distance(case.pos);
+            (dist <= sight.max(hearing)).then(|| Bystander {
                 who,
-                dist: at.distance(case.pos),
-                clear: walks.clear(at, case.pos),
-            }
+                dist,
+                clear: dist <= sight && walks.clear(at, case.pos),
+            })
         };
         // Quelqu'un est déjà au téléphone : il le raconte aussi.
         let mut told = false;
         for (e, tf, mut caller) in &mut callers {
-            if let Some((_, saw)) = choose(case.kind, &[bystander(e, tf)], 1).first() {
+            let here: Vec<_> = bystander(e, tf).into_iter().collect();
+            if let Some((_, saw)) = choose(case.kind, &here, 1).first() {
                 caller.add(case, saw.then_some(seen));
                 told = true;
             }
@@ -127,12 +131,19 @@ pub(super) fn find_witnesses(
         if told {
             return false;
         }
+        let room = MAX_CALLERS.saturating_sub(busy);
+        if room == 0 {
+            case.age -= dt; // les autres ont le téléphone en main : l'affaire attend son tour
+            return true;
+        }
+        // Un employé reste à son poste ; un client en terrasse, lui, peut appeler.
         let around: Vec<Bystander<Entity>> = peds
             .iter()
-            .filter(|(e, _, ped)| ped.alive() && !ped.posted() && !chosen.contains(e))
-            .map(|(e, tf, _)| bystander(e, tf))
+            .filter(|(e, _, ped, settled)| {
+                ped.alive() && (*settled || !ped.posted()) && !chosen.contains(e)
+            })
+            .filter_map(|(e, tf, ..)| bystander(e, tf))
             .collect();
-        let room = MAX_CALLERS.saturating_sub(busy);
         let witnesses = choose(case.kind, &around, report::witnesses(case.kind).min(room));
         if witnesses.is_empty() {
             let over = case.age >= CASE_LIFE;
@@ -147,7 +158,7 @@ pub(super) fn find_witnesses(
             chosen.push(who);
             let held = peds
                 .get(who)
-                .is_ok_and(|(_, _, p)| matches!(p.state, State::Surrender { .. }));
+                .is_ok_and(|(_, _, p, _)| matches!(p.state, State::Surrender { .. }));
             info!(
                 "{:?} : un témoin appelle ({})",
                 case.kind,

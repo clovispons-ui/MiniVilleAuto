@@ -11,7 +11,9 @@ use bevy::prelude::*;
 
 use super::phone::Phone;
 use super::street::{fix_glyphs, street_name};
-use crate::core::{AppState, CrimeKind, GameRng, GameSet, MapData, PlayerBusted, WantedLevel};
+use crate::core::{
+    AppState, CrimeKind, GameRng, GameSet, Health, MapData, Player, PlayerBusted, WantedLevel,
+};
 use crate::session::estate::Gear;
 
 // --- Réglages -------------------------------------------------------------------------------
@@ -183,7 +185,7 @@ impl Story {
             ],
             Story::Hero => &[
                 "un inconnu vient de plaquer un voleur de sac. Respect.",
-                "il a rattrapé le voleur à la course, la dame a récupéré son sac.",
+                "il a rattrapé le voleur à la course, la victime a récupéré son sac.",
             ],
             Story::Spotted => &[
                 "je viens de croiser LE type des vidéos. Il fait ses courses.",
@@ -258,6 +260,8 @@ struct Post {
 #[derive(Resource, Default)]
 pub(crate) struct Feed {
     posts: VecDeque<Post>,
+    /// Étoiles à l'image d'avant, et maximum de cette poursuite.
+    chase: (u8, u8),
 }
 
 impl Feed {
@@ -313,7 +317,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_message::<Filmed>()
         .add_systems(OnEnter(AppState::Playing), setup)
         .add_systems(OnEnter(AppState::MainMenu), |mut feed: ResMut<Feed>| {
-            feed.posts.clear();
+            *feed = Feed::default();
         })
         .add_systems(
             Update,
@@ -366,7 +370,7 @@ fn post(
     mut gear: ResMut<Gear>,
     mut feed: ResMut<Feed>,
     mut rng: ResMut<GameRng>,
-    mut stars: Local<(u8, u8)>,
+    player: Query<&Health, With<Player>>,
 ) {
     let dt = time.delta_secs();
     let mut gained = 0;
@@ -379,7 +383,8 @@ fn post(
         gear.views = gear.views.saturating_add(gained);
     }
     // (étoiles à l'image d'avant, maximum de cette poursuite).
-    let (last, top) = *stars;
+    let (last, top) = feed.chase;
+    let dead = player.iter().any(|h| h.hp <= 0.0);
     let caught = busted.read().count() > 0;
     let me = town.pos().unwrap_or_default();
     let mut news: Vec<Filmed> = Vec::new();
@@ -390,14 +395,17 @@ fn post(
             watchers,
         });
     };
-    if caught {
+    if dead {
+        // L'hôpital efface les étoiles : il n'a semé personne.
+    } else if caught {
         tell(Story::Busted, 4);
     } else if wanted.stars == 0 && last > 0 && top >= CHASE_STARS {
         tell(Story::Escaped, 3);
     } else if wanted.stars > last && wanted.stars >= CHASE_STARS {
         tell(Story::Chase(wanted.stars), 3);
     }
-    *stars = match wanted.stars {
+    feed.chase = match wanted.stars {
+        _ if dead => (0, 0),
         0 => (0, 0),
         n => (n, top.max(n)),
     };

@@ -219,7 +219,7 @@ pub(super) fn fill_haunts(
     cam: Query<&Transform, crate::core::MainCamera>,
     (tod, weather): (Res<TimeOfDay>, Res<Weather>),
     (mut rng, alerts): (ResMut<GameRng>, Res<super::Alerts>),
-    mut peds: Query<&mut Ped, With<Settled>>,
+    mut peds: Query<(&mut Ped, Has<super::witness::Caller>), With<Settled>>,
     mut state: ResMut<Hosts>,
 ) {
     let (Some(haunts), Some(crowd), Some(me), Some(walks)) = (haunts, crowd, town.pos(), walks)
@@ -248,7 +248,7 @@ pub(super) fn fill_haunts(
         let Some(spot) = state.spots.get(i) else {
             return false;
         };
-        let Ok(mut ped) = peds.get_mut(e) else {
+        let Ok((mut ped, caller)) = peds.get_mut(e) else {
             return !unseen(spot.at) && spot.at.distance(center) < HAUNT_DIST;
         };
         if !ped.posted() {
@@ -256,7 +256,7 @@ pub(super) fn fill_haunts(
             return true;
         }
         if spot.keen >= share(spot) {
-            if unseen(spot.at) {
+            if unseen(spot.at) && !caller {
                 commands.entity(e).despawn();
                 return false;
             }

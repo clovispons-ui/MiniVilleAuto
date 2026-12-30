@@ -485,6 +485,7 @@ fn around(home: Vec2, walks: &WalkMap, rng: &mut GameRng) -> Vec2 {
 #[allow(clippy::type_complexity)] // système Bevy
 fn startle(
     mut shots: MessageReader<GunShot>,
+    (clock, weather): (Res<TimeOfDay>, Res<Weather>),
     town: InTown,
     walks: Option<Res<WalkMap>>,
     peds: Query<&Transform, (With<Ped>, Without<Pigeon>)>,
@@ -531,19 +532,26 @@ fn startle(
     for (tf, vel) in &cars {
         add(tf.translation.xz(), vel.xz().length(), ThreatKind::Car);
     }
+    let home_time = !out(clock.hours, weather.rain);
     let mut fleeing: [Option<Vec2>; FLOCKS] = [None; FLOCKS];
     for (tf, bird) in &birds {
         let grounded = matches!(bird.doing, Doing::Peck { .. } | Doing::Walk { .. });
         if !grounded || fleeing[bird.flock].is_some() {
             continue;
         }
-        if let Some(threat) = frightened(tf.translation.xz(), &threats) {
+        // La nuit ou l'averse les fait partir aussi, chacun de son côté.
+        let threat = frightened(tf.translation.xz(), &threats)
+            .map(|t| t.at)
+            .or_else(|| home_time.then(|| tf.translation.xz()));
+        if let Some(from) = threat {
             let open = |d: Vec2| walks.open_distance(bird.home, d, 40.0);
-            fleeing[bird.flock] = Some(way_up(bird.home, threat.at, 40.0, open));
+            fleeing[bird.flock] = Some(way_up(bird.home, from, 40.0, open));
         }
     }
     for (_, mut bird) in &mut birds {
-        let Some(dir) = fleeing[bird.flock] else {
+        // Un groupe d'avant peut encore voler sous le même numéro : lui ne redescend pas.
+        let grounded = matches!(bird.doing, Doing::Peck { .. } | Doing::Walk { .. });
+        let Some(dir) = fleeing[bird.flock].filter(|_| grounded) else {
             continue;
         };
         let fan = (rng.0.next_f32() - 0.5) * 2.0 * FAN;

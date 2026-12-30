@@ -1,6 +1,6 @@
 //! Bateaux pilotables sur la rivière : vedettes et bateaux-mouches amarrés le long des quais
-//! (profil de ville, champ `boats`). E depuis le quai pour monter, E à l'arrêt contre un quai
-//! pour remonter à terre. L'eau, les quais et les ponts sont dans `hull`, sans Bevy.
+//! (profil de ville, champ `boats`). E depuis le quai ou depuis l'eau pour monter, E à l'arrêt
+//! contre un quai pour remonter à terre, ou au milieu de l'eau pour s'y jeter (`player::swim`). L'eau, les quais et les ponts sont dans `hull`, sans Bevy.
 //!
 //! Corps cinématique à plat (Y fixé à la surface de l'eau) ; tangage, gîte et houle ne touchent
 //! que le maillage enfant `Afloat`.
@@ -24,12 +24,13 @@ use crate::input::{Action, Axes, LastDevice, Offers, feedback::Notice};
 use crate::interior::{InTown, InteractSet, Prompt};
 use crate::map::{BridgePlan, to_mesh};
 use crate::player::rig::Humanoid;
+use crate::player::swim;
 use crate::player::{HEIGHT, Occupied, StepOut, nearest_enterable};
 use crate::vehicle::fleet::DriverSeat;
 use hull::{Berth, Helm, Hull, IMPACT_SAFE, Motion, Waterway, advance, attitude};
 
 /// Portée pour monter (m) : du joueur, sur le quai, au bord de la coque.
-const BOARD_REACH: f32 = 3.5;
+pub(crate) const BOARD_REACH: f32 = 3.5;
 /// Sous cette vitesse (m/s), on peut descendre ; le quai doit être à moins de `LEAVE_REACH` (m)
 /// du bord de la coque.
 const LEAVE_SPEED: f32 = 1.5;
@@ -63,13 +64,20 @@ pub struct Boat {
     stolen: bool,
 }
 
+impl Boat {
+    /// Il flotte encore.
+    pub(crate) fn sound(&self) -> bool {
+        self.wreck.is_none()
+    }
+}
+
 /// Le maillage du bateau, qui porte l'assiette visible.
 #[derive(Component)]
 struct Afloat;
 
 /// L'eau navigable de la ville, calculée en entrant en jeu.
 #[derive(Resource)]
-struct River(Waterway);
+pub(crate) struct River(pub(crate) Waterway);
 
 #[derive(Resource)]
 struct BoatAssets {
@@ -100,6 +108,7 @@ impl Plugin for BoatPlugin {
                 Update,
                 (board, leave)
                     .in_set(GameSet::Input)
+                    .in_set(crate::player::BoardSet)
                     .after(InteractSet)
                     .run_if(in_state(AppState::Playing)),
             )
@@ -124,7 +133,7 @@ fn setup(
 ) {
     let profile = crate::city::profile();
     let water_y = crate::map::water_y();
-    let river = map.navigable();
+    let river = &crate::map::river(&map);
     let bridges = profile
         .districts
         .iter()
@@ -233,7 +242,7 @@ fn spawn(
 }
 
 /// Distance du point `p` (monde, à plat) au bord de la coque.
-fn gap_to_hull(tf: &Transform, h: &Hull, p: Vec2) -> f32 {
+pub(crate) fn gap_to_hull(tf: &Transform, h: &Hull, p: Vec2) -> f32 {
     let local = tf.rotation.inverse() * (Vec3::new(p.x, 0.0, p.y) - tf.translation.with_y(0.0));
     (Vec2::new(local.x, local.z).abs() - h.half)
         .max(Vec2::ZERO)
@@ -322,7 +331,8 @@ fn boat_name(kind: BoatKind) -> &'static str {
     }
 }
 
-/// E à la barre (ou la police qui le sort) : à l'arrêt, on saute sur le quai le plus proche.
+/// E à la barre (ou la police qui le sort) : à l'arrêt, on saute sur le quai le plus proche, ou à
+/// l'eau s'il n'y en a pas.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn leave(
     mut commands: Commands,
@@ -334,6 +344,7 @@ fn leave(
     // Lire les collisions et déplacer le joueur touchent les mêmes composants : à tour de rôle.
     mut physics: ParamSet<(SpatialQuery, StepOut)>,
     mut notices: MessageWriter<Notice>,
+    river: Option<Res<River>>,
     mut boarded: Local<Option<Entity>>,
 ) {
     let forced = pulled.read().count() > 0;
@@ -373,7 +384,11 @@ fn leave(
         })
         .min_by(|a, b| a.distance(seat).total_cmp(&b.distance(seat)));
     let Some(spot) = spot else {
-        if !forced {
+        let overboard = river.and_then(|r| swim::overboard(&r.0, tf, b.hull.half));
+        if let Some(spot) = overboard {
+            commands.entity(e).remove::<DrivenBy>();
+            physics.p1().to(&mut commands, spot); // `swim` prend la suite
+        } else if !forced {
             notices.write(Notice("APPROCHE-TOI DU QUAI POUR DESCENDRE".into()));
         }
         return;
@@ -675,7 +690,7 @@ mod tests {
             let text = std::fs::read_to_string(root.join(city.map_path())).expect("map générée");
             let map = MapData(serde_json::from_str::<MapFile>(&text).expect("map lisible"));
             let water_y = -city.quay_height;
-            let river = map.navigable();
+            let river = &crate::map::river(&map);
             assert!(
                 !map.river.is_empty(),
                 "{id} : la rivière non découpée est écrite"

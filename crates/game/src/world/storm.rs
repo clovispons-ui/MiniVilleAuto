@@ -13,7 +13,7 @@ use bevy::pbr::DistanceFog;
 use bevy::prelude::*;
 
 use super::{Ambience, Weather};
-use crate::core::{GameRng, XorShift64};
+use crate::core::{AppState, GameRng, XorShift64};
 
 // --- Réglages -------------------------------------------------------------------------------
 
@@ -145,12 +145,28 @@ struct Flash;
 struct Bolt;
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup).add_systems(
-        Update,
-        (brew, light_up.after(super::apply_sky), rumble)
-            .chain()
-            .run_if(in_state(crate::core::Pause::Running)),
-    );
+    app.add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (brew, light_up.after(super::apply_sky), rumble)
+                .chain()
+                .run_if(in_state(crate::core::Pause::Running)),
+        )
+        .add_systems(OnExit(crate::core::Pause::Running), go_dark)
+        .add_systems(OnExit(AppState::Playing), calm_down);
+}
+
+/// En pause, l'éclair ne reste pas figé : il reprendra où il en était.
+fn go_dark(mut parts: Query<&mut Visibility, Or<(With<Flash>, With<Bolt>)>>) {
+    for mut part in &mut parts {
+        part.set_if_neq(Visibility::Hidden);
+    }
+}
+
+/// Retour au menu : ni éclair ni tonnerre de la partie d'avant.
+fn calm_down(mut storm: ResMut<Storm>) {
+    storm.strike = None;
+    storm.rumbles.clear();
 }
 
 fn setup(

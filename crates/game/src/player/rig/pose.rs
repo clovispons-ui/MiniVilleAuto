@@ -103,6 +103,10 @@ pub enum Act {
     Skydive {
         canopy: f32,
     },
+    /// Dans l'eau : debout en pédalant, ou crawl (selon la vitesse) quand le corps est à plat.
+    Swim,
+    /// Monte une échelle, un bras puis l'autre.
+    Climb,
     /// Assis sur un siège, mains sur les cuisses.
     Sit,
     /// Parle avec les mains.
@@ -864,6 +868,89 @@ fn skydive(sk: &Skeleton, i: &PoseInput, canopy: f32) -> Pose {
     pose
 }
 
+/// Dans l'eau. `swim::pose_swim` couche le corps : « haut » du squelette devient « devant », et
+/// l'avant du torse regarde le fond. À l'arrêt, il pédale et godille des mains.
+fn swim(sk: &Skeleton, i: &PoseInput) -> Pose {
+    use std::f32::consts::TAU;
+    let k = sk.build.stature / 1.8;
+    let crawl = i.moving.clamp(0.0, 1.0);
+    let mut pose = Pose::rest(sk);
+    let cycle = i.phase * TAU;
+    // Le buste roule vers le bras qui tire.
+    let sway = 0.30 * crawl * cycle.sin();
+    pose.rot[j::CHEST] = yaw(sway) * pitch(0.10 * (1.0 - crawl));
+    pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(pose.rot[j::CHEST], 0.5);
+    // Le visage hors de l'eau, tourné d'un côté pour respirer.
+    let head = pitch(-0.85 * crawl) * yaw(0.45 * crawl * cycle.sin().max(0.0));
+    pose.rot[j::HEAD] = head;
+    pose.rot[j::NECK] = pose.rot[j::CHEST].slerp(head, 0.6);
+    let tread = i.time * 4.2;
+    for (joints, side) in [(LEG_L, 1.0_f32), (LEG_R, -1.0)] {
+        let hip = pose.pelvis + pose.rot[j::PELVIS] * sk.rest[joints[0]];
+        let kick = (cycle * 3.0 + side * TAU / 4.0).sin();
+        let beat = hip + Vec3::new(side * 0.03, -0.84, 0.14 * kick) * k;
+        let a = tread + side * TAU / 4.0;
+        let pedal = hip + Vec3::new(side * 0.10, -0.62 + 0.10 * a.sin(), 0.10 + 0.20 * a.cos()) * k;
+        let foot = Foot {
+            ankle: pedal.lerp(beat, crawl),
+            pitch: -0.9 * crawl - 0.3,
+            toe: 0.0,
+            stance: false,
+        };
+        solve_leg(&mut pose, sk, joints, hip, foot, side * 0.06, Vec3::Z);
+    }
+    let positions = pose.positions(sk);
+    for (joints, side) in [(ARM_L, 1.0_f32), (ARM_R, -1.0)] {
+        let shoulder = positions[joints[0]];
+        // Un bras à l'opposé de l'autre : devant, tire sous le corps, revient par-dessus.
+        let a = cycle + if side > 0.0 { 0.0 } else { TAU / 2.0 };
+        let (up, out) = (a.cos(), a.sin());
+        let above = (-out).max(0.0);
+        let pull = Vec3::new(
+            side * (0.10 + 0.16 * above),
+            0.54 * up,
+            0.50 * out.max(0.0) - 0.26 * above,
+        );
+        let scull = Vec3::new(
+            side * (0.36 + 0.12 * (i.time * 3.0).sin()),
+            -0.20,
+            0.30 + 0.05 * (i.time * 3.0).cos(),
+        );
+        let hand = shoulder + scull.lerp(pull, crawl) * k;
+        let pole = Vec3::new(side, 0.0, -0.8 * above * crawl - 0.2);
+        reach_arm(&mut pose, sk, joints, hand, pole);
+    }
+    pose
+}
+
+/// Le long d'une échelle : la main et le pied opposés montent ensemble.
+fn climb(sk: &Skeleton, i: &PoseInput) -> Pose {
+    let k = sk.build.stature / 1.8;
+    let mut pose = Pose::rest(sk);
+    let beat = (i.act_time * 5.5).sin();
+    pose.rot[j::CHEST] = pitch(0.10) * roll(0.06 * beat);
+    pose.rot[j::SPINE] = pose.rot[j::PELVIS].slerp(pose.rot[j::CHEST], 0.5);
+    pose.rot[j::HEAD] = pitch(-0.35);
+    pose.rot[j::NECK] = pose.rot[j::CHEST].slerp(pose.rot[j::HEAD], 0.6);
+    for (joints, side) in [(LEG_L, 1.0_f32), (LEG_R, -1.0)] {
+        let hip = pose.pelvis + pose.rot[j::PELVIS] * sk.rest[joints[0]];
+        let foot = Foot {
+            ankle: hip + Vec3::new(side * 0.06, -0.62 - 0.17 * beat * side, 0.20) * k,
+            pitch: 0.0,
+            toe: 0.0,
+            stance: false,
+        };
+        solve_leg(&mut pose, sk, joints, hip, foot, side * 0.18, Vec3::Z);
+    }
+    let positions = pose.positions(sk);
+    for (joints, side) in [(ARM_L, 1.0_f32), (ARM_R, -1.0)] {
+        let hand =
+            positions[joints[0]] + Vec3::new(-side * 0.02, 0.24 + 0.20 * beat * side, 0.34) * k;
+        reach_arm(&mut pose, sk, joints, hand, Vec3::new(side, -1.0, -0.2));
+    }
+    pose
+}
+
 /// Selle, poignées et pédales des deux-roues de `map/clutter.rs`, depuis le sol (m).
 const SADDLE: [(f32, f32); 2] = [(0.95, -0.20), (0.76, -0.20)];
 const GRIP: [(f32, f32, f32); 2] = [(0.24, 1.01, 0.42), (0.27, 1.03, 0.40)];
@@ -1152,6 +1239,8 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
         Act::Sit => return sit(sk, i),
         Act::Ride { scooter } => return ride(sk, i, scooter),
         Act::Skydive { canopy } => return skydive(sk, i, canopy),
+        Act::Swim => return swim(sk, i),
+        Act::Climb => return climb(sk, i),
         Act::Down { face_down } => {
             let standing = locomotion(
                 sk,
@@ -1171,6 +1260,8 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
         | Act::Sit
         | Act::Ride { .. }
         | Act::Skydive { .. }
+        | Act::Swim
+        | Act::Climb
         | Act::Down { .. } => base,
         Act::Aim { long } => aim(base, sk, i, long),
         Act::Carry => carry(base, sk),

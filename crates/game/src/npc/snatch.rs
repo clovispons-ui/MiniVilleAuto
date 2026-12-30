@@ -21,7 +21,7 @@ const EVERY: (f32, f32) = (100.0, 210.0);
 const RETRY: f32 = 4.0;
 /// La victime est entre ces distances du joueur (m), le voleur entre celles-ci d'elle.
 const VICTIM_DIST: (f32, f32) = (9.0, 32.0);
-const THIEF_DIST: (f32, f32) = (3.0, 18.0);
+const THIEF_DIST: (f32, f32) = (3.0, 25.0);
 /// Il arrache le sac à cette distance (m) ; il renonce s'il met plus longtemps (s).
 const SNATCH_RANGE: f32 = 0.95;
 const APPROACH_SECS: f32 = 9.0;
@@ -32,8 +32,8 @@ const TACKLE_UP: f32 = 1.7;
 /// Au-delà de cette distance (m) du joueur, ou après ce temps (s), le voleur a disparu.
 const LOST_DIST: f32 = 80.0;
 const CHASE_SECS: f32 = 75.0;
-/// Ramasser le sac, puis le rendre : portées (m). Sans nouvelles après `KEEP_SECS` s ou à plus de
-/// `KEEP_DIST` m de la victime, le joueur l'a gardé.
+/// Ramasser le sac, puis le rendre : portées (m). Sans nouvelles après `KEEP_SECS` s, ou s'il
+/// s'éloigne de `KEEP_DIST` m de la victime, le joueur l'a gardé.
 const PICK_RANGE: f32 = 1.4;
 const GIVE_RANGE: f32 = 2.4;
 const KEEP_SECS: f32 = 60.0;
@@ -47,23 +47,34 @@ const ARROW_SPIN: f32 = 0.35;
 
 // --- Règles, sans ECS -----------------------------------------------------------------------
 
-/// Parmi des passants tranquilles, une victime près du joueur et un voleur près d'elle : le couple
-/// le plus serré. `clear` : rien entre deux points.
+/// Un passant tranquille, qui peut tenir un rôle.
+#[derive(Debug, Clone, Copy)]
+struct Walker<T> {
+    who: T,
+    at: Vec2,
+    /// Le joueur le voit : il peut être la victime. Le voleur, lui, arrive de n'importe où.
+    seen: bool,
+    /// Rien dans les mains : il peut être le voleur.
+    free: bool,
+}
+
+/// Parmi eux, une victime près du joueur et un voleur près d'elle : le couple le plus serré.
+/// `clear` : rien entre deux points.
 fn cast<T: Copy + PartialEq>(
     me: Vec2,
-    people: &[(T, Vec2)],
+    people: &[Walker<T>],
     clear: impl Fn(Vec2, Vec2) -> bool,
 ) -> Option<(T, T)> {
     let within = |d: f32, (lo, hi): (f32, f32)| (lo..=hi).contains(&d);
     let mut pairs: Vec<(f32, T, T)> = Vec::new();
-    for &(victim, v) in people {
-        if !within(v.distance(me), VICTIM_DIST) || !clear(me, v) {
+    for v in people.iter().filter(|p| p.seen) {
+        if !within(v.at.distance(me), VICTIM_DIST) || !clear(me, v.at) {
             continue;
         }
-        for &(thief, t) in people {
-            let d = t.distance(v);
-            if thief != victim && within(d, THIEF_DIST) && clear(t, v) {
-                pairs.push((d, victim, thief));
+        for t in people.iter().filter(|p| p.free) {
+            let d = t.at.distance(v.at);
+            if t.who != v.who && within(d, THIEF_DIST) && clear(t.at, v.at) {
+                pairs.push((d, v.who, t.who));
             }
         }
     }
@@ -99,6 +110,8 @@ struct Scene {
     step: Step,
     /// Temps passé dans cette étape (s).
     t: f32,
+    /// Le plus près (m) que le joueur, sac en main, a été de la victime.
+    near: f32,
 }
 
 /// La scène en cours, et l'attente avant la prochaine.
@@ -126,7 +139,14 @@ impl Snatch {
         )
     }
 
-    /// Le voleur en fuite, pour les scénarios.
+    /// Joue-t-il dans la scène en cours ?
+    pub(super) fn casts(&self, who: Entity) -> bool {
+        self.scene
+            .as_ref()
+            .is_some_and(|s| s.victim == who || s.thief == who)
+    }
+
+    /// Le voleur en fuite.
     pub(crate) fn thief(&self) -> Option<Entity> {
         self.scene
             .as_ref()
@@ -162,6 +182,7 @@ pub(super) fn plugin(app: &mut App) {
             hands_on
                 .in_set(GameSet::Input)
                 .after(InteractSet)
+                .before(crate::player::BoardSet)
                 .run_if(in_state(AppState::Playing).and_then(in_state(PlayerMode::OnFoot))),
         )
         .add_systems(
@@ -266,11 +287,21 @@ fn start(
         return;
     }
     let view = crate::traffic::camera_view(&cam, me, false);
-    let people: Vec<(Entity, Vec2)> = peds
+    let people: Vec<Walker<Entity>> = peds
         .iter()
-        .filter(|(_, _, p)| p.state == State::Walk && p.habit == Act::Free && !p.calling)
-        .map(|(e, tf, _)| (e, tf.translation.xz()))
-        .filter(|&(_, at)| !walks.on_road(at) && view.sees_ped(walks.walls(), at))
+        .filter(|(_, tf, p)| {
+            p.state == State::Walk
+                && !p.calling
+                && tf.translation.xz().distance(me) < VICTIM_DIST.1 + THIEF_DIST.1
+        })
+        .map(|(who, tf, p)| (who, tf.translation.xz(), p.habit == Act::Free))
+        .filter(|&(_, at, _)| !walks.on_road(at))
+        .map(|(who, at, free)| Walker {
+            who,
+            at,
+            free,
+            seen: view.sees_ped(walks.walls(), at),
+        })
         .collect();
     let Some((victim, thief)) = cast(me, &people, |a, b| walks.clear(a, b)) else {
         return;
@@ -303,6 +334,7 @@ fn start(
         arrow: prop("Flèche", &assets.arrow, &assets.glow),
         step: Step::Approach,
         t: 0.0,
+        near: f32::INFINITY,
     });
     info!("ARRACHÉ : un voleur à {:.0} m du joueur", t.distance(me));
 }
@@ -314,6 +346,7 @@ fn run_scene(
     time: Res<Time>,
     walks: Option<Res<WalkMap>>,
     town: InTown,
+    cinematic: Res<crate::combat::LifeCinematic>,
     mut peds: Query<(&Transform, &mut Ped)>,
     mut snatch: ResMut<Snatch>,
     mut money: ResMut<Money>,
@@ -328,6 +361,11 @@ fn run_scene(
         return;
     };
     scene.t += dt;
+    // Mort ou arrêté : le sac est rendu sans lui.
+    if cinematic.0.outcome().is_some() {
+        close(&mut commands, &mut snatch, &mut peds, &mut rng);
+        return;
+    }
     let at = |e: Entity, peds: &Query<(&Transform, &mut Ped)>| {
         peds.get(e)
             .ok()
@@ -401,7 +439,13 @@ fn run_scene(
             }
         }
         Step::Held => {
-            let gone = victim.is_none_or(|(v, alive)| !alive || v.distance(me) > KEEP_DIST);
+            // Une longue poursuite l'a peut-être mené loin d'elle : garder le sac, c'est s'en
+            // éloigner encore.
+            let gone = victim.is_none_or(|(v, alive)| {
+                let d = v.distance(me);
+                scene.near = scene.near.min(d);
+                !alive || d > scene.near + KEEP_DIST
+            });
             if gone || scene.t > KEEP_SECS {
                 let loot = amount(rng.0.next_f32(), CONTENTS);
                 money.0 += loot;
@@ -464,7 +508,7 @@ fn show(
     kerb: Option<Res<Kerb>>,
     snatch: Res<Snatch>,
     people: Query<&Transform, With<Ped>>,
-    player: Query<&Transform, (With<Player>, Without<Ped>)>,
+    player: Query<&Transform, super::OnFoot>,
     mut props: Query<(&mut Transform, &mut Visibility), (Without<Ped>, Without<Player>)>,
     mut marks: ResMut<StreetMarks>,
 ) {
@@ -532,7 +576,8 @@ fn show(
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn hands_on(
     mut keys: ResMut<ButtonInput<Action>>,
-    action: Res<PlayerAction>,
+    hands: crate::player::Occupied,
+    riding: Res<crate::player::bike::Riding>,
     player: Single<&Transform, (With<Player>, Without<Ped>)>,
     mut peds: Query<(&Transform, &mut Ped)>,
     mut snatch: ResMut<Snatch>,
@@ -546,7 +591,7 @@ fn hands_on(
     let Some(scene) = snatch.scene.as_mut() else {
         return;
     };
-    if action.pose.incapacitated() {
+    if hands.busy() || riding.0.is_some() {
         return;
     }
     let me = player.translation.xz();
@@ -569,7 +614,10 @@ fn hands_on(
         return;
     };
     let at = tf.translation.xz();
-    if !ped.alive() || at.distance(me) > reach {
+    if !ped.alive()
+        || at.distance(me) > reach
+        || !super::same_floor(tf.translation, player.translation)
+    {
         return;
     }
     offers.offer(Action::Interact, PRIORITY_PLACE, label);
@@ -616,12 +664,12 @@ mod tests {
 
     #[test]
     fn the_thief_is_the_closest_passer_by_and_the_victim_is_near_the_player() {
-        let people = [
-            (1, Vec2::new(20.0, 0.0)),
-            (2, Vec2::new(26.0, 0.0)),
-            (3, Vec2::new(200.0, 0.0)),
-            (4, Vec2::new(204.0, 0.0)),
-        ];
+        let people = [(1, 20.0), (2, 26.0), (3, 200.0), (4, 204.0)].map(|(who, x)| Walker {
+            who,
+            at: Vec2::new(x, 0.0),
+            seen: true,
+            free: true,
+        });
         assert_eq!(cast(Vec2::ZERO, &people, |_, _| true), Some((1, 2)));
         assert_eq!(cast(Vec2::ZERO, &people, |_, _| false), None, "des murs");
         assert_eq!(
@@ -630,6 +678,23 @@ mod tests {
             "trop loin"
         );
         assert_eq!(cast(Vec2::ZERO, &people[..1], |_, _| true), None, "seul");
+    }
+
+    #[test]
+    fn the_victim_must_be_seen_and_the_thief_must_have_free_hands() {
+        let walker = |who, x, seen, free| Walker {
+            who,
+            at: Vec2::new(x, 0.0),
+            seen,
+            free,
+        };
+        // 1 téléphone sous nos yeux, 2 arrive de hors-champ.
+        let people = [walker(1, 15.0, true, false), walker(2, 24.0, false, true)];
+        assert_eq!(cast(Vec2::ZERO, &people, |_, _| true), Some((1, 2)));
+        let blind = people.map(|p| Walker { seen: false, ..p });
+        assert_eq!(cast(Vec2::ZERO, &blind, |_, _| true), None);
+        let busy = people.map(|p| Walker { free: false, ..p });
+        assert_eq!(cast(Vec2::ZERO, &busy, |_, _| true), None);
     }
 
     #[test]

@@ -520,6 +520,8 @@ mod tests {
             "step_3",
             "step_4",
             "thunder",
+            "splash",
+            "stroke",
         ] {
             let path = format!(
                 "{}/../../assets/sounds/{name}.ogg",

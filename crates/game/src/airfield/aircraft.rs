@@ -294,6 +294,11 @@ impl Airspace {
         }
     }
 
+    /// En allant à `way` (m/s) depuis `p`, entre-t-il dans un toit ou un mur ?
+    pub(crate) fn wall(&self, p: Vec3, way: Vec2, dt: f32) -> bool {
+        self.obstacles.wall(p, way, dt)
+    }
+
     /// Hauteur du toit ou du sol sous ce point.
     pub(crate) fn floor(&self, p: Vec3) -> f32 {
         self.obstacles.floor(p)
@@ -355,6 +360,7 @@ pub(super) fn plugin(app: &mut App) {
             (board, use_door, leave)
                 .chain()
                 .in_set(GameSet::Input)
+                .in_set(crate::player::BoardSet)
                 .after(InteractSet)
                 .run_if(in_state(AppState::Playing)),
         )

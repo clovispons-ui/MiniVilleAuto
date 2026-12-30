@@ -26,6 +26,7 @@ mod mirror;
 mod monuments;
 mod neon;
 pub(crate) mod pieces;
+mod pond;
 pub(crate) mod props;
 mod puddles;
 mod quality;
@@ -101,9 +102,12 @@ pub(crate) fn water_y() -> f32 {
 
 /// Haut du mur de quai vu par la caméra (sous le sol : ni voiture ni piéton ne le touche).
 const QUAY_SOLID_TOP: f32 = -0.3;
-/// Retrait du mur invisible par rapport au bord de l'eau (côté terre), et sa hauteur.
-const WATER_SETBACK: f32 = 0.5;
+/// Hauteur (m) des murs invisibles au bord de la zone jouable.
 const BOUNDARY_H: f32 = 4.0;
+/// Au bord de l'eau : retrait du mur vers la terre et hauteur (m). Il arrête les gens et les
+/// voitures, pas les regards : plus bas que les yeux d'une police (`police::EYE_HEIGHT`).
+const WATER_SETBACK: f32 = 0.5;
+const WATER_WALL_H: f32 = 0.9;
 /// Barrières : longueur d'une rayure, épaisseur, hauteur.
 const BARRIER_STRIPE: f32 = 1.0;
 const BARRIER_THICK: f32 = 0.3;
@@ -131,6 +135,7 @@ const SIGN_ATLAS_SCALE: usize = 4;
 const STONE_TILE: f32 = 2.4;
 const MARKING_COLOR: Color = Color::srgb(0.92, 0.92, 0.90);
 const WATER_COLOR: Color = Color::srgb(0.12, 0.32, 0.60);
+const POND_COLOR: Color = Color::srgb(0.16, 0.27, 0.31);
 /// Teintes des façades (une par bâtiment, choisie par hash de l'id) : crème, ocres, gris clair.
 const FACADE_TINTS: [Color; 5] = [
     Color::srgb(0.93, 0.87, 0.74),
@@ -171,12 +176,29 @@ pub fn is_playable(map: &MapData, p: [f32; 2], margin: f32) -> bool {
     bounds::is_playable(&map.play_ring(), &map.water, WATER_SETBACK, margin, p)
 }
 
-/// Vrai si `p` est au-dessus de l'eau : le sol y est `water_y` plus bas. Un tablier de pont est
-/// découpé dans l'eau, on y est au sec.
-pub(crate) fn over_water(map: &MapData, p: [f32; 2]) -> bool {
+/// Hauteur de l'eau en `p`, s'il y en a : la rivière est `water_y` plus bas que la rue, un bassin de
+/// jardin au ras du sol. Un tablier de pont est découpé dans l'eau, on y est au sec.
+pub(crate) fn water_level(map: &MapData, p: [f32; 2]) -> Option<f32> {
     map.water
         .iter()
-        .any(|w| bounds::in_ring(&w.outer, p) && !w.holes.iter().any(|h| bounds::in_ring(h, p)))
+        .find(|w| bounds::in_ring(&w.outer, p) && !w.holes.iter().any(|h| bounds::in_ring(h, p)))
+        .map(|w| {
+            if pond::is_pond(w) {
+                pond::POND_Y
+            } else {
+                water_y()
+            }
+        })
+}
+
+/// Vrai si `p` est au-dessus de la rivière.
+pub(crate) fn over_river(map: &MapData, p: [f32; 2]) -> bool {
+    water_level(map, p).is_some_and(|y| y < 0.0)
+}
+
+/// L'eau où l'on navigue et où l'on nage : la rivière, sans les bassins.
+pub(crate) fn river(map: &MapData) -> Vec<mapgen::types::Area> {
+    pond::rivers(map.navigable()).cloned().collect()
 }
 
 /// Les vitrines des commerces, pour qu'une balle y laisse des éclats de verre.
@@ -870,6 +892,12 @@ fn spawn_map(
     let water = mat(WATER_COLOR);
     let (red, white) = (mat(BARRIER_RED), mat(BARRIER_WHITE));
     let decor = mat(Color::WHITE); // décor : couleurs de sommet
+    let basin = materials.add(StandardMaterial {
+        base_color: POND_COLOR,
+        perceptual_roughness: 0.06,
+        reflectance: 0.6,
+        ..default()
+    });
     // Quais : pierre de taille en assises, salie au pied par l'eau (couleurs de sommet).
     let quay = materials.add(StandardMaterial {
         base_color: QUAY_COLOR,
@@ -891,6 +919,7 @@ fn spawn_map(
     });
     // En Cinéma, ces matériaux reçoivent leur version fine (`fine.rs`).
     fine.register(&water, FineKind::River);
+    fine.register(&basin, FineKind::Basin);
     fine.register(&quay, FineKind::Stone { tile: 1.8 });
     fine.register(&roof, FineKind::Metal);
     fine.register(&decor, FineKind::Decor);
@@ -1001,8 +1030,16 @@ fn spawn_map(
     spawn("Ground", floor, &ground, false);
     spawn("Green", areas(&map.green, GRASS_Y), &grass, false);
     // L'eau navigable passe sous les tabliers des ponts (la découpe ne sert qu'à la terre).
-    let river = map.navigable();
+    let river = &river(&map);
     spawn("Water", areas(river, water_y()), &water, false);
+    // Les bassins : de l'eau au ras du sol, et leur margelle.
+    let basins: Vec<_> = pond::ponds(&map.water).cloned().collect();
+    let mut rims = MeshData::default();
+    for basin in &basins {
+        pond::rim(&mut rims, basin);
+    }
+    spawn("Ponds", areas(&basins, pond::POND_Y), &basin, false);
+    spawn("Pond rims", rims, &decor, true);
 
     // Parois de quai, de l'eau au sol. Anneaux inversés : la face visible regarde l'eau. Une
     // copie arrêtée sous le sol sert de mur à la caméra d'un bateau (rien d'autre ne la touche).
@@ -1018,7 +1055,8 @@ fn spawn_map(
     let quay_solid = wall_collider(&quay_solid);
 
     // Bords : murs invisibles (zone jouable + eau en retrait), barrières aux routes coupées.
-    let rings = bounds::boundary_rings(&map.play_ring(), &map.water, WATER_SETBACK);
+    let wide: Vec<_> = pond::rivers(&map.water).cloned().collect();
+    let rings = bounds::boundary_rings(&map.play_ring(), &wide, WATER_SETBACK);
     let (mut reds, mut whites) = (MeshData::default(), MeshData::default());
     for b in bounds::barriers(&map.roads, &rings) {
         for (i, stripe) in bounds::barrier_stripes(&b, BARRIER_STRIPE, BARRIER_THICK)
@@ -1033,8 +1071,9 @@ fn spawn_map(
     spawn("Barriers red", reds, &red, true);
     spawn("Barriers white", whites, &white, true);
     let mut walls = MeshData::default();
-    for ring in &rings {
-        walls.add_walls(ring, BOUNDARY_H);
+    walls.add_walls(&map.play_ring(), BOUNDARY_H);
+    for ring in &bounds::water_rings(&map.water, WATER_SETBACK) {
+        walls.add_walls(ring, WATER_WALL_H);
     }
     let boundary = wall_collider(&walls);
 

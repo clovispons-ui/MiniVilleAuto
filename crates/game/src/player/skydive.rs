@@ -11,9 +11,11 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 
+use super::swim::{self, Swim, WaterNoise};
 use super::*;
 use crate::airfield::Airspace;
-use crate::core::{Health, MapData};
+use crate::boat::River;
+use crate::core::{Health, MapData, Pause};
 use crate::hud::feed::{Filmed, Story};
 use crate::input::feedback::Notice;
 use crate::map::streets::Streets;
@@ -42,6 +44,8 @@ const SOFT: f32 = 9.5;
 const LAND_DAMAGE: f32 = 9.0;
 /// Un toit plus bas de tant (m) : il tombe au lieu de descendre une marche.
 const LEDGE: f32 = 1.5;
+/// Déplacé de plus que cela (m) entre deux pas de chute : l'hôpital, pas la chute.
+const TELEPORTED: f32 = 2.0;
 /// Au bord d'un toit, il saute : regard vers l'avant (m, plus que le recul d'un brisis) et vide
 /// minimal (m). Sans cela, il descendrait à pic le long des combles.
 const BRINK_AHEAD: f32 = 1.4;
@@ -71,6 +75,8 @@ pub(crate) struct Glide {
     pub turn: f32,
     /// D'où il est parti (m).
     pub from: f32,
+    /// Hauteur (m) où l'a laissé le dernier pas : s'il n'y est plus, on l'a téléporté.
+    at: Option<f32>,
 }
 
 impl Glide {
@@ -111,6 +117,19 @@ impl Glide {
     }
 }
 
+/// Contourne ce qui dépasse : `way` si la voie est libre, sinon le cap libre le plus proche, moins
+/// vite. Zéro : coincé.
+fn slip(way: Vec2, blocked: impl Fn(Vec2) -> bool) -> Vec2 {
+    if way == Vec2::ZERO {
+        return way;
+    }
+    [0.0_f32, 0.5, -0.5, 1.0, -1.0, 1.4, -1.4]
+        .into_iter()
+        .map(|a| Vec2::from_angle(a).rotate(way) * a.cos())
+        .find(|w| !blocked(*w))
+        .unwrap_or(Vec2::ZERO)
+}
+
 /// Dégâts en touchant le sol à `fall` m/s.
 fn landing_damage(fall: f32) -> f32 {
     (fall - SOFT).max(0.0) * LAND_DAMAGE
@@ -131,6 +150,11 @@ pub(crate) enum Skydive {
 impl Skydive {
     pub(crate) fn falling(&self) -> bool {
         matches!(self, Self::Falling(_))
+    }
+
+    /// Ni au sol, ni à l'étage d'un bâtiment.
+    pub(crate) fn aloft(&self) -> bool {
+        !matches!(self, Self::Ground)
     }
 
     /// Il saute à `height` m du sol, avec la vitesse `vel` de ce qu'il quitte.
@@ -161,13 +185,16 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnEnter(AppState::MainMenu), reset)
         .add_systems(
             Update,
-            hold_keys
+            // Avant les touches : sauter d'un appareil ne met le joueur à pied qu'à l'image
+            // suivante, et `step_down` ne doit pas annuler ce saut entre-temps.
+            (step_down, hold_keys.run_if(in_state(Pause::Running)))
+                .chain()
                 .before(GameSet::Input)
                 .run_if(in_state(AppState::Playing)),
         )
         .add_systems(
             Update,
-            (step_down, pose_dive.after(animate_player), show_canopy)
+            (pose_dive.after(animate_player), show_canopy)
                 .chain()
                 .run_if(in_state(AppState::Playing)),
         )
@@ -227,14 +254,20 @@ fn hold_keys(
     }
 }
 
-/// Mort, arrêté, téléporté dans un lieu ou remonté dans un appareil : il n'est plus en l'air.
+/// Arrêté, entré dans un lieu, remonté dans un appareil ou ramené à la rue : il n'est plus en l'air.
+/// L'atterrissage, lui, est l'affaire de `fall`.
 fn step_down(
     mode: Res<State<PlayerMode>>,
     inside: Res<crate::interior::Inside>,
+    map: Res<MapData>,
     player: Single<&Transform, With<Player>>,
     mut dive: ResMut<Skydive>,
 ) {
-    let low = player.translation.y < HEIGHT / 2.0 + 0.3;
+    let at = player.translation;
+    // Au-dessus de la rivière, il tombe encore : l'eau est bien plus bas que la rue.
+    let low = matches!(*dive, Skydive::Roof(_))
+        && at.y < HEIGHT / 2.0 + 0.3
+        && !crate::map::over_river(&map, [at.x, at.z]);
     let gone = *mode.get() != PlayerMode::OnFoot || inside.0.is_some();
     if !matches!(*dive, Skydive::Ground) && (gone || low) {
         *dive = Skydive::Ground;
@@ -249,8 +282,8 @@ fn fall(
     axes: Res<Axes>,
     (cam, weather): (Res<OrbitCamera>, Res<crate::world::Weather>),
     airspace: Option<Res<Airspace>>,
-    (map, streets): (Res<MapData>, Option<Res<Streets>>),
-    mut dive: ResMut<Skydive>,
+    (map, streets, river): (Res<MapData>, Option<Res<Streets>>, Option<Res<River>>),
+    (mut dive, mut swim): (ResMut<Skydive>, ResMut<Swim>),
     player: Single<Entity, With<Player>>,
     // `SpatialQuery` lit les positions que ce système écrit : l'un puis l'autre.
     mut physics: ParamSet<(
@@ -260,7 +293,7 @@ fn fall(
     crowd: Query<&Transform, (With<Health>, Without<Player>)>,
     mut damage: MessageWriter<Damage>,
     mut notices: MessageWriter<Notice>,
-    mut films: MessageWriter<Filmed>,
+    (mut films, mut splash): (MessageWriter<Filmed>, MessageWriter<WaterNoise>),
 ) {
     if matches!(*dive, Skydive::Ground) {
         return;
@@ -276,7 +309,11 @@ fn fall(
         Skydive::Ground => return,
         Skydive::Roof(height) => {
             let here = feet(pos.0) + Vec3::Y * 0.1;
-            let floor = airspace.floor(here);
+            // Un toit voisin plus haut l'arrête : le collider des façades finit sous les combles.
+            let stuck = airspace.inside(here);
+            let flat = slip(vel.0.xz(), |way| !stuck && airspace.wall(here, way, dt));
+            (vel.0.x, vel.0.z) = (flat.x, flat.y);
+            let floor = if stuck { height } else { airspace.floor(here) };
             let walk = vel.0.with_y(0.0);
             let ahead = here + walk.normalize_or_zero() * BRINK_AHEAD;
             let brink = walk.length() > 0.5
@@ -295,6 +332,10 @@ fn fall(
             return;
         }
         Skydive::Falling(mut glide) => {
+            if glide.at.is_some_and(|y| (y - pos.0.y).abs() > TELEPORTED) {
+                *dive = Skydive::Ground;
+                return;
+            }
             // Sous la voile, l'orage le déporte.
             let drift = crate::world::wind(&weather, &time) * glide.canopy;
             // Un mur l'a arrêté.
@@ -303,11 +344,44 @@ fn fall(
                 (glide.vel.x, glide.vel.z) = (actual.x, actual.y);
             }
             glide.step(axes.movement.clamp_length_max(1.0), cam.yaw, dt);
+            // Le long d'un pignon ou de combles, il glisse au lieu d'entrer.
+            let here = feet(pos.0) + Vec3::Y * 0.1;
+            let stuck = airspace.inside(here);
+            let way = glide.vel.xz() + drift;
+            let flat = slip(way, |way| !stuck && airspace.wall(here, way, dt)) - drift;
+            (glide.vel.x, glide.vel.z) = (flat.x, flat.y);
             let floor = airspace.floor(feet(pos.0));
             let next = pos.0.y + glide.vel.y * dt;
+            // La rivière : il y tombe, 6 m sous la rue, et se met à nager.
+            let water = river
+                .filter(|_| floor <= 0.0 && crate::map::over_river(&map, pos.0.xz().into()))
+                .map(|r| swim::float_y(&r.0));
+            if let Some(y) = water
+                && next <= y
+            {
+                let hurt = swim::entry_damage(-glide.vel.y);
+                info!(
+                    "PARACHUTE : à l'eau, {:.1} m/s, {hurt:.0} de dégâts",
+                    -glide.vel.y
+                );
+                pos.0.y = y;
+                *dive = Skydive::Ground;
+                *swim = Swim::fall_in(glide.vel, glide.yaw);
+                splash.write(WaterNoise::Splash((-glide.vel.y / 15.0).clamp(0.2, 1.0)));
+                notices.write(swim::swim_notice());
+                if hurt > 0.0 {
+                    damage.write(Damage {
+                        target: *player,
+                        amount: hurt,
+                        dir: glide.vel.xz().normalize_or_zero(),
+                    });
+                }
+                return;
+            }
             vel.0 = glide.vel.with_y(0.0) + Vec3::new(drift.x, 0.0, drift.y);
-            if next - HEIGHT / 2.0 > floor {
+            if water.is_some() || next - HEIGHT / 2.0 > floor {
                 pos.0.y = next;
+                glide.at = Some(next);
                 *dive = Skydive::Falling(glide);
                 return;
             }
@@ -350,7 +424,9 @@ fn fall(
     let Some(streets) = streets else { return };
     let street = streets.nearest(landed.xz());
     let dry = crate::map::is_playable(&map, landed.xz().into(), 0.5);
-    let shut = landed.xz().distance(street) > YARD_STREET && walled_in(&physics.p1(), landed);
+    let far = landed.xz().distance(street) > YARD_STREET;
+    let shut =
+        (far || airspace.inside(feet(landed) + Vec3::Y * 0.1)) && walled_in(&physics.p1(), landed);
     if dry && !shut {
         return;
     }
@@ -594,6 +670,17 @@ mod tests {
             t += DT;
         }
         (-g.vel.y, t)
+    }
+
+    #[test]
+    fn he_slides_along_what_stands_in_the_way() {
+        let way = Vec2::new(4.0, 0.0);
+        assert_eq!(slip(way, |_| false), way);
+        assert_eq!(slip(way, |_| true), Vec2::ZERO);
+        assert_eq!(slip(Vec2::ZERO, |_| true), Vec2::ZERO);
+        // Un mur en biais : il passe à côté, sans prendre de vitesse.
+        let slid = slip(way, |w| w.y < 0.5 * w.x);
+        assert!(slid.y > 0.0 && slid.length() < way.length(), "{slid}");
     }
 
     #[test]

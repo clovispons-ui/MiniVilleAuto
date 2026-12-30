@@ -8,10 +8,13 @@ use super::SPATIAL_SCALE;
 use crate::core::{AppState, GameRng, GameSet, Player, PlayerMode};
 use crate::player::breakin::BreakInNoise;
 use crate::player::rig::Humanoid;
+use crate::player::swim::{Swim, WaterNoise};
 use crate::traffic::Honk;
 
 const STEP_VOLUME: f32 = 0.3;
 const HONK_VOLUME: f32 = 0.5;
+const SPLASH_VOLUME: f32 = 0.7;
+const STROKE_VOLUME: f32 = 0.22;
 /// Pas : vitesse minimale pour marcher (m/s), longueur d'une enjambée (m), bornes de l'intervalle (s).
 const STEP_MIN_SPEED: f32 = 0.6;
 const STRIDE: f32 = 1.15;
@@ -36,6 +39,8 @@ struct Foley {
     steps: Vec<Handle<AudioSource>>,
     honk: Handle<AudioSource>,
     crash: Handle<AudioSource>,
+    splash: Handle<AudioSource>,
+    stroke: Handle<AudioSource>,
 }
 
 #[derive(Component)]
@@ -45,8 +50,10 @@ pub struct FoleyPlugin;
 
 impl Plugin for FoleyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, load)
-            .add_systems(Update, (footsteps, honks, break_ins).in_set(GameSet::Ui));
+        app.add_systems(Startup, load).add_systems(
+            Update,
+            (footsteps, water, honks, break_ins).in_set(GameSet::Ui),
+        );
     }
 }
 
@@ -57,6 +64,8 @@ fn load(mut commands: Commands, assets: Res<AssetServer>) {
             .collect(),
         honk: assets.load("sounds/honk.ogg"),
         crash: assets.load("sounds/crash.ogg"),
+        splash: assets.load("sounds/splash.ogg"),
+        stroke: assets.load("sounds/stroke.ogg"),
     });
 }
 
@@ -67,7 +76,7 @@ fn footsteps(
     time: Res<Time>,
     state: Res<State<AppState>>,
     mode: Res<State<PlayerMode>>,
-    foley: Res<Foley>,
+    (foley, swim): (Res<Foley>, Res<Swim>),
     mut rng: ResMut<GameRng>,
     player: Query<(&LinearVelocity, Option<&Humanoid>), With<Player>>,
     mut left: Local<f32>,
@@ -75,6 +84,7 @@ fn footsteps(
     let speed = match (player.single(), mode.get(), state.get()) {
         // En l'air, pas de pas : le suivant attend l'atterrissage.
         (Ok((_, Some(h))), _, AppState::Playing) if h.airborne > 0.0 => return,
+        _ if swim.wet() => return, // `water` s'en charge
         (Ok((v, _)), PlayerMode::OnFoot, AppState::Playing) => Vec3::new(v.x, 0.0, v.z).length(),
         _ => 0.0,
     };
@@ -94,6 +104,27 @@ fn footsteps(
             .with_volume(Volume::Linear(STEP_VOLUME))
             .with_speed(0.9 + 0.2 * rng.next_f32()),
     ));
+}
+
+/// Il tombe à l'eau, il nage.
+fn water(
+    mut commands: Commands,
+    foley: Res<Foley>,
+    mut rng: ResMut<GameRng>,
+    mut noises: MessageReader<WaterNoise>,
+) {
+    for noise in noises.read() {
+        let (source, volume) = match *noise {
+            WaterNoise::Splash(force) => (&foley.splash, SPLASH_VOLUME * (0.4 + 0.6 * force)),
+            WaterNoise::Stroke => (&foley.stroke, STROKE_VOLUME),
+        };
+        commands.spawn((
+            AudioPlayer::new(source.clone()),
+            PlaybackSettings::DESPAWN
+                .with_volume(Volume::Linear(volume))
+                .with_speed(0.88 + 0.24 * rng.next_f32()),
+        ));
+    }
 }
 
 /// Klaxon d'une voiture du trafic, spatialisé là où elle se trouve.

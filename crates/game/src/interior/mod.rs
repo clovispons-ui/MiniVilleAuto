@@ -800,6 +800,9 @@ fn interact(
         }
         return;
     }
+    if hands.aloft() {
+        return; // sur un toit : la porte est en bas
+    }
     let Some((i, d)) = nearest_door(&doors.0, me) else {
         return;
     };

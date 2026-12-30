@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use super::rules;
 use crate::airfield::{TerminalLevels, UNDERSIDE};
 use crate::core::MapData;
-use crate::map::{Kerb, over_water, water_y};
+use crate::map::{Kerb, water_level};
 
 #[derive(SystemParam)]
 pub(crate) struct Ground<'w> {
@@ -28,10 +28,7 @@ pub(crate) struct GroundHit {
 
 impl Ground<'_> {
     fn water(&self, p: Vec2) -> Option<f32> {
-        self.map
-            .as_ref()
-            .is_some_and(|m| over_water(m, p.into()))
-            .then(water_y)
+        water_level(self.map.as_ref()?, p.into())
     }
 
     fn slab(&self, p: Vec2) -> f32 {

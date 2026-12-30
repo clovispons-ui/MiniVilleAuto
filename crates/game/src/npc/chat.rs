@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::hud::feed::{self, Filmed, Story};
+use crate::input::LastDevice;
 use crate::input::offers::PRIORITY_PLACE;
 use crate::session::estate::Gear;
 
@@ -252,7 +253,11 @@ fn talk(
     mut commands: Commands,
     keys: Res<ButtonInput<Action>>,
     (action, hands, cam): (Res<PlayerAction>, crate::player::Occupied, Res<OrbitCamera>),
-    (riding, inside): (Res<crate::player::bike::Riding>, InTown),
+    (riding, inside, device): (
+        Res<crate::player::bike::Riding>,
+        InTown,
+        Option<Res<LastDevice>>,
+    ),
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     mut peds: Query<
         (Entity, &Transform, &mut Ped, &mut Health),
@@ -288,7 +293,9 @@ fn talk(
     };
     offers.offer(Action::Greet, PRIORITY_PLACE, "Saluer");
     offers.offer(Action::Taunt, PRIORITY_PLACE, "Provoquer");
-    if vel.0.xz().length() < HINT_BELOW {
+    // La manette n'a plus de bouton libre pour parler : pas d'invite trompeuse (Y y prend une voiture).
+    let spoken = device.is_none_or(|d| *d == LastDevice::Keyboard);
+    if spoken && vel.0.xz().length() < HINT_BELOW {
         prompt.invite("T : saluer · Y : provoquer");
     }
     let approach = if keys.just_pressed(Action::Greet) {
@@ -356,6 +363,7 @@ fn brawl(
     mut commands: Commands,
     time: Res<Time>,
     mode: Res<bevy::prelude::State<PlayerMode>>,
+    walks: Option<Res<WalkMap>>,
     player: Single<(Entity, &Transform, &Health), With<Player>>,
     mut peds: Query<(Entity, &Transform, &mut Ped, &mut Health, &mut Brawler), Without<Player>>,
     mut damage: MessageWriter<Damage>,
@@ -377,6 +385,7 @@ fn brawl(
             || gap > GIVE_UP
             || own.hp < MERCY
             || !same_floor(tf.translation, body.translation)
+            || walks.as_ref().is_some_and(|w| !w.clear(pos, at))
             || *mode.get() != PlayerMode::OnFoot;
         if done {
             if ped.alive() {
@@ -384,6 +393,13 @@ fn brawl(
                     hp: health.hp.min(PED_HP),
                     max: PED_HP,
                 };
+            }
+            // Il courait droit sur le joueur : il lui faut de nouveau un trottoir.
+            if ped.alive()
+                && let Some((seg, path)) = walks.as_ref().and_then(|w| w.join(pos, Danger::at(at)))
+            {
+                (ped.at, ped.side) = (pos, 0.0);
+                (ped.seg, ped.path, ped.idx) = (seg, path, 1);
             }
             if beaten {
                 speech.say(e, pick(YIELD_LINES, rng.0.next_f32()), 0.0);

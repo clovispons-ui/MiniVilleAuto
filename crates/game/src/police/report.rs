@@ -14,6 +14,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::core::{CrimeKind, DrivenBy, Model, Player};
+use crate::player::VehicleTransition;
 use crate::session::estate::Gear;
 
 // --- Réglages -------------------------------------------------------------------------------
@@ -116,6 +117,9 @@ pub struct Description {
     /// Une alarme de voiture a sonné : temps (s) pendant lequel la voiture où monte le joueur est
     /// celle qu'on cherche.
     pub alarm_car: f32,
+    /// Étoiles dont la police connaît la raison. S'il y en a plus, elles viennent d'ailleurs
+    /// (braquage, mission, base militaire), et l'ancien signalement ne vaut plus rien.
+    pub stars: u8,
 }
 
 /// Où en est un des trois indices, pour le HUD.
@@ -137,6 +141,13 @@ impl Description {
         self.face |= !me.masked;
         self.car = me.car.or(self.car);
         self.alarm_car = 0.0;
+    }
+
+    /// Le niveau est passé de `before` à `now` pour une raison connue de la police.
+    pub fn follow(&mut self, before: u8, now: u8) {
+        if self.stars == before {
+            self.stars = now;
+        }
     }
 
     /// Un témoin raconte : ce qu'il a vu, ou rien s'il a seulement entendu.
@@ -326,9 +337,23 @@ pub struct PlayerLook<'w, 's> {
     gear: Option<Res<'w, Gear>>,
     player: Query<'w, 's, Entity, With<Player>>,
     cars: Query<'w, 's, (Entity, &'static DrivenBy, Option<&'static Model>)>,
+    models: Query<'w, 's, &'static Model>,
+    transition: Option<Res<'w, VehicleTransition>>,
 }
 
 impl PlayerLook<'_, '_> {
+    /// La voiture qu'il conduit, ou celle où il est en train de monter : un témoin voit laquelle
+    /// il prend bien avant qu'il soit assis.
+    pub fn car(&self) -> Option<CarLook> {
+        self.now().car.or_else(|| {
+            let car = self.transition.as_ref()?.boarding()?;
+            Some(CarLook {
+                id: car.to_bits(),
+                paint: self.models.get(car).map_or(0, |m| m.paint),
+            })
+        })
+    }
+
     pub fn now(&self) -> Appearance {
         let me = self.player.single().ok();
         let car = self
@@ -369,6 +394,17 @@ mod tests {
         let mut d = Description::default();
         d.learn(me);
         d
+    }
+
+    /// Des étoiles venues d'un braquage se voient à ce que `follow` ne les a pas suivies.
+    #[test]
+    fn stars_from_elsewhere_are_told_apart() {
+        let mut d = Description::default();
+        d.follow(0, 2);
+        assert_eq!(d.stars, 2, "un crime connu");
+        // Une mission monte à 4 ; puis un témoin raconte un autre crime.
+        d.follow(4, 5);
+        assert_eq!(d.stars, 2, "la hausse reste à expliquer");
     }
 
     #[test]

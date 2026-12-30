@@ -10,7 +10,7 @@ use crate::input::{Action, Axes};
 use crate::map::Haunts;
 use crate::map::pieces::{Loose, PieceKind};
 use crate::npc::chat::{Brawler, Speech};
-use crate::npc::{dogs, pigeons, snatch::Snatch};
+use crate::npc::{Ped, dogs, pigeons, snatch::Snatch};
 use crate::player::OrbitCamera;
 use crate::player::bike::Riding;
 use crate::player::logic::ease_angle;
@@ -34,7 +34,11 @@ pub(super) fn street(
     mut player: Single<(&Transform, &mut Position), With<Player>>,
     birds: Query<&Transform, (With<pigeons::Pigeon>, Without<Player>)>,
     dogs: Query<&Transform, (With<dogs::Dog>, Without<Player>)>,
-    people: Query<&Transform, Without<Player>>,
+    (people, crowd, map): (
+        Query<&Transform, Without<Player>>,
+        Query<&Transform, (With<Ped>, Without<Player>)>,
+        Res<MapData>,
+    ),
     mut last: Local<Option<f32>>,
 ) {
     if script.name != "scene" || !script.ready {
@@ -59,6 +63,28 @@ pub(super) fn street(
         });
         if let Some([at, _]) = square {
             (player.1.0.x, player.1.0.z) = (at.x, at.y);
+        }
+    }
+    if now(4.0) && script.stars >= 2 {
+        // Les deux passants les plus proches l'un de l'autre : on se met à 13 m, face à eux.
+        let at: Vec<Vec2> = crowd.iter().map(|tf| tf.translation.xz()).collect();
+        let pair = at
+            .iter()
+            .flat_map(|a| at.iter().map(move |b| (*a, *b)))
+            .filter(|(a, b)| (4.0..20.0).contains(&a.distance(*b)))
+            .min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)));
+        let spot = pair.and_then(|(a, b)| {
+            let side = (b - a).normalize_or(Vec2::X);
+            [-side, side, side.perp(), -side.perp()]
+                .map(|d| a + d * 13.0)
+                .into_iter()
+                .find(|p| crate::map::is_playable(&map, (*p).into(), 0.6))
+                .map(|p| (p, a))
+        });
+        if let Some((p, a)) = spot {
+            (player.1.0.x, player.1.0.z) = (p.x, p.y);
+            let look = a - p;
+            cam.yaw = (-look.x).atan2(-look.y);
         }
     }
     let closest = |list: &mut dyn Iterator<Item = Vec2>| {

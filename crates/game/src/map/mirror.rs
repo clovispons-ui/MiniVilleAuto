@@ -149,8 +149,7 @@ fn aim_mirror(
     let at = [eye.translation.x, eye.translation.z];
     let on = cinema_on(*quality) && !mirror.off && inside.is_none_or(|i| i.0.is_none());
     let river = if on {
-        map.navigable()
-            .iter()
+        super::pond::rivers(map.navigable())
             .map(|a| ring_distance(at, &a.outer))
             .fold(f32::INFINITY, f32::min)
     } else {

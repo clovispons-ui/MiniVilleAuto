@@ -404,7 +404,7 @@ pub(super) fn spawn_landmarks(
     spawn_monuments(
         &mut commands,
         &map.play_ring(),
-        map.navigable(),
+        &super::river(&map),
         &mut meshes,
         &mut materials,
         &mut fine,

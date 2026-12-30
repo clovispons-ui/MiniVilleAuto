@@ -78,8 +78,8 @@ pub(super) fn film_the_star(
         let at = tf.translation.xz();
         let close = ped.state == State::Walk && !ped.calling && at.distance(me) < KNOW;
         if !close
-            || walks.on_road(at)
             || !rng.0.chance(KNOW_RATE * time.delta_secs())
+            || walks.on_road(at)
             || !walks.clear(at, me)
         {
             continue;

@@ -1,13 +1,15 @@
-//! Scénario du parachute : `dive:N`.
+//! Scénarios du parachute (`dive:N`) et de la nage (`swim:N`).
 
 use avian3d::prelude::Position;
 use bevy::prelude::*;
 
 use super::{SETUP, Script};
 use crate::airfield::Aircraft;
+use crate::boat::Boat;
 use crate::core::{EnterVehicleRequest, Health, MapData, Player};
 use crate::input::{Action, Axes};
 use crate::player::skydive::Skydive;
+use crate::player::swim::Swim;
 use crate::player::{HEIGHT, OrbitCamera};
 
 pub(super) const DIVE_LENGTH: f32 = 46.0;
@@ -100,6 +102,118 @@ pub(super) fn dive(
         info!(
             "SAUT {:2} s : à {:.1} m, pv {:.0}, {:?}",
             t as u32, me.y, player.2.hp, *dive
+        );
+    }
+}
+
+pub(super) const SWIM_LENGTH: f32 = 34.0;
+/// Il plonge, puis fait demi-tour vers le bord (s).
+const PLUNGE: f32 = 1.5;
+const BACK: f32 = 13.0;
+
+/// `swim:N` : N = 0 : il plonge d'un quai, nage, crawle, et remonte à terre ; 1 : il se jette d'une
+/// vedette au milieu de la rivière, nage autour et remonte à bord.
+#[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
+pub(super) fn swim(
+    (script, map): (Res<Script>, Res<MapData>),
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut axes: ResMut<Axes>,
+    mut cam: ResMut<OrbitCamera>,
+    swim: Res<Swim>,
+    mut enter: MessageWriter<EnterVehicleRequest>,
+    boats: Query<(Entity, &Transform, &Boat), Without<Player>>,
+    mut player: Single<(&Transform, &mut Position, &Health), With<Player>>,
+    mut last: Local<Option<f32>>,
+) {
+    if script.name != "swim" || !script.ready {
+        return;
+    }
+    let t = script.t - SETUP;
+    let before = last.replace(t);
+    let now = |at: f32| t >= at && before.is_none_or(|b| b < at);
+    for key in [Action::Interact, Action::Jump, Action::Sprint] {
+        keys.release(key);
+    }
+    let me = player.0.translation;
+    cam.pitch = 0.28;
+    let boat = boats.iter().filter(|b| b.2.sound()).min_by(|a, b| {
+        a.1.translation
+            .distance(me)
+            .total_cmp(&b.1.translation.distance(me))
+    });
+    if script.stars == 1 {
+        let Some((boat, at, _)) = boat else { return };
+        if now(0.0) {
+            enter.write(EnterVehicleRequest { vehicle: boat });
+        }
+        if (0.5..6.0).contains(&t) {
+            // Loin du quai, puis à l'arrêt.
+            axes.throttle = if t < 3.0 { 0.6 } else { 0.0 };
+            axes.steer = -0.8;
+            axes.brake = if (3.0..4.6).contains(&t) { 0.6 } else { 0.0 };
+        }
+        if now(9.0) {
+            keys.press(Action::Interact);
+        }
+        if matches!(*swim, Swim::Afloat(_)) && t > 11.0 {
+            let away = (me - at.translation).xz().normalize_or(Vec2::X);
+            // Il s'éloigne, puis revient.
+            let go = if t < 17.0 { away } else { -away };
+            cam.yaw = (-go.x).atan2(-go.y);
+            axes.movement = Vec2::Y;
+            if t > 19.0 && (t * 2.0) as u32 != ((t - 0.05) * 2.0) as u32 {
+                keys.press(Action::Interact);
+            }
+        }
+    } else {
+        if now(0.0) {
+            // Le bord de quai le plus proche où l'on tient debout, l'eau devant soi.
+            let spot = map
+                .water
+                .iter()
+                .flat_map(|w| {
+                    let n = w.outer.len();
+                    (0..n).map(move |i| (w.outer[i], w.outer[(i + 1) % n]))
+                })
+                .filter_map(|(a, b)| {
+                    let (a, b) = (Vec2::from(a), Vec2::from(b));
+                    let land = (b - a).perp().normalize_or_zero();
+                    let mid = (a + b) / 2.0;
+                    let stand = mid + land * 1.3;
+                    let deep = mid - land * 25.0;
+                    let ok = a.distance(b) > 3.0
+                        && crate::map::is_playable(&map, stand.into(), 0.5)
+                        && crate::map::over_river(&map, deep.into());
+                    ok.then_some((stand, -land))
+                })
+                .min_by(|a, b| a.0.distance(me.xz()).total_cmp(&b.0.distance(me.xz())));
+            if let Some((at, look)) = spot {
+                player.1.0 = Vec3::new(at.x, HEIGHT / 2.0, at.y);
+                cam.yaw = (-look.x).atan2(-look.y);
+            } else {
+                warn!("NAGE : aucun quai trouvé");
+            }
+        }
+        if now(PLUNGE) {
+            keys.press(Action::Jump);
+        }
+        if now(BACK) {
+            cam.yaw += std::f32::consts::PI;
+        }
+        if matches!(*swim, Swim::Afloat(_)) && t > PLUNGE + 3.5 {
+            axes.movement = Vec2::Y;
+            if (8.0..20.0).contains(&t) {
+                keys.press(Action::Sprint);
+            }
+            if t > BACK + 1.0 && (t * 2.0) as u32 != ((t - 0.05) * 2.0) as u32 {
+                keys.press(Action::Interact);
+            }
+        }
+    }
+    if t as u32 != before.unwrap_or(-1.0) as u32 {
+        info!(
+            "NAGE {:2} s : ({:.1}, {:.1}, {:.1}), pv {:.0}, {:?}",
+            t as u32, me.x, me.y, me.z, player.2.hp, *swim
         );
     }
 }

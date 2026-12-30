@@ -30,12 +30,14 @@ use crate::input::Action;
 use crate::interior::Inside;
 use crate::interior::shop::ShopMenu;
 use crate::npc::rules::struck;
-use crate::player::{Cutscene, HEIGHT, OrbitCamera};
+use crate::player::{Cutscene, HEIGHT, OrbitCamera, VehicleTransition};
 use crate::session::estate::Gear;
 use rules::{Blow, KICK, MEDKIT_HEAL, PLAYER_HP, PUNCH, SNACK_HEAL};
 
 /// Place prise par le joueur à pied autour de son centre, pour savoir si une voiture le percute (m).
 const CAR_HIT_MARGIN: f32 = 0.5;
+/// … et à moins de cette différence de hauteur (m).
+const CAR_HIT_LEVEL: f32 = 2.5;
 
 /// Coup en cours : lequel, depuis combien de temps, déjà touché ou pas.
 #[derive(Resource, Default, Debug)]
@@ -187,11 +189,12 @@ fn give_health(mut commands: Commands, player: Query<Entity, (With<Player>, With
     }
 }
 
-/// Le joueur achète, ou regarde une scène : ses touches ne frappent pas et ne tirent pas.
+/// Le joueur achète, force une voiture, ou regarde une scène : ses touches ne frappent pas et ne tirent pas.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct HandsBusy<'w> {
     shop: Option<Res<'w, ShopMenu>>,
     scene: Option<Res<'w, Cutscene>>,
+    boarding: Option<Res<'w, VehicleTransition>>,
 }
 
 impl HandsBusy<'_> {
@@ -200,6 +203,8 @@ impl HandsBusy<'_> {
             .as_ref()
             .is_some_and(|s| s.open.is_some() || s.just_closed)
             || self.scene.as_ref().is_some_and(|s| s.freezes())
+            // Le coup qui casse la vitre d'une voiture (`player::breakin`) ne tire pas aussi.
+            || self.boarding.as_ref().is_some_and(|t| t.running())
     }
 }
 
@@ -382,9 +387,6 @@ fn car_hits_player(
     if *mode.get() != PlayerMode::OnFoot || *cooldown > 0.0 {
         return;
     }
-    if player.1.translation.y > 3.0 {
-        return; // sous un parachute ou sur un toit
-    }
     let me = player.1.translation.xz();
     for (tf, vel, body, driven) in &cars {
         let speed = vel.0.xz().length();
@@ -393,7 +395,9 @@ fn car_hits_player(
             b.aabb(Vec3::ZERO, Quat::IDENTITY, 0.0).size() / 2.0
         });
         let fwd = tf.forward().xz().normalize_or(Vec2::NEG_Y);
-        let touched = struck(tf.translation.xz(), fwd, half.z, half.x, me, CAR_HIT_MARGIN);
+        // Sous un parachute, sur un toit, ou à la nage sous le pont où passe la voiture.
+        let level = (player.1.translation.y - tf.translation.y).abs() < CAR_HIT_LEVEL;
+        let touched = level && struck(tf.translation.xz(), fwd, half.z, half.x, me, CAR_HIT_MARGIN);
         if !driven && touched {
             let amount = rules::car_hit_damage(speed);
             if amount > 0.0 {
@@ -420,7 +424,13 @@ fn check_death(
     mut mode: ResMut<NextState<PlayerMode>>,
     mut player: Single<(Entity, &Health, &mut Transform, &mut Position), With<Player>>,
     cars: Query<
-        (Entity, &DrivenBy, &Transform, Has<VehicleInput>),
+        (
+            Entity,
+            &DrivenBy,
+            &Transform,
+            Has<VehicleInput>,
+            Has<Aircraft>,
+        ),
         (
             Or<(With<Vehicle>, With<Aircraft>, With<Boat>)>,
             Without<Player>,
@@ -434,8 +444,14 @@ fn check_death(
     cinematic.0.start(rules::LifeOutcome::Death);
     swing.blow = None;
     action.pose = Pose::Down;
-    if let Some((car, _, tf, on_wheels)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) {
-        let pos = tf.translation.with_y(player.2.translation.y);
+    if let Some((car, _, tf, on_wheels, flies)) = cars.iter().find(|(_, d, ..)| d.0 == player.0) {
+        // Aux commandes d'un appareil, il est là où est l'appareil, pas là où il a embarqué.
+        let y = if flies {
+            tf.translation.y.max(HEIGHT / 2.0)
+        } else {
+            player.2.translation.y
+        };
+        let pos = tf.translation.with_y(y);
         commands.entity(car).remove::<DrivenBy>();
         if on_wheels {
             // Sans conducteur, la voiture garderait sinon le pied au plancher.
@@ -486,7 +502,8 @@ fn run_death(
     player.3.0 = Vec3::ZERO;
     if t >= rules::LIFE_SEQUENCE_SECS && player.0.hp <= 0.0 {
         let [x, z] = map.hospital;
-        let y = player.1.translation.y;
+        // Mort sur un toit ou dans la rivière : l'hôpital, lui, est au niveau de la rue.
+        let y = HEIGHT / 2.0;
         player.1.translation = Vec3::new(x, y, z);
         player.2.0 = Vec3::new(x, y, z);
         *player.0 = Health::full(PLAYER_HP);

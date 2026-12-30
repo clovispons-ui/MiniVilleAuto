@@ -35,7 +35,7 @@ Note = ce que ça change en jouant (1 à 5) ; coût = S (une session), M (deux o
 | 8 | Vélos, scooters, motos | Seulement du décor | 4 | M | **fait** (P91 : vélos et scooters) |
 | 9 | Parachute, saut depuis un toit | Impossible de quitter un avion en vol | 4 | S | **fait** (P92) |
 | 10 | Parler aux passants : saluer, provoquer | On les frappe, on les braque, on les bouscule | 4 | M | **fait** (P93) |
-| 11 | Nager, plonger | La rive est un mur | 3 | M | à faire (P94) |
+| 11 | Nager, plonger | La rive est un mur | 3 | M | **fait** (P94) |
 | 12 | Stand de tir, basket, pêche, billard, salle de sport | Course, taxi, coups de main | 3 | M | à faire (P95) |
 | 13 | Coffre de voiture et armes longues qui ne tiennent pas dans la poche | Tout tient sur soi | 3 | M | à faire (P96) |
 | 14 | Deux héros, on passe de l'un à l'autre | Un seul | 4 | L | à faire (P97) |
@@ -61,11 +61,7 @@ Règles communes : celles de CLAUDE.md. Chaque prompt ajoute un scénario `--sce
 
 **P93 — Parler aux passants.** Fait. `npc/chat.rs`, `hud/speech.rs`. Reste : deux boutons sur la manette physique (toutes les touches utiles sont prises), une patience de la police qui dépend du profil, des répliques propres à l'heure et à la météo.
 
-**P94 — Nager.**
-- La rive devient franchissable vers l'eau, le corps flotte à `water_y`, nage lente ou rapide, souffle limité sous l'eau.
-- Sortir par les quais bas, les escaliers et les bateaux : il faut les points de sortie dans `mapgen`.
-- Une voiture qui tombe à l'eau coule, on s'en échappe.
-- Risque : les colliders de bord (`map/bounds.rs`) supposent que l'eau est interdite partout.
+**P94 — Nager.** Fait. `player/swim.rs`. Reste : nager sous l'eau avec un souffle limité, une voiture qui tombe à l'eau et coule, une police qui voit le nageur (les murs invisibles des berges lui bouchent la vue, comme pour les bateaux).
 
 **P95 — Activités.** Stand de tir derrière l'armurerie (les armes et les cibles existent), basket sur un terrain (tags OSM `leisure=pitch`, `sport=basketball`), pêche depuis un quai. Une activité = un module, un score, un record sauvé.
 

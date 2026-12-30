@@ -202,7 +202,7 @@ enum State {
 }
 
 #[derive(Component)]
-struct Ped {
+pub(crate) struct Ped {
     state: State,
     /// Vitesse de marche (m/s).
     speed: f32,
@@ -386,6 +386,7 @@ impl Plugin for NpcPlugin {
             rob_ped
                 .in_set(GameSet::Input)
                 .after(InteractSet)
+                .before(crate::player::BoardSet)
                 .run_if(in_state(AppState::Playing).and_then(in_state(PlayerMode::OnFoot))),
         );
     }
@@ -767,7 +768,7 @@ fn manage_peds(
     mut people: RigFactory,
     crowd: Option<Res<CrowdAssets>>,
     weather: Res<Weather>,
-    (mut rng, alerts): (ResMut<GameRng>, Res<Alerts>),
+    (mut rng, alerts, snatch): (ResMut<GameRng>, Res<Alerts>, Res<snatch::Snatch>),
     town: InTown,
     cam: Query<&Transform, crate::core::MainCamera>,
     mut peds: Query<(
@@ -822,8 +823,9 @@ fn manage_peds(
             && ped.calm()
             && !ped.posted()
             && ped_thins_out(me, pos, unseen, &everyone);
-        // Un témoin va au bout de son appel, même si le joueur est déjà loin.
-        if (far || gone || extra || thin) && !caller {
+        // Un témoin va au bout de son appel, même si le joueur est déjà loin ; un voleur et sa
+        // victime, au bout de leur scène.
+        if (far || gone || extra || thin) && !caller && !snatch.casts(e) {
             excess = excess.saturating_sub(usize::from(extra && !far && !gone));
             thinned |= thin && !far && !gone && !extra;
             commands.entity(e).despawn();
@@ -1298,18 +1300,30 @@ fn fear_the_gun(
     cam: Res<OrbitCamera>,
     walks: Option<Res<WalkMap>>,
     player: Single<&Transform, With<Player>>,
-    mut peds: Query<(&Transform, &mut Ped)>,
+    snatch: Option<Res<snatch::Snatch>>,
+    mut peds: Query<(
+        Entity,
+        &Transform,
+        &mut Ped,
+        Has<witness::Caller>,
+        Has<chat::Brawler>,
+    )>,
 ) {
     let Some(walks) = walks else { return };
+    let thief = snatch.and_then(|s| s.thief());
     if !action.aiming || *mode.get() != PlayerMode::OnFoot {
         return;
     }
     let from = player.translation.xz();
     let aim = Vec2::new(-cam.yaw.sin(), -cam.yaw.cos());
-    for (tf, mut ped) in &mut peds {
+    for (e, tf, mut ped, caller, brawler) in &mut peds {
         let pos = tf.translation.xz();
-        // Un témoin qui téléphone en fuyant s'arrête aussi.
-        let holdable = ped.calm() || ped.calling || matches!(ped.state, State::Surrender { .. });
+        // Un témoin qui s'enfuit pour appeler, un voleur en fuite ou quelqu'un qui vient se battre
+        // s'arrêtent aussi.
+        let running = matches!(ped.state, State::Flee { .. });
+        let holdable = ped.calm()
+            || running && (caller || brawler || thief == Some(e))
+            || matches!(ped.state, State::Surrender { .. });
         if !holdable
             || !aimed_at(from, aim, pos, GUN_RANGE, GUN_ANGLE)
             || !same_floor(tf.translation, player.translation)

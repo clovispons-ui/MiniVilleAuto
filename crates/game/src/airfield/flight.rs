@@ -24,6 +24,8 @@ const FLARE_HEIGHT: f32 = 8.0;
 const FLARE_SINK: f32 = 2.2;
 /// On peut se poser sur un toit : marge (m) entre le toit et les patins.
 const ROOF_STEP: f32 = 1.2;
+/// Un pignon ou des combles arrêtent quelqu'un à cette distance (m), au moins.
+const WALL_REACH: f32 = 0.35;
 
 /// Performances d'un appareil (m, s, rad).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -359,6 +361,13 @@ impl Obstacles {
             .fold(0.0, f32::max)
     }
 
+    /// En marchant ou en volant `way` (m/s) depuis `p`, entre-t-il dans quelque chose de solide ?
+    pub fn wall(&self, p: Vec3, way: Vec2, dt: f32) -> bool {
+        let reach = (way.length() * dt * 1.5).max(WALL_REACH);
+        let to = way.normalize_or_zero() * reach;
+        self.inside(p + Vec3::new(to.x, 0.0, to.y))
+    }
+
     /// Le point est-il dans quelque chose de solide ?
     pub fn inside(&self, p: Vec3) -> bool {
         self.at(Vec2::new(p.x, p.z))
@@ -528,5 +537,23 @@ mod tests {
         assert_eq!(o.floor(Vec3::new(5.0, 21.0, 5.0)), 20.0);
         assert_eq!(o.floor(Vec3::new(5.0, 8.0, 5.0)), 0.0);
         assert!(!o.inside(Vec3::new(60.0, 2.0, 5.0)) && o.inside(Vec3::new(60.0, 11.0, 5.0)));
+    }
+
+    /// Deux immeubles mitoyens de hauteurs différentes : du plus bas, on ne passe ni dans l'autre
+    /// ni au travers ; du plus haut, on descend.
+    #[test]
+    fn a_higher_neighbour_stops_someone_on_a_roof() {
+        let block = |x: f32| vec![[x, 10.0], [x + 10.0, 10.0], [x + 10.0, 0.0], [x, 0.0]];
+        let mut o = Obstacles::default();
+        o.push(block(0.0), 0.0, 15.0);
+        o.push(block(10.0), 0.0, 17.5);
+        let (low, high) = (Vec3::new(9.8, 15.1, 5.0), Vec3::new(10.2, 17.6, 5.0));
+        let dt = 1.0 / 64.0;
+        assert!(o.wall(low, Vec2::new(5.0, 0.0), dt), "vers le plus haut");
+        assert!(!o.wall(low, Vec2::new(-5.0, 0.0), dt), "il s'en éloigne");
+        assert!(!o.wall(low, Vec2::new(0.0, 5.0), dt), "il le longe");
+        assert!(!o.wall(high, Vec2::new(-5.0, 0.0), dt), "vers le plus bas");
+        // Lancé à 60 m/s, il ne saute pas par-dessus la portée.
+        assert!(o.wall(low - Vec3::X, Vec2::new(60.0, 0.0), dt));
     }
 }

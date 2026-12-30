@@ -134,6 +134,7 @@ pub(super) fn plugin(app: &mut App) {
             pet_dog
                 .in_set(GameSet::Input)
                 .after(InteractSet)
+                .before(crate::player::BoardSet)
                 .run_if(in_state(AppState::Playing).and_then(in_state(PlayerMode::OnFoot))),
         )
         .add_systems(
@@ -514,7 +515,8 @@ fn follow(
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
 fn pet_dog(
     mut keys: ResMut<ButtonInput<Action>>,
-    action: Res<PlayerAction>,
+    (action, hands): (Res<PlayerAction>, crate::player::Occupied),
+    riding: Res<crate::player::bike::Riding>,
     player: Single<&Transform, With<Player>>,
     mut dogs: Query<(&mut Dog, &Transform), Without<Player>>,
     mut owners: Query<&mut Ped>,
@@ -523,13 +525,14 @@ fn pet_dog(
     mut prompt: ResMut<Prompt>,
     mut notices: MessageWriter<Notice>,
 ) {
-    if action.aiming || action.pose.incapacitated() || gesture.active() {
+    if action.aiming || hands.busy() || riding.0.is_some() || gesture.active() {
         return;
     }
     let me = player.translation.xz();
     let near = dogs
         .iter_mut()
         .filter(|(dog, _)| dog.enough <= 0.0 && owners.get(dog.owner).is_ok_and(|o| o.calm()))
+        .filter(|(_, tf)| super::same_floor(tf.translation, player.translation))
         .map(|(dog, tf)| (tf.translation.xz(), dog))
         .filter(|(at, _)| at.distance(me) < PET_RANGE)
         .min_by(|a, b| a.0.distance(me).total_cmp(&b.0.distance(me)));

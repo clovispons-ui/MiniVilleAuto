@@ -47,6 +47,8 @@ use report::{CALL_DELAY, Case, Cases, Description, Glance, HotZone, PlayerLook, 
 const SIGHT_RANGE: f32 = 60.0;
 /// Hauteur des yeux et de la cible du rayon de vue (m).
 const EYE_HEIGHT: f32 = 1.0;
+/// Un joueur plus bas que cela (m) est sur la rivière : une voiture ne fonce pas droit sur lui.
+const AFLOAT_BELOW: f32 = -2.0;
 /// Hauteur (m) de la poitrine d'un joueur accroupi.
 const LOW_BODY: f32 = 0.65;
 /// Délai minimal entre deux collisions comptées avec la même police (s) : un choc qui rebondit
@@ -443,7 +445,8 @@ fn xz(v: Vec3) -> Vec2 {
     Vec2::new(v.x, v.z)
 }
 
-/// Vrai si aucun bâtiment (ni mur invisible des bords, même couche) ne coupe le segment.
+/// Vrai si aucun bâtiment (ni mur invisible du bord de carte, même couche) ne coupe le segment. Les
+/// murs invisibles des berges sont plus bas : on voit un nageur ou un bateau.
 fn line_clear(spatial: &SpatialQuery, from: Vec3, to: Vec3) -> bool {
     let (a, b) = (from.with_y(EYE_HEIGHT), to.with_y(EYE_HEIGHT));
     let Ok(dir) = Dir3::new(b - a) else {
@@ -657,13 +660,15 @@ fn on_crimes(
         *wanted = rules::apply_crime(*wanted, c.kind, c.alarm, police_saw);
         let reported = rules::reported(c.kind, c.alarm, police_saw);
         if police_saw || filmed {
-            // Vu tel qu'il est à l'instant : `update_wanted` complète le signalement.
-            sought.active = false;
+            // Vu tel qu'il est à l'instant : `update_wanted` complète le signalement. Un petit
+            // délit sans étoile n'ouvre pas d'affaire, et ne change rien à celle d'avant.
+            sought.active &= wanted.stars == 0;
         } else if c.kind == CrimeKind::CarTheft {
             // L'alarme décrit la voiture, pas le voleur.
             sought.active = true;
             sought.alarm_car = ALARM_CAR;
         }
+        sought.follow(before.stars, wanted.stars);
         if wanted.stars > 0 && (reported || wanted.stars > before.stars) {
             zone.last_seen = Some(xz(c.pos));
             if police_saw {
@@ -697,6 +702,7 @@ fn on_calls(
             continue;
         }
         sought.report(call.seen.as_ref());
+        sought.follow(before.stars, wanted.stars);
         dispatch.call(before.stars, CALL_DELAY);
         if !zone.known {
             zone.last_seen = Some(call.pos);
@@ -731,6 +737,7 @@ fn on_pings(
             notices.write(Notice("LE TRACEUR GPS TE SIGNALE".into()));
         }
         sought.active = true;
+        sought.follow(before, wanted.stars);
         sought.car = Some(report::CarLook {
             id: ping.car.to_bits(),
             paint: ping.paint,
@@ -793,7 +800,7 @@ fn update_wanted(
     mut wanted: ResMut<WantedLevel>,
     mut zone: ResMut<SearchZone>,
     (mut sought, mut hot): (ResMut<Description>, ResMut<HotZone>),
-    (look, custody): (PlayerLook, Res<custody::Custody>),
+    (look, custody, cinematic): (PlayerLook, Res<custody::Custody>, Res<LifeCinematic>),
     mut notices: MessageWriter<Notice>,
     mut hidden_for: Local<f32>,
 ) {
@@ -822,13 +829,25 @@ fn update_wanted(
             (sought.car, sought.alarm_car) = (me.car, 0.0);
         }
     }
+    if wanted.stars > sought.stars {
+        sought.active = false; // braquage, mission, base : la police sait qui elle veut
+    }
+    if wanted.stars != sought.stars {
+        sought.stars = wanted.stars;
+    }
     if wanted.stars == 0 {
         dispatch.step(dt, true);
         // Sans étoile, seuls les points des petits délits s'effacent peu à peu.
         let calmer = rules::tick(*wanted, dt, false, false);
         wanted.set_if_neq(calmer);
         if hot.active() {
-            hot.left = (hot.left - dt).max(0.0);
+            // Mort ou arrêté : à la sortie de l'hôpital, l'affaire est close.
+            let closed = cinematic.0.outcome().is_some();
+            hot.left = if closed {
+                0.0
+            } else {
+                (hot.left - dt).max(0.0)
+            };
         }
         if !hot.active() {
             // Quartier calme : l'affaire est classée.
@@ -851,6 +870,7 @@ fn update_wanted(
             zone.seen_in = vehicle;
             *hot = HotZone::default();
             sought.learn(&me);
+            sought.stars = wanted.stars;
             notices.write(Notice("RECONNU PAR UNE PATROUILLE".into()));
             info!("zone chaude : reconnu, recherche 0 → {}", wanted.stars);
         }
@@ -1284,8 +1304,10 @@ fn chase(
         }
         let fwd = xz(*tf.forward()).normalize_or(Vec2::NEG_Y);
         let speed = lin.0.dot(*tf.forward());
-        let direct =
-            known && pos.distance(target) < DIRECT_RANGE && sees(&spatial, tf.translation, target3);
+        let direct = known
+            && actual.y > AFLOAT_BELOW
+            && pos.distance(target) < DIRECT_RANGE
+            && sees(&spatial, tf.translation, target3);
         let (near, far) = if direct || brain.path.is_empty() {
             let (lead, lead_secs) = if known {
                 let lead_secs = if wanted.stars >= 3 { LEAD_SECS } else { 0.1 };

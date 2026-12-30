@@ -8,6 +8,7 @@ mod entry;
 mod feel;
 mod hood;
 pub(crate) mod skydive;
+pub(crate) mod swim;
 pub(crate) use cutscene::{Cutscene, Shot};
 pub mod logic;
 pub(crate) mod rig;
@@ -93,6 +94,14 @@ impl VehicleTransition {
     pub fn running(&self) -> bool {
         self.active.is_some()
     }
+
+    /// La voiture où il est en train de monter.
+    pub fn boarding(&self) -> Option<Entity> {
+        self.active
+            .as_ref()
+            .filter(|a| matches!(a.kind, TransitionKind::Enter))
+            .map(|a| a.vehicle)
+    }
 }
 
 /// Le joueur a-t-il les mains prises ? À terre ou menotté, en train de monter en voiture, ou dans
@@ -111,6 +120,11 @@ impl Occupied<'_> {
             || self.boarding.as_ref().is_some_and(|t| t.running())
             || self.scene.as_ref().is_some_and(|s| s.freezes())
             || self.dive.as_ref().is_some_and(|d| d.falling())
+    }
+
+    /// En l'air ou sur un toit : les portes de la rue sont hors d'atteinte.
+    pub fn aloft(&self) -> bool {
+        self.dive.as_ref().is_some_and(|d| d.aloft())
     }
 
     /// À terre, sonné ou menotté.
@@ -411,6 +425,11 @@ impl Default for MouseSensitivity {
     }
 }
 
+/// Monter dans une voiture, un bateau ou un appareil avec E. Ce qui se fait à portée de main
+/// (caresser un chien, plaquer un voleur) prend la touche avant : `.before(BoardSet)`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct BoardSet;
+
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
@@ -439,6 +458,7 @@ impl Plugin for PlayerPlugin {
                         request_enter.run_if(in_state(PlayerMode::OnFoot)),
                         request_exit,
                     )
+                        .in_set(BoardSet)
                         .after(InteractSet)
                         .run_if(in_state(AppState::Playing)),
                 )
@@ -479,6 +499,7 @@ impl Plugin for PlayerPlugin {
         hood::plugin(app);
         bike::plugin(app);
         skydive::plugin(app);
+        swim::plugin(app);
         rig::plugin(app);
     }
 }
@@ -851,11 +872,12 @@ fn walk(
     action: Res<PlayerAction>,
     transition: Res<VehicleTransition>,
     shop: Res<ShopMenu>,
-    (scene, riding, dive): (Res<Cutscene>, Res<bike::Riding>, Res<skydive::Skydive>),
+    (scene, riding): (Res<Cutscene>, Res<bike::Riding>),
+    (dive, swim): (Res<skydive::Skydive>, Res<swim::Swim>),
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
-    if riding.0.is_some() || dive.falling() {
-        return; // `bike::ride` ou `skydive::fall` le fait avancer
+    if riding.0.is_some() || dive.falling() || swim.wet() {
+        return; // `bike::ride`, `skydive::fall` ou `swim::paddle` le fait avancer
     }
     if transition.active.is_some() {
         return; // `advance_vehicle_transition` le mène à la portière

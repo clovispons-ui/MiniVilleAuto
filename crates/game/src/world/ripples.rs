@@ -124,11 +124,8 @@ fn spawn_ripples(
 
 /// Hauteur du sol, ou de l'eau (la rivière coule plus bas que les quais).
 fn water_level(map: Option<&MapData>, x: f32, z: f32) -> f32 {
-    if map.is_some_and(|m| crate::map::over_water(m, [x, z])) {
-        crate::map::water_y()
-    } else {
-        0.0
-    }
+    map.and_then(|m| crate::map::water_level(m, [x, z]))
+        .unwrap_or(0.0)
 }
 
 fn update_ripples(

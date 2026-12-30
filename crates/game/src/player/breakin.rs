@@ -297,6 +297,16 @@ pub(super) fn force_door(
         if let Ok(mut door) = doors.get_mut(active.vehicle) {
             (door.open, door.busy) = (false, false);
         }
+        // La vitre est déjà cassée : la voiture reste ouverte.
+        if matches!(next, Method::Smash { broken: true, .. }) {
+            commands
+                .entity(active.vehicle)
+                .remove::<Lock>()
+                .insert(Forced {
+                    rang: run.rang,
+                    tracked: lock.tracked,
+                });
+        }
         transition.active = None;
         *run = BreakIn::default();
     }

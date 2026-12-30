@@ -43,6 +43,7 @@
 //! | `bike:N` | près d'un deux-roues garé : vélo (0), scooter (1), scooter jusqu'au choc (2) |
 //! | `talk:N` | aborde les passants : les salue (0), les provoque jusqu'à la bagarre (1), les salue en étant redouté (2) ou célèbre (3) |
 //! | `dive:N` | saute d'un avion au-dessus de la ville et ouvre son parachute (0) ou non (2) ; ou du bord d'un toit (1) |
+//! | `swim:N` | plonge d'un quai, nage et remonte à terre (0) ; se jette d'une vedette et y remonte (1) |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 mod crime;
@@ -190,6 +191,7 @@ impl Plugin for ScenarioPlugin {
                 street::bike,
                 street::talk,
                 sky::dive,
+                sky::swim,
                 report,
             )
                 .chain()
@@ -613,6 +615,7 @@ fn solo(name: &str) -> bool {
                 | "scene"
                 | "bike"
                 | "dive"
+                | "swim"
                 | "talk"
         )
 }
@@ -1626,6 +1629,7 @@ fn report(
         "bike" => street::BIKE_LENGTH,
         "talk" => street::TALK_LENGTH,
         "dive" => sky::DIVE_LENGTH,
+        "swim" => sky::SWIM_LENGTH,
         _ => LENGTH,
     };
     if script.t > length {

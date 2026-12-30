@@ -42,11 +42,17 @@ pub fn offset_ring(ring: &[[f32; 2]], d: f32) -> Vec<[f32; 2]> {
 /// `setback` vers la terre (les îles sont des trous : elles rétrécissent).
 pub fn boundary_rings(play: &[[f32; 2]], water: &[Area], setback: f32) -> Vec<Vec<[f32; 2]>> {
     let mut rings = vec![play.to_vec()];
-    for a in water {
-        rings.push(offset_ring(&a.outer, setback));
-        rings.extend(a.holes.iter().map(|h| offset_ring(h, setback)));
-    }
+    rings.extend(water_rings(water, setback));
     rings
+}
+
+/// Les bords d'eau seuls, décalés de même.
+pub fn water_rings(water: &[Area], setback: f32) -> Vec<Vec<[f32; 2]>> {
+    water
+        .iter()
+        .flat_map(|a| std::iter::once(&a.outer).chain(&a.holes))
+        .map(|ring| offset_ring(ring, setback))
+        .collect()
 }
 
 /// Point d'intersection des segments `[a, b]` et `[c, d]`, s'il existe.
