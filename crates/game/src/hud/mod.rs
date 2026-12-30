@@ -5,6 +5,7 @@
 mod banner;
 mod bench;
 pub(crate) mod feed;
+mod fishing;
 mod fps;
 mod health;
 mod hints;
@@ -20,6 +21,7 @@ mod sought;
 mod speech;
 mod stars;
 mod street;
+mod trunk;
 mod vignette;
 mod weapon;
 
@@ -203,7 +205,7 @@ impl Plugin for HudPlugin {
                     street::update_street,
                     sought::update,
                     sought::update_calls,
-                    lockpick::update,
+                    (lockpick::update, fishing::update, trunk::update),
                     speech::update,
                 )
                     .in_set(crate::core::GameSet::Ui)
@@ -226,6 +228,8 @@ fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     street::spawn_street(&mut commands);
     hints::spawn(&mut commands);
     lockpick::spawn(&mut commands);
+    fishing::spawn(&mut commands);
+    trunk::spawn(&mut commands);
     speech::spawn(&mut commands);
     weapon::spawn(&mut commands);
     pairing::spawn_pairing(&mut commands);

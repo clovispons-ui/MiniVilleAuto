@@ -12,6 +12,8 @@ const ABOVE_HEAD: f32 = 2.05;
 /// Largeur (part de la hauteur d'écran) et taille du texte.
 const WIDTH_VH: f32 = 30.0;
 const TEXT_VH: f32 = 1.9;
+/// Deux bulles plus proches que ça (part de la hauteur d'écran) se gênent : la plus ancienne monte.
+const CLASH_VH: (f32, f32) = (22.0, 4.2);
 /// Plus loin, on n'entend rien (m).
 const HEARD: f32 = 25.0;
 
@@ -55,6 +57,25 @@ pub(super) fn spawn(commands: &mut Commands) {
     }
 }
 
+/// Remonte les bulles qui se couvrent : la dernière réplique reste sur la tête, les précédentes
+/// passent au-dessus, comme on lit un dialogue. `lines` : de la plus ancienne à la plus récente, en
+/// parts de l'écran (y vers le bas) ; `aspect` : largeur / hauteur.
+fn unstack(lines: &mut [Vec2], aspect: f32) {
+    let (wide, high) = (CLASH_VH.0 / 100.0 / aspect, CLASH_VH.1 / 100.0);
+    for i in (0..lines.len()).rev() {
+        // Une bulle montée peut en gêner une autre : au plus un tour par bulle plus récente.
+        for _ in i + 1..lines.len() {
+            let me = lines[i];
+            let below = lines[i + 1..]
+                .iter()
+                .find(|l| (l.x - me.x).abs() < wide && (l.y - me.y).abs() < high - 1e-4);
+            if let Some(l) = below {
+                lines[i].y = l.y - high;
+            }
+        }
+    }
+}
+
 pub(super) fn update(
     speech: Res<Speech>,
     cam: Query<(&Camera, &GlobalTransform), crate::core::MainCamera>,
@@ -65,7 +86,7 @@ pub(super) fn update(
     let Some((camera, eye)) = cam.iter().next() else {
         return;
     };
-    let lines: Vec<(Vec2, &'static str)> = speech
+    let (mut spots, lines): (Vec<Vec2>, Vec<&'static str>) = speech
         .shown()
         .filter_map(|line| {
             let (tf, player) = people.get(line.who).ok()?;
@@ -80,23 +101,48 @@ pub(super) fn update(
             near.then_some((at, line.text))
         })
         .take(LINES)
-        .collect();
+        .unzip();
+    let aspect = camera
+        .logical_viewport_size()
+        .map_or(1.78, |s| s.x / s.y.max(1.0));
+    unstack(&mut spots, aspect);
     for (slot, mut node) in &mut bubbles {
-        let line = lines.get(slot.0);
-        super::set_shown(&mut node, line.is_some());
-        let Some((at, _)) = line else { continue };
+        let spot = spots.get(slot.0);
+        super::set_shown(&mut node, spot.is_some());
+        let Some(at) = spot else { continue };
         node.left = Val::Percent(at.x * 100.0);
         // Le bas de la bulle est posé au-dessus de la tête.
         node.bottom = Val::Percent((1.0 - at.y) * 100.0);
         node.margin = UiRect::left(Val::Vh(-WIDTH_VH / 2.0));
     }
     for (slot, mut text) in &mut texts {
-        let Some((_, line)) = lines.get(slot.0) else {
+        let Some(line) = lines.get(slot.0) else {
             continue;
         };
         let line = fix_glyphs(line);
         if text.0 != line {
             text.0 = line;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_older_line_moves_up_and_the_last_one_stays() {
+        let (high, near) = (CLASH_VH.1 / 100.0, Vec2::new(0.02, 0.005));
+        let at = Vec2::new(0.5, 0.4);
+        let mut lines = [at, at + near, at - near];
+        unstack(&mut lines, 1.78);
+        assert_eq!(lines[2], at - near, "la dernière ne bouge pas");
+        assert!(lines[2].y - lines[1].y >= high - 1e-3);
+        assert!(lines[1].y - lines[0].y >= high - 1e-3);
+        assert!((lines[0].x - at.x).abs() < 1e-6, "seulement vers le haut");
+        // Deux personnes éloignées gardent leur place.
+        let mut apart = [at, at + Vec2::X * 0.3];
+        unstack(&mut apart, 1.78);
+        assert_eq!(apart, [at, at + Vec2::X * 0.3]);
     }
 }

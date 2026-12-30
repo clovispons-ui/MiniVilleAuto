@@ -1,6 +1,6 @@
 # MiniVilleAuto — plan de la phase 4 (P88 et suivants) : se rapprocher de GTA VI
 
-Révision : 29/12/2026. Plans précédents : `PLAN.md`, `PLAN2.md`, `PLAN3.md`. Le reste du projet (P01 à P87) est mergé.
+Révision : 30/12/2026. Plans précédents : `PLAN.md`, `PLAN2.md`, `PLAN3.md`. Le reste du projet (P01 à P87) est mergé.
 
 ## 0. Avant tout : jouer
 
@@ -29,19 +29,19 @@ Note = ce que ça change en jouant (1 à 5) ; coût = S (une session), M (deux o
 | 2 | La police cherche un signalement : tenue, visage, voiture, arme. Se changer, se masquer, repeindre marche | Seul le changement de voiture aidait | 5 | M | **fait** (P88) |
 | 3 | Le quartier reste surveillé après la fuite | Tout s'arrêtait d'un coup | 4 | S | **fait** (P88) |
 | 4 | Voler une voiture garée demande un geste : vitre, crochet, traceur à retirer | E et on part | 4 | M | **fait** (P89) |
-| 5 | Scènes de rue spontanées (vols, bagarres, gens en panne) | Une foule qui marche | 4 | M | **commencé** (P90 : vol à l'arraché) |
+| 5 | Scènes de rue spontanées (vols, bagarres, gens en panne) | Une foule qui marche | 4 | M | **commencé** (P90 : vol à l'arraché, bagarre) |
 | 6 | Des animaux ; on caresse les chiens | Aucun | 3 | S | **fait** (P90 : chiens, pigeons) |
 | 7 | Les passants filment, un réseau social commente ce qu'on fait | Rien | 4 | S | **fait** (P90) |
 | 8 | Vélos, scooters, motos | Seulement du décor | 4 | M | **fait** (P91 : vélos et scooters) |
 | 9 | Parachute, saut depuis un toit | Impossible de quitter un avion en vol | 4 | S | **fait** (P92) |
 | 10 | Parler aux passants : saluer, provoquer | On les frappe, on les braque, on les bouscule | 4 | M | **fait** (P93) |
 | 11 | Nager, plonger | La rive est un mur | 3 | M | **fait** (P94) |
-| 12 | Stand de tir, basket, pêche, billard, salle de sport | Course, taxi, coups de main | 3 | M | à faire (P95) |
-| 13 | Coffre de voiture et armes longues qui ne tiennent pas dans la poche | Tout tient sur soi | 3 | M | à faire (P96) |
+| 12 | Stand de tir, basket, pêche, billard, salle de sport | Course, taxi, coups de main | 3 | M | **commencé** (P95 : pêche) |
+| 13 | Coffre de voiture et armes longues qui ne tiennent pas dans la poche | Tout tient sur soi | 3 | M | **fait** (P96) |
 | 14 | Deux héros, on passe de l'un à l'autre | Un seul | 4 | L | à faire (P97) |
 | 15 | Repaires de bandes à prendre | Aucun | 3 | L | à faire (P98) |
 | 16 | Météo forte : orage, rafales, rues inondées | Pluie et brouillard | 3 | M | **commencé** (P99 : orage et rafales) |
-| 17 | Patrouilles ordinaires, policiers qui interviennent sur les scènes de rue | La police n'existe que pour nous | 3 | M | à faire (P100) |
+| 17 | Patrouilles ordinaires, policiers qui interviennent sur les scènes de rue | La police n'existe que pour nous | 3 | M | **fait** (P100) |
 
 **Contre-argument à garder en tête.** Les points 14 et 15 sont ceux qui font la bande-annonce. Ils coûtent le plus et supposent des missions écrites pour deux personnages. Tant que le jeu n'a pas été joué, les faire en premier serait une erreur.
 
@@ -53,7 +53,7 @@ Règles communes : celles de CLAUDE.md. Chaque prompt ajoute un scénario `--sce
 
 **P89 — Voler une voiture.** Fait. `vehicle/lock.rs`, `player/breakin.rs`, `hud/lockpick.rs`.
 
-**P90 — Rue vivante.** Fait pour les pigeons, les chiens, le vol à l'arraché, les vidéos et le fil. Reste : bagarre entre deux passants, automobiliste en panne à aider ou à voler, musicien de rue. Même moule que `npc/snatch.rs` : un tirage, une scène, une fin heureuse et une fin malhonnête.
+**P90 — Rue vivante.** Fait pour les pigeons, les chiens, le vol à l'arraché, la bagarre entre deux passants, les vidéos et le fil. Reste : automobiliste en panne à aider ou à voler, musicien de rue. Même moule que `npc/snatch.rs` : un tirage, une scène, une fin heureuse et une fin malhonnête.
 
 **P91 — Deux-roues.** Fait. `player/bike.rs`. Reste : des cyclistes et des scooters dans le trafic, une moto rapide, un casque.
 
@@ -61,11 +61,11 @@ Règles communes : celles de CLAUDE.md. Chaque prompt ajoute un scénario `--sce
 
 **P93 — Parler aux passants.** Fait. `npc/chat.rs`, `hud/speech.rs`. Reste : deux boutons sur la manette physique (toutes les touches utiles sont prises), une patience de la police qui dépend du profil, des répliques propres à l'heure et à la météo.
 
-**P94 — Nager.** Fait. `player/swim.rs`. Reste : nager sous l'eau avec un souffle limité, une voiture qui tombe à l'eau et coule, une police qui voit le nageur (les murs invisibles des berges lui bouchent la vue, comme pour les bateaux).
+**P94 — Nager.** Fait. `player/swim.rs`. Reste : nager sous l'eau avec un souffle limité, une voiture qui tombe à l'eau et coule, une vedette de police.
 
-**P95 — Activités.** Stand de tir derrière l'armurerie (les armes et les cibles existent), basket sur un terrain (tags OSM `leisure=pitch`, `sport=basketball`), pêche depuis un quai. Une activité = un module, un score, un record sauvé.
+**P95 — Activités.** Pêche depuis un quai : fait (`player/fishing.rs`, `hud/fishing.rs`). Reste : un stand de tir derrière l'armurerie (les armes et les cibles existent). Le basket attendra une autre ville : la carte OSM du centre ne contient aucun terrain (`leisure=pitch`). Une activité = un module, un score, un record sauvé.
 
-**P96 — Coffre et poches.** Deux armes longues au plus sur soi, le reste dans le coffre de la dernière voiture. Le sac de braquage ralentit.
+**P96 — Coffre et poches.** Fait : deux armes longues au plus sur soi, le reste dans le coffre de la dernière voiture (`player/trunk.rs`) ; le butin d'une banque se porte dans un sac qui ralentit, et n'est acquis qu'une fois la police semée (`mission/haul.rs`). Reste : un coffre qui s'ouvre à l'image (les carrosseries sont d'une pièce).
 
 **P97 — Deux héros.** Deux allures, deux portefeuilles, un seul monde. L'autre vit sa vie (il est quelque part sur la carte) et peut conduire pendant qu'on tire. À écrire après un playtest.
 
@@ -73,4 +73,4 @@ Règles communes : celles de CLAUDE.md. Chaque prompt ajoute un scénario `--sce
 
 **P99 — Météo forte.** Fait pour l'orage : éclairs, tonnerre en retard selon la distance, pluie couchée par le vent, parachute déporté (`world/storm.rs`, `--storm`). Reste : rafales sur les deux-roues, flaques profondes qui font flotter les voitures, passants qui courent s'abriter.
 
-**P100 — Une police qui a une vie.** Rondes à pied, contrôle d'un passant, intervention sur les scènes de P90. Un conducteur peut aussi être témoin (P88 ne prend que les piétons).
+**P100 — Une police qui a une vie.** Fait pour les rondes à pied, le contrôle d'un passant, l'arrestation du voleur à l'arraché et la sommation au joueur armé (`npc/beat.rs`, `police/beat.rs`). Reste : des voitures de patrouille dans le trafic sans étoile, un conducteur témoin (P88 ne prend que les piétons).

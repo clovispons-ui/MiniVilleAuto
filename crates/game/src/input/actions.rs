@@ -307,7 +307,7 @@ pub const TABLE: &[Binding] = &[
         &[],
         &[G::RightThumb],
     ),
-    b(A::Garage, Any, "Garage", &[K::KeyG], &[], &[]),
+    b(A::Garage, Any, "Garage, coffre", &[K::KeyG], &[], &[]),
     b(A::Radio, Vehicle, "Radio", &[K::KeyQ], &[], &[]),
     b(
         A::Pairing,

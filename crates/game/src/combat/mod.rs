@@ -195,6 +195,8 @@ pub(crate) struct HandsBusy<'w> {
     shop: Option<Res<'w, ShopMenu>>,
     scene: Option<Res<'w, Cutscene>>,
     boarding: Option<Res<'w, VehicleTransition>>,
+    trunk: Option<Res<'w, crate::player::trunk::Trunk>>,
+    fishing: Option<Res<'w, crate::player::fishing::Fishing>>,
 }
 
 impl HandsBusy<'_> {
@@ -205,6 +207,8 @@ impl HandsBusy<'_> {
             || self.scene.as_ref().is_some_and(|s| s.freezes())
             // Le coup qui casse la vitre d'une voiture (`player::breakin`) ne tire pas aussi.
             || self.boarding.as_ref().is_some_and(|t| t.running())
+            || self.trunk.as_ref().is_some_and(|t| t.open())
+            || self.fishing.as_ref().is_some_and(|f| f.active())
     }
 }
 

@@ -112,6 +112,8 @@ struct Scene {
     t: f32,
     /// Le plus près (m) que le joueur, sac en main, a été de la victime.
     near: f32,
+    /// Un agent en ronde a attrapé le voleur (`beat`).
+    nabbed: bool,
 }
 
 /// La scène en cours, et l'attente avant la prochaine.
@@ -139,6 +141,10 @@ impl Snatch {
         )
     }
 
+    pub(super) fn running(&self) -> bool {
+        self.scene.is_some()
+    }
+
     /// Joue-t-il dans la scène en cours ?
     pub(super) fn casts(&self, who: Entity) -> bool {
         self.scene
@@ -152,6 +158,13 @@ impl Snatch {
             .as_ref()
             .filter(|s| s.step == Step::Chase)
             .map(|s| s.thief)
+    }
+
+    /// La police tient le voleur : la scène se termine sans le joueur.
+    pub(super) fn nab(&mut self) {
+        if let Some(scene) = &mut self.scene {
+            scene.nabbed = true;
+        }
     }
 
     /// Là où il faut aller maintenant : le sac à terre, ou la victime (`None` : pas encore).
@@ -262,7 +275,7 @@ fn start(
     (walks, assets): (Option<Res<WalkMap>>, Option<Res<SnatchAssets>>),
     town: InTown,
     cam: Query<&Transform, crate::core::MainCamera>,
-    mut peds: Query<(Entity, &Transform, &mut Ped)>,
+    mut peds: Query<(Entity, &Transform, &mut Ped), (Without<OnBeat>, Without<scuffle::OnStage>)>,
     mut snatch: ResMut<Snatch>,
 ) {
     if snatch.scene.is_some() {
@@ -335,6 +348,7 @@ fn start(
         step: Step::Approach,
         t: 0.0,
         near: f32::INFINITY,
+        nabbed: false,
     });
     info!("ARRACHÉ : un voleur à {:.0} m du joueur", t.distance(me));
 }
@@ -361,8 +375,12 @@ fn run_scene(
         return;
     };
     scene.t += dt;
+    if scene.nabbed {
+        notices.write(Notice("LA POLICE A ARRÊTÉ LE VOLEUR".into()));
+        info!("ARRACHÉ : voleur arrêté par la police");
+    }
     // Mort ou arrêté : le sac est rendu sans lui.
-    if cinematic.0.outcome().is_some() {
+    if scene.nabbed || cinematic.0.outcome().is_some() {
         close(&mut commands, &mut snatch, &mut peds, &mut rng);
         return;
     }

@@ -15,6 +15,7 @@ const STEP_VOLUME: f32 = 0.3;
 const HONK_VOLUME: f32 = 0.5;
 const SPLASH_VOLUME: f32 = 0.7;
 const STROKE_VOLUME: f32 = 0.22;
+const PLOP_VOLUME: f32 = 0.3;
 /// Pas : vitesse minimale pour marcher (m/s), longueur d'une enjambée (m), bornes de l'intervalle (s).
 const STEP_MIN_SPEED: f32 = 0.6;
 const STRIDE: f32 = 1.15;
@@ -117,6 +118,7 @@ fn water(
         let (source, volume) = match *noise {
             WaterNoise::Splash(force) => (&foley.splash, SPLASH_VOLUME * (0.4 + 0.6 * force)),
             WaterNoise::Stroke => (&foley.stroke, STROKE_VOLUME),
+            WaterNoise::Plop(_) => (&foley.stroke, PLOP_VOLUME),
         };
         commands.spawn((
             AudioPlayer::new(source.clone()),

@@ -12,7 +12,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use super::*;
 use crate::boat::hull::Waterway;
 use crate::boat::{BOARD_REACH, Boat, River, gap_to_hull};
-use crate::core::MapData;
+use crate::core::{MapData, WantedLevel};
 use crate::input::offers::{PRIORITY_ALONE, PRIORITY_PLACE};
 use crate::input::{Offers, feedback::Notice};
 use crate::interior::{InteractSet, Prompt};
@@ -241,17 +241,21 @@ pub(crate) enum WaterNoise {
     Splash(f32),
     /// Un mouvement de bras.
     Stroke,
+    /// Un petit plouf là-bas : un bouchon, un poisson (plan XZ).
+    Plop(Vec2),
 }
 
 /// Ce que la rive permet là où il est.
 #[derive(Resource, Default)]
-struct Shore {
+pub(super) struct Shore {
     /// Où il toucherait l'eau en plongeant.
     dive: Option<Vec2>,
     /// Où il reprendrait pied.
     land: Option<Vec2>,
     /// Un bateau à portée garde la touche E.
     boat: bool,
+    /// Il peut lancer sa ligne ici.
+    pub(super) fish: bool,
     timer: f32,
 }
 
@@ -372,7 +376,7 @@ fn hold_keys(
 
 /// Cherche l'eau devant lui, ou la terre autour de lui, et propose d'y aller.
 #[allow(clippy::too_many_arguments)] // système Bevy : un paramètre par ressource ou requête
-fn look_ashore(
+pub(super) fn look_ashore(
     time: Res<Time>,
     (map, river): (Res<MapData>, Option<Res<River>>),
     (mode, swim, dive, riding): (
@@ -381,10 +385,14 @@ fn look_ashore(
         Res<skydive::Skydive>,
         Res<bike::Riding>,
     ),
-    inside: Res<crate::interior::Inside>,
+    (inside, fishing): (Res<crate::interior::Inside>, Res<fishing::Fishing>),
     cam: Res<OrbitCamera>,
     player: Single<&Transform, With<Player>>,
-    boats: Query<(&Transform, &Boat), Without<Player>>,
+    (boats, cars): (
+        Query<(&Transform, &Boat), Without<Player>>,
+        Query<super::Enterable, (With<Vehicle>, Without<Player>)>,
+    ),
+    (action, wanted): (Res<PlayerAction>, Res<WantedLevel>),
     mut shore: ResMut<Shore>,
     (mut prompt, mut offers): (ResMut<Prompt>, ResMut<Offers>),
 ) {
@@ -392,16 +400,17 @@ fn look_ashore(
         && inside.0.is_none()
         && matches!(*dive, skydive::Skydive::Ground)
         && riding.0.is_none();
-    let (Some(river), true) = (river, grounded) else {
+    // Une ligne à l'eau : ni plongeon, ni autre lancer.
+    let (Some(river), true) = (river, grounded && !fishing.active()) else {
         *shore = Shore::default();
         return;
     };
     let me = player.translation.xz();
     let afloat = matches!(*swim, Swim::Afloat(_));
-    shore.boat = afloat
-        && boats
-            .iter()
-            .any(|(tf, b)| b.sound() && gap_to_hull(tf, &b.hull, me) < BOARD_REACH);
+    let moored = boats
+        .iter()
+        .any(|(tf, b)| b.sound() && gap_to_hull(tf, &b.hull, me) < BOARD_REACH);
+    shore.boat = afloat && moored;
     shore.timer -= time.delta_secs();
     if shore.timer <= 0.0 {
         shore.timer = LOOK_EVERY;
@@ -430,9 +439,23 @@ fn look_ashore(
             })
             .flatten();
     }
+    // Un bateau à quai ou une voiture à portée garde la touche E.
+    let ahead = Vec2::new(-cam.yaw.sin(), -cam.yaw.cos());
+    shore.fish = shore.dive.is_some()
+        && !moored
+        && fishing::allowed(&action, &wanted)
+        && fishing::reach(me, ahead, |p| river.0.wet(p)).is_some()
+        && super::nearest_enterable(player.translation, cars.iter()).is_none();
     if shore.dive.is_some() {
-        prompt.invite("ESPACE : PLONGER");
+        prompt.invite(if shore.fish {
+            "ESPACE : PLONGER · E : PÊCHER"
+        } else {
+            "ESPACE : PLONGER"
+        });
         offers.offer(Action::Jump, PRIORITY_ALONE, "Plonger");
+        if shore.fish {
+            offers.offer(Action::Interact, PRIORITY_ALONE, "Pêcher");
+        }
     } else if shore.land.is_some() && !shore.boat {
         prompt.invite("E : SORTIR DE L'EAU");
         offers.offer(Action::Interact, PRIORITY_PLACE, "Sortir de l'eau");
@@ -640,10 +663,12 @@ fn ripple(
         return;
     };
     let dt = time.delta_secs();
-    let mut born: Vec<f32> = noises
+    let me = player.translation.xz();
+    let mut born: Vec<(f32, Vec2)> = noises
         .read()
         .filter_map(|n| match n {
-            WaterNoise::Splash(force) => Some(1.0 + 1.6 * force),
+            WaterNoise::Splash(force) => Some((1.0 + 1.6 * force, me)),
+            WaterNoise::Plop(at) => Some((0.9, *at)),
             WaterNoise::Stroke => None,
         })
         .collect();
@@ -651,15 +676,15 @@ fn ripple(
         *wait -= dt;
         if *wait <= 0.0 {
             *wait = RING_EVERY.1 + (RING_EVERY.0 - RING_EVERY.1) * stroke.flat;
-            born.push(0.8);
+            born.push((0.8, me));
         }
     }
-    for size in born {
+    for (size, at) in born {
         let next = rings.next;
         rings.next = (next + 1) % RINGS;
         if let Ok((mut ring, mut tf, ..)) = shown.get_mut(rings.pool[next]) {
             *ring = Ring { age: 0.0, size };
-            tf.translation = player.translation.with_y(river.0.water_y() + 0.03);
+            tf.translation = Vec3::new(at.x, river.0.water_y() + 0.03, at.y);
         }
     }
     for (mut ring, mut tf, mut seen, material) in &mut shown {

@@ -454,8 +454,8 @@ fn follow(
             let to = me.translation.xz() - at;
             dog.yaw = ease_angle(dog.yaw, yaw_of(to.normalize_or(Vec2::Y)), 6.0, dt);
         }
-        let ground = |p: Vec3| kerb.as_ref().map_or(0.0, |k| k.height([p.x, p.z]));
-        tf.translation.y = ground(tf.translation);
+        let p = tf.translation;
+        tf.translation.y = kerb.as_ref().map_or(0.0, |k| k.height([p.x, p.z]));
         tf.rotation = Quat::from_rotation_y(dog.yaw);
 
         // Assis : l'arrière-train descend, les pattes arrière se replient.

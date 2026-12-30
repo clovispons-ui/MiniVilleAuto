@@ -11,6 +11,7 @@
 
 pub mod ai;
 mod air;
+pub(crate) mod beat;
 mod custody;
 pub(crate) use custody::Custody;
 pub(crate) mod fire;
@@ -150,6 +151,7 @@ impl Plugin for PolicePlugin {
             .init_resource::<Cases>()
             .init_resource::<report::Callers>()
             .add_message::<WitnessCall>()
+            .add_message::<beat::Defied>()
             .add_systems(
                 OnEnter(AppState::Playing),
                 (start_fresh, custody::spawn_struggle_ui),
@@ -172,7 +174,9 @@ impl Plugin for PolicePlugin {
                     on_crimes,
                     on_calls,
                     on_pings,
+                    beat::on_defiance,
                     update_wanted,
+                    beat::join_the_chase,
                     spawn_police,
                     despawn_police,
                     chase,
@@ -620,7 +624,10 @@ fn spots(spatial: &SpatialQuery, eye: &Transform, on_foot: bool, to: Vec3) -> bo
 fn on_crimes(
     time: Res<Time>,
     mut crimes: MessageReader<CrimeCommitted>,
-    cops: Query<Lookout, Or<(With<Police>, With<officers::Officer>)>>,
+    (cops, beats): (
+        Query<Lookout, Or<(With<Police>, With<officers::Officer>)>>,
+        Query<&Transform, With<beat::OnBeat>>,
+    ),
     spatial: SpatialQuery,
     inside: Res<Inside>,
     mut wanted: ResMut<WantedLevel>,
@@ -641,7 +648,7 @@ fn on_crimes(
             CrimeKind::PoliceCollision | CrimeKind::OfficerHit | CrimeKind::OfficerDown
         ) || cops.iter().any(|(_, t, officer, hp, crew, block)| {
             awake(officer, hp, crew, block) && sees(&spatial, t.translation, c.pos)
-        });
+        }) || beat::beat_sees(&beats, &spatial, c.pos);
         let filmed = inside.0.is_some() || crate::airfield::under_roof(xz(c.pos));
         if !police_saw && !c.alarm && !filmed {
             cases.0.push(Case {

@@ -334,10 +334,15 @@ fn select_weapon(
     {
         if keys.just_pressed(action)
             && let Some(i) = weapon_for_slot(slot)
-            && !gear.owns_weapon(i)
+            && !gear.carries(i)
         {
+            let where_is_it = if gear.owns_weapon(i) {
+                "restée dans le coffre de ta voiture"
+            } else {
+                "à acheter à l'armurerie"
+            };
             notices.write(crate::input::feedback::Notice(format!(
-                "{} : à acheter à l'armurerie",
+                "{} : {where_is_it}",
                 WEAPONS[i].name
             )));
         }
@@ -383,7 +388,7 @@ fn weapon_for_slot(slot: usize) -> Option<usize> {
 }
 
 fn slot_is_owned(slot: usize, gear: &Gear) -> bool {
-    weapon_for_slot(slot).is_none_or(|i| gear.owns_weapon(i))
+    weapon_for_slot(slot).is_none_or(|i| gear.carries(i))
 }
 
 fn cycle_slot(gear: &Gear, current: usize, direction: i32) -> usize {
@@ -545,7 +550,10 @@ fn update_hud(
         let locked = if slot_is_owned(slot, &gear) {
             ""
         } else {
-            " (non possédée)"
+            match weapon_for_slot(slot) {
+                Some(i) if gear.owns_weapon(i) => " (au coffre)",
+                _ => " (non possédée)",
+            }
         };
         list.push_str(&format!("{marker}{slot} · {label}{locked}\n"));
     }

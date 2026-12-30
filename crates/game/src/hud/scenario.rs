@@ -42,10 +42,15 @@
 //! | `scene:N` | sur une place : pigeons (0), chien en laisse à caresser (1), vol à l'arraché, sac rendu (2) ou gardé (3) |
 //! | `bike:N` | près d'un deux-roues garé : vélo (0), scooter (1), scooter jusqu'au choc (2) |
 //! | `talk:N` | aborde les passants : les salue (0), les provoque jusqu'à la bagarre (1), les salue en étant redouté (2) ou célèbre (3) |
+//! | `beat:N` | deux agents en ronde : on les regarde (0), arme gardée en main (1), rangée à temps (2), voleur à l'arraché devant eux (3), coup de poing (4), poursuivi puis soudain à 60 m (5) |
 //! | `dive:N` | saute d'un avion au-dessus de la ville et ouvre son parachute (0) ou non (2) ; ou du bord d'un toit (1) |
 //! | `swim:N` | plonge d'un quai, nage et remonte à terre (0) ; se jette d'une vedette et y remonte (1) |
+//! | `scuffle:N` | deux passants se battent : on regarde (0), on les sépare (1), des agents en ronde les séparent (2), l'un s'en prend à nous (3) |
+//! | `trunk:N` | coffre : échange des armes (0) ; butin de banque sauvé (1) ou perdu (2) |
+//! | `fish:N` | pêche la prise N depuis un quai (0 à 7) ; 9 : tire sans relâcher, la ligne casse |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
+mod boot;
 mod crime;
 mod sky;
 mod street;
@@ -190,8 +195,9 @@ impl Plugin for ScenarioPlugin {
                 street::street,
                 street::bike,
                 street::talk,
+                (street::beat, street::scuffle),
                 sky::dive,
-                sky::swim,
+                (sky::swim, sky::fish, boot::trunk),
                 report,
             )
                 .chain()
@@ -616,7 +622,11 @@ fn solo(name: &str) -> bool {
                 | "bike"
                 | "dive"
                 | "swim"
+                | "fish"
+                | "trunk"
                 | "talk"
+                | "beat"
+                | "scuffle"
         )
 }
 
@@ -1628,8 +1638,11 @@ fn report(
         "scene" => street::STREET_LENGTH,
         "bike" => street::BIKE_LENGTH,
         "talk" => street::TALK_LENGTH,
+        "beat" | "scuffle" => street::BEAT_LENGTH,
         "dive" => sky::DIVE_LENGTH,
         "swim" => sky::SWIM_LENGTH,
+        "fish" => sky::FISH_LENGTH,
+        "trunk" => boot::TRUNK_LENGTH,
         _ => LENGTH,
     };
     if script.t > length {

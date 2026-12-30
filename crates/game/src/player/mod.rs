@@ -6,9 +6,11 @@ pub(crate) mod character;
 mod cutscene;
 mod entry;
 mod feel;
+pub(crate) mod fishing;
 mod hood;
 pub(crate) mod skydive;
 pub(crate) mod swim;
+pub(crate) mod trunk;
 pub(crate) use cutscene::{Cutscene, Shot};
 pub mod logic;
 pub(crate) mod rig;
@@ -112,6 +114,8 @@ pub(crate) struct Occupied<'w> {
     boarding: Option<Res<'w, VehicleTransition>>,
     scene: Option<Res<'w, Cutscene>>,
     dive: Option<Res<'w, skydive::Skydive>>,
+    fishing: Option<Res<'w, fishing::Fishing>>,
+    trunk: Option<Res<'w, trunk::Trunk>>,
 }
 
 impl Occupied<'_> {
@@ -120,6 +124,8 @@ impl Occupied<'_> {
             || self.boarding.as_ref().is_some_and(|t| t.running())
             || self.scene.as_ref().is_some_and(|s| s.freezes())
             || self.dive.as_ref().is_some_and(|d| d.falling())
+            || self.fishing.as_ref().is_some_and(|f| f.active())
+            || self.trunk.as_ref().is_some_and(|t| t.open())
     }
 
     /// En l'air ou sur un toit : les portes de la rue sont hors d'atteinte.
@@ -500,6 +506,8 @@ impl Plugin for PlayerPlugin {
         bike::plugin(app);
         skydive::plugin(app);
         swim::plugin(app);
+        fishing::plugin(app);
+        trunk::plugin(app);
         rig::plugin(app);
     }
 }
@@ -631,6 +639,7 @@ fn animate_player(
         Res<breakin::BreakIn>,
         ResMut<Gesture>,
     ),
+    (trunk, fishing): (Res<trunk::Trunk>, Res<fishing::Fishing>),
     mut hits: MessageReader<Damage>,
     kerb: Option<Res<crate::map::Kerb>>,
     body: Single<(Entity, &LinearVelocity, &Transform), With<Player>>,
@@ -679,6 +688,8 @@ fn animate_player(
         // Espace et A valident aussi un achat et passent une scène.
         && shop.open.is_none()
         && !shop.just_closed
+        && !trunk.open()
+        && !fishing.active()
         && !scene.freezes()
         && model.jump_height <= 0.0
     {
@@ -874,6 +885,7 @@ fn walk(
     shop: Res<ShopMenu>,
     (scene, riding): (Res<Cutscene>, Res<bike::Riding>),
     (dive, swim): (Res<skydive::Skydive>, Res<swim::Swim>),
+    (trunk, haul): (Res<trunk::Trunk>, Res<crate::mission::Haul>),
     mut player: Single<&mut LinearVelocity, With<Player>>,
 ) {
     if riding.0.is_some() || dive.falling() || swim.wet() {
@@ -883,8 +895,10 @@ fn walk(
         return; // `advance_vehicle_transition` le mène à la portière
     }
     // À terre, menotté ou dans une scène : on ne bouge plus (sans frottement, il faut annuler la
-    // vitesse, pas seulement cesser de l'écrire). Dans un menu de boutique, les flèches choisissent.
-    if action.pose.incapacitated() || shop.open.is_some() || scene.freezes() {
+    // vitesse, pas seulement cesser de l'écrire). Dans une boutique ou au coffre, les flèches
+    // choisissent.
+    let menu = shop.open.is_some() || trunk.open();
+    if action.pose.incapacitated() || menu || scene.freezes() {
         player.0 = Vec3::ZERO;
         return;
     }
@@ -893,7 +907,7 @@ fn walk(
     } else if action.aiming {
         WALK_SPEED // on ne court pas l'œil dans la lunette
     } else if intent.sprinting && keys.pressed(Action::Sprint) {
-        SPRINT_SPEED
+        SPRINT_SPEED * haul.pace()
     } else if intent.trot {
         TROT_SPEED
     } else {
@@ -923,7 +937,7 @@ fn request_enter(
     bodies: Query<&Collider>,
     doors: Option<Res<Doors>>,
     action: Res<PlayerAction>,
-    scene: Option<Res<Cutscene>>,
+    (scene, fishing): (Option<Res<Cutscene>>, Option<Res<fishing::Fishing>>),
     mut transition: ResMut<VehicleTransition>,
     mut carjack: MessageWriter<CarJackRequest>,
     mut commands: Commands,
@@ -931,6 +945,7 @@ fn request_enter(
     if transition.active.is_some()
         || action.pose.incapacitated()
         || scene.is_some_and(|s| s.freezes())
+        || fishing.is_some_and(|f| f.active()) // E mouline
         || !keys.just_pressed(Action::Interact)
     {
         return;

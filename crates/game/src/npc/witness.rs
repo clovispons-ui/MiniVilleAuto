@@ -83,7 +83,10 @@ pub(super) fn find_witnesses(
     mut cases: ResMut<Cases>,
     walks: Option<Res<WalkMap>>,
     look: report::PlayerLook,
-    peds: Query<(Entity, &Transform, &Ped, Has<haunts::Settled>), Without<Caller>>,
+    peds: Query<
+        (Entity, &Transform, &Ped, Has<haunts::Settled>),
+        (Without<Caller>, Without<OnBeat>, Without<scuffle::OnStage>),
+    >,
     mut callers: Query<(Entity, &Transform, &mut Caller)>,
     mut rng: ResMut<GameRng>,
     mut notices: MessageWriter<Notice>,

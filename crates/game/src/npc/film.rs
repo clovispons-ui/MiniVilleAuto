@@ -63,7 +63,7 @@ pub(super) fn film_the_star(
     walks: Option<Res<WalkMap>>,
     inside: Option<Res<Inside>>,
     player: Query<&Transform, OnFoot>,
-    mut peds: Query<(&Transform, &mut Ped)>,
+    mut peds: Query<(&Transform, &mut Ped), Without<OnBeat>>,
     mut rng: ResMut<GameRng>,
     mut out: MessageWriter<Filmed>,
 ) {

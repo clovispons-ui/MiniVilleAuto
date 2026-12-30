@@ -214,6 +214,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             take.in_set(GameSet::Input)
+                .in_set(BoardSet)
                 .after(InteractSet)
                 .before(request_enter)
                 .run_if(in_state(AppState::Playing).and_then(in_state(PlayerMode::OnFoot))),
@@ -321,11 +322,12 @@ fn take(
     mut commands: Commands,
     mut keys: ResMut<ButtonInput<Action>>,
     action: Res<PlayerAction>,
-    (transition, inside, dive, swim): (
+    (transition, inside, dive, swim, hands): (
         Res<VehicleTransition>,
         Res<crate::interior::Inside>,
         Res<skydive::Skydive>,
         Res<swim::Swim>,
+        Occupied,
     ),
     index: Option<Res<LooseIndex>>,
     player: Single<(Entity, &Transform), With<Player>>,
@@ -347,6 +349,7 @@ fn take(
 ) {
     if riding.0.is_some()
         || transition.active.is_some()
+        || hands.busy()
         || inside.0.is_some()
         || dive.aloft()
         || swim.wet()

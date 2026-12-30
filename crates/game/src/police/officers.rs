@@ -74,8 +74,10 @@ const CAR_PROBE: f32 = 0.9;
 
 #[derive(Component)]
 pub(super) struct Officer {
-    /// Sa voiture (`None` : agent d'un barrage).
+    /// Sa voiture, s'il en a une.
     home: Option<Entity>,
+    /// Il tient un barrage : il attend le joueur sur place.
+    post: bool,
     elite: bool,
     cooldown: f32,
     aim: f32,
@@ -141,14 +143,25 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Trail>();
 }
 
-/// Un agent à `pos` (pieds au sol). `home` : la voiture d'où il descend.
+/// D'où vient un agent.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Origin {
+    /// Descendu de cette voiture.
+    Car(Entity),
+    /// Posté à un barrage.
+    Post,
+    /// En ronde dans la rue.
+    Street,
+}
+
+/// Un agent à `pos` (pieds au sol).
 pub(super) fn spawn_officer(
     commands: &mut Commands,
     people: &mut RigFactory,
     pos: Vec2,
     yaw: f32,
     stars: u8,
-    home: Option<Entity>,
+    origin: Origin,
     seed: u64,
 ) {
     let elite = response(stars).elite;
@@ -162,7 +175,11 @@ pub(super) fn spawn_officer(
     commands.entity(entity).insert((
         Name::new("Agent de police"),
         Officer {
-            home,
+            home: match origin {
+                Origin::Car(car) => Some(car),
+                Origin::Post | Origin::Street => None,
+            },
+            post: matches!(origin, Origin::Post),
             elite,
             cooldown: 0.4 + roll * 0.8,
             aim: 0.0,
@@ -243,7 +260,7 @@ pub(crate) fn bench_squad(commands: &mut Commands, people: &mut RigFactory, at: 
             xz(at) + Vec2::new(k_m * 2.0, -k_m),
             0.0,
             stars,
-            None,
+            Origin::Post,
             u64::from(k),
         );
     }
@@ -315,7 +332,7 @@ pub(super) fn dismount(
                 at,
                 yaw,
                 stars,
-                Some(car),
+                Origin::Car(car),
                 u64::from(seed),
             );
             count += 1;
@@ -603,7 +620,7 @@ pub(super) fn officer_ai(
         // les agents fouillent à pied jusqu'à `LOST_SECS`.
         let away = known && target.in_car && !car_stopped && dist > LEFT_BEHIND;
         // Un agent de barrage attend le joueur : il n'a pas encore pu le perdre.
-        let post = officer.home.is_none() && (GUARD_DIST..GUARD_KEEP).contains(&dist);
+        let post = officer.post && (GUARD_DIST..GUARD_KEEP).contains(&dist);
         if post {
             officer.lost = 0.0;
         }
@@ -701,7 +718,7 @@ pub(super) fn officer_ai(
         // Reste à parcourir avant de s'arrêter : on ne le dépasse pas, même à peu d'images par
         // seconde.
         let mut reach = f32::INFINITY;
-        let guard = officer.home.is_none() && dist > GUARD_DIST;
+        let guard = officer.post && dist > GUARD_DIST;
         let hold = if officer.elite {
             STANDOFF + 4.0
         } else {

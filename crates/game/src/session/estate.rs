@@ -64,6 +64,8 @@ pub struct Gear {
     pub outfit: usize,
     /// Armes possédées et nombre total de munitions (P42/P71).
     pub arms: u32,
+    /// Parmi elles, celles laissées dans le coffre de la voiture (`player::trunk`).
+    pub trunk: u32,
     pub ammo: [u32; 8],
     /// Cartouches déjà chargées dans le chargeur.
     pub loaded: [u32; 8],
@@ -86,6 +88,7 @@ impl Default for Gear {
             wardrobe: 1,
             outfit: 0,
             arms: 0,
+            trunk: 0,
             ammo: [0; 8],
             loaded: [0; 8],
             mask: false,
@@ -124,6 +127,12 @@ impl Gear {
         self.masked &= self.mask;
         self.picks = self.picks.min(crate::interior::shop::PICKS_MAX);
         self.arms &= (1 << WEAPONS.len()) - 1;
+        self.trunk &= self.arms;
+        for (i, weapon) in WEAPONS.iter().enumerate() {
+            if !weapon.two_handed {
+                self.trunk &= !(1 << i); // les petites armes restent en poche
+            }
+        }
         self.ammo = self.ammo.map(|a| a.min(MAX_AMMO));
         self.loaded = std::array::from_fn(|i| {
             self.loaded[i]
@@ -135,6 +144,11 @@ impl Gear {
 
     pub fn owns_weapon(&self, i: usize) -> bool {
         i < WEAPONS.len() && self.arms & (1 << i) != 0
+    }
+
+    /// L'a-t-il sur lui ? Une arme possédée peut être restée au coffre.
+    pub fn carries(&self, i: usize) -> bool {
+        self.owns_weapon(i) && self.trunk & (1 << i) == 0
     }
 
     pub fn owns_outfit(&self, i: usize) -> bool {
@@ -243,6 +257,7 @@ mod tests {
             wardrobe: 0b1111_1110_0000_0000,
             outfit: 7,
             arms: 0b1_0000_1111,
+            trunk: 0b1_0001_1001,
             ammo: [5, 5000, 0, 0, 0, 0, 0, 0],
             loaded: [5, 5000, 0, 0, 0, 0, 0, 0],
             mask: false,
@@ -258,6 +273,7 @@ mod tests {
         assert_eq!(g.wardrobe, 1, "bits inconnus retirés, tenue 0 toujours là");
         assert_eq!(g.outfit, 0);
         assert_eq!(g.arms, 0b1111, "bits d'armes inconnus retirés");
+        assert_eq!(g.trunk, 0, "ni petite arme, ni arme inconnue au coffre");
         assert_eq!(g.ammo, [5, MAX_AMMO, 0, 0, 0, 0, 0, 0]);
         assert_eq!(g.loaded, [5, 30, 0, 0, 0, 0, 0, 0]);
         assert!(g.owns_weapon(2) && g.owns_weapon(3) && !g.owns_weapon(8));

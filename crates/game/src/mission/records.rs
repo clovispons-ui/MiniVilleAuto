@@ -13,6 +13,21 @@ pub struct Records {
     pub races: u32,
     pub deliveries: u32,
     pub fares: u32,
+    /// Poissons pêchés, et le plus gros (kg).
+    pub fish: u32,
+    pub fish_best: Option<f32>,
+}
+
+impl Records {
+    /// Un poisson de plus ; vrai si c'est le plus gros.
+    pub fn land(&mut self, kg: f32) -> bool {
+        self.fish = self.fish.saturating_add(1);
+        let best = self.fish_best.is_none_or(|b| kg > b);
+        if best {
+            self.fish_best = Some(kg);
+        }
+        best
+    }
 }
 
 pub fn parse(text: &str) -> Records {
@@ -24,15 +39,19 @@ pub fn parse(text: &str) -> Records {
             .and_then(Value::as_u64)
             .map_or(0, |n| n.min(u64::from(u32::MAX)) as u32)
     };
-    Records {
-        race_best: v
-            .get("race_best")
+    let best = |k: &str| {
+        v.get(k)
             .and_then(Value::as_f64)
             .map(|s| s as f32)
-            .filter(|s| s.is_finite() && *s > 0.0),
+            .filter(|s| s.is_finite() && *s > 0.0)
+    };
+    Records {
+        race_best: best("race_best"),
         races: count("races"),
         deliveries: count("deliveries"),
         fares: count("fares"),
+        fish: count("fish"),
+        fish_best: best("fish_best"),
     }
 }
 
@@ -43,6 +62,8 @@ pub fn to_json(r: &Records) -> String {
         "races": r.races,
         "deliveries": r.deliveries,
         "fares": r.fares,
+        "fish": r.fish,
+        "fish_best": r.fish_best,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
@@ -76,10 +97,21 @@ mod tests {
             races: 3,
             deliveries: 2,
             fares: 1,
+            fish: 4,
+            fish_best: Some(12.5),
         };
         assert_eq!(parse(&to_json(&r)), r);
         let none = Records::default();
         assert_eq!(parse(&to_json(&none)), none);
+    }
+
+    #[test]
+    fn only_a_bigger_fish_is_a_record() {
+        let mut r = Records::default();
+        assert!(r.land(2.0));
+        assert!(!r.land(1.5));
+        assert!(r.land(9.0));
+        assert_eq!((r.fish, r.fish_best), (3, Some(9.0)));
     }
 
     #[test]

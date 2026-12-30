@@ -8,7 +8,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use mapgen::parking::{ParkingSpot, overlaps_building};
 
-use super::officers::{spawn_officer, unseen, yaw_to};
+use super::officers::{Origin, spawn_officer, unseen, yaw_to};
 use super::rules::response;
 use super::{DrivenCar, POLICE_SIZE, SearchZone, ai, lane_empty, target_state, xz};
 use crate::core::{
@@ -153,7 +153,7 @@ fn manage_roadblocks(
                 at - along * OFFICER_BEHIND + across * side * CAR_OFFSET,
                 yaw_to(along),
                 wanted.stars,
-                None,
+                Origin::Post,
                 rng.next_u64(),
             );
         }

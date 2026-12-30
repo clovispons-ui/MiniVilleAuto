@@ -4,21 +4,38 @@ use avian3d::prelude::Position;
 use bevy::prelude::*;
 
 use super::{SETUP, Script};
-use crate::core::{Health, MapData, Player, PlayerAction};
+use crate::combat::guns::Equipped;
+use crate::core::{Health, MapData, Player, PlayerAction, WantedLevel};
 use crate::hud::feed::Feed;
 use crate::input::{Action, Axes};
 use crate::map::Haunts;
 use crate::map::pieces::{Loose, PieceKind};
 use crate::npc::chat::{Brawler, Speech};
-use crate::npc::{Ped, dogs, pigeons, snatch::Snatch};
+use crate::npc::{Ped, beat::Beats, dogs, pigeons, scuffle::Scuffle, snatch::Snatch};
 use crate::player::OrbitCamera;
 use crate::player::bike::Riding;
 use crate::player::logic::ease_angle;
+use crate::police::beat::OnBeat;
 use crate::session::estate::Gear;
 
 pub(super) const STREET_LENGTH: f32 = 46.0;
 /// Il court vers ce qu'il doit rejoindre à partir de là (s).
 const GO: f32 = 9.0;
+
+/// À 13 m des deux passants les plus proches l'un de l'autre : où se mettre, et où regarder.
+fn near_a_pair(at: &[Vec2], map: &MapData) -> Option<(Vec2, Vec2)> {
+    let (a, b) = at
+        .iter()
+        .flat_map(|a| at.iter().map(move |b| (*a, *b)))
+        .filter(|(a, b)| (4.0..20.0).contains(&a.distance(*b)))
+        .min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)))?;
+    let side = (b - a).normalize_or(Vec2::X);
+    [-side, side, side.perp(), -side.perp()]
+        .map(|d| a + d * 13.0)
+        .into_iter()
+        .find(|p| crate::map::is_playable(map, (*p).into(), 0.6))
+        .map(|p| (p, a))
+}
 
 /// `scene:N` : sur une place. N = 0 : on marche sur les pigeons ; 1 : on caresse un chien ; 2 : un
 /// vol à l'arraché, le voleur est plaqué et le sac rendu ; 3 : pareil, le sac est gardé.
@@ -66,21 +83,8 @@ pub(super) fn street(
         }
     }
     if now(4.0) && script.stars >= 2 {
-        // Les deux passants les plus proches l'un de l'autre : on se met à 13 m, face à eux.
         let at: Vec<Vec2> = crowd.iter().map(|tf| tf.translation.xz()).collect();
-        let pair = at
-            .iter()
-            .flat_map(|a| at.iter().map(move |b| (*a, *b)))
-            .filter(|(a, b)| (4.0..20.0).contains(&a.distance(*b)))
-            .min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)));
-        let spot = pair.and_then(|(a, b)| {
-            let side = (b - a).normalize_or(Vec2::X);
-            [-side, side, side.perp(), -side.perp()]
-                .map(|d| a + d * 13.0)
-                .into_iter()
-                .find(|p| crate::map::is_playable(&map, (*p).into(), 0.6))
-                .map(|p| (p, a))
-        });
+        let spot = near_a_pair(&at, &map);
         if let Some((p, a)) = spot {
             (player.1.0.x, player.1.0.z) = (p.x, p.y);
             let look = a - p;
@@ -299,6 +303,201 @@ pub(super) fn talk(
             foe.is_some(),
             player.2.hp,
             gear.manners,
+        );
+    }
+}
+
+pub(super) const BEAT_LENGTH: f32 = 46.0;
+
+/// `beat:N` : deux agents en ronde passent devant le joueur. N = 0 : il les regarde faire ; 1 : il
+/// sort une arme et la garde ; 2 : il la sort puis la range ; 3 : un voleur à l'arraché passe devant
+/// eux ; 4 : il frappe l'un d'eux ; 5 : comme 1, puis il se retrouve à 60 m de ses poursuivants.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+pub(super) fn beat(
+    (script, wanted, speech, map): (Res<Script>, Res<WantedLevel>, Res<Speech>, Res<MapData>),
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut cam: ResMut<OrbitCamera>,
+    (mut gear, mut equipped): (ResMut<Gear>, ResMut<Equipped>),
+    (mut beats, mut snatch): (ResMut<Beats>, ResMut<Snatch>),
+    mut player: Single<(&Transform, &mut Position), With<Player>>,
+    officers: Query<&Transform, (With<OnBeat>, Without<Player>)>,
+    people: Query<&Transform, (With<Ped>, Without<Player>)>,
+    named: Query<(&Name, &Transform), Without<Player>>,
+    (mut last, mut hunted): (Local<Option<f32>>, Local<f32>),
+) {
+    if script.name != "beat" || !script.ready {
+        return;
+    }
+    let t = script.t - SETUP;
+    let before = last.replace(t);
+    let now = |at: f32| t >= at && before.is_none_or(|b| b < at);
+    let every = |secs: f32| (t / secs) as u32 != (before.unwrap_or(-1.0) / secs) as u32;
+    keys.release(Action::Melee);
+    let me = player.0.translation.xz();
+    let theft = script.stars == 3;
+    if now(0.0) && !theft {
+        (beats.next, beats.near) = (0.0, Some(me + Vec2::new(6.0, 6.0)));
+    }
+    let thief = snatch.thief().and_then(|e| people.get(e).ok());
+    if theft && t > 4.0 && every(8.0) && thief.is_none() && officers.is_empty() {
+        let at: Vec<Vec2> = people.iter().map(|tf| tf.translation.xz()).collect();
+        if let Some((p, a)) = near_a_pair(&at, &map) {
+            (player.1.0.x, player.1.0.z) = (p.x, p.y);
+            cam.yaw = (p.x - a.x).atan2(p.y - a.y);
+        }
+        snatch.next = 2.0;
+    }
+    if let Some(tf) = thief
+        && officers.is_empty()
+    {
+        let ahead = (tf.rotation * Vec3::NEG_Z).xz().normalize_or(Vec2::X);
+        (beats.next, beats.near) = (0.0, Some(tf.translation.xz() + ahead * 7.0));
+    }
+    let nearest = officers.iter().min_by(|a, b| {
+        let d = |tf: &Transform| tf.translation.xz().distance(me);
+        d(a).total_cmp(&d(b))
+    });
+    if let Some(tf) = nearest {
+        let at = tf.translation.xz();
+        let ahead = (tf.rotation * Vec3::NEG_Z).xz().normalize_or(Vec2::X);
+        let gap = if script.stars == 4 && t > 10.0 {
+            0.9
+        } else {
+            7.0
+        };
+        // Devant eux, un peu de côté : ils viennent vers lui. Une poursuite se regarde de loin.
+        let follow = if theft {
+            every(4.0) && me.distance(at) > 25.0
+        } else {
+            every(6.0) && me.distance(at) > gap + 5.0 || now(4.0) || gap < 1.0 && now(10.5)
+        };
+        if follow {
+            let p = at + ahead * gap + ahead.perp() * (gap * 0.3);
+            (player.1.0.x, player.1.0.z) = (p.x, p.y);
+        }
+        let to = at - me;
+        if to.length() > 0.3 {
+            (cam.yaw, cam.pitch) = ((-to.x).atan2(-to.y), 0.12);
+        }
+        if script.stars == 4 && t > 11.0 && wanted.stars == 0 && every(1.0) {
+            keys.press(Action::Melee);
+        }
+    }
+    if matches!(script.stars, 1 | 2 | 5) && now(10.0) {
+        (gear.arms, gear.ammo[0]) = (gear.arms | 1, 60);
+        equipped.0 = Some(0);
+    }
+    if script.stars == 2 && now(12.5) {
+        equipped.0 = None;
+    }
+    // Il s'éloigne d'un coup de ceux qui le poursuivent : ils doivent venir le chercher.
+    let chaser = named
+        .iter()
+        .filter(|(n, _)| n.as_str() == "Agent de police")
+        .map(|(_, tf)| tf.translation.xz().distance(me))
+        .min_by(f32::total_cmp);
+    if script.stars == 5 && wanted.stars > 0 {
+        let was = *hunted;
+        *hunted += t - before.unwrap_or(t);
+        if was < 4.0 && *hunted >= 4.0 {
+            let far = (0..16)
+                .map(|i| me + Vec2::from_angle(std::f32::consts::TAU * i as f32 / 16.0) * 60.0)
+                .find(|p| crate::map::is_playable(&map, (*p).into(), 1.0));
+            if let Some(p) = far {
+                (player.1.0.x, player.1.0.z) = (p.x, p.y);
+            }
+        }
+    }
+    if every(1.0) {
+        info!(
+            "RONDE {:2} s : {} agents ({}), le plus proche à {:.1} m, poursuivant à {:.1} m, recherche {}, arraché : {}, {:?}",
+            t as u32,
+            officers.iter().count(),
+            beats.last,
+            nearest.map_or(-1.0, |tf| tf.translation.xz().distance(me)),
+            chaser.unwrap_or(-1.0),
+            wanted.stars,
+            snatch.status(),
+            speech.shown().map(|l| l.text).collect::<Vec<_>>(),
+        );
+    }
+}
+
+/// `scuffle:N` : deux passants en viennent aux mains. N = 0 : il regarde jusqu'au bout ; 1 : il les
+/// sépare ; 2 : deux agents en ronde les séparent ; 3 : il les sépare et l'un s'en prend à lui.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // système Bevy
+pub(super) fn scuffle(
+    (script, wanted, speech, map): (Res<Script>, Res<WantedLevel>, Res<Speech>, Res<MapData>),
+    mut keys: ResMut<ButtonInput<Action>>,
+    mut cam: ResMut<OrbitCamera>,
+    (mut scuffle, mut beats, gear, feed): (ResMut<Scuffle>, ResMut<Beats>, Res<Gear>, Res<Feed>),
+    mut player: Single<(&Transform, &mut Position), With<Player>>,
+    officers: Query<(), With<OnBeat>>,
+    people: Query<&Transform, (With<Ped>, Without<Player>)>,
+    mut last: Local<Option<f32>>,
+) {
+    if script.name != "scuffle" || !script.ready {
+        return;
+    }
+    let t = script.t - SETUP;
+    let before = last.replace(t);
+    let now = |at: f32| t >= at && before.is_none_or(|b| b < at);
+    let every = |secs: f32| (t / secs) as u32 != (before.unwrap_or(-1.0) / secs) as u32;
+    keys.release(Action::Interact);
+    let me = player.0.translation.xz();
+    let idle = !scuffle.running();
+    let parts = matches!(script.stars, 1 | 3);
+    // Pas encore de scène : il se rapproche d'un groupe de passants.
+    let settled = script.stars == 3 && gear.manners != 0; // il attend l'autre de pied ferme
+    if idle && !settled && t > 3.0 && t < 25.0 && every(6.0) {
+        let at: Vec<Vec2> = people.iter().map(|tf| tf.translation.xz()).collect();
+        if let Some((p, a)) = near_a_pair(&at, &map) {
+            (player.1.0.x, player.1.0.z) = (p.x, p.y);
+            cam.yaw = (p.x - a.x).atan2(p.y - a.y);
+        }
+        scuffle.next = 2.0;
+    }
+    let place = |e: Entity| people.get(e).ok().map(|tf| tf.translation.xz());
+    if let Some((a, b)) = scuffle
+        .cast()
+        .and_then(|[a, b]| Some((place(a)?, place(b)?)))
+    {
+        let middle = (a + b) / 2.0;
+        let away = (me - middle).normalize_or(Vec2::X);
+        let gap = if parts && scuffle.fighters().is_some() {
+            1.3
+        } else {
+            4.5
+        };
+        let p = middle + away * gap;
+        if (me.distance(p) > 1.0 || gap < 2.0)
+            && every(1.0)
+            && crate::map::is_playable(&map, p.into(), 0.4)
+        {
+            (player.1.0.x, player.1.0.z) = (p.x, p.y);
+        }
+        let to = middle - me;
+        (cam.yaw, cam.pitch) = ((-to.x).atan2(-to.y), 0.12);
+        if parts && scuffle.fighters().is_some() && every(2.5) && !now(0.0) {
+            keys.press(Action::Interact);
+            if script.stars == 3 {
+                scuffle.provoke();
+            }
+        }
+        if script.stars == 2 && scuffle.fighters().is_some() && officers.is_empty() {
+            (beats.next, beats.near) = (0.0, Some(middle + away.perp() * 14.0));
+        }
+    }
+    if every(1.0) {
+        info!(
+            "BAGARRE {:2} s : {}, {} agents, recherche {}, conduite {}, {:?}, fil : {:?}",
+            t as u32,
+            scuffle.status(),
+            officers.iter().count(),
+            wanted.stars,
+            gear.manners,
+            speech.shown().map(|l| l.text).collect::<Vec<_>>(),
+            feed.latest().unwrap_or(""),
         );
     }
 }

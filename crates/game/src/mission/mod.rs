@@ -3,6 +3,7 @@
 
 mod activity;
 mod bank;
+mod haul;
 mod heist;
 pub mod jobs;
 pub mod records;
@@ -11,7 +12,9 @@ mod runner;
 pub mod script;
 mod thugs;
 
-pub(crate) use activity::{ActivityRequest, Kind, PhoneInfo};
+pub(crate) use activity::{ActivityRequest, Kind, PhoneInfo, RecordsFile};
+pub(crate) use haul::Haul;
+pub(crate) use records::Records;
 pub(crate) use runner::{Current, Done, MissionCar};
 pub(crate) use thugs::spawn_thug;
 
@@ -23,6 +26,7 @@ impl Plugin for MissionPlugin {
     fn build(&self, app: &mut App) {
         heist::plugin(app);
         bank::plugin(app);
+        haul::plugin(app);
         runner::plugin(app);
         activity::plugin(app);
         thugs::plugin(app);

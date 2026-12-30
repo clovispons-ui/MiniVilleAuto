@@ -194,7 +194,7 @@ fn clear(mut commands: Commands, birds: Query<Entity, With<Pigeon>>, mut flocks:
 
 /// Un petit maillage fait d'ellipsoïdes coloriés par sommet (sert aussi aux chiens).
 #[derive(Default)]
-pub(super) struct Shape {
+pub(crate) struct Shape {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
@@ -203,7 +203,7 @@ pub(super) struct Shape {
 
 impl Shape {
     /// Ellipsoïde de demi-axes `half`, penché de `pitch` (rad, nez en l'air), colorié par sommet.
-    pub(super) fn blob(
+    pub(crate) fn blob(
         &mut self,
         center: Vec3,
         half: Vec3,
@@ -238,7 +238,7 @@ impl Shape {
         }
     }
 
-    pub(super) fn mesh(self) -> Mesh {
+    pub(crate) fn mesh(self) -> Mesh {
         let uvs: Vec<[f32; 2]> = self.positions.iter().map(|p| [p[0], p[2]]).collect();
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -390,12 +390,9 @@ fn settle(
     else {
         return;
     };
-    for i in 0..FLOCKS {
-        let Some(place) = flocks.places[i] else {
-            continue;
-        };
-        if place.distance(me) > LEAVE_DIST {
-            flocks.places[i] = None;
+    for (i, place) in flocks.places.iter_mut().enumerate() {
+        if place.is_some_and(|p| p.distance(me) > LEAVE_DIST) {
+            *place = None;
             for (e, ..) in birds.iter().filter(|(_, b, _)| b.flock == i) {
                 commands.entity(e).despawn();
             }

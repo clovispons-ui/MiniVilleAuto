@@ -65,6 +65,8 @@ pub(crate) enum Story {
     Spotted,
     /// Il est arrivé du ciel.
     Parachute,
+    /// Deux passants se battent : le joueur n'y est pour rien.
+    Scuffle,
 }
 
 /// Une scène vue par `watchers` passants, à cet endroit.
@@ -105,6 +107,7 @@ impl Story {
             Story::Hero => 103,
             Story::Spotted => 104,
             Story::Parachute => 105,
+            Story::Scuffle => 106,
         }
     }
 
@@ -128,6 +131,7 @@ impl Story {
             Story::Hero => 5_200.0,
             Story::Spotted => 650.0,
             Story::Parachute => 7_500.0,
+            Story::Scuffle => 900.0,
         }
     }
 
@@ -195,6 +199,10 @@ impl Story {
                 "un type vient d'atterrir en parachute au milieu de la rue. Tranquille.",
                 "il pleut des gens maintenant ?",
                 "je levais les yeux par hasard : un parachute, là, entre les immeubles !",
+            ],
+            Story::Scuffle => &[
+                "deux types se battent pour une place sur le trottoir. La ville, quoi.",
+                "ça chauffe en bas de chez moi, et personne ne les sépare.",
             ],
         }
     }
@@ -377,7 +385,9 @@ fn post(
     for p in &mut feed.posts {
         let before = views(p.total, p.age);
         p.age += dt;
-        gained += views(p.total, p.age) - before;
+        if p.topic != Story::Scuffle.topic() {
+            gained += views(p.total, p.age) - before; // celle-là ne parle pas de lui
+        }
     }
     if gained > 0 {
         gear.views = gear.views.saturating_add(gained);

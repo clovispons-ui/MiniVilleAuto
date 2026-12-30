@@ -38,7 +38,7 @@ const PUNCH_DAMAGE: f32 = 6.0;
 const MERCY: f32 = 25.0;
 /// En se battant il encaisse plus qu'un passant surpris, et abandonne sous `YIELD` : des poings ne
 /// tuent pas quelqu'un qui se défend.
-const STAMINA: f32 = 90.0;
+pub(super) const STAMINA: f32 = 90.0;
 const YIELD: f32 = 25.0;
 const YIELD_LINES: &[&str] = &[
     "C'est bon, t'as gagné !",
@@ -99,6 +99,9 @@ pub(crate) enum Reaction {
     Insult,
     Flee,
     Brawl,
+    /// Un agent en ronde répond à un bonjour, ou prévient celui qui le provoque.
+    Duty,
+    Caution,
 }
 
 fn react(temper: Temper, approach: Approach, famous: bool, manners: i32) -> Reaction {
@@ -141,6 +144,16 @@ impl Reaction {
             ],
             Reaction::Flee => &["Laissez-moi tranquille !", "Au secours !", "C'est lui !"],
             Reaction::Brawl => &["Répète un peu ?", "Tu vas le regretter.", "Viens là, toi !"],
+            Reaction::Duty => &[
+                "Bonjour. Tout va bien ?",
+                "Bonne journée. Attention aux sacs.",
+                "Bonjour. Ouvrez l'œil, par ici.",
+            ],
+            Reaction::Caution => &[
+                "Mesurez vos paroles.",
+                "On en parle au poste ?",
+                "Passez votre chemin.",
+            ],
         }
     }
 }
@@ -159,7 +172,7 @@ impl Approach {
     }
 }
 
-fn pick(lines: &[&'static str], roll: f32) -> &'static str {
+pub(super) fn pick(lines: &[&'static str], roll: f32) -> &'static str {
     lines[((roll * lines.len() as f32) as usize).min(lines.len() - 1)]
 }
 
@@ -228,6 +241,18 @@ pub(crate) struct Brawler {
     right: bool,
 }
 
+impl Brawler {
+    /// Il vient de s'énerver : son premier coup part dans un instant.
+    pub(super) fn angry() -> Self {
+        Self {
+            left: BRAWL_SECS,
+            punch: 0.9,
+            landed: false,
+            right: true,
+        }
+    }
+}
+
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Speech>()
         .add_systems(OnEnter(AppState::MainMenu), |mut s: ResMut<Speech>| {
@@ -260,8 +285,13 @@ fn talk(
     ),
     player: Single<(Entity, &Transform, &LinearVelocity), With<Player>>,
     mut peds: Query<
-        (Entity, &Transform, &mut Ped, &mut Health),
-        (Without<Spoken>, Without<Brawler>, Without<witness::Caller>),
+        (Entity, &Transform, &mut Ped, &mut Health, Has<OnBeat>),
+        (
+            Without<Spoken>,
+            Without<Brawler>,
+            Without<witness::Caller>,
+            Without<scuffle::OnStage>,
+        ),
     >,
     mut gear: ResMut<Gear>,
     mut speech: ResMut<Speech>,
@@ -279,7 +309,7 @@ fn talk(
     let aim = Vec2::new(-cam.yaw.sin(), -cam.yaw.cos());
     let near = peds
         .iter_mut()
-        .filter(|(_, tf, ped, _)| {
+        .filter(|(_, tf, ped, ..)| {
             ped.calm()
                 && aimed_at(from, aim, tf.translation.xz(), REACH, ANGLE)
                 && same_floor(tf.translation, body.translation)
@@ -288,7 +318,7 @@ fn talk(
             let d = |t: &Transform| t.translation.xz().distance(from);
             d(a.1).total_cmp(&d(b.1))
         });
-    let Some((who, tf, mut ped, mut health)) = near else {
+    let Some((who, tf, mut ped, mut health, officer)) = near else {
         return;
     };
     offers.offer(Action::Greet, PRIORITY_PLACE, "Saluer");
@@ -307,7 +337,11 @@ fn talk(
     };
     let at = tf.translation.xz();
     let known = feed::famous(gear.views) && !gear.masked;
-    let reaction = react(Temper::of(who.to_bits()), approach, known, gear.manners);
+    let reaction = match approach {
+        Approach::Greet if officer => Reaction::Duty,
+        Approach::Taunt if officer => Reaction::Caution,
+        _ => react(Temper::of(who.to_bits()), approach, known, gear.manners),
+    };
     let by = if approach == Approach::Greet {
         POLITE
     } else {
@@ -331,19 +365,16 @@ fn talk(
     };
     match reaction {
         _ if posted => {}
-        Reaction::Answer => ped.state = stop(Act::Talk, ANSWER_SECS),
+        Reaction::Answer | Reaction::Duty | Reaction::Caution => {
+            ped.state = stop(Act::Talk, ANSWER_SECS);
+        }
         Reaction::Photo => ped.state = stop(Act::Film, PHOTO_SECS),
         Reaction::Insult => ped.state = stop(Act::Talk, ANSWER_SECS * 0.6),
         Reaction::Ignore => {}
         Reaction::Flee => ped.flee(at, Danger::at(from), 6.0),
         Reaction::Brawl => {
             *health = Health::full(STAMINA);
-            commands.entity(who).insert(Brawler {
-                left: BRAWL_SECS,
-                punch: 0.9,
-                landed: false,
-                right: true,
-            });
+            commands.entity(who).insert(Brawler::angry());
             films.write(Filmed {
                 story: Story::Crime(CrimeKind::Assault),
                 at,

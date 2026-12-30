@@ -121,7 +121,17 @@ struct Notice(Option<(String, f32)>);
 
 /// Où écrire `records.json` (rien pendant `--bench` : il ne doit jamais toucher aux vraies données).
 #[derive(Resource, Default)]
-struct RecordsFile(Option<std::path::PathBuf>);
+pub(crate) struct RecordsFile(Option<std::path::PathBuf>);
+
+impl RecordsFile {
+    pub(crate) fn save(&self, records: &Records) {
+        if let Some(path) = &self.0
+            && let Err(e) = records::write(path, records)
+        {
+            warn!("records non enregistrés dans {} : {e}", path.display());
+        }
+    }
+}
 
 #[derive(Component)]
 struct Beacon;
@@ -596,11 +606,7 @@ fn run_job(
         Outcome::Abandoned(msg) => msg,
         Outcome::Done { pay, msg } => {
             money.0 = money.0.saturating_add(pay).min(MAX_MONEY);
-            if let Some(path) = &file.0
-                && let Err(e) = records::write(path, &records)
-            {
-                warn!("records non enregistrés dans {} : {e}", path.display());
-            }
+            file.save(&records);
             save.write(SaveNow);
             msg
         }

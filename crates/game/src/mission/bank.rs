@@ -9,6 +9,7 @@ use bevy::audio::Volume;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
+use super::Haul;
 use super::rules::{BankHeist, Event, Phase, SECURE_SECS, SWAT_FINE, SWAT_SECS};
 use crate::combat::guns::Equipped;
 use crate::core::{
@@ -19,8 +20,8 @@ use crate::interior::layout::{Kind, VAULT_RANGE};
 use crate::interior::{ForceExit, Hostage, Inside, vault_world};
 use crate::player::rig::{Humanoid, pose::Act};
 use crate::police::Dispatch;
+use crate::session::SaveNow;
 use crate::session::estate::Gear;
-use crate::session::{SaveNow, save::MAX_MONEY};
 
 const RESULT_SECS: f32 = 6.0;
 const ALARM_VOLUME: f32 = 0.7;
@@ -180,7 +181,7 @@ fn run_bank(
     mut hud: ResMut<Hud>,
     mut wanted: ResMut<WantedLevel>,
     mut dispatch: ResMut<Dispatch>,
-    mut money: ResMut<Money>,
+    (mut money, mut haul): (ResMut<Money>, ResMut<Haul>),
     mut save: MessageWriter<SaveNow>,
     mut exit: MessageWriter<ForceExit>,
     player: Single<(&Transform, &Health), With<Player>>,
@@ -232,12 +233,12 @@ fn run_bank(
     // sont entrées. La banque est « faite » pour aujourd'hui dans tous les cas.
     let payout = run.heist.payout();
     let failed = run.heist.phase == Phase::Failed;
-    money.0 = money.0.saturating_add(payout).min(MAX_MONEY);
+    haul.add(payout); // il sera à lui une fois la police semée
     let fine = if failed { SWAT_FINE.min(money.0) } else { 0 };
     money.0 -= fine;
     let text = if payout > 0 {
         format!(
-            "Braquage {} : {} €",
+            "{} : {} € dans le sac · sème la police",
             run.label,
             crate::session::logic::format_money(payout)
         )
@@ -368,6 +369,7 @@ mod tests {
             .init_resource::<WantedLevel>()
             .init_resource::<Dispatch>()
             .insert_resource(Money(1000))
+            .init_resource::<Haul>()
             .add_message::<SaveNow>()
             .add_message::<ForceExit>()
             .add_systems(Update, (count_days, start_bank, run_bank).chain());
@@ -411,8 +413,12 @@ mod tests {
         assert!(app.world().resource::<WantedLevel>().stars >= 3);
         app.world_mut().resource_mut::<Inside>().0 = None;
         app.update();
-        let money = app.world().resource::<Money>().0;
-        assert!((7000..=11000).contains(&money), "butin touché : {money}");
+        assert_eq!(app.world().resource::<Money>().0, 1000, "pas encore à lui");
+        let loot = app.world().resource::<Haul>().carried();
+        assert!(
+            loot.is_some_and(|l| (6000..=10000).contains(&l)),
+            "dans le sac : {loot:?}"
+        );
         // Même jour : refusé.
         app.world_mut().insert_resource(Inside(Some(Presence {
             kind: Kind::Bank,

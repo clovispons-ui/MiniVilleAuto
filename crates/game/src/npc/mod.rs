@@ -9,6 +9,7 @@
 //! Pas de corps physique : tout est calculé à la main.
 
 pub mod alert;
+pub(crate) mod beat;
 pub(crate) mod chat;
 pub(crate) mod dogs;
 pub(crate) mod extras;
@@ -16,6 +17,7 @@ mod film;
 mod haunts;
 pub(crate) mod pigeons;
 pub mod rules;
+pub(crate) mod scuffle;
 pub(crate) mod snatch;
 pub mod walk;
 mod witness;
@@ -38,6 +40,7 @@ use crate::player::OrbitCamera;
 use crate::player::character::MODEL_FACING;
 use crate::player::logic::ease_angle;
 use crate::player::rig::{Humanoid, RigFactory, look::Look, pose::Act};
+use crate::police::beat::OnBeat;
 use crate::traffic::CarJackRequest;
 use crate::traffic::density::{
     Motion, PEDS_MAX, Pieces, View, crowd_ok, crowded, ped_target, quiet_spot, spawn_center,
@@ -352,6 +355,8 @@ impl Plugin for NpcPlugin {
         dogs::plugin(app);
         snatch::plugin(app);
         chat::plugin(app);
+        beat::plugin(app);
+        scuffle::plugin(app);
         app.insert_resource(SpawnTimer(Timer::from_seconds(
             SPAWN_TICK,
             TimerMode::Repeating,
@@ -777,7 +782,7 @@ fn manage_peds(
         &Ped,
         &mut PedVisual,
         Has<Settled>,
-        Has<witness::Caller>,
+        (Has<witness::Caller>, Has<scuffle::OnStage>),
     )>,
     models: Query<&Humanoid>,
     mut shadows: Query<&mut Visibility, With<PedContactShadow>>,
@@ -808,7 +813,7 @@ fn manage_peds(
     let mut thinned = false;
     let mut alive = 0;
     let mut spots: Vec<Vec2> = Vec::new();
-    for (e, tf, ped, mut visual, settled, caller) in &mut peds {
+    for (e, tf, ped, mut visual, settled, (caller, actor)) in &mut peds {
         let pos = tf.translation.xz();
         let distance = pos.distance(me);
         let unseen = !view.sees_ped(walks.walls(), pos);
@@ -824,8 +829,8 @@ fn manage_peds(
             && !ped.posted()
             && ped_thins_out(me, pos, unseen, &everyone);
         // Un témoin va au bout de son appel, même si le joueur est déjà loin ; un voleur et sa
-        // victime, au bout de leur scène.
-        if (far || gone || extra || thin) && !caller && !snatch.casts(e) {
+        // victime, ou deux bagarreurs, au bout de leur scène.
+        if (far || gone || extra || thin) && !caller && !actor && !snatch.casts(e) {
             excess = excess.saturating_sub(usize::from(extra && !far && !gone));
             thinned |= thin && !far && !gone && !extra;
             commands.entity(e).despawn();
@@ -1033,7 +1038,7 @@ type Movers<'w, 's> = Query<
 /// Un piéton s'écarte du véhicule qui va lui passer dessus, et il est renversé s'il se fait
 /// toucher (crime si c'est le joueur qui conduit). La circulation normale le laisse indifférent.
 fn react_to_vehicles(
-    mut peds: Query<(&Transform, &mut Ped, &mut Health)>,
+    mut peds: Query<(&Transform, &mut Ped, &mut Health, Has<OnBeat>)>,
     cars: Movers,
     walks: Option<Res<WalkMap>>,
     mut crimes: MessageWriter<CrimeCommitted>,
@@ -1055,7 +1060,7 @@ fn react_to_vehicles(
     if movers.is_empty() {
         return;
     }
-    for (tf, mut ped, mut health) in &mut peds {
+    for (tf, mut ped, mut health, officer) in &mut peds {
         if !ped.alive() {
             continue;
         }
@@ -1075,7 +1080,11 @@ fn react_to_vehicles(
                 };
                 if driven {
                     crimes.write(CrimeCommitted {
-                        kind: CrimeKind::RunOver,
+                        kind: if officer {
+                            CrimeKind::OfficerHit
+                        } else {
+                            CrimeKind::RunOver
+                        },
                         pos: tf.translation,
                         alarm: false,
                     });
@@ -1118,14 +1127,20 @@ fn react_to_vehicles(
 /// Coups reçus (P41) : un piéton blessé s'enfuit, à 0 PV il tombe, poussé par le coup.
 fn ped_damage(
     mut hits: MessageReader<Damage>,
-    mut peds: Query<(&mut Transform, &mut Ped, &PedVisual, &mut Health)>,
+    mut peds: Query<(
+        &mut Transform,
+        &mut Ped,
+        &PedVisual,
+        &mut Health,
+        Has<OnBeat>,
+    )>,
     mut models: Query<&mut Humanoid>,
     walks: Option<Res<WalkMap>>,
     mut crimes: MessageWriter<CrimeCommitted>,
     mut rng: ResMut<GameRng>,
 ) {
     for hit in hits.read() {
-        let Ok((mut tf, mut ped, visual, mut health)) = peds.get_mut(hit.target) else {
+        let Ok((mut tf, mut ped, visual, mut health, officer)) = peds.get_mut(hit.target) else {
             continue;
         };
         if !ped.alive() {
@@ -1147,7 +1162,18 @@ fn ped_damage(
             ped.face_down = facing.dot(push) > 0.0;
             ped.state = State::Down { left: BODY_SECS };
             crimes.write(CrimeCommitted {
-                kind: CrimeKind::Murder,
+                kind: if officer {
+                    CrimeKind::OfficerDown
+                } else {
+                    CrimeKind::Murder
+                },
+                pos: tf.translation,
+                alarm: false,
+            });
+        } else if officer {
+            // Il ne fuit pas : l'étoile qui tombe le fait passer à la poursuite.
+            crimes.write(CrimeCommitted {
+                kind: CrimeKind::OfficerHit,
                 pos: tf.translation,
                 alarm: false,
             });
@@ -1225,7 +1251,7 @@ fn feel_alerts(
     time: Res<Time>,
     mut alerts: ResMut<Alerts>,
     walks: Option<Res<WalkMap>>,
-    mut peds: Query<(&Transform, &mut Ped)>,
+    mut peds: Query<(&Transform, &mut Ped), Without<OnBeat>>,
     mut rng: ResMut<GameRng>,
 ) {
     let dt = time.delta_secs();
@@ -1301,13 +1327,16 @@ fn fear_the_gun(
     walks: Option<Res<WalkMap>>,
     player: Single<&Transform, With<Player>>,
     snatch: Option<Res<snatch::Snatch>>,
-    mut peds: Query<(
-        Entity,
-        &Transform,
-        &mut Ped,
-        Has<witness::Caller>,
-        Has<chat::Brawler>,
-    )>,
+    mut peds: Query<
+        (
+            Entity,
+            &Transform,
+            &mut Ped,
+            Has<witness::Caller>,
+            Has<chat::Brawler>,
+        ),
+        Without<OnBeat>, // un agent ne lève pas les mains : `beat::stop_the_armed`
+    >,
 ) {
     let Some(walks) = walks else { return };
     let thief = snatch.and_then(|s| s.thief());

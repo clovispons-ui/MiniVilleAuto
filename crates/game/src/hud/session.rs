@@ -149,6 +149,7 @@ pub(super) fn update_session_hud(
     money: Res<Money>,
     order: Res<FenceOrder>,
     gear: Res<Gear>,
+    haul: Res<crate::mission::Haul>,
     mut money_text: Single<&mut Text, (With<MoneyText>, Without<OrderText>)>,
     mut order_text: Single<&mut Text, With<OrderText>>,
 ) {
@@ -160,6 +161,9 @@ pub(super) fn update_session_hud(
             format_money(o.bonus)
         )
     });
+    if let Some(euros) = haul.carried() {
+        order_text.0 = format!("Dans le sac : {} €\n{}", format_money(euros), order_text.0);
+    }
     if gear.medkits + gear.snacks > 0 {
         order_text.0 += &format!("\nSoins {} · Vivres {}", gear.medkits, gear.snacks);
     }
