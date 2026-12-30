@@ -1,6 +1,6 @@
 # Avancement — MiniVilleAuto
 
-Dernière mise à jour : 29/12/2026 (P84 à P87 terminés ; puis hors plan, en dernier : façades modélisées dans Blender et lumière précalculée).
+Dernière mise à jour : 30/12/2026 (P84 à P87 terminés ; puis hors plan, en dernier : phase 4 « vers GTA VI », décrite à la fin et dans `docs/PLAN4.md`).
 
 ## Prompts
 
@@ -3411,3 +3411,84 @@ Brûlure d'explosion carrée, fumée en cubes, nom de rue en double, bandeau non
 - Vérifié en rendu logiciel : vues fixes depuis la piste, l'avenue, le fleuve et les airs en Basse, Haute et Cinéma, de jour et de nuit ; `fly:0`, `boat:3`, `paint`, et Libourne.
 - Contrôles : 826 tests du jeu et 67 de mapgen réussis (1 ignoré), clippy et format sans remarque.
 - Limite : au volant à moins de 7 m de la porte, E ouvre le menu des peintures. Pour descendre et entrer à pied, il faut se garer un peu plus loin.
+
+
+## Hors plan — vers GTA VI : phase 4 (29 et 30/12/2026)
+Demande de l'humain : trouver ce qui rapproche le plus le jeu de GTA VI, et le faire. La liste classée des écarts et les prompts suivants sont dans `docs/PLAN4.md` (P88 à P100). P88 à P94, P96 et P100 sont écrits ; P95 (pêche et stand de tir, sans billard ni salle de sport) et P99 (orage) le sont en partie.
+
+### Fait
+- **Témoins et signalement** (P88 ; `police/report.rs`, `npc/witness.rs`, `player/hood.rs`, `hud/sought.rs`). Un crime sans témoin ne vaut plus d'étoile. Un passant qui a vu sort son téléphone et appelle ; on peut l'en empêcher en le menaçant, en l'assommant ou en partant avec la preuve. La police cherche ce qu'on lui a décrit : tenue, visage, voiture. Se changer, mettre une cagoule (B) ou changer de voiture rend le signalement faux. Après la fuite, le quartier reste surveillé de 50 à 200 s.
+- **Vol de voiture** (P89 ; `vehicle/lock.rs`, `player/breakin.rs`, `hud/lockpick.rs`). Une voiture garée est ouverte, fermée ou sous alarme selon son prix. On force la serrure avec des crochets (petit jeu de rythme) ou on casse la vitre, ce qui s'entend. Les voitures chères ont un traceur, que la carrosserie retire.
+- **Rue vivante** (P90 ; `npc/pigeons.rs`, `npc/dogs.rs`, `npc/snatch.rs`, `npc/film.rs`, `hud/feed.rs`). Pigeons qui s'envolent, chiens en laisse à caresser, vol à l'arraché (rattraper le voleur, rendre le sac ou le garder), passants qui filment et fil de vidéos sur le téléphone, avec une notoriété. Bagarre entre deux passants (`npc/scuffle.rs`) : on peut les séparer avec E, et l'un des deux peut alors s'en prendre au joueur. Automobiliste en panne (`npc/breakdown.rs`) : voiture arrêtée feux de détresse allumés, on la répare avec E devant le capot, puis on la rend ou on part avec ; en panne, elle refuse de démarrer. Musicien de rue (`npc/busker.rs`, `audio/busker.rs`) : il joue de jour sur les places, par temps sec, devant quelques auditeurs ; on lui laisse 5 €, ou on ramasse la recette s'il s'est sauvé.
+- **Deux-roues** (P91 ; `player/bike.rs`, `map/pieces.rs`, `map/clutter.rs`). Les vélos et scooters rangés le long des rues se prennent avec E, dans toutes les qualités d'image (le mobilier dense, lui, reste réservé à Haute et plus). Ils renversent leurs voisins de rangée, les chaises et les poubelles. Chute au-delà d'un choc de 5 m/s.
+- **Parachute et toits** (P92 ; `player/skydive.rs`, `airfield/aircraft.rs`). On saute d'un avion ou d'un hélicoptère en vol, on se pose sur les toits et on en saute. Espace ouvre la voile. `map/rooftop.rs` donne la hauteur du toit réellement dessiné (plat, à deux pentes, à la Mansart) ; les cours intérieures sont du vide.
+- **Parler aux passants** (P93 ; `npc/chat.rs`, `hud/speech.rs`). T salue, Y provoque. La réponse dépend du caractère du passant, de la notoriété et de la conduite du joueur (enregistrée, affichée sur le téléphone). Un passant au sang chaud se bat ; lui rendre ses coups n'est pas un crime.
+- **Nager** (P94 ; `player/swim.rs`). Espace au bord d'un quai ou d'un pont : il plonge. Courir : crawl. E près du quai : il remonte par une échelle ; près d'une vedette : il monte à bord. On se jette aussi d'un bateau au milieu de l'eau, et le parachute peut finir dans la rivière. Au-delà de 15 m/s, l'eau blesse.
+- **Pêche** (P95 en partie ; `player/fishing.rs`, `hud/fishing.rs`). E au bord d'un quai : il lance sa ligne. Quand le bouchon plonge, E ferre ; maintenir E mouline, relâcher détend la ligne. Six poissons, une botte et un sac étanche ; prise vendue, record gardé avec ceux des courses.
+- **Stand de tir** (P95 ; `interior/range.rs`, `hud/range.rs`). Une porte au fond de l'armurerie y mène. E au pas de tir paie une série de 45 s : silhouettes de tôle qui pivotent, de plus en plus vite, dont des passants à épargner. Tête 10, cœur 8, corps 5, passant -15. Trois médailles, dont la prime n'est versée qu'une fois par partie ; record gardé avec les autres. Le stand fournit les balles ; il est insonorisé, et y tirer n'est pas un crime. La porte reste fermée tant que la police cherche le joueur.
+- **Coffre de voiture** (P96 ; `player/trunk.rs`, `hud/trunk.rs`). Deux armes longues au plus sur soi ; la troisième part au coffre de la dernière voiture conduite. G derrière la voiture l'ouvre. Le coffre suit le joueur de voiture en voiture : on ne perd pas ses armes avec elle.
+- **Butin porté** (P96 ; `mission/haul.rs`). L'argent d'une banque est d'abord un sac sur le dos, qui ralentit la course. Il est au joueur quand la police l'a perdu depuis 4 s ; arrêté ou abattu avant, il perd tout. Les commerces paient toujours à la sortie.
+- **Police de quartier** (P100 ; `npc/beat.rs`, `police/beat.rs`). Deux agents font leur ronde à pied, contrôlent un passant, arrêtent le voleur à l'arraché et séparent les bagarres. Arme à la main devant eux : une sommation, puis une étoile si on ne la range pas. Recherché, ils se joignent à la poursuite.
+- **Berges** (`map/mod.rs`) : les murs invisibles des quais ne font plus que 0,9 m de haut. Avant, ils cachaient à la police les nageurs et les bateaux.
+- **Bassins** (`map/pond.rs`) : les bassins de jardin ont leur propre eau au ras du sol et une margelle, au lieu d'être traités comme la rivière.
+- **Orage** (P99 en partie ; `world/storm.rs`, `tools/noises.py`). Deux averses sur cinq sont des orages : éclairs qui éclairent la rue, tonnerre en retard de 340 m/s, pluie couchée par des rafales, parachute déporté, deux-roues poussés par le vent de travers. Sous la pluie, les passants sans parapluie pressent le pas.
+- **Réapparition** (`combat/mod.rs`) : mourir sur un toit ou dans l'eau ramenait à l'hôpital à la mauvaise hauteur. Corrigé.
+- **Test de lancement** (`main.rs`, `no_system_conflicts_with_itself`) : prépare tous les systèmes comme au lancement, sans fenêtre. Il attrape l'erreur `B0001`, qui plantait le jeu au démarrage sans se voir à la compilation.
+
+### Corrections après relecture
+Cinq relectures indépendantes du code ; leurs constats sont traités, ou notés plus bas dans les limites. La quatrième portait sur la pêche, le coffre, la ronde et les bagarres : un agent en ronde ne se fige plus loin de son poste, la touche E ne fait plus deux choses au bord d'un quai, on ne saute plus avec le coffre ouvert ou la canne en main. La cinquième portait sur la panne, le musicien et le stand : les tirs du stand ne font plus fuir la rue, un E de trop pendant la réparation ne vole plus la voiture, son conducteur esquive les autres, et une voiture en panne ne masque plus celle du joueur.
+
+### Hors du périmètre habituel
+Ces lots touchent beaucoup de modules : police, npc, player, vehicle, hud, map (mobilier), airfield (descente en vol), session (sauvegarde), interior (boutiques), input, audio, combat et la page du téléphone. `core.rs` n'est pas modifié. `boat` ouvre son eau navigable à la nage. Aucune dépendance ajoutée. Cinq sons (`thunder`, `splash`, `stroke`, `ding`, `waltz`) sont calculés par `tools/noises.py` ; rien n'est téléchargé. La valse est écrite pour le jeu.
+
+### Réglages
+| Constante | Valeur | Rôle |
+|---|---|---|
+| `npc/witness.rs`, `CALL_SECS` ; `police/report.rs`, `CALL_DELAY` | 7 s ; 11 s | durée d'un appel, puis délai avant l'arrivée de la police |
+| `police/report.rs`, `HOT_SECS` | 50 à 200 s | surveillance du quartier selon les étoiles perdues |
+| `vehicle/lock.rs`, `CHEAP`, `FAMILY`, `TRACKED` | 1 200, 3 200, 6 000 € | seuils de prix : serrure, alarme, traceur |
+| `player/breakin.rs`, `NOTCH`, `SWEEP_SECS` | 0,115 ; 1,15 s | largeur de l'encoche et vitesse du curseur |
+| `npc/snatch.rs`, `EVERY` | 100 à 210 s | temps entre deux vols à l'arraché |
+| `npc/dogs.rs`, `DOG_SHARE`, `DOGS` | 12 % ; 4 | part des promeneurs avec un chien, chiens au plus |
+| `player/bike.rs`, `BICYCLE`, `SCOOTER` | 9,5 et 18 m/s | vitesses de pointe |
+| `player/bike.rs`, `CRASH_DV` | 5 m/s | choc qui fait tomber |
+| `player/skydive.rs`, `MIN_JUMP`, `SOFT` | 30 m ; 9,5 m/s | hauteur pour sauter d'un appareil, vitesse sans blessure |
+| `npc/chat.rs`, `FEARED`, `LIKED` | -40 ; 25 | seuils de conduite : redouté, apprécié |
+| `player/swim.rs`, `CRUISE`, `CRAWL` | 1,5 et 2,7 m/s | vitesses de nage |
+| `player/swim.rs`, `EDGE_REACH`, `CLIMB_REACH` | 3 m ; 3 m | distance du bord pour plonger, du quai pour remonter |
+| `player/swim.rs`, `SAFE_ENTRY` | 15 m/s | entrée dans l'eau sans blessure (un quai de 6 m donne 12 m/s) |
+| `npc/scuffle.rs`, `EVERY`, `BOUT_SECS` | 150 à 320 s ; 15 s | temps entre deux bagarres, durée des coups |
+| `npc/breakdown.rs`, `EVERY`, `REWARD` | 150 à 300 s ; 30 à 90 € | temps entre deux pannes, ce que donne le conducteur |
+| `npc/busker.rs`, `EVERY`, `HOURS`, `RAIN` | 70 à 160 s ; 9 h 30 à 22 h 30 ; 0,15 | temps entre deux musiciens, quand il joue, pluie qui le fait partir |
+| `interior/range.rs`, `SERIES`, `FEE`, `MEDALS` | 45 s ; 15 € ; 90, 150 et 190 points | durée et prix d'une série, seuils des médailles |
+| `player/fishing.rs`, `WAIT`, `STRIKE_SECS` | 5 à 15 s ; 1,25 s | attente d'une touche, temps pour ferrer |
+| `player/fishing.rs`, `TENSE`, `EASE` | 0,05 + 0,62 × force ; 0,75 | tension gagnée en moulinant, perdue en relâchant (par seconde) |
+| `player/trunk.rs`, `LONG_ON_BODY` | 2 | armes longues sur soi |
+| `mission/haul.rs`, `SAFE_SECS`, `LOADED` | 4 s ; 0,84 | délai avant que le butin soit acquis, vitesse de course avec le sac |
+| `npc/beat.rs`, `THIEF_SIGHT` ; `police/beat.rs`, `beat_sees` | 28 m ; 42 m | ce que voit un agent en ronde : un voleur ou une bagarre ; le joueur recherché |
+| `world/weather.rs`, `STORM_RAIN` ; `world/storm.rs`, `EVERY` | 0,8 ; 6 à 19 s | pluie d'orage, temps entre deux éclairs |
+
+### Règles changées dans l'existant (à valider en jouant)
+- Un crime sans témoin ne donne plus d'étoile (P88) : le début du jeu est plus calme.
+- L'argent d'une banque n'arrive plus à la porte (P96) : il faut d'abord semer la police.
+- On ne porte plus toutes ses armes longues (P96). Une vieille sauvegarde qui en a cinq en garde deux, les autres sont au coffre.
+- E ouvrait une voiture garée sans rien demander ; il faut maintenant forcer la serrure si elle est fermée (P89).
+
+### Scénarios ajoutés
+`witness:N`, `theft:N`, `scene:N`, `bike:N`, `dive:N`, `talk:N`, `swim:N`, `fish:N`, `beat:N`, `scuffle:N`, `trunk:N`, `breakdown:N`, `busker:N`, `range:N`. Le tableau en tête de `hud/scenario.rs` dit ce que joue chaque numéro. `--storm` force l'orage.
+
+### Limites
+- Tout a été joué par les scénarios automatiques, en rendu logiciel, à 2 à 5 images par seconde. Personne n'a joué à la main, ni écouté les sons, ni mesuré les fps sur l'Iris Xe.
+- La manette physique n'a pas de bouton pour saluer, provoquer, mettre la cagoule ou ouvrir le coffre : clavier et téléphone seulement.
+- Les seuils des médailles du stand de tir sont estimés par simulation, pas par des parties jouées.
+- Revenir au menu avec le sac de butin pendant la fuite perd l'argent, sans message.
+- Le coffre ne s'ouvre pas à l'image, car les carrosseries sont d'une seule pièce.
+- Les coups d'une bagarre entre passants ne font pas de dégâts : c'est une scène, l'un des deux finit à terre.
+- Aucun terrain de sport dans les données OSM du centre : pas de basket.
+- Prendre la recette du musicien n'est pas un crime : la conduite baisse de 15, sans étoile. À trancher.
+- P97 (deux héros) et P98 (repaires) ne sont pas commencés, exprès : ils coûtent le plus et supposent des missions écrites, à faire après un vrai playtest.
+
+### Contrôles faits (30/12/2026)
+- 961 tests du jeu et 67 de mapgen réussis (1 ignoré) ; clippy et format sans remarque ; tests de la manette (Python et JavaScript) réussis ; grep des noms de ville : `DEFAULT_CITY` seulement.
+- Scénarios des nouveautés, tous finis sans erreur : panne, musicien, stand, deux-roues, coffre, bagarre, saut, nage, scènes de rue, paroles, témoins, vol.
+- Anciens scénarios rejoués après les derniers changements : `heist:0`, `heist:1`, `bank:0`, `ride:0`, `aim:0`, `run:2`, `knock:0`, `boat:3`, `fly:0`, `paint:0`.

@@ -199,7 +199,8 @@ fn feel(
     };
     let before = unrest.violence;
     for shot in shots.read() {
-        unrest.violence |= shot.pos.distance(ORIGIN) < ROOM_REACH;
+        // Au stand de tir, un coup de feu n'inquiète personne ; un blessé, si.
+        unrest.violence |= shot.pos.distance(ORIGIN) < ROOM_REACH && !inside.range();
     }
     for hit in hits.read() {
         let Ok((mut health, mut person, tf, cashier)) = people.get_mut(hit.target) else {
@@ -226,12 +227,12 @@ fn feel(
             alarm: false,
         });
     }
-    unrest.threat = if action.aiming || unrest.violence {
+    unrest.threat = if (action.aiming && !inside.range()) || unrest.violence {
         SCARED_SECS
     } else {
         (unrest.threat - time.delta_secs()).max(0.0)
     };
-    if unrest.violence && !before && matches!(room.kind, Kind::Shop | Kind::Bank) {
+    if unrest.violence && !before && matches!(room.kind, Kind::Shop | Kind::Bank | Kind::Range) {
         commands.spawn((
             AudioPlayer::new(assets.load("sounds/car_alarm.ogg")),
             PlaybackSettings::DESPAWN.with_volume(Volume::Linear(ALARM_VOLUME)),

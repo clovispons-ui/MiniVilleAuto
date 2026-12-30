@@ -104,6 +104,7 @@ pub fn parse(text: &str) -> Option<SaveData> {
             .get("manners")
             .and_then(Value::as_i64)
             .map_or(0, |m| m.clamp(-100, 100) as i32),
+        range: count("range"),
     }
     .sanitized();
     Some(SaveData {
@@ -140,6 +141,7 @@ pub fn to_json(s: &SaveData) -> String {
         "picks": s.gear.picks,
         "views": s.gear.views,
         "manners": s.gear.manners,
+        "range": s.gear.range,
         "missions": s.missions,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
@@ -209,6 +211,7 @@ mod tests {
                 picks: 2,
                 views: 41_000,
                 manners: -12,
+                range: 96,
             },
             missions: vec!["colis_du_quai".into()],
         }

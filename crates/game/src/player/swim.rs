@@ -390,7 +390,14 @@ pub(super) fn look_ashore(
     player: Single<&Transform, With<Player>>,
     (boats, cars): (
         Query<(&Transform, &Boat), Without<Player>>,
-        Query<super::Enterable, (With<Vehicle>, Without<Player>)>,
+        Query<
+            super::Enterable,
+            (
+                With<Vehicle>,
+                Without<Player>,
+                Without<crate::traffic::Broken>,
+            ),
+        >,
     ),
     (action, wanted): (Res<PlayerAction>, Res<WantedLevel>),
     mut shore: ResMut<Shore>,

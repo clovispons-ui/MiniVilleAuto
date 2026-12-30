@@ -20,7 +20,7 @@ Chaque asset tiers ajouté au dépôt est listé ici avec sa licence (CC0, MIT o
 | « Car horn beep beep two beeps honk honk » (klaxon du trafic) | AmishRob (freesound) | https://freesound.org/people/AmishRob/sounds/423990/ | CC0 1.0 | `sounds/honk.ogg` |
 | « Pistol Shot » (tir de pistolet et de pistolet-mitrailleur) | Kodack (freesound) | https://freesound.org/people/Kodack/sounds/253736/ | CC0 1.0 | `sounds/shot_pistol.ogg` |
 | « shotgun with clink » (tir de fusil à pompe) | CraftyIndividual (freesound) | https://freesound.org/people/CraftyIndividual/sounds/418435/ | CC0 1.0 | `sounds/shot_shotgun.ogg` |
-| Tonnerre, plongeon et brassée calculés par le dépôt (`tools/noises.py`) | MiniVilleAuto | ce dépôt | CC0 1.0 | `sounds/thunder.ogg`, `sounds/splash.ogg`, `sounds/stroke.ogg` |
+| Tonnerre, plongeon, brassée, tôle touchée et valse du musicien de rue, calculés par le dépôt (`tools/noises.py`) | MiniVilleAuto | ce dépôt | CC0 1.0 | `sounds/thunder.ogg`, `sounds/splash.ogg`, `sounds/stroke.ogg`, `sounds/ding.ogg`, `sounds/waltz.ogg` |
 | « 8bit Bossa » (Radio Bossa) | joth (OpenGameArt) | https://opengameart.org/content/bossa-nova | CC0 1.0 | `music/bossa.ogg` |
 | « Next to You » (Radio Bossa) | joth (OpenGameArt) | https://opengameart.org/content/next-to-you | CC0 1.0 | `music/nexttoyou.ogg` |
 | « Jazzy blues » (Radio Bossa) | lushogames (OpenGameArt) | https://opengameart.org/content/jazzy-blues | CC0 1.0 | `music/blues.ogg` |

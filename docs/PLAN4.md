@@ -29,14 +29,14 @@ Note = ce que ça change en jouant (1 à 5) ; coût = S (une session), M (deux o
 | 2 | La police cherche un signalement : tenue, visage, voiture, arme. Se changer, se masquer, repeindre marche | Seul le changement de voiture aidait | 5 | M | **fait** (P88) |
 | 3 | Le quartier reste surveillé après la fuite | Tout s'arrêtait d'un coup | 4 | S | **fait** (P88) |
 | 4 | Voler une voiture garée demande un geste : vitre, crochet, traceur à retirer | E et on part | 4 | M | **fait** (P89) |
-| 5 | Scènes de rue spontanées (vols, bagarres, gens en panne) | Une foule qui marche | 4 | M | **commencé** (P90 : vol à l'arraché, bagarre) |
+| 5 | Scènes de rue spontanées (vols, bagarres, gens en panne) | Une foule qui marche | 4 | M | **fait** (P90 : vol à l'arraché, bagarre, panne, musicien) |
 | 6 | Des animaux ; on caresse les chiens | Aucun | 3 | S | **fait** (P90 : chiens, pigeons) |
 | 7 | Les passants filment, un réseau social commente ce qu'on fait | Rien | 4 | S | **fait** (P90) |
 | 8 | Vélos, scooters, motos | Seulement du décor | 4 | M | **fait** (P91 : vélos et scooters) |
 | 9 | Parachute, saut depuis un toit | Impossible de quitter un avion en vol | 4 | S | **fait** (P92) |
 | 10 | Parler aux passants : saluer, provoquer | On les frappe, on les braque, on les bouscule | 4 | M | **fait** (P93) |
 | 11 | Nager, plonger | La rive est un mur | 3 | M | **fait** (P94) |
-| 12 | Stand de tir, basket, pêche, billard, salle de sport | Course, taxi, coups de main | 3 | M | **commencé** (P95 : pêche) |
+| 12 | Stand de tir, basket, pêche, billard, salle de sport | Course, taxi, coups de main | 3 | M | **commencé** (P95 : pêche, stand de tir) |
 | 13 | Coffre de voiture et armes longues qui ne tiennent pas dans la poche | Tout tient sur soi | 3 | M | **fait** (P96) |
 | 14 | Deux héros, on passe de l'un à l'autre | Un seul | 4 | L | à faire (P97) |
 | 15 | Repaires de bandes à prendre | Aucun | 3 | L | à faire (P98) |
@@ -53,7 +53,7 @@ Règles communes : celles de CLAUDE.md. Chaque prompt ajoute un scénario `--sce
 
 **P89 — Voler une voiture.** Fait. `vehicle/lock.rs`, `player/breakin.rs`, `hud/lockpick.rs`.
 
-**P90 — Rue vivante.** Fait pour les pigeons, les chiens, le vol à l'arraché, la bagarre entre deux passants, les vidéos et le fil. Reste : automobiliste en panne à aider ou à voler, musicien de rue. Même moule que `npc/snatch.rs` : un tirage, une scène, une fin heureuse et une fin malhonnête.
+**P90 — Rue vivante.** Fait pour les pigeons, les chiens, le vol à l'arraché, la bagarre entre deux passants, les vidéos, le fil, l'automobiliste en panne (`npc/breakdown.rs`) et le musicien de rue (`npc/busker.rs`). Toute nouvelle scène suit le moule de `npc/snatch.rs` : un tirage, une scène, une fin heureuse et une fin malhonnête.
 
 **P91 — Deux-roues.** Fait. `player/bike.rs`. Reste : des cyclistes et des scooters dans le trafic, une moto rapide, un casque.
 
@@ -63,7 +63,7 @@ Règles communes : celles de CLAUDE.md. Chaque prompt ajoute un scénario `--sce
 
 **P94 — Nager.** Fait. `player/swim.rs`. Reste : nager sous l'eau avec un souffle limité, une voiture qui tombe à l'eau et coule, une vedette de police.
 
-**P95 — Activités.** Pêche depuis un quai : fait (`player/fishing.rs`, `hud/fishing.rs`). Reste : un stand de tir derrière l'armurerie (les armes et les cibles existent). Le basket attendra une autre ville : la carte OSM du centre ne contient aucun terrain (`leisure=pitch`). Une activité = un module, un score, un record sauvé.
+**P95 — Activités.** Pêche depuis un quai : fait (`player/fishing.rs`, `hud/fishing.rs`). Stand de tir derrière l'armurerie : fait (`interior/range.rs`, `hud/range.rs`). Reste : billard et salle de sport. Le basket attendra une autre ville : la carte OSM du centre ne contient aucun terrain (`leisure=pitch`). Une activité = un module, un score, un record sauvé.
 
 **P96 — Coffre et poches.** Fait : deux armes longues au plus sur soi, le reste dans le coffre de la dernière voiture (`player/trunk.rs`) ; le butin d'une banque se porte dans un sac qui ralentit, et n'est acquis qu'une fois la police semée (`mission/haul.rs`). Reste : un coffre qui s'ouvre à l'image (les carrosseries sont d'une pièce).
 
@@ -71,6 +71,6 @@ Règles communes : celles de CLAUDE.md. Chaque prompt ajoute un scénario `--sce
 
 **P98 — Repaires.** Trois lieux tenus par une bande, à vider à sa façon, puis à garder. Réutilise `airfield/base.rs` (gardes, alarme).
 
-**P99 — Météo forte.** Fait pour l'orage : éclairs, tonnerre en retard selon la distance, pluie couchée par le vent, parachute déporté (`world/storm.rs`, `--storm`). Reste : rafales sur les deux-roues, flaques profondes qui font flotter les voitures, passants qui courent s'abriter.
+**P99 — Météo forte.** Fait pour l'orage : éclairs, tonnerre en retard selon la distance, pluie couchée par le vent, parachute déporté (`world/storm.rs`, `--storm`). Les rafales font aussi dévier les deux-roues. Reste : flaques profondes qui font flotter les voitures, passants qui courent s'abriter.
 
 **P100 — Une police qui a une vie.** Fait pour les rondes à pied, le contrôle d'un passant, l'arrestation du voleur à l'arraché et la sommation au joueur armé (`npc/beat.rs`, `police/beat.rs`). Reste : des voitures de patrouille dans le trafic sans étoile, un conducteur témoin (P88 ne prend que les piétons).

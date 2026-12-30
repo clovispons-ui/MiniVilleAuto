@@ -218,7 +218,11 @@ pub(super) fn fill_haunts(
     walks: Option<Res<WalkMap>>,
     cam: Query<&Transform, crate::core::MainCamera>,
     (tod, weather): (Res<TimeOfDay>, Res<Weather>),
-    (mut rng, alerts): (ResMut<GameRng>, Res<super::Alerts>),
+    (mut rng, alerts, busker): (
+        ResMut<GameRng>,
+        Res<super::Alerts>,
+        Res<super::busker::Busker>,
+    ),
     mut peds: Query<(&mut Ped, Has<super::witness::Caller>), With<Settled>>,
     mut state: ResMut<Hosts>,
 ) {
@@ -272,6 +276,8 @@ pub(super) fn fill_haunts(
     if cam.iter().any(|c| c.translation.y > super::CROWD_CEILING) {
         return;
     }
+    // Le musicien et son public gardent leur coin de place.
+    let stage = busker.place().map(|(at, _)| at);
     let mut free: Vec<(f32, usize)> = state
         .spots
         .iter()
@@ -280,6 +286,7 @@ pub(super) fn fill_haunts(
             s.at.distance(center) < HAUNT_DIST
                 && s.keen < share(s)
                 && !state.held.contains_key(i)
+                && stage.is_none_or(|p| p.distance(s.at) > super::busker::ROOM)
                 && (jumped || s.at.distance(me) > POP_DIST || unseen(s.at))
                 && alerts.around(s.at, super::SAFE_MARGIN).is_none()
         })

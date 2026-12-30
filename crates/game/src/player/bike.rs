@@ -32,6 +32,9 @@ const REVERSE: f32 = 1.2;
 const LEAN_GAIN_BIKE: f32 = 0.085;
 const LEAN_MAX: f32 = 0.55;
 const LEAN_RATE: f32 = 7.0;
+/// Vent de travers (par m/s) : cap perdu (rad/s) une fois lancé, et inclinaison pour y résister (rad).
+const WIND_TURN: f32 = 0.014;
+const WIND_LEAN: f32 = 0.018;
 /// Posé sur sa béquille, il penche de tant (rad).
 const STAND_LEAN: f32 = 0.10;
 /// La caméra revient derrière lui après ce temps sans regarder ailleurs (s), à cette vivacité (1/s).
@@ -156,6 +159,14 @@ impl Motion {
         self.yaw += rate * dt;
         let lean = (rate * self.speed * LEAN_GAIN_BIKE).clamp(-LEAN_MAX, LEAN_MAX);
         self.lean += (lean - self.lean) * (1.0 - (-LEAN_RATE * dt).exp());
+    }
+
+    /// Le vent de travers le fait dévier sous le vent ; il se penche contre lui. À l'arrêt, rien.
+    pub fn blow(&mut self, wind: Vec2, dt: f32) {
+        let right = Vec2::new(self.yaw.cos(), -self.yaw.sin());
+        let across = wind.dot(right) * (self.speed / 4.0).clamp(0.0, 1.0);
+        self.yaw -= across * WIND_TURN * dt;
+        self.lean += across * WIND_LEAN * LEAN_RATE * dt;
     }
 }
 
@@ -499,6 +510,7 @@ fn ride(
     keys: Res<ButtonInput<Action>>,
     scene: Res<Cutscene>,
     shop: Res<ShopMenu>,
+    weather: Res<crate::world::Weather>,
     mut riding: ResMut<Riding>,
     mut custody: ResMut<Custody>,
     mut damage: MessageWriter<Damage>,
@@ -537,6 +549,8 @@ fn ride(
         sprint,
         time.delta_secs(),
     );
+    let wind = crate::world::wind(&weather, &time);
+    ride.motion.blow(wind, time.delta_secs());
     let v = ride.motion.forward() * ride.motion.speed;
     player.1.0 = Vec3::new(v.x, 0.0, v.y);
 }
@@ -736,6 +750,30 @@ mod tests {
             "rayon {}",
             t * 8.0 / (PI / 2.0)
         );
+    }
+
+    /// Une rafale d'orage venue de la gauche pousse vers la droite, sans jamais le retourner ; on
+    /// la corrige en braquant un peu.
+    #[test]
+    fn a_gust_from_the_left_pushes_right() {
+        let ridden = |steer: f32| {
+            let mut m = Motion {
+                speed: 9.0,
+                ..default()
+            };
+            for _ in 0..(5.0 / DT) as usize {
+                m.step(&SCOOTER, 0.5, steer, false, DT);
+                m.blow(Vec2::X * 8.0, DT);
+            }
+            m
+        };
+        let free = ridden(0.0);
+        assert!((-0.8..-0.3).contains(&free.yaw), "{}", free.yaw);
+        assert!((0.08..0.25).contains(&free.lean), "{}", free.lean);
+        assert!(ridden(-0.15).yaw > free.yaw + 0.3, "il corrige");
+        let mut still = Motion::default();
+        still.blow(Vec2::X * 8.0, DT);
+        assert_eq!(still, Motion::default());
     }
 
     #[test]

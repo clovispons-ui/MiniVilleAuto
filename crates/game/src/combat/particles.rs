@@ -486,8 +486,8 @@ pub(crate) fn impact_kind(name: Option<&Name>, vehicle: bool, ground: bool) -> P
         || name.contains("vitr")
     {
         ParticleKind::Glass
-    } else if name.contains("cabine") {
-        // Un avion peut partir : pas de trou de balle, il resterait en l'air derrière lui.
+    } else if name.contains("cabine") || name.contains("cible") {
+        // Un avion peut partir, une cible pivote : pas de trou de balle, il resterait en l'air.
         ParticleKind::Metal
     } else {
         ParticleKind::Concrete

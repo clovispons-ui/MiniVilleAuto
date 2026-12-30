@@ -16,6 +16,9 @@ pub struct Records {
     /// Poissons pêchés, et le plus gros (kg).
     pub fish: u32,
     pub fish_best: Option<f32>,
+    /// Séries au stand de tir, et le meilleur score.
+    pub range_runs: u32,
+    pub range_best: u32,
 }
 
 impl Records {
@@ -26,6 +29,15 @@ impl Records {
         if best {
             self.fish_best = Some(kg);
         }
+        best
+    }
+
+    /// Une série de tir de plus ; vrai si c'est la meilleure.
+    pub fn shoot(&mut self, points: i32) -> bool {
+        self.range_runs = self.range_runs.saturating_add(1);
+        let points = u32::try_from(points).unwrap_or(0);
+        let best = points > self.range_best;
+        self.range_best = self.range_best.max(points);
         best
     }
 }
@@ -52,6 +64,8 @@ pub fn parse(text: &str) -> Records {
         fares: count("fares"),
         fish: count("fish"),
         fish_best: best("fish_best"),
+        range_runs: count("range_runs"),
+        range_best: count("range_best"),
     }
 }
 
@@ -64,6 +78,8 @@ pub fn to_json(r: &Records) -> String {
         "fares": r.fares,
         "fish": r.fish,
         "fish_best": r.fish_best,
+        "range_runs": r.range_runs,
+        "range_best": r.range_best,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
@@ -99,6 +115,8 @@ mod tests {
             fares: 1,
             fish: 4,
             fish_best: Some(12.5),
+            range_runs: 3,
+            range_best: 140,
         };
         assert_eq!(parse(&to_json(&r)), r);
         let none = Records::default();
@@ -112,6 +130,15 @@ mod tests {
         assert!(!r.land(1.5));
         assert!(r.land(9.0));
         assert_eq!((r.fish, r.fish_best), (3, Some(9.0)));
+    }
+
+    #[test]
+    fn only_a_better_series_is_a_record() {
+        let mut r = Records::default();
+        assert!(!r.shoot(-15), "un passant touché, rien de plus");
+        assert!(r.shoot(80));
+        assert!(!r.shoot(80));
+        assert_eq!((r.range_runs, r.range_best), (3, 80));
     }
 
     #[test]

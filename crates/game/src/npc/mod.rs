@@ -10,6 +10,8 @@
 
 pub mod alert;
 pub(crate) mod beat;
+pub(crate) mod breakdown;
+pub(crate) mod busker;
 pub(crate) mod chat;
 pub(crate) mod dogs;
 pub(crate) mod extras;
@@ -357,6 +359,8 @@ impl Plugin for NpcPlugin {
         chat::plugin(app);
         beat::plugin(app);
         scuffle::plugin(app);
+        breakdown::plugin(app);
+        busker::plugin(app);
         app.insert_resource(SpawnTimer(Timer::from_seconds(
             SPAWN_TICK,
             TimerMode::Repeating,
@@ -644,7 +648,8 @@ fn spawn_umbrella(
 fn spawn_carjack_drivers(
     mut commands: Commands,
     mut requests: MessageReader<CarJackRequest>,
-    cars: Query<&Transform>,
+    // En panne, son conducteur est déjà dehors (`breakdown`).
+    cars: Query<&Transform, Without<crate::traffic::Stalled>>,
     walks: Option<Res<WalkMap>>,
     mut people: RigFactory,
     crowd: Option<Res<CrowdAssets>>,
@@ -1185,12 +1190,16 @@ fn ped_damage(
 }
 
 /// Un coup de feu (le joueur, la police, une explosion) alerte la rue. Tiré dans une boutique, il
-/// s'entend devant sa porte.
+/// s'entend devant sa porte ; au stand de tir, insonorisé, personne n'entend rien.
 fn hear_gunshots(
     mut shots: MessageReader<GunShot>,
     inside: Option<Res<Inside>>,
     mut alerts: ResMut<Alerts>,
 ) {
+    if inside.as_ref().is_some_and(|i| i.range()) {
+        shots.clear();
+        return;
+    }
     for shot in shots.read() {
         let pos = inside.as_ref().map_or(shot.pos, |i| i.street(shot.pos));
         alerts.raise(pos.xz(), SHOT_ALERT.0, SHOT_ALERT.1, Vec2::ZERO);

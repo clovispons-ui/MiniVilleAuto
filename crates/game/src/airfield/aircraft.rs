@@ -618,7 +618,14 @@ fn board(
     hands: Occupied,
     player: Single<&Transform, With<Player>>,
     mut aircraft: Query<(Entity, &Transform, &mut Aircraft, &VehicleHealth), Without<Player>>,
-    cars: Query<Enterable, (With<Vehicle>, Without<Player>)>,
+    cars: Query<
+        Enterable,
+        (
+            With<Vehicle>,
+            Without<Player>,
+            Without<crate::traffic::Broken>,
+        ),
+    >,
     device: Res<LastDevice>,
     (mut offers, mut prompt): (ResMut<Offers>, ResMut<Prompt>),
     mut enter: MessageWriter<EnterVehicleRequest>,

@@ -78,6 +78,8 @@ pub struct Gear {
     pub views: u32,
     /// Conduite, de -100 (redouté) à 100 (héros du quartier) : voir `npc::chat`.
     pub manners: i32,
+    /// Meilleure série au stand de tir dans cette partie : ses médailles sont déjà payées.
+    pub range: u32,
 }
 
 impl Default for Gear {
@@ -96,6 +98,7 @@ impl Default for Gear {
             picks: 0,
             views: 0,
             manners: 0,
+            range: 0,
         }
     }
 }
@@ -265,6 +268,7 @@ mod tests {
             picks: 999,
             views: 12,
             manners: 0,
+            range: 0,
         }
         .sanitized();
         assert!(!g.masked, "cagoule portée sans l'avoir");

@@ -14,6 +14,7 @@ mod menu;
 pub(crate) mod minimap;
 mod pairing;
 pub(crate) mod phone;
+mod range;
 mod scenario;
 mod session;
 mod settings;
@@ -205,7 +206,12 @@ impl Plugin for HudPlugin {
                     street::update_street,
                     sought::update,
                     sought::update_calls,
-                    (lockpick::update, fishing::update, trunk::update),
+                    (
+                        lockpick::update,
+                        fishing::update,
+                        range::update,
+                        trunk::update,
+                    ),
                     speech::update,
                 )
                     .in_set(crate::core::GameSet::Ui)
@@ -229,6 +235,7 @@ fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     hints::spawn(&mut commands);
     lockpick::spawn(&mut commands);
     fishing::spawn(&mut commands);
+    range::spawn(&mut commands);
     trunk::spawn(&mut commands);
     speech::spawn(&mut commands);
     weapon::spawn(&mut commands);

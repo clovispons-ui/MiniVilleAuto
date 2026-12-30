@@ -46,12 +46,16 @@
 //! | `dive:N` | saute d'un avion au-dessus de la ville et ouvre son parachute (0) ou non (2) ; ou du bord d'un toit (1) |
 //! | `swim:N` | plonge d'un quai, nage et remonte à terre (0) ; se jette d'une vedette et y remonte (1) |
 //! | `scuffle:N` | deux passants se battent : on regarde (0), on les sépare (1), des agents en ronde les séparent (2), l'un s'en prend à nous (3) |
+//! | `breakdown:N` | un automobiliste en panne : on répare (0), on répare et on part avec (1), on essaie de la prendre en panne (2) |
+//! | `busker:N` | un musicien de rue : deux pièces (0), ou un coup et la recette (1) |
+//! | `range:N` | le stand de tir de l'armurerie : visé à l'œil (0), à l'épaule (1), sans tirer (2) |
 //! | `trunk:N` | coffre : échange des armes (0) ; butin de banque sauvé (1) ou perdu (2) |
 //! | `fish:N` | pêche la prise N depuis un quai (0 à 7) ; 9 : tire sans relâcher, la ligne casse |
 //! | `knock:N` | pareil contre un objet arrachable (corbeille, panneau, horodateur, deux-roues) : il doit voler |
 
 mod boot;
 mod crime;
+mod roadside;
 mod sky;
 mod street;
 
@@ -195,7 +199,13 @@ impl Plugin for ScenarioPlugin {
                 street::street,
                 street::bike,
                 street::talk,
-                (street::beat, street::scuffle),
+                (
+                    street::beat,
+                    street::scuffle,
+                    roadside::breakdown,
+                    roadside::busker,
+                    roadside::range,
+                ),
                 sky::dive,
                 (sky::swim, sky::fish, boot::trunk),
                 report,
@@ -627,6 +637,9 @@ fn solo(name: &str) -> bool {
                 | "talk"
                 | "beat"
                 | "scuffle"
+                | "breakdown"
+                | "busker"
+                | "range"
         )
 }
 
@@ -1639,6 +1652,8 @@ fn report(
         "bike" => street::BIKE_LENGTH,
         "talk" => street::TALK_LENGTH,
         "beat" | "scuffle" => street::BEAT_LENGTH,
+        "breakdown" | "busker" => roadside::LENGTH,
+        "range" => roadside::RANGE_LENGTH,
         "dive" => sky::DIVE_LENGTH,
         "swim" => sky::SWIM_LENGTH,
         "fish" => sky::FISH_LENGTH,

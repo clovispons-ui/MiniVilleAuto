@@ -107,6 +107,13 @@ pub(super) struct WeaponWheel {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ShootingSet;
 
+/// Une balle s'est arrêtée sur un objet du décor.
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct BulletImpact {
+    pub(crate) entity: Entity,
+    pub(crate) pos: Vec3,
+}
+
 #[derive(Message, Debug, Clone, Copy)]
 pub(crate) struct ExplosionShake {
     pub(crate) pos: Vec3,
@@ -157,6 +164,7 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<Fire>()
         .init_resource::<WeaponWheel>()
         .add_message::<ExplosionShake>()
+        .add_message::<BulletImpact>()
         .add_systems(OnEnter(AppState::Playing), setup)
         .add_systems(OnExit(AppState::Playing), leave_playing)
         .add_systems(
@@ -635,6 +643,7 @@ struct Output<'w, 's> {
     crimes: MessageWriter<'w, CrimeCommitted>,
     shots: MessageWriter<'w, GunShot>,
     holes: MessageWriter<'w, BulletHole>,
+    impacts: MessageWriter<'w, BulletImpact>,
     floor: Ground<'w>,
     panes: Option<Res<'w, crate::map::Panes>>,
 }
@@ -699,6 +708,7 @@ fn fire_weapon(
         crimes,
         shots,
         holes,
+        impacts,
         floor,
         panes,
     } = &mut out;
@@ -763,7 +773,10 @@ fn fire_weapon(
         fire.reload_t = weapon.reload_secs;
         return;
     }
+    // Au stand, on tire des balles : ni grenade ni roquette dans une pièce fermée.
+    let range = inside.range();
     if !trigger
+        || (range && rules::projectile_speed(weapon.mode).is_some())
         || fire.cooldown > 0.0
         || fire.reload_weapon.is_some()
         || (weapon.uses_ammo && gear.loaded[w] == 0)
@@ -771,7 +784,7 @@ fn fire_weapon(
         return;
     }
     if weapon.uses_ammo {
-        gear.ammo[w] -= 1;
+        gear.ammo[w] -= u32::from(!range); // le stand fournit les balles
         gear.loaded[w] -= 1;
     }
     fire.cooldown += weapon.interval;
@@ -1028,6 +1041,10 @@ fn fire_weapon(
                     normal,
                 });
             } else if let Some(hit) = wall_hit {
+                impacts.write(BulletImpact {
+                    entity: hit.entity,
+                    pos: end_point,
+                });
                 let vehicle_hit =
                     if let Ok((_, _, mut car, _, police)) = vehicles.get_mut(hit.entity) {
                         car.hp = (car.hp - weapon.damage * rules::CAR_BULLET_FACTOR).max(0.0);
@@ -1092,11 +1109,13 @@ fn fire_weapon(
             0.07,
         );
         shots.write(GunShot { pos: muzzle });
-        crimes.write(CrimeCommitted {
-            kind: CrimeKind::Shooting,
-            pos: inside.street(me),
-            alarm: false,
-        });
+        if !range {
+            crimes.write(CrimeCommitted {
+                kind: CrimeKind::Shooting,
+                pos: inside.street(me),
+                alarm: false,
+            });
+        }
     }
     for (_, pos) in hit_ids {
         crimes.write(CrimeCommitted {

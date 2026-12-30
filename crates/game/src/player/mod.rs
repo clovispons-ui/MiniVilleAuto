@@ -178,6 +178,14 @@ impl Gesture {
     pub fn active(&self) -> bool {
         self.left > 0.0
     }
+
+    pub fn doing(&self, act: Act) -> bool {
+        self.active() && self.act == act
+    }
+
+    pub fn stop(&mut self) {
+        self.left = 0.0;
+    }
 }
 
 /// Une nouvelle partie commence sans montée en cours ni allure gardée de la précédente.
@@ -932,7 +940,10 @@ fn driver_door_point(car: &Transform, seat: Option<&DriverSeat>, dist: f32) -> V
 fn request_enter(
     keys: Res<ButtonInput<Action>>,
     player: Single<(Entity, &Transform), With<Player>>,
-    cars: Query<Enterable, With<Vehicle>>,
+    (cars, broken): (
+        Query<Enterable, (With<Vehicle>, Without<crate::traffic::Broken>)>,
+        Query<Enterable, (With<Vehicle>, With<crate::traffic::Broken>)>,
+    ),
     (seats, locks): (Query<&DriverSeat>, Query<(), With<Lock>>),
     bodies: Query<&Collider>,
     doors: Option<Res<Doors>>,
@@ -940,6 +951,7 @@ fn request_enter(
     (scene, fishing): (Option<Res<Cutscene>>, Option<Res<fishing::Fishing>>),
     mut transition: ResMut<VehicleTransition>,
     mut carjack: MessageWriter<CarJackRequest>,
+    mut notices: MessageWriter<crate::input::feedback::Notice>,
     mut commands: Commands,
 ) {
     if transition.active.is_some()
@@ -950,16 +962,27 @@ fn request_enter(
     {
         return;
     }
+    let me = player.1.translation.xz();
+    // Une porte plus proche que la voiture garde la touche E.
+    let door_first = |car: &Transform| {
+        let dist = car.translation.xz().distance(me);
+        doors.as_ref().is_some_and(|d| d.closer_than(me, dist))
+    };
     let Some(vehicle) = nearest_enterable(player.1.translation, cars.iter()) else {
+        // Rien d'autre à portée qu'une voiture en panne : on dit pourquoi il ne se passe rien.
+        let dead =
+            nearest_enterable(player.1.translation, broken.iter()).and_then(|e| broken.get(e).ok());
+        if dead.is_some_and(|(_, tf, ..)| !door_first(tf)) {
+            notices.write(crate::input::feedback::Notice(
+                "LE MOTEUR NE DÉMARRE PAS".into(),
+            ));
+        }
         return;
     };
     let Ok((_, car_transform, _, is_traffic, _)) = cars.get(vehicle) else {
         return;
     };
-    // Une porte plus proche que la voiture garde la touche E.
-    let me = player.1.translation.xz();
-    let car_dist = car_transform.translation.xz().distance(me);
-    if doors.is_some_and(|d| d.closer_than(me, car_dist)) {
+    if door_first(car_transform) {
         return;
     }
     // côté +1 = gauche, celui du conducteur (voir `vehicle::body::loft::Door`)
@@ -1863,6 +1886,7 @@ mod tests {
         .add_message::<ExitVehicleRequest>()
         .add_message::<CarJackRequest>()
         .add_message::<PulledOut>()
+        .add_message::<crate::input::feedback::Notice>()
         .init_resource::<PlayerAction>()
         .init_resource::<VehicleTransition>()
         .init_resource::<ButtonInput<Action>>()

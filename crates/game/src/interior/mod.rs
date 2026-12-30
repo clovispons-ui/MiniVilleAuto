@@ -14,6 +14,7 @@ pub mod layout;
 mod panic;
 pub(crate) mod print;
 pub mod props;
+pub(crate) mod range;
 pub mod set;
 pub mod shop;
 pub mod venues;
@@ -39,8 +40,8 @@ pub use build::Decorator;
 use build::{RoomSkins, Show, showroom_cars};
 pub use layout::stand;
 use layout::{
-    BACK_RANGE, BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, SLEEP_RANGE,
-    STAND_ASIDE, Size, Trade, VAULT, daylight, room, size_of,
+    BACK_RANGE, BED, CASHIER, COUNTER, COUNTER_RANGE, EXIT_RANGE, HOSTAGES, Kind, RANGE_DOOR,
+    SLEEP_RANGE, STAND_ASIDE, Size, Trade, VAULT, daylight, room, size_of,
 };
 use panic::{Temper, Unrest};
 use props::PROPERTIES;
@@ -190,6 +191,11 @@ impl Inside {
             Vec3::new(p.return_pos.x, pos.y - ORIGIN.y, p.return_pos.y)
         })
     }
+
+    /// Au stand de tir : on peut y tirer, et les balles sont fournies.
+    pub fn range(&self) -> bool {
+        self.0.is_some_and(|p| p.kind == Kind::Range)
+    }
 }
 
 /// Où se trouve le joueur dans la ville. Son propre `Transform` ne suffit pas : il reste figé là
@@ -224,6 +230,8 @@ enum Goal {
     /// Par la sortie de service.
     ExitBack,
     Sleep,
+    /// De l'armurerie au stand de tir.
+    Range,
 }
 
 /// Fondu en cours : noir qui monte, action, noir qui redescend.
@@ -267,6 +275,7 @@ pub struct InteriorPlugin;
 impl Plugin for InteriorPlugin {
     fn build(&self, app: &mut App) {
         panic::plugin(app);
+        range::plugin(app);
         app.init_resource::<Doors>()
             .init_resource::<Inside>()
             .init_resource::<Transition>()
@@ -692,6 +701,11 @@ pub fn way_out(p: &Presence, back: bool) -> Vec2 {
     world_of(spot.unwrap_or([door[0], door[1]])).xz()
 }
 
+/// Le même point, dans le plan XZ (scénarios de mise au point).
+pub(crate) fn room_point(p: [f32; 2]) -> Vec2 {
+    world_of(p).xz()
+}
+
 /// Position monde d'un point local `[x, z]` d'une pièce.
 fn world_of(p: [f32; 2]) -> Vec3 {
     ORIGIN + Vec3::new(p[0], 0.0, p[1])
@@ -725,7 +739,14 @@ fn interact(
     mut prompt: ResMut<Prompt>,
     mut menu: ResMut<ShopMenu>,
     player: Query<&Transform, With<Player>>,
-    vehicles: Query<Enterable, (With<Vehicle>, Without<Player>)>,
+    vehicles: Query<
+        Enterable,
+        (
+            With<Vehicle>,
+            Without<Player>,
+            Without<crate::traffic::Broken>,
+        ),
+    >,
     unrest: Res<Unrest>,
 ) {
     prompt.0 = None;
@@ -765,6 +786,20 @@ fn interact(
                 keys.clear_just_pressed(Action::Interact);
                 *transition = Transition {
                     goal: Some(Goal::ExitBack),
+                    ..default()
+                };
+            }
+        } else if p.stock == Some(Stock::Arms)
+            && world_of(RANGE_DOOR).xz().distance(me) <= BACK_RANGE
+            && !unrest.at_gunpoint()
+            && wanted.stars == 0
+        // après un braquage, il reste la sortie de service
+        {
+            prompt.0 = Some("E : stand de tir".to_owned());
+            if go {
+                keys.clear_just_pressed(Action::Interact);
+                *transition = Transition {
+                    goal: Some(Goal::Range),
                     ..default()
                 };
             }
@@ -1020,6 +1055,32 @@ fn run_transition(
                     .filter(|_| goal == Goal::ExitBack)
                     .map_or((p.return_pos, p.return_dir), |b| (b.out, b.dir));
                 Some((Vec3::new(out.x, 0.0, out.y), dir))
+            }
+            Goal::Range => {
+                let Some(p) = inside.0.as_mut() else {
+                    transition.goal = None;
+                    return;
+                };
+                commands.despawn_all::<With<InteriorPart>>();
+                (p.kind, p.stock, p.back) = (Kind::Range, None, None);
+                let site = Site {
+                    pos: p.return_pos,
+                    normal: p.return_dir,
+                    kind: p.kind,
+                    label: p.label,
+                    prop: None,
+                    venue: None,
+                    stock: None,
+                };
+                furnish(
+                    &mut commands,
+                    &mut people,
+                    &mut decor,
+                    &site,
+                    &estate,
+                    tod.hours,
+                );
+                Some((world_of(p.size().spawn()), Vec2::NEG_Y))
             }
             Goal::Sleep => {
                 let slept = hours_slept(tod.hours);

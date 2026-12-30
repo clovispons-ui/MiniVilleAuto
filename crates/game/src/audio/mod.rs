@@ -10,6 +10,7 @@
 //!   recalculent donc leur volume à chaque image avec [`AudioSettings::master`].
 
 mod ambience;
+mod busker;
 mod chase;
 mod echo;
 mod foley;
@@ -108,6 +109,7 @@ impl Plugin for SoundPlugin {
             .register_type::<AudioSettings>()
             .add_plugins((
                 ambience::AmbiencePlugin,
+                busker::plugin,
                 chase::ChasePlugin,
                 echo::EchoPlugin,
                 foley::FoleyPlugin,

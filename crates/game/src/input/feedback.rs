@@ -344,7 +344,7 @@ pub struct Snapshot<'w, 's> {
     equipped: Res<'w, Equipped>,
     gear: Res<'w, Gear>,
     player: Query<'w, 's, (Entity, &'static Health, &'static Transform), With<Player>>,
-    cars: Query<'w, 's, CarRow, With<Vehicle>>,
+    cars: Query<'w, 's, CarRow, (With<Vehicle>, Without<crate::traffic::Broken>)>,
     locks: Query<'w, 's, (), With<crate::vehicle::lock::Lock>>,
     aircraft: Query<
         'w,

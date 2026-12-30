@@ -85,7 +85,7 @@ fn cast<T: Copy + PartialEq>(
 }
 
 /// Montant arrondi à 5 €, selon un tirage `roll` entre 0 et 1.
-fn amount(roll: f32, (lo, hi): (f32, f32)) -> u32 {
+pub(super) fn amount(roll: f32, (lo, hi): (f32, f32)) -> u32 {
     ((lo + (hi - lo) * roll.clamp(0.0, 1.0)) / 5.0).round() as u32 * 5
 }
 
@@ -521,7 +521,7 @@ fn close(
 
 /// Le sac suit celui qui le porte, la flèche montre qui rattraper puis à qui le rendre, et la
 /// minimap le montre aussi.
-fn show(
+pub(super) fn show(
     time: Res<Time>,
     kerb: Option<Res<Kerb>>,
     snatch: Res<Snatch>,

@@ -238,6 +238,48 @@ impl Shape {
         }
     }
 
+    /// Plaque épaisse : le contour `outline` (étoilé autour de l'origine) entre `z.0` et `z.1`,
+    /// posé par `place`. `face` colore l'avant et l'arrière, `side` la tranche.
+    pub(crate) fn plate(
+        &mut self,
+        outline: &[Vec2],
+        z: (f32, f32),
+        place: Transform,
+        [face, side]: [Color; 2],
+    ) {
+        let mut push = |p: Vec3, n: Vec3, color: Color| {
+            self.positions.push(place.transform_point(p).into());
+            self.normals.push((place.rotation * n).into());
+            self.colors.push(color.to_linear().to_f32_array());
+            self.positions.len() as u32 - 1
+        };
+        let n = outline.len();
+        for (depth, normal) in [(z.1, Vec3::Z), (z.0, Vec3::NEG_Z)] {
+            let hub = push(Vec3::Z * depth, normal, face);
+            for p in outline {
+                push(p.extend(depth), normal, face);
+            }
+            for k in 0..n as u32 {
+                let (a, b) = (hub + 1 + k, hub + 1 + (k + 1) % n as u32);
+                let turn = if normal.z > 0.0 {
+                    [hub, a, b]
+                } else {
+                    [hub, b, a]
+                };
+                self.indices.extend(turn);
+            }
+        }
+        for k in 0..n {
+            let (a, b) = (outline[k], outline[(k + 1) % n]);
+            let out = -(b - a).perp().normalize_or(Vec2::Y).extend(0.0);
+            let i = push(a.extend(z.0), out, side);
+            push(b.extend(z.0), out, side);
+            push(b.extend(z.1), out, side);
+            push(a.extend(z.1), out, side);
+            self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        }
+    }
+
     pub(crate) fn mesh(self) -> Mesh {
         let uvs: Vec<[f32; 2]> = self.positions.iter().map(|p| [p[0], p[2]]).collect();
         Mesh::new(

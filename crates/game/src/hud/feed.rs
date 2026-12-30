@@ -67,6 +67,8 @@ pub(crate) enum Story {
     Parachute,
     /// Deux passants se battent : le joueur n'y est pour rien.
     Scuffle,
+    /// Il a réparé la voiture d'un inconnu.
+    Repair,
 }
 
 /// Une scène vue par `watchers` passants, à cet endroit.
@@ -108,6 +110,7 @@ impl Story {
             Story::Spotted => 104,
             Story::Parachute => 105,
             Story::Scuffle => 106,
+            Story::Repair => 107,
         }
     }
 
@@ -132,6 +135,7 @@ impl Story {
             Story::Spotted => 650.0,
             Story::Parachute => 7_500.0,
             Story::Scuffle => 900.0,
+            Story::Repair => 1_400.0,
         }
     }
 
@@ -199,6 +203,10 @@ impl Story {
                 "un type vient d'atterrir en parachute au milieu de la rue. Tranquille.",
                 "il pleut des gens maintenant ?",
                 "je levais les yeux par hasard : un parachute, là, entre les immeubles !",
+            ],
+            Story::Repair => &[
+                "un type sorti de nulle part a réparé ma voiture en cinq secondes.",
+                "il ouvre le capot, il touche un truc, elle redémarre. Magie.",
             ],
             Story::Scuffle => &[
                 "deux types se battent pour une place sur le trottoir. La ville, quoi.",

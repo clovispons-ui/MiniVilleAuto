@@ -82,7 +82,10 @@ pub(super) fn street(
             (player.1.0.x, player.1.0.z) = (at.x, at.y);
         }
     }
-    if now(4.0) && script.stars >= 2 {
+    // Personne ne convenait là où il était : il change d'endroit.
+    let idle = script.stars >= 2 && snatch.next > 0.0 && snatch.errand().is_none();
+    let moves = now(4.0) || idle && snatch.thief().is_none() && (now(14.0) || now(22.0));
+    if moves && script.stars >= 2 {
         let at: Vec<Vec2> = crowd.iter().map(|tf| tf.translation.xz()).collect();
         let spot = near_a_pair(&at, &map);
         if let Some((p, a)) = spot {

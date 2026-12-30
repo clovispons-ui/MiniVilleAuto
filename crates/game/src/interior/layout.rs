@@ -14,13 +14,15 @@ use super::print::{self, Floor};
 use super::set::{Rgb, Set, Skin, mix, shade};
 use super::shop::Stock;
 
-/// Les quatre types d'intérieur.
+/// Les types d'intérieur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Shop,
     Bank,
     Home,
     Garage,
+    /// Le stand de tir, derrière l'armurerie.
+    Range,
 }
 
 /// Le métier d'une boutique : il choisit le plan, les meubles et les marchandises.
@@ -260,6 +262,16 @@ pub const HOSTAGES: [([f32; 2], f32); 5] = [
     ([2.6, 5.0], 2.9),
 ];
 
+/// Dans l'armurerie, devant la porte du stand de tir ; et sa place le long du mur est (z).
+const RANGE_Z: f32 = 2.2;
+pub const RANGE_DOOR: [f32; 2] = [7.0 - SERVICE_STAND, RANGE_Z];
+/// Au stand : là où l'on tire, et la profondeur (z) du rail de chaque silhouette.
+pub const FIRING: [f32; 2] = [0.0, 8.6];
+pub const SLOTS: usize = 5;
+pub const SLOT_Z: [f32; SLOTS] = [1.0, -2.0, -5.0, -8.0, -11.0];
+/// La tablette du pas de tir (z).
+const BENCH_Z: f32 = 7.6;
+
 /// Arrière du comptoir d'une boutique (z), et sa profondeur.
 const DESK_Z: f32 = -3.4;
 const DESK_D: f32 = 0.62;
@@ -270,6 +282,7 @@ pub fn size_of(kind: Kind, trade: Trade) -> Size {
         (Kind::Bank, _) => (18.0, 13.0, 5.2),
         (Kind::Home, _) => (12.0, 9.4, 3.0),
         (Kind::Garage, _) => (17.0, 13.0, 4.4),
+        (Kind::Range, _) => (9.0, 28.0, 3.2),
         (Kind::Shop, Trade::Dealer) => (24.0, 17.0, 5.4),
         (Kind::Shop, Trade::Bodyshop) => (17.0, 13.0, 4.8),
         (Kind::Shop, Trade::Restaurant | Trade::Cinema | Trade::Grocery) => (16.0, 12.0, 3.9),
@@ -565,6 +578,7 @@ pub fn room(kind: Kind, trade: Trade, accent: Rgb, day: f32) -> Room {
         Kind::Bank => bank(size, accent, day),
         Kind::Home => home(size, day),
         Kind::Garage => workshop(size, None, day),
+        Kind::Range => range(size, day),
     };
     if matches!(kind, Kind::Shop | Kind::Bank)
         && let Some((at, yaw)) = service_spot(&room)
@@ -1567,9 +1581,7 @@ fn shop(size: Size, trade: Trade, accent: Rgb, day: f32) -> Room {
             east(s, z, -0.4, |s| {
                 f::framed(s, 1.5, 1.5, 1.2, print::TARGET, f::BLACK)
             });
-            east(s, z, 1.8, |s| {
-                f::framed(s, 1.5, 1.5, 1.2, print::TARGET, f::BLACK)
-            });
+            s.at([z.width / 2.0, 0.0, RANGE_Z], -FRAC_PI_2, service_door);
             for x in [-3.0_f32, 3.0] {
                 s.at([x, 0.0, 0.9], 0.0, |s| {
                     s.block(Skin::Matte, [0.0; 3], [2.2, 0.62, 0.9], [0.30, 0.33, 0.24]);
@@ -1771,6 +1783,160 @@ fn home(size: Size, day: f32) -> Room {
 
 /// Garage de planque (`accent` absent, quatre places) ou carrosserie (deux) : places peintes au
 /// sol, établi, outils, pneus. La carrosserie a en plus son comptoir et ses pots de peinture.
+/// Le stand de tir : une tablette au pas de tir, des rails au plafond, des chicanes, et au fond un
+/// piège à balles.
+fn range(size: Size, day: f32) -> Room {
+    let mut set = Set::new(0x5712);
+    let s = &mut set;
+    let (w, d, h) = (size.width / 2.0, size.depth / 2.0, size.height);
+    let plan = Shell {
+        wall: [0.40, 0.41, 0.42],
+        low: Some([0.16, 0.18, 0.20]),
+        trim: [0.12, 0.12, 0.13],
+        ceiling: [0.30, 0.30, 0.31],
+        floor: Floor::Concrete,
+        windows: false,
+        sign: false,
+    };
+    let yellow: Rgb = [0.92, 0.70, 0.08];
+    // La tablette, d'un mur à l'autre, et ce qui traîne dessus.
+    let top = 0.98;
+    s.block(
+        Skin::Matte,
+        [0.0, 0.0, BENCH_Z],
+        [size.width, top, 0.34],
+        [0.13, 0.14, 0.15],
+    );
+    s.slab(
+        Skin::Satin,
+        [-w, top, BENCH_Z - 0.26],
+        [w, top + 0.04, BENCH_Z + 0.26],
+        f::WALNUT,
+    );
+    s.slab(
+        Skin::Satin,
+        [-w, 0.001, BENCH_Z + 0.55],
+        [w, 0.006, BENCH_Z + 0.63],
+        yellow,
+    );
+    for x in [-3.5_f32, -0.9, 1.7, 3.7] {
+        s.at([x, top + 0.04, BENCH_Z], 0.0, |s| {
+            f::stock_shelf(s, Goods::Boxes, 0.5, 0.20, 0.16)
+        });
+    }
+    // Chicanes : elles arrêtent les balles perdues avant le plafond, et portent l'éclairage.
+    for k in 0..6 {
+        let z = 5.6 - 3.0 * k as f32;
+        s.slab(
+            Skin::Matte,
+            [-w, h - 0.42, z],
+            [w, h - 0.14, z + 0.06],
+            [0.20, 0.21, 0.22],
+        );
+        s.slab(
+            Skin::Glow,
+            [-w + 0.6, h - 0.16, z - 0.24],
+            [w - 0.6, h - 0.145, z - 0.10],
+            [1.9, 1.85, 1.7],
+        );
+    }
+    // Le rail de chaque silhouette, et sa distance peinte au sol.
+    for z in SLOT_Z {
+        s.slab(
+            Skin::Metal,
+            [-w, h - 0.20, z - 0.03],
+            [w, h - 0.14, z + 0.03],
+            f::STEEL,
+        );
+        s.slab(
+            Skin::Satin,
+            [-w, 0.001, z - 0.03],
+            [w, 0.005, z + 0.03],
+            [0.72, 0.72, 0.70],
+        );
+    }
+    // Panneaux absorbants le long des murs.
+    for side in [-1.0_f32, 1.0] {
+        for k in 0..12 {
+            let z = 5.8 - 1.55 * k as f32;
+            let (a, b) = (side * w, side * (w - 0.05));
+            s.slab(
+                Skin::Matte,
+                [a.min(b), 1.15, z - 1.40],
+                [a.max(b), 2.55, z],
+                if k % 2 == 0 {
+                    [0.24, 0.25, 0.27]
+                } else {
+                    [0.30, 0.31, 0.33]
+                },
+            );
+            // Mousse nervurée.
+            let (a, b) = (side * (w - 0.05), side * (w - 0.09));
+            for rib in 0..5 {
+                let z = z - 1.33 + 0.27 * rib as f32;
+                s.slab(
+                    Skin::Matte,
+                    [a.min(b), 1.20, z],
+                    [a.max(b), 2.50, z + 0.13],
+                    [0.17, 0.18, 0.20],
+                );
+            }
+        }
+    }
+    // Le piège à balles : des lames de caoutchouc en travers.
+    for k in 0..14 {
+        let y = 0.10 + 0.21 * k as f32;
+        s.slab(
+            Skin::Matte,
+            [-w, y, -d],
+            [w, y + 0.19, -d + 0.10 + 0.05 * (k % 2) as f32],
+            [0.15, 0.14, 0.13],
+        );
+    }
+    // Des casques antibruit, au mur derrière le tireur.
+    s.at([-w, 0.0, 11.0], FRAC_PI_2, |s| {
+        s.slab(Skin::Satin, [-0.9, 1.62, 0.0], [0.9, 1.74, 0.03], f::WALNUT);
+        for k in 0..4 {
+            let x = -0.66 + 0.44 * k as f32;
+            s.bar(
+                Skin::Metal,
+                [x, 1.68, 0.03],
+                [x, 1.68, 0.12],
+                0.012,
+                f::STEEL,
+            );
+            for side in [-1.0_f32, 1.0] {
+                s.bar(
+                    Skin::Satin,
+                    [x, 1.70, 0.09],
+                    [x + side * 0.09, 1.52, 0.09],
+                    0.010,
+                    f::BLACK,
+                );
+                s.ball(Skin::Satin, [x + side * 0.09, 1.49, 0.09], 0.045, yellow);
+            }
+        }
+    });
+    for x in [-2.6_f32, 2.6] {
+        south(s, size, x, |s| {
+            f::framed(s, 1.2, 1.2, 1.3, print::TARGET, f::BLACK)
+        });
+    }
+    let lights = [10.6, 3.0, -4.5, -11.0].map(|z| [0.0, h - 0.6, z]);
+    shell(s, size, &plan, day);
+    Room {
+        size,
+        floor: plan.floor,
+        set,
+        lights: lights.to_vec(),
+        glow: DAY_LIGHT,
+        people: vec![person(3.4, 11.6, 0.5)],
+        cars: Vec::new(),
+        racks: Vec::new(),
+        back: None,
+    }
+}
+
 fn workshop(size: Size, accent: Option<Rgb>, day: f32) -> Room {
     let mut set = Set::new(0x6a4a ^ u32::from(accent.is_some()));
     let s = &mut set;
@@ -1944,8 +2110,8 @@ mod tests {
     /// Toutes les pièces du jeu, avec leur nom.
     fn all() -> Vec<(String, Kind, Room)> {
         let shops = Trade::ALL.map(|t| (format!("{t:?}"), Kind::Shop, t));
-        let others =
-            [Kind::Bank, Kind::Home, Kind::Garage].map(|k| (format!("{k:?}"), k, Trade::General));
+        let others = [Kind::Bank, Kind::Home, Kind::Garage, Kind::Range]
+            .map(|k| (format!("{k:?}"), k, Trade::General));
         shops
             .into_iter()
             .chain(others)
@@ -2029,6 +2195,7 @@ mod tests {
                 Kind::Bank => &[(VAULT, 1.0), ([0.0, -1.6], 0.5)],
                 Kind::Home => &[(BED, 1.6), ([1.0, -2.0], 0.8)],
                 Kind::Garage => &[([0.0, -3.0], 0.5)],
+                Kind::Range => &[(FIRING, 0.2)],
             };
             for (goal, range) in goals {
                 assert!(
@@ -2036,6 +2203,33 @@ mod tests {
                     "{name} : {goal:?} inaccessible"
                 );
             }
+        }
+    }
+
+    /// La porte du stand est atteignable dans l'armurerie ; au stand, on ne passe pas la tablette, et
+    /// rien n'arrête une balle entre elle et les silhouettes.
+    #[test]
+    fn the_range_opens_from_the_armoury_and_nobody_walks_downrange() {
+        let shop = room(Kind::Shop, Trade::Armory, [0.2, 0.4, 0.6], 1.0);
+        assert!(reachable(&shop, RANGE_DOOR, 0.3));
+        assert!((RANGE_DOOR[0] - COUNTER[0]).hypot(RANGE_DOOR[1] - COUNTER[1]) > COUNTER_RANGE);
+        assert_eq!(shop.size.width / 2.0 - SERVICE_STAND, RANGE_DOOR[0]);
+        let back = shop.back.expect("sortie de service");
+        assert!((back[0] - RANGE_DOOR[0]).hypot(back[1] - RANGE_DOOR[1]) > 2.0 * BACK_RANGE);
+        let r = room(Kind::Range, Trade::Armory, [0.2, 0.4, 0.6], 1.0);
+        assert!(!reachable(&r, [0.0, SLOT_Z[0]], 3.0));
+        for z in SLOT_Z {
+            assert!(z < BENCH_Z - 4.0 && z > -r.size.depth / 2.0 + 1.0);
+        }
+        let crossing = r.set.solids.iter().filter(|i| {
+            i.min[1] < 2.2
+                && i.max[1] > 1.1
+                && i.min[0] < 3.4
+                && i.max[0] > -3.4
+                && i.max[2] < BENCH_Z
+        });
+        for wall in crossing {
+            assert!(wall.max[2] <= -r.size.depth / 2.0 + 0.01, "{wall:?}");
         }
     }
 

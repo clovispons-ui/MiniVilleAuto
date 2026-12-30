@@ -125,6 +125,8 @@ pub enum Act {
     Grab,
     /// Hèle un taxi, un bras levé.
     Hail,
+    /// Joue de la guitare, debout.
+    Strum,
     /// Accroupi, les mains sur la tête.
     Cower,
 }
@@ -1169,6 +1171,9 @@ fn umbrella(base: Pose, sk: &Skeleton) -> Pose {
     pose
 }
 
+/// Coups sur les cordes par seconde : un par temps de la valse (`tools/noises.py`).
+const STRUM_RATE: f32 = 1.0 / 0.44;
+
 /// Un bras levé, la main qui s'agite un peu.
 fn hail(base: Pose, sk: &Skeleton, i: &PoseInput) -> Pose {
     let mut pose = base;
@@ -1177,6 +1182,21 @@ fn hail(base: Pose, sk: &Skeleton, i: &PoseInput) -> Pose {
     let shoulder = pose.positions(sk)[ARM_R[0]];
     let hand = shoulder + Vec3::new(-0.16 + wave, 0.46, 0.12) * k;
     reach_arm(&mut pose, sk, ARM_R, hand, Vec3::new(-1.0, 0.0, -0.3));
+    pose
+}
+
+/// Guitare en travers du ventre (`npc::busker`) : la main gauche va et vient sur le manche, la droite
+/// gratte les cordes ; la tête suit la mesure.
+fn strum(base: Pose, sk: &Skeleton, i: &PoseInput) -> Pose {
+    let mut pose = base;
+    let beat = i.time * STRUM_RATE * std::f32::consts::TAU;
+    pose.rot[j::HEAD] *= pitch(0.20 + 0.05 * beat.sin());
+    let slide = 0.06 * (i.time * 0.9).sin().signum() * (i.time * 0.9).sin().abs().sqrt();
+    // La guitare ne change pas de taille avec le musicien : ses mains non plus.
+    let neck = Vec3::new(0.34 + slide, 1.15 + 0.3 * slide, 0.14);
+    reach_arm(&mut pose, sk, ARM_L, neck, Vec3::new(0.6, -1.0, -0.1));
+    let strings = Vec3::new(-0.15, 1.08 + 0.05 * beat.sin(), 0.265);
+    reach_arm(&mut pose, sk, ARM_R, strings, Vec3::new(-1.0, -0.2, -0.2));
     pose
 }
 
@@ -1276,6 +1296,7 @@ pub fn evaluate(sk: &Skeleton, i: &PoseInput) -> Pose {
         Act::Umbrella => umbrella(base, sk),
         Act::Grab => grab(base, sk),
         Act::Hail => hail(base, sk, i),
+        Act::Strum => strum(base, sk, i),
         Act::Cower => cower(sk, i),
     }
 }
@@ -1297,6 +1318,30 @@ mod tests {
             moving: 1.0,
             ..Default::default()
         }
+    }
+
+    /// Les deux mains sont devant le ventre, sur la guitare, et la droite monte et descend.
+    #[test]
+    fn a_guitarist_keeps_both_hands_on_the_instrument() {
+        let sk = sk();
+        let mut span = (f32::MAX, f32::MIN);
+        for step in 0..400 {
+            let input = PoseInput {
+                act: Act::Strum,
+                time: step as f32 * 0.05,
+                ..Default::default()
+            };
+            let p = evaluate(&sk, &input).positions(&sk);
+            let (left, right) = (p[j::HAND_L], p[j::HAND_R]);
+            assert!(left.x > 0.2 && right.x < 0.05, "{left} {right}");
+            assert!(
+                left.z > 0.1 && right.z > 0.15,
+                "devant lui : {left} {right}"
+            );
+            assert!((0.9..1.35).contains(&left.y), "{left}");
+            span = (span.0.min(right.y), span.1.max(right.y));
+        }
+        assert!((0.05..0.16).contains(&(span.1 - span.0)), "{span:?}");
     }
 
     /// Accroupi, la tête descend d'au moins 40 cm, et les pieds restent où ils étaient.

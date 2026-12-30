@@ -63,6 +63,8 @@ const PULL_OVER_OFFSET: f32 = 1.2;
 const PULL_OVER_SPEED: f32 = 2.0;
 const SIREN_MOVING: f32 = 3.0;
 const WARNING_DURATION: f32 = 12.0;
+/// Une voiture qui repart après une panne éteint ses feux après ce temps (s).
+const STALLED_WARNING: f32 = 1.0;
 /// Délai entre deux décisions d'apparition (s) et essais de lieu par décision.
 const SPAWN_TICK: f32 = 0.35;
 const SPAWN_TRIES: usize = 24;
@@ -113,6 +115,8 @@ const BLOCKED_DESPAWN: f32 = 30.0;
 const PERSON_AHEAD: f32 = 14.0;
 const PERSON_SIDE: f32 = 1.15;
 const HALF_CAR: f32 = 2.2;
+/// Une panne n'arrive qu'à tant de mètres au moins du prochain carrefour.
+const STALL_CLEAR: f32 = 30.0;
 /// Distance (m) laissée entre le pare-chocs et la personne.
 const PERSON_GAP: f32 = 1.6;
 /// Vitesse (m/s) en dessous de laquelle une voiture civile peut être volée.
@@ -159,8 +163,20 @@ impl Leg {
     }
 }
 
+/// En panne (`npc::breakdown`) : elle ne bouge plus, feux de détresse allumés, et les autres la
+/// contournent.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct Stalled {
+    /// Quelqu'un s'en occupe : elle ne disparaît pas.
+    pub held: bool,
+}
+
+/// Son moteur ne démarre pas : personne ne peut partir avec.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct Broken;
+
 #[derive(Component)]
-struct TrafficAi {
+pub(crate) struct TrafficAi {
     /// Pourquoi la voiture est limitée (pour le journal de debug).
     why: &'static str,
     cur: Leg,
@@ -211,6 +227,17 @@ impl TrafficAi {
         };
         ai.set_next(next);
         ai
+    }
+
+    /// Peut-elle tomber en panne ici sans boucher la rue ? Dans la file de droite, loin du
+    /// carrefour, et il reste de quoi la doubler : une autre file, ou la voie d'en face.
+    pub(crate) fn can_stall(&self, pos: Vec2) -> bool {
+        let lanes = self.cur.offsets.len();
+        self.detour.is_none()
+            && self.pull_over.is_none()
+            && self.cur.lane + 1 == lanes
+            && (lanes > 1 || self.cur.offsets[0] > 1.0)
+            && remaining(&self.cur.path, pos) > STALL_CLEAR
     }
 
     /// Le tronçon suivant change : nouveau virage, nouvelle trajectoire.
@@ -679,7 +706,7 @@ fn manage_traffic(
     mut rng: ResMut<GameRng>,
     town: InTown,
     cam: Query<&Transform, crate::core::MainCamera>,
-    traffic: Query<(Entity, &Transform, &TrafficAi), With<Traffic>>,
+    traffic: Query<(Entity, &Transform, &TrafficAi, Option<&Stalled>), With<Traffic>>,
     vehicles: Query<&Transform, Or<(With<Vehicle>, With<Police>)>>,
     mut chic: Local<Option<crate::vehicle::civilian::Chic>>,
     mut motion: Local<Motion>,
@@ -695,7 +722,7 @@ fn manage_traffic(
     let view = camera_view(&cam, me, town.indoors());
     let mut count = 0;
     let (mut slow, mut blocked) = (0, 0);
-    for (e, tf, ai) in &traffic {
+    for (e, tf, ai, stalled) in &traffic {
         blocked += usize::from(ai.stuck.blocked > 10.0);
         if ai.stuck.blocked > 25.0 {
             debug!(
@@ -718,7 +745,8 @@ fn manage_traffic(
         // `blocked` ne compte que celles qui accélèrent sans avancer ; dans un bouchon, elles
         // freinent toutes derrière la première.
         let halted = ai.stuck.blocked.max(ai.stopped);
-        if net.retire(&view, center, pos, dir, halted) {
+        let held = stalled.is_some_and(|s| s.held);
+        if !held && net.retire(&view, center, pos, dir, halted) {
             commands.entity(e).despawn();
         } else {
             count += 1;
@@ -774,44 +802,48 @@ fn update_warning_lights(
     assets: Res<WarningAssets>,
     fleet: Res<crate::vehicle::fleet::Fleet>,
     mut cars: Query<(Entity, &Model, Option<&mut WarningState>), With<Traffic>>,
+    stalled: Query<Entity, (With<Stalled>, With<Traffic>)>,
     lamps: Query<(Entity, &WarningLamp)>,
     mut visibility: Query<&mut Visibility, With<WarningLamp>>,
 ) {
     let mut initialized = HashSet::new();
-    for hit in hits.read() {
-        // Les deux voitures du choc, si ce sont deux civiles.
-        let sides = [
+    // Les deux voitures d'un choc, si ce sont des civiles, et celles qui sont en panne.
+    let shocked = hits.read().flat_map(|hit| {
+        [
             hit.body1.unwrap_or(hit.collider1),
             hit.body2.unwrap_or(hit.collider2),
-        ];
-        for car in sides {
-            let Ok((_, model, warning)) = cars.get_mut(car) else {
-                continue;
-            };
-            if let Some(mut warning) = warning {
-                warning.remaining = WARNING_DURATION;
-                continue;
-            }
-            if !initialized.insert(car) {
-                continue;
-            }
-            commands.entity(car).try_insert(WarningState {
-                remaining: WARNING_DURATION,
-            });
-            // Aux quatre coins, à hauteur des phares, au ras de la carrosserie.
-            let size = fleet.size(SPECS[model.spec].body());
-            let (x, z) = (size.x * 0.36, size.z / 2.0 + 0.02);
-            for x in [-x, x] {
-                for z in [-z, z] {
-                    commands.spawn((
-                        WarningLamp(car),
-                        Mesh3d(assets.mesh.clone()),
-                        MeshMaterial3d(assets.material.clone()),
-                        Transform::from_xyz(x, -0.05 * size.y, z),
-                        Visibility::Hidden,
-                        ChildOf(car),
-                    ));
-                }
+        ]
+    });
+    let alight = shocked
+        .map(|car| (car, WARNING_DURATION))
+        .chain(stalled.iter().map(|car| (car, STALLED_WARNING)));
+    for (car, secs) in alight {
+        let Ok((_, model, warning)) = cars.get_mut(car) else {
+            continue;
+        };
+        if let Some(mut warning) = warning {
+            warning.remaining = warning.remaining.max(secs);
+            continue;
+        }
+        if !initialized.insert(car) {
+            continue;
+        }
+        commands
+            .entity(car)
+            .try_insert(WarningState { remaining: secs });
+        // Aux quatre coins, à hauteur des phares, au ras de la carrosserie.
+        let size = fleet.size(SPECS[model.spec].body());
+        let (x, z) = (size.x * 0.36, size.z / 2.0 + 0.02);
+        for x in [-x, x] {
+            for z in [-z, z] {
+                commands.spawn((
+                    WarningLamp(car),
+                    Mesh3d(assets.mesh.clone()),
+                    MeshMaterial3d(assets.material.clone()),
+                    Transform::from_xyz(x, -0.05 * size.y, z),
+                    Visibility::Hidden,
+                    ChildOf(car),
+                ));
             }
         }
     }
@@ -874,6 +906,7 @@ fn drive_traffic(
             &LinearVelocity,
             Has<Traffic>,
             Option<&VehicleHealth>,
+            Has<Stalled>,
         ),
         RollingBody,
     >,
@@ -886,6 +919,7 @@ fn drive_traffic(
             &mut VehicleInput,
             &mut TrafficAi,
             Option<&VehicleHealth>,
+            Has<Stalled>,
         ),
         With<Traffic>,
     >,
@@ -898,15 +932,16 @@ fn drive_traffic(
         .collect();
     let rolling: Vec<Rolling> = others
         .iter()
-        .map(|(car, t, v, traffic, hp)| Rolling {
+        .map(|(car, t, v, traffic, hp, stalled)| Rolling {
             car,
             seen: Neighbour {
                 pos: t.translation.xz(),
                 vel: v.0.xz(),
             },
             fwd: t.forward().xz().normalize_or(Vec2::NEG_Y),
-            // Une épave ne repartira pas : on la contourne comme une voiture abandonnée.
-            traffic: traffic && !wrecked(hp),
+            // Une épave ou une voiture en panne ne repartira pas : on la contourne comme une
+            // voiture abandonnée.
+            traffic: traffic && !wrecked(hp) && !stalled,
         })
         .collect();
     // Les sirènes qui approchent : ni épave, ni barrage, ni voiture arrêtée.
@@ -918,8 +953,8 @@ fn drive_traffic(
     // Où va chacun : les voitures du trafic annoncent leur trajectoire, les autres (joueur,
     // police) sont prolongées tout droit.
     let mut plans: Vec<Plan> = Vec::with_capacity(rolling.len());
-    for (car, tf, lin, _, mut ai, hp) in &mut cars {
-        if wrecked(hp) {
+    for (car, tf, lin, _, mut ai, hp, stalled) in &mut cars {
+        if wrecked(hp) || stalled {
             continue;
         }
         ai.track = rules::track(&ai.route.path, tf.translation.xz());
@@ -951,7 +986,7 @@ fn drive_traffic(
         }
     }
     let mut near: Vec<Neighbour> = Vec::new();
-    for (car, tf, lin, mut input, mut ai, hp) in &mut cars {
+    for (car, tf, lin, mut input, mut ai, hp, stalled) in &mut cars {
         let ai = &mut *ai;
         let pos = Vec2::new(tf.translation.x, tf.translation.z);
         let fwd3 = *tf.forward();
@@ -964,6 +999,13 @@ fn drive_traffic(
         };
         if wrecked(hp) {
             *input = VehicleInput::default();
+            continue;
+        }
+        if stalled {
+            *input = VehicleInput {
+                throttle: pedal(speed, 0.0),
+                ..default()
+            };
             continue;
         }
         let siren_near =
@@ -1361,6 +1403,20 @@ mod tests {
         let west = leg(&g, &net.lanes, 0, false, 0);
         assert!(west.path[0].y < -0.5 && west.arrive == 0);
         assert!((east.cruise - 10.0).abs() < 1e-5, "tertiaire");
+    }
+
+    /// Une panne n'arrive ni près d'un carrefour, ni là où personne ne pourrait passer.
+    #[test]
+    fn a_breakdown_leaves_room_to_pass() {
+        let (g, net) = tee();
+        let ai = TrafficAi::new(leg(&g, &net.lanes, 0, true, 0), None);
+        let lane = ai.cur.offsets[0];
+        assert!(ai.can_stall(Vec2::new(-80.0, lane)));
+        assert!(!ai.can_stall(Vec2::new(-10.0, lane)), "au carrefour");
+        // Sens unique à une seule file : la rue serait bouchée.
+        let mut narrow = leg(&g, &net.lanes, 0, true, 0);
+        narrow.offsets = vec![0.0];
+        assert!(!TrafficAi::new(narrow, None).can_stall(Vec2::new(-80.0, 0.0)));
     }
 
     #[test]
