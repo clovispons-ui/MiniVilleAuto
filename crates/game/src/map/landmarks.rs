@@ -40,6 +40,49 @@ const MONUMENT_COLLIDER_H: f32 = 12.0;
 /// Pierre des ponts (calcaire clair, un peu plus gris que les façades).
 const BRIDGE_STONE: [f32; 3] = [0.78, 0.75, 0.68];
 
+/// L'ombre d'un repère compte jusqu'à la portée des ombres, plus tant de fois sa hauteur (le soleil
+/// bas l'allonge).
+const SHADOW_STRETCH: f32 = 3.0;
+
+/// Un repère, visible de toute la ville : `NoFrustumCulling` l'exclut du tri de la caméra, mais aussi
+/// de celui des ombres (voir `spare_far_landmarks`).
+#[derive(Component)]
+pub(super) struct Landmark {
+    at: Vec2,
+    top: f32,
+}
+
+/// Vrai si l'ombre d'un repère haut de `top`, à `dist` de la caméra, peut se voir.
+fn casts(dist: f32, top: f32, shadow_reach: f32) -> bool {
+    dist < shadow_reach + top * SHADOW_STRETCH
+}
+
+/// Un repère lointain ne projette pas d'ombre : sans ça, il est dessiné en entier dans chaque carte
+/// d'ombre, même dans les six faces de la lampe d'une boutique. En intérieur, il est caché.
+pub(super) fn spare_far_landmarks(
+    mut commands: Commands,
+    camera: Single<&GlobalTransform, crate::core::MainCamera>,
+    quality: Res<super::Quality>,
+    inside: Res<crate::interior::Inside>,
+    mut marks: Query<(Entity, &Landmark, &mut Visibility, Has<NotShadowCaster>)>,
+) {
+    let eye = camera.translation().xz();
+    let reach = super::quality::shadow_distance(*quality);
+    for (e, mark, mut seen, dark) in &mut marks {
+        let near = casts(eye.distance(mark.at), mark.top, reach);
+        if near && dark {
+            commands.entity(e).try_remove::<NotShadowCaster>();
+        } else if !near && !dark {
+            commands.entity(e).try_insert(NotShadowCaster);
+        }
+        seen.set_if_neq(if inside.0.is_some() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+}
+
 /// Bâtiment dont l'emprise contient `p`.
 fn containing(buildings: &[Building], p: [f32; 2]) -> Option<&Building> {
     buildings.iter().find(|b| in_ring(&b.outer, p))
@@ -286,6 +329,10 @@ fn spawn_monuments(
                 MeshMaterial3d(material.clone()),
                 Transform::from_xyz(foot[0], 0.0, foot[1]).with_rotation(rotation),
                 NoFrustumCulling,
+                Landmark {
+                    at: foot.into(),
+                    top,
+                },
             ));
             if let Some(MonumentStyle::Fountain(f)) = &m.style {
                 let water = materials.add(StandardMaterial {
@@ -420,8 +467,13 @@ pub(super) fn spawn_landmarks(
         if let Some(haze) = Haze::of(SPIRE_TOP) {
             fine.register_landmark(&material, FineKind::Lit, haze);
         }
+        let at = d
+            .positions
+            .first()
+            .map_or(Vec2::ZERO, |p| Vec2::new(p[0], p[2]));
         commands.spawn((
             Name::new("Church spire"),
+            Landmark { at, top: SPIRE_TOP },
             Mesh3d(meshes.add(super::to_mesh(d))),
             MeshMaterial3d(material),
             // Projection infinie : seul le tri par `far` (230 m) la cacherait depuis la place.
@@ -466,6 +518,16 @@ pub(super) fn spawn_landmarks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_landmark_casts_a_shadow_only_when_it_can_be_seen() {
+        // Une tour de 330 m, à 500 m puis au bout de la ville ; une fontaine de 9 m.
+        assert!(casts(500.0, 330.0, 80.0));
+        assert!(!casts(1500.0, 330.0, 230.0));
+        assert!(casts(60.0, 9.0, 80.0));
+        assert!(!casts(300.0, 9.0, 230.0));
+        assert!(!casts(8000.0, 330.0, 320.0), "depuis un intérieur");
+    }
 
     #[test]
     fn square_ring_has_outward_walls() {

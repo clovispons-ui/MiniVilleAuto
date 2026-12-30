@@ -22,6 +22,8 @@ mod world;
 
 use avian3d::prelude::PhysicsPlugins;
 use bevy::diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin};
+use bevy::ecs::error::{BevyError, ErrorContext, match_severity, warn};
+use bevy::ecs::world::error::EntityMutableFetchError;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowPlugin, WindowResolution};
 
@@ -45,6 +47,18 @@ fn window_size(args: &[String]) -> WindowResolution {
         .map_or_else(WindowResolution::default, |(w, h)| {
             WindowResolution::new(w, h).with_scale_factor_override(1.0)
         })
+}
+
+/// Deux systèmes de la même image peuvent viser la même entité : l'un la détruit, l'autre lui ajoute
+/// un composant. Bevy arrête alors tout le jeu ; ici, l'ordre perdu est noté dans le journal et la
+/// partie continue. Toute autre erreur garde la règle de Bevy.
+fn forgive_the_gone(error: BevyError, context: ErrorContext) {
+    let command = matches!(context, ErrorContext::Command { .. });
+    if command && error.is::<EntityMutableFetchError>() {
+        warn(error, context);
+    } else {
+        match_severity(error, context);
+    }
 }
 
 /// Options de lancement : `--low` (qualité basse), `--no-vsync` (mesures), `--bench` (5 endroits),
@@ -78,6 +92,7 @@ fn main() {
     };
 
     let mut app = App::new();
+    app.set_error_handler(forgive_the_gone);
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
@@ -147,6 +162,28 @@ fn main() {
 mod tests {
     use super::*;
     use bevy::ecs::schedule::Schedules;
+
+    /// Un ordre donné à une entité détruite entre-temps ne doit pas arrêter le jeu.
+    #[test]
+    fn a_command_on_a_gone_entity_does_not_stop_the_game() {
+        let mut app = App::new();
+        app.set_error_handler(forgive_the_gone);
+        let gone = app.world_mut().spawn_empty().id();
+        app.add_systems(
+            Update,
+            move |mut commands: Commands, mut done: Local<bool>| {
+                if !*done {
+                    *done = true;
+                    commands.queue(move |world: &mut World| {
+                        world.despawn(gone);
+                    });
+                    commands.entity(gone).insert(Name::new("trop tard"));
+                }
+            },
+        );
+        app.update();
+        assert!(app.world().get_entity(gone).is_err());
+    }
 
     /// Deux paramètres d'un système qui se marchent dessus (`error[B0001]`) ne se voient ni à la
     /// compilation ni dans les tests de chaque règle : le jeu plante au lancement. Ici, tous les

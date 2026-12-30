@@ -3438,6 +3438,10 @@ Demande de l'humain : trouver ce qui rapproche le plus le jeu de GTA VI, et le f
 ### Corrections après relecture
 Cinq relectures indépendantes du code ; leurs constats sont traités, ou notés plus bas dans les limites. La quatrième portait sur la pêche, le coffre, la ronde et les bagarres : un agent en ronde ne se fige plus loin de son poste, la touche E ne fait plus deux choses au bord d'un quai, on ne saute plus avec le coffre ouvert ou la canne en main. La cinquième portait sur la panne, le musicien et le stand : les tirs du stand ne font plus fuir la rue, un E de trop pendant la réparation ne vole plus la voiture, son conducteur esquive les autres, et une voiture en panne ne masque plus celle du joueur.
 
+### Défauts anciens trouvés en mesurant, corrigés
+- **Ombres des monuments** (`map/landmarks.rs`, `spare_far_landmarks`) : les monuments échappent au tri par distance pour rester visibles de loin, donc ils étaient aussi dessinés en entier dans chaque carte d'ombre, même dans les six faces de la lampe d'une boutique à 6 km. Leur ombre est maintenant coupée hors de portée, et ils sont cachés en intérieur. Dans la banque en Haute : 119 → 47 draw calls.
+- **Plantage sur entité détruite** (`main.rs`, `forgive_the_gone`) : quand un système détruisait une entité et qu'un autre lui ajoutait un composant dans la même image, Bevy arrêtait le jeu. Le banc l'a provoqué une fois sur une ancienne version. L'ordre perdu est maintenant noté dans le journal, et la partie continue.
+
 ### Hors du périmètre habituel
 Ces lots touchent beaucoup de modules : police, npc, player, vehicle, hud, map (mobilier), airfield (descente en vol), session (sauvegarde), interior (boutiques), input, audio, combat et la page du téléphone. `core.rs` n'est pas modifié. `boat` ouvre son eau navigable à la nage. Aucune dépendance ajoutée. Cinq sons (`thunder`, `splash`, `stroke`, `ding`, `waltz`) sont calculés par `tools/noises.py` ; rien n'est téléchargé. La valse est écrite pour le jeu.
 
@@ -3489,6 +3493,10 @@ Ces lots touchent beaucoup de modules : police, npc, player, vehicle, hud, map (
 - P97 (deux héros) et P98 (repaires) ne sont pas commencés, exprès : ils coûtent le plus et supposent des missions écrites, à faire après un vrai playtest.
 
 ### Contrôles faits (30/12/2026)
-- 961 tests du jeu et 67 de mapgen réussis (1 ignoré) ; clippy et format sans remarque ; tests de la manette (Python et JavaScript) réussis ; grep des noms de ville : `DEFAULT_CITY` seulement.
+- 963 tests du jeu et 67 de mapgen réussis (1 ignoré) ; clippy et format sans remarque ; tests de la manette (Python et JavaScript) réussis ; grep des noms de ville : `DEFAULT_CITY` seulement.
 - Scénarios des nouveautés, tous finis sans erreur : panne, musicien, stand, deux-roues, coffre, bagarre, saut, nage, scènes de rue, paroles, témoins, vol.
+- Banc `--bench` en `--release`, 320x180, rendu logiciel, contre `origin/main` (`1b3d12c`). Ces chiffres comparent deux versions entre elles ; ils ne disent rien des fps sur l'Iris Xe.
+  - Basse, deux passes : +2,7 % de temps par image, dans le bruit (jusqu'à 20 % entre deux passes au même endroit).
+  - Haute, une passe par temps sec : -4,6 % de temps et -12 % de draw calls, grâce au correctif des monuments ci-dessous.
+  - Mesurer avec `--dry` : la pluie est tirée au sort et ajoute 31 objets à dessiner. Mesurer sans `--features dev` : l'inspecteur fausse tout.
 - Anciens scénarios rejoués après les derniers changements : `heist:0`, `heist:1`, `bank:0`, `ride:0`, `aim:0`, `run:2`, `knock:0`, `boat:3`, `fly:0`, `paint:0`.

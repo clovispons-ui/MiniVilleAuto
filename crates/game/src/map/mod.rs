@@ -288,6 +288,10 @@ impl Plugin for MapPlugin {
                     .run_if(|loading: Res<LoadingProgress>| {
                         loading.map_ready && !loading.scene_ready
                     }),
+            )
+            .add_systems(
+                Update,
+                landmarks::spare_far_landmarks.run_if(in_state(AppState::Playing)),
             );
         #[cfg(feature = "dev")]
         app.init_resource::<debug::ShowGraph>().add_systems(
